@@ -9,9 +9,9 @@
 .sub div{padding:10px 18px;border:1px solid rgba(255,255,255,.35);border-radius:4px;font-size:13px;letter-spacing:1px;background:rgba(0,0,0,.35)}
 .rail{position:absolute;left:520px;right:0;top:230px;overflow:hidden}
 .cards{display:flex;gap:26px;padding:0 60px 30px 8px;transition:transform .35s ease;cursor:grab}
-.card{flex:0 0 250px;background:#000;padding:8px 8px 0;box-shadow:0 10px 30px #0009;transition:transform .2s}
+.card{flex:0 0 250px;background:#000;padding:8px;box-shadow:0 10px 30px #0009;transition:transform .2s}
 .card:hover{transform:translateY(-6px)}
-.card .pic{height:220px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px;background:linear-gradient(135deg,#2a1206,#7a2e0c)}
+.card .pic{height:250px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px;background:linear-gradient(135deg,#2a1206,#7a2e0c)}
 .card .pic em{font-style:normal;font-size:60px;font-weight:900;line-height:1;color:rgba(255,255,255,.9)}
 .pic.stock{background:linear-gradient(135deg,#1c1c1c,#3d3d3d)}.pic.custom{background:linear-gradient(135deg,#2a1206,#a3420f)}
 .card.sel{outline:3px solid #ff8a1f;outline-offset:0}.card{position:relative}.card.sel:after{content:"SELECTED";position:absolute;top:18px;left:18px;background:#ff8a1f;color:#000;font-size:11px;font-weight:800;letter-spacing:1px;padding:4px 8px}
@@ -34,7 +34,7 @@
 <div class="top z"><span class=on>PLAY</span><span>PROFILES</span><span>UPDATE</span></div>
 <div class="hero z"><div class=title>JAXE<small>VAPOR</small></div><div class="play off" id=play>PLAY</div><div class=hint id=hint>&#9888; Choose an Xbox profile first</div>
 <div class=sub><div>RESTART</div><div>SPLASH: ON</div><div>THEME: SUNSET</div></div></div>
-<div class="rail z"><div class="arrow l">&#8249;</div><div class=cards id=c><div class="card" data-i=0><div class="pic stock"><em>S</em><b>Series S</b><span>STOCK</span></div><p>Console defaults</p></div><div class="card" data-i=1><div class="pic stock"><em>X</em><b>Series X</b><span>STOCK</span></div><p>Console defaults</p></div><div class="card" data-i=2><div class="pic custom"><em>S</em><b>Series S</b><span>CUSTOM</span></div><p>Your settings unlocked</p></div><div class="card" data-i=3><div class="pic custom"><em>X</em><b>Series X</b><span>CUSTOM</span></div><p>Your settings unlocked</p></div></div><div class="arrow r">&#8250;</div></div><div class="dots z"><i class=on></i><i></i></div><div class="offbtn z" id=off>XBOX PROFILE: OFF</div><div class="rtitle z">XBOX PROFILE</div></div><script>function pick(name){const p=document.getElementById("play"),t=document.getElementById("hint");p.classList.remove("off");t.className="hint ok";t.innerHTML="&#10003; Profile: "+name}
+<div class="rail z"><div class="arrow l">&#8249;</div><div class=cards id=c><div class="card" data-i=0><div class="pic stock"><em>S</em><b>Series S</b><span>STOCK</span></div></div><div class="card" data-i=1><div class="pic stock"><em>X</em><b>Series X</b><span>STOCK</span></div></div><div class="card" data-i=2><div class="pic custom"><em>S</em><b>Series S</b><span>CUSTOM</span></div></div><div class="card" data-i=3><div class="pic custom"><em>X</em><b>Series X</b><span>CUSTOM</span></div></div></div><div class="arrow r">&#8250;</div></div><div class="dots z"><i class=on></i><i></i></div><div class="offbtn z" id=off>XBOX PROFILE: OFF</div><div class="rtitle z">XBOX PROFILE</div></div><script>function pick(name){const p=document.getElementById("play"),t=document.getElementById("hint");p.classList.remove("off");t.className="hint ok";t.innerHTML="&#10003; Profile: "+name}
 document.getElementById("play").onclick=function(){if(this.classList.contains("off"))document.getElementById("hint").animate([{transform:"translateX(-6px)"},{transform:"translateX(6px)"},{transform:"none"}],200)};
 
 const c=document.getElementById('c');let x=0;const step=276,max=()=>Math.max(0,c.scrollWidth-c.parentNode.clientWidth+60);
