@@ -5,11 +5,18 @@
 .play{margin-top:44px;width:370px;height:84px;border-radius:6px;background:linear-gradient(#fff,#d9d9d9);color:#111;font-weight:900;font-size:32px;letter-spacing:4px;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 3px rgba(255,255,255,.35),0 10px 30px #0008}
 .sub{margin-top:16px;display:flex;gap:12px}
 .sub div{padding:10px 18px;border:1px solid rgba(255,255,255,.35);border-radius:4px;font-size:13px;letter-spacing:1px;background:rgba(0,0,0,.35)}
-.cards{position:absolute;right:-40px;top:230px;display:flex;gap:26px}
-.card{width:250px;background:#000;padding:8px 8px 0;box-shadow:0 10px 30px #0009}
+.rail{position:absolute;left:520px;right:0;top:230px;overflow:hidden}
+.cards{display:flex;gap:26px;padding:0 60px 30px 8px;transition:transform .35s ease;cursor:grab}
+.card{flex:0 0 250px;background:#000;padding:8px 8px 0;box-shadow:0 10px 30px #0009;transition:transform .2s}
+.card:hover{transform:translateY(-6px)}
 .card .pic{height:220px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px;background:linear-gradient(135deg,#2a1206,#7a2e0c)}
-.card .pic b{font-size:30px}.card .pic span{font-size:13px;color:#ffcf9f}
+.card .pic em{font-style:normal;font-size:46px;line-height:1}
+.card .pic b{font-size:26px}.card .pic span{font-size:13px;color:#ffcf9f}
 .card p{padding:14px 10px;font-weight:600;font-size:14px}
+.arrow{position:absolute;top:95px;width:46px;height:70px;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;font-size:30px;cursor:pointer;z-index:3}
+.arrow.r{right:0}.arrow.l{left:0}
+.dots{position:absolute;left:528px;top:540px;display:flex;gap:8px}.dots i{width:22px;height:3px;background:rgba(255,255,255,.35)}.dots i.on{background:#ff8a1f}
+
 </style></head><body>
 <div class=side><div class=logo><img src=jaxe-vapor.ico></div>
 <div class=sec>Launcher</div>
@@ -20,8 +27,10 @@
 <div class="top z"><span class=on>PLAY</span><span>PROFILES</span><span>UPDATE</span></div>
 <div class="hero z"><div class=title>JAXE<small>VAPOR</small></div><div class=play>PLAY</div>
 <div class=sub><div>RESTART</div><div>SPLASH: ON</div><div>THEME: SUNSET</div></div></div>
-<div class="cards z">
-<div class=card><div class=pic><b>Xbox</b><span>Series X Custom</span></div><p>Console profile</p></div>
-<div class=card><div class=pic><b>AMD</b><span>Balanced</span></div><p>AMD profile</p></div>
-<div class=card><div class=pic><b>OptiScaler</b><span>Shipped</span></div><p>Upscaler &rarr; change</p></div>
-</div></div></body></html>
+<div class="rail z"><div class="arrow l">&#8249;</div><div class=cards id=c><div class=card><div class=pic><em>&#127918;</em><b>Xbox</b><span>Series X Custom</span></div><p>Console profile</p></div><div class=card><div class=pic><em>&#9881;</em><b>AMD</b><span>Balanced</span></div><p>AMD profile</p></div><div class=card><div class=pic><em>&#10024;</em><b>OptiScaler</b><span>Shipped</span></div><p>Upscaler</p></div><div class=card><div class=pic><em>&#11015;</em><b>Update</b><span>Up to date</span></div><p>Check for update</p></div><div class=card><div class=pic><em>&#127912;</em><b>Theme</b><span>Sunset</span></div><p>Theme &amp; transparency</p></div><div class=card><div class=pic><em>&#128736;</em><b>Tools</b><span>6 tools</span></div><p>Open tools</p></div><div class=card><div class=pic><em>&#9776;</em><b>Log</b><span>Last run OK</span></div><p>View logs</p></div></div><div class="arrow r">&#8250;</div></div><div class="dots z"><i class=on></i><i></i><i></i></div></div><script>
+const c=document.getElementById('c');let x=0;const step=276,max=()=>Math.max(0,c.scrollWidth-c.parentNode.clientWidth+60);
+function go(v){x=Math.min(max(),Math.max(0,v));c.style.transform='translateX('+(-x)+'px)';const d=document.querySelectorAll('.dots i');d.forEach((e,i)=>e.className=i==Math.round(x/max()*(d.length-1))?'on':'')}
+document.querySelector('.arrow.r').onclick=()=>go(x+step);document.querySelector('.arrow.l').onclick=()=>go(x-step);
+let sx=null,s0;c.onmousedown=e=>{sx=e.clientX;s0=x;c.style.transition='none'};onmouseup=()=>{sx=null;c.style.transition=''};onmousemove=e=>{if(sx!==null)go(s0-(e.clientX-sx))};
+c.parentNode.onwheel=e=>{go(x+e.deltaY)};
+</script></body></html>
