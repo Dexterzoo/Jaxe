@@ -1,0 +1,17 @@
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1600px;height:900px;font-family:"Segoe UI",Arial,sans-serif;color:#fff;background:#000;display:flex;overflow:hidden}
+.side{width:300px;background:#050505;display:flex;flex-direction:column;padding:40px 0}
+.logo{display:flex;align-items:center;gap:12px;padding:0 44px}
+.logo img{width:64px;height:64px;border-radius:12px;box-shadow:0 0 0 1px #222}
+.logo span{font-size:13px;color:#888;letter-spacing:2px}
+.sec{margin:70px 0 14px 44px;font-weight:700;font-size:17px}
+.item{position:relative;padding:15px 44px;color:#8a8a8a;font-size:15px;display:flex;gap:16px;align-items:center}
+.item i{font-style:normal;width:22px;text-align:center;opacity:.8}
+.item.on{color:#fff}.item.on:before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:4px;background:#ff8a1f}
+.foot{margin-top:auto;padding:0 44px;color:#555;font-size:11px;line-height:1.6}
+.main{flex:1;position:relative;background:url(bg.webp) center/cover}
+.main:after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(0,0,0,.55),rgba(0,0,0,.05) 60%),linear-gradient(0deg,rgba(0,0,0,.5),transparent 40%)}
+.z{position:relative;z-index:1}
+.top{position:absolute;top:0;right:0;left:0;display:flex;justify-content:flex-end;align-items:center;gap:46px;padding:40px 60px 0 0;font-size:20px;letter-spacing:2px;color:rgba(255,255,255,.6);text-shadow:0 2px 6px #0008}
+.top .on{color:#fff;font-weight:600}
+.win{position:absolute;top:8px;right:14px;font-size:14px;color:#ddd;letter-spacing:22px;z-index:2}
