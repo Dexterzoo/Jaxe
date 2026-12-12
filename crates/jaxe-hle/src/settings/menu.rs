@@ -887,6 +887,9 @@ fn change(s: &mut State, o: usize, to: Pick) {
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
     s.file.set(def.key, text, def.page);
+    if def.target == Target::InterfaceColour {
+        super::launcher_colour::picked(&s.path, to.is_some());
+    }
     let saved = match save(&s.path, &s.file.text()) {
         Ok(()) => format!("written to {}", s.path.display()),
         Err(e) => format!("not written to {} ({e})", s.path.display()),

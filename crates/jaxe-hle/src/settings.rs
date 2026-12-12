@@ -489,7 +489,7 @@ pub fn load(path: PathBuf) {
             String::new()
         }
     };
-    let file = file::File::parse(&text);
+    let mut file = file::File::parse(&text);
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
         .map(|def| Opt {
@@ -529,6 +529,7 @@ pub fn load(path: PathBuf) {
             ),
         }
     }
+    launcher_colour::settle(&path, &mut file, &mut opts);
     for o in &mut opts {
         o.running = o.wanted;
         if o.def.target != Target::Language || o.written().is_some() {
@@ -969,3 +970,72 @@ fn thread() -> String {
 
 /// Co-op's page in the F10 menu: not shown in this build (co-op has its own menu, F6).
 pub fn set_other_page(_page: jaxe_abi::page::OtherPage) {}
+
+/// F10's Interface colour against the launcher's Theme, by DexterZoo: the one changed last wins, as with the other
+/// settings the two share. The launcher passes its theme at every start (`JAXE_THEME_ACCENT`, `JAXE_THEME_BG`,
+/// `JAXE_THEME`); when an Interface colour is picked in F10 (or loaded from a graphics profile), the theme of that
+/// run is kept in `interface-colour.theme` beside the settings file. At a later start under another theme (the
+/// launcher's Theme changed after the pick), the pick goes back to its default, the launcher's theme, in the file
+/// too; under the same theme the pick stays.
+pub(crate) mod launcher_colour {
+    use std::path::{Path, PathBuf};
+
+    use jaxe_game::settings::Target;
+
+    use super::{Opt, file, save};
+
+    /// The launcher's theme of this run, as it passes it.
+    fn theme() -> String {
+        ["JAXE_THEME_ACCENT", "JAXE_THEME_BG", "JAXE_THEME"]
+            .map(|v| std::env::var(v).unwrap_or_default().trim().to_ascii_lowercase())
+            .join(" ")
+    }
+
+    fn kept(settings: &Path) -> PathBuf {
+        settings.with_file_name("interface-colour.theme")
+    }
+
+    /// An Interface colour was picked (`true`) or put back to the launcher's theme (`false`) in this run.
+    pub(crate) fn picked(settings: &Path, on: bool) {
+        let at = kept(settings);
+        let done = if on {
+            std::fs::write(&at, theme())
+        } else {
+            match std::fs::remove_file(&at) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            }
+        };
+        if let Err(e) = done {
+            tracing::warn!("settings: {} not updated ({e})", at.display());
+        }
+    }
+
+    /// At the start, before the file's picks apply.
+    pub(super) fn settle(settings: &Path, file: &mut file::File, opts: &mut [Opt]) {
+        let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::InterfaceColour) else { return };
+        let Some(pick) = o.wanted else {
+            picked(settings, false);
+            return;
+        };
+        let now = theme();
+        match std::fs::read_to_string(kept(settings)) {
+            Ok(then) if then.trim() != now => {
+                o.wanted = None;
+                file.set(o.def.key, "default", o.def.page);
+                if let Err(e) = save(settings, &file.text()) {
+                    tracing::warn!("settings: {} not written ({e})", settings.display());
+                }
+                picked(settings, false);
+                println!(
+                    "settings       {}: the launcher's theme changed after F10's Interface colour {} was picked: the \
+                     launcher's theme wins",
+                    o.def.key, o.def.choices[pick].text
+                );
+            }
+            Ok(_) => {}
+            // Picked before this rule (no theme kept): this run's theme is taken as the pick's.
+            Err(_) => picked(settings, true),
+        }
+    }
+}
