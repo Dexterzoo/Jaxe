@@ -3,6 +3,8 @@
 .title{font-size:88px;font-weight:900;line-height:.9;letter-spacing:-2px;text-shadow:0 4px 18px #0009}
 .title small{display:block;font-size:30px;font-weight:300;letter-spacing:10px;color:#ffd7b0;margin-top:8px}
 .play{margin-top:44px;width:370px;height:84px;border-radius:6px;background:linear-gradient(#fff,#d9d9d9);color:#111;font-weight:900;font-size:32px;letter-spacing:4px;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 3px rgba(255,255,255,.35),0 10px 30px #0008}
+.play.off{background:linear-gradient(#5a5a5a,#3c3c3c);color:#8d8d8d;box-shadow:0 0 0 3px rgba(255,255,255,.1);cursor:not-allowed}
+.hint{margin-top:12px;font-size:14px;color:#ffb070;letter-spacing:.5px}.hint.ok{color:#9fe39f}
 .sub{margin-top:16px;display:flex;gap:12px}
 .sub div{padding:10px 18px;border:1px solid rgba(255,255,255,.35);border-radius:4px;font-size:13px;letter-spacing:1px;background:rgba(0,0,0,.35)}
 .rail{position:absolute;left:520px;right:0;top:230px;overflow:hidden}
@@ -30,13 +32,16 @@
 <div class=foot>v15.0.0<br>Jaxe-Vapor by DexterZoo<br>jaxe by MrEikka (eikkapine/jaxe)<br>&amp; JaxeMaster (Jaxe)</div></div>
 <div class=main><div class=win>&#8212; &#9744; &#10005;</div>
 <div class="top z"><span class=on>PLAY</span><span>PROFILES</span><span>UPDATE</span></div>
-<div class="hero z"><div class=title>JAXE<small>VAPOR</small></div><div class=play>PLAY</div>
+<div class="hero z"><div class=title>JAXE<small>VAPOR</small></div><div class="play off" id=play>PLAY</div><div class=hint id=hint>&#9888; Choose an Xbox profile first</div>
 <div class=sub><div>RESTART</div><div>SPLASH: ON</div><div>THEME: SUNSET</div></div></div>
-<div class="rail z"><div class="arrow l">&#8249;</div><div class=cards id=c><div class="card" data-i=0><div class="pic stock"><em>S</em><b>Series S</b><span>STOCK</span></div><p>Console defaults</p></div><div class="card" data-i=1><div class="pic stock"><em>X</em><b>Series X</b><span>STOCK</span></div><p>Console defaults</p></div><div class="card" data-i=2><div class="pic custom"><em>S</em><b>Series S</b><span>CUSTOM</span></div><p>Your settings unlocked</p></div><div class="card sel" data-i=3><div class="pic custom"><em>X</em><b>Series X</b><span>CUSTOM</span></div><p>Your settings unlocked</p></div></div><div class="arrow r">&#8250;</div></div><div class="dots z"><i class=on></i><i></i></div><div class="offbtn z" id=off>XBOX PROFILE: OFF</div><div class="rtitle z">XBOX PROFILE</div></div><script>
+<div class="rail z"><div class="arrow l">&#8249;</div><div class=cards id=c><div class="card" data-i=0><div class="pic stock"><em>S</em><b>Series S</b><span>STOCK</span></div><p>Console defaults</p></div><div class="card" data-i=1><div class="pic stock"><em>X</em><b>Series X</b><span>STOCK</span></div><p>Console defaults</p></div><div class="card" data-i=2><div class="pic custom"><em>S</em><b>Series S</b><span>CUSTOM</span></div><p>Your settings unlocked</p></div><div class="card" data-i=3><div class="pic custom"><em>X</em><b>Series X</b><span>CUSTOM</span></div><p>Your settings unlocked</p></div></div><div class="arrow r">&#8250;</div></div><div class="dots z"><i class=on></i><i></i></div><div class="offbtn z" id=off>XBOX PROFILE: OFF</div><div class="rtitle z">XBOX PROFILE</div></div><script>function pick(name){const p=document.getElementById("play"),t=document.getElementById("hint");p.classList.remove("off");t.className="hint ok";t.innerHTML="&#10003; Profile: "+name}
+document.getElementById("play").onclick=function(){if(this.classList.contains("off"))document.getElementById("hint").animate([{transform:"translateX(-6px)"},{transform:"translateX(6px)"},{transform:"none"}],200)};
+
 const c=document.getElementById('c');let x=0;const step=276,max=()=>Math.max(0,c.scrollWidth-c.parentNode.clientWidth+60);
 function go(v){x=Math.min(max(),Math.max(0,v));c.style.transform='translateX('+(-x)+'px)';const d=document.querySelectorAll('.dots i');d.forEach((e,i)=>e.className=i==Math.round(x/max()*(d.length-1))?'on':'')}
 document.querySelector('.arrow.r').onclick=()=>go(x+step);document.querySelector('.arrow.l').onclick=()=>go(x-step);
 let sx=null,s0;c.onmousedown=e=>{sx=e.clientX;s0=x;c.style.transition='none'};onmouseup=()=>{sx=null;c.style.transition=''};onmousemove=e=>{if(sx!==null)go(s0-(e.clientX-sx))};
-document.querySelectorAll(".card").forEach(k=>k.onclick=()=>{document.querySelectorAll(".card").forEach(z=>z.classList.remove("sel"));k.classList.add("sel");document.getElementById("off").classList.remove("sel")});document.getElementById("off").onclick=function(){document.querySelectorAll(".card").forEach(z=>z.classList.remove("sel"));this.classList.add("sel")};
+document.querySelectorAll(".card").forEach(k=>k.onclick=()=>{document.querySelectorAll(".card").forEach(z=>z.classList.remove("sel"));k.classList.add("sel");pick(k.querySelector("b").textContent+" "+k.querySelector("span").textContent.toLowerCase().replace(/^./,m=>m.toUpperCase()));document.getElementById("off").classList.remove("sel")});document.getElementById("off").onclick=function(){document.querySelectorAll(".card").forEach(z=>z.classList.remove("sel"));this.classList.add("sel");pick("Off")};
+c.parentNode.onscroll=function(){this.scrollLeft=0};
 c.parentNode.onwheel=e=>{go(x+e.deltaY)};
 </script></body></html>
