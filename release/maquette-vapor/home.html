@@ -10,7 +10,12 @@
 .card{flex:0 0 250px;background:#000;padding:8px 8px 0;box-shadow:0 10px 30px #0009;transition:transform .2s}
 .card:hover{transform:translateY(-6px)}
 .card .pic{height:220px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px;background:linear-gradient(135deg,#2a1206,#7a2e0c)}
-.card .pic em{font-style:normal;font-size:46px;line-height:1}
+.card .pic em{font-style:normal;font-size:60px;font-weight:900;line-height:1;color:rgba(255,255,255,.9)}
+.pic.stock{background:linear-gradient(135deg,#1c1c1c,#3d3d3d)}.pic.custom{background:linear-gradient(135deg,#2a1206,#a3420f)}
+.card.sel{outline:3px solid #ff8a1f;outline-offset:0}.card{position:relative}.card.sel:after{content:"SELECTED";position:absolute;top:18px;left:18px;background:#ff8a1f;color:#000;font-size:11px;font-weight:800;letter-spacing:1px;padding:4px 8px}
+.offbtn{position:absolute;left:640px;top:530px;padding:8px 14px;border:1px solid rgba(255,255,255,.35);background:rgba(0,0,0,.45);font-size:12px;letter-spacing:1px;cursor:pointer}
+.offbtn.sel{border-color:#ff8a1f;color:#ff8a1f}
+.rtitle{position:absolute;left:528px;top:196px;font-size:14px;letter-spacing:3px;color:#ffd7b0;font-weight:600}
 .card .pic b{font-size:26px}.card .pic span{font-size:13px;color:#ffcf9f}
 .card p{padding:14px 10px;font-weight:600;font-size:14px}
 .arrow{position:absolute;top:95px;width:46px;height:70px;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;font-size:30px;cursor:pointer;z-index:3}
@@ -27,10 +32,11 @@
 <div class="top z"><span class=on>PLAY</span><span>PROFILES</span><span>UPDATE</span></div>
 <div class="hero z"><div class=title>JAXE<small>VAPOR</small></div><div class=play>PLAY</div>
 <div class=sub><div>RESTART</div><div>SPLASH: ON</div><div>THEME: SUNSET</div></div></div>
-<div class="rail z"><div class="arrow l">&#8249;</div><div class=cards id=c><div class=card><div class=pic><em>&#127918;</em><b>Xbox</b><span>Series X Custom</span></div><p>Console profile</p></div><div class=card><div class=pic><em>&#9881;</em><b>AMD</b><span>Balanced</span></div><p>AMD profile</p></div><div class=card><div class=pic><em>&#10024;</em><b>OptiScaler</b><span>Shipped</span></div><p>Upscaler</p></div><div class=card><div class=pic><em>&#11015;</em><b>Update</b><span>Up to date</span></div><p>Check for update</p></div><div class=card><div class=pic><em>&#127912;</em><b>Theme</b><span>Sunset</span></div><p>Theme &amp; transparency</p></div><div class=card><div class=pic><em>&#128736;</em><b>Tools</b><span>6 tools</span></div><p>Open tools</p></div><div class=card><div class=pic><em>&#9776;</em><b>Log</b><span>Last run OK</span></div><p>View logs</p></div></div><div class="arrow r">&#8250;</div></div><div class="dots z"><i class=on></i><i></i><i></i></div></div><script>
+<div class="rail z"><div class="arrow l">&#8249;</div><div class=cards id=c><div class="card" data-i=0><div class="pic stock"><em>S</em><b>Series S</b><span>STOCK</span></div><p>Console defaults</p></div><div class="card" data-i=1><div class="pic stock"><em>X</em><b>Series X</b><span>STOCK</span></div><p>Console defaults</p></div><div class="card" data-i=2><div class="pic custom"><em>S</em><b>Series S</b><span>CUSTOM</span></div><p>Your settings unlocked</p></div><div class="card sel" data-i=3><div class="pic custom"><em>X</em><b>Series X</b><span>CUSTOM</span></div><p>Your settings unlocked</p></div></div><div class="arrow r">&#8250;</div></div><div class="dots z"><i class=on></i><i></i></div><div class="offbtn z" id=off>XBOX PROFILE: OFF</div><div class="rtitle z">XBOX PROFILE</div></div><script>
 const c=document.getElementById('c');let x=0;const step=276,max=()=>Math.max(0,c.scrollWidth-c.parentNode.clientWidth+60);
 function go(v){x=Math.min(max(),Math.max(0,v));c.style.transform='translateX('+(-x)+'px)';const d=document.querySelectorAll('.dots i');d.forEach((e,i)=>e.className=i==Math.round(x/max()*(d.length-1))?'on':'')}
 document.querySelector('.arrow.r').onclick=()=>go(x+step);document.querySelector('.arrow.l').onclick=()=>go(x-step);
 let sx=null,s0;c.onmousedown=e=>{sx=e.clientX;s0=x;c.style.transition='none'};onmouseup=()=>{sx=null;c.style.transition=''};onmousemove=e=>{if(sx!==null)go(s0-(e.clientX-sx))};
+document.querySelectorAll(".card").forEach(k=>k.onclick=()=>{document.querySelectorAll(".card").forEach(z=>z.classList.remove("sel"));k.classList.add("sel");document.getElementById("off").classList.remove("sel")});document.getElementById("off").onclick=function(){document.querySelectorAll(".card").forEach(z=>z.classList.remove("sel"));this.classList.add("sel")};
 c.parentNode.onwheel=e=>{go(x+e.deltaY)};
 </script></body></html>
