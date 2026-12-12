@@ -2,27 +2,27 @@
 .hero{position:absolute;left:70px;top:230px}
 .title{font-size:88px;font-weight:900;line-height:.9;letter-spacing:-2px;text-shadow:0 4px 18px #0009}
 .title small{display:block;font-size:30px;font-weight:300;letter-spacing:10px;color:#ffd7b0;margin-top:8px}
-.play{margin-top:44px;width:370px;height:84px;border-radius:6px;background:linear-gradient(#fff,#d9d9d9);color:#111;font-weight:900;font-size:32px;letter-spacing:4px;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 3px rgba(255,255,255,.35),0 10px 30px #0008}
+.play{margin-top:44px;width:370px;height:84px;border-radius:16px;background:linear-gradient(#fff,#d9d9d9);color:#111;font-weight:900;font-size:32px;letter-spacing:4px;display:flex;align-items:center;justify-content:center;box-shadow:0 0 0 3px rgba(255,255,255,.35),0 10px 30px #0008}
 .play.off{background:linear-gradient(#5a5a5a,#3c3c3c);color:#8d8d8d;box-shadow:0 0 0 3px rgba(255,255,255,.1);cursor:not-allowed}
 .hint{margin-top:12px;font-size:14px;color:#ffb070;letter-spacing:.5px}.hint.ok{color:#9fe39f}
 .sub{margin-top:16px;display:flex;gap:12px}
-.sub div{padding:10px 18px;border:1px solid rgba(255,255,255,.35);border-radius:4px;font-size:13px;letter-spacing:1px;background:rgba(0,0,0,.35)}
-.rail{position:absolute;left:520px;right:0;top:230px;overflow:hidden}
-.cards{display:flex;gap:26px;padding:0 60px 30px 8px;transition:transform .35s ease;cursor:grab}
-.card{flex:0 0 250px;background:#000;padding:8px;box-shadow:0 10px 30px #0009;transition:transform .2s}
+.sub div{padding:10px 18px;border:1px solid rgba(255,255,255,.35);border-radius:10px;font-size:13px;letter-spacing:1px;background:rgba(0,0,0,.35)}
+.rail{position:absolute;left:520px;right:0;top:206px;padding-top:12px;overflow:hidden}
+.cards{display:flex;gap:30px;padding:0 60px 30px 8px;transition:transform .35s ease;cursor:grab}
+.card{flex:0 0 310px;background:#000;padding:8px;border-radius:18px;box-shadow:0 10px 30px #0009;transition:transform .2s}
 .card:hover{transform:translateY(-6px)}
-.card .pic{height:250px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px;background:linear-gradient(135deg,#2a1206,#7a2e0c)}
-.card .pic em{font-style:normal;font-size:60px;font-weight:900;line-height:1;color:rgba(255,255,255,.9)}
+.card .pic{height:320px;border-radius:12px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px;background:linear-gradient(135deg,#2a1206,#7a2e0c)}
+.card .pic em{font-style:normal;font-size:78px;font-weight:900;line-height:1;color:rgba(255,255,255,.9)}
 .pic.stock{background:linear-gradient(135deg,#1c1c1c,#3d3d3d)}.pic.custom{background:linear-gradient(135deg,#2a1206,#a3420f)}
-.card.sel{outline:3px solid #ff8a1f;outline-offset:0}.card{position:relative}.card.sel:after{content:"SELECTED";position:absolute;top:18px;left:18px;background:#ff8a1f;color:#000;font-size:11px;font-weight:800;letter-spacing:1px;padding:4px 8px}
-.offbtn{position:absolute;left:640px;top:530px;padding:8px 14px;border:1px solid rgba(255,255,255,.35);background:rgba(0,0,0,.45);font-size:12px;letter-spacing:1px;cursor:pointer}
+.card.sel{outline:3px solid #ff8a1f;outline-offset:0}.card{position:relative}.card.sel:after{content:"SELECTED";position:absolute;top:18px;left:18px;background:#ff8a1f;color:#000;font-size:11px;font-weight:800;letter-spacing:1px;padding:5px 10px;border-radius:8px}
+.offbtn{position:absolute;left:640px;top:588px;border-radius:10px;padding:8px 14px;border:1px solid rgba(255,255,255,.35);background:rgba(0,0,0,.45);font-size:12px;letter-spacing:1px;cursor:pointer}
 .offbtn.sel{border-color:#ff8a1f;color:#ff8a1f}
-.rtitle{position:absolute;left:528px;top:196px;font-size:14px;letter-spacing:3px;color:#ffd7b0;font-weight:600}
-.card .pic b{font-size:26px}.card .pic span{font-size:13px;color:#ffcf9f}
+.rtitle{position:absolute;left:528px;top:180px;font-size:14px;letter-spacing:3px;color:#ffd7b0;font-weight:600}
+.card .pic b{font-size:32px}.card .pic span{font-size:13px;color:#ffcf9f}
 .card p{padding:14px 10px;font-weight:600;font-size:14px}
-.arrow{position:absolute;top:95px;width:46px;height:70px;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;font-size:30px;cursor:pointer;z-index:3}
+.arrow{position:absolute;top:130px;width:46px;height:70px;border-radius:12px;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;font-size:30px;cursor:pointer;z-index:3}
 .arrow.r{right:0}.arrow.l{left:0}
-.dots{position:absolute;left:528px;top:540px;display:flex;gap:8px}.dots i{width:22px;height:3px;background:rgba(255,255,255,.35)}.dots i.on{background:#ff8a1f}
+.dots{position:absolute;left:528px;top:600px;display:flex;gap:8px}.dots i{width:22px;height:4px;border-radius:2px;background:rgba(255,255,255,.35)}.dots i.on{background:#ff8a1f}
 
 </style></head><body>
 <div class=side><div class=logo><img src=jaxe-vapor.ico></div>
@@ -37,11 +37,11 @@
 <div class="rail z"><div class="arrow l">&#8249;</div><div class=cards id=c><div class="card" data-i=0><div class="pic stock"><em>S</em><b>Series S</b><span>STOCK</span></div></div><div class="card" data-i=1><div class="pic stock"><em>X</em><b>Series X</b><span>STOCK</span></div></div><div class="card" data-i=2><div class="pic custom"><em>S</em><b>Series S</b><span>CUSTOM</span></div></div><div class="card" data-i=3><div class="pic custom"><em>X</em><b>Series X</b><span>CUSTOM</span></div></div></div><div class="arrow r">&#8250;</div></div><div class="dots z"><i class=on></i><i></i></div><div class="offbtn z" id=off>XBOX PROFILE: OFF</div><div class="rtitle z">XBOX PROFILE</div></div><script>function pick(name){const p=document.getElementById("play"),t=document.getElementById("hint");p.classList.remove("off");t.className="hint ok";t.innerHTML="&#10003; Profile: "+name}
 document.getElementById("play").onclick=function(){if(this.classList.contains("off"))document.getElementById("hint").animate([{transform:"translateX(-6px)"},{transform:"translateX(6px)"},{transform:"none"}],200)};
 
-const c=document.getElementById('c');let x=0;const step=276,max=()=>Math.max(0,c.scrollWidth-c.parentNode.clientWidth+60);
+const c=document.getElementById('c');let x=0;const step=340,max=()=>Math.max(0,c.scrollWidth-c.parentNode.clientWidth+60);
 function go(v){x=Math.min(max(),Math.max(0,v));c.style.transform='translateX('+(-x)+'px)';const d=document.querySelectorAll('.dots i');d.forEach((e,i)=>e.className=i==Math.round(x/max()*(d.length-1))?'on':'')}
 document.querySelector('.arrow.r').onclick=()=>go(x+step);document.querySelector('.arrow.l').onclick=()=>go(x-step);
 let sx=null,s0;c.onmousedown=e=>{sx=e.clientX;s0=x;c.style.transition='none'};onmouseup=()=>{sx=null;c.style.transition=''};onmousemove=e=>{if(sx!==null)go(s0-(e.clientX-sx))};
-document.querySelectorAll(".card").forEach(k=>k.onclick=()=>{document.querySelectorAll(".card").forEach(z=>z.classList.remove("sel"));k.classList.add("sel");pick(k.querySelector("b").textContent+" "+k.querySelector("span").textContent.toLowerCase().replace(/^./,m=>m.toUpperCase()));document.getElementById("off").classList.remove("sel")});document.getElementById("off").onclick=function(){document.querySelectorAll(".card").forEach(z=>z.classList.remove("sel"));this.classList.add("sel");pick("Off")};
+document.querySelectorAll(".card").forEach(k=>k.onclick=()=>{document.querySelectorAll(".card").forEach(z=>z.classList.remove("sel"));k.classList.add("sel");go(Math.min(k.offsetLeft-8,max()));pick(k.querySelector("b").textContent+" "+k.querySelector("span").textContent.toLowerCase().replace(/^./,m=>m.toUpperCase()));document.getElementById("off").classList.remove("sel")});document.getElementById("off").onclick=function(){document.querySelectorAll(".card").forEach(z=>z.classList.remove("sel"));this.classList.add("sel");pick("Off")};
 c.parentNode.onscroll=function(){this.scrollLeft=0};
 c.parentNode.onwheel=e=>{go(x+e.deltaY)};
 </script></body></html>
