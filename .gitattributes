@@ -4,3 +4,5 @@ crates/jaxe-shader/src/**/*.rs text eol=lf
 crates/jaxe-gpu/src/shader_cache.rs text eol=lf
 # Frozen upstream translator sources for the shader cache key (crates/jaxe-shader/src/key_sources.rs): bytes as they are.
 crates/jaxe-shader/key-sources/** -text
+# Replacement shaders (.views, .interface, .hlsl): the same bytes on every checkout, as shipped beside the exe.
+shaders/replace/** text eol=lf
