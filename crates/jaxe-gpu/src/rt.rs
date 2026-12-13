@@ -2585,7 +2585,38 @@ fn header(at: u64) -> Result<Header, Refusal> {
     if count > 0 && layout != 0 {
         return Err(Refusal::Layout);
     }
-    Ok(Header { top: kind == 0, flags: flags & 0x3F, count, descs })
+    Ok(Header { top: kind == 0, flags: test_flags(flags & 0x3F), count, descs })
+}
+
+/// Test switches for the card stops on RDNA 4 after a save loads (gone with `JAXE_RT=off`),
+/// applied to every structure's flags where they are read ([`header`]), so the prebuild the
+/// title is told and the build agree:
+/// - `JAXE_RT_NO_UPDATE=1`: no update (PERFORM_UPDATE 0x20 dropped): each one a full build. A
+///   full build needs more scratch than the title gave an update; such a build is left out
+///   (`C_SCRATCH_SHORT`), never written past its range.
+/// - `JAXE_RT_FAST_BUILD=1`: PREFER_FAST_BUILD (0x8) in place of PREFER_FAST_TRACE (0x4), another
+///   structure layout from the driver.
+fn test_flags(flags: u32) -> u32 {
+    static ON: OnceLock<(bool, bool)> = OnceLock::new();
+    let (no_update, fast_build) = *ON.get_or_init(|| {
+        let on = |n: &str| std::env::var(n).is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+        let both = (on("JAXE_RT_NO_UPDATE"), on("JAXE_RT_FAST_BUILD"));
+        if both.0 {
+            tracing::info!("JAXE_RT_NO_UPDATE: every structure update is a full build");
+        }
+        if both.1 {
+            tracing::info!("JAXE_RT_FAST_BUILD: structures built with PREFER_FAST_BUILD, not PREFER_FAST_TRACE");
+        }
+        both
+    });
+    let mut f = flags;
+    if no_update {
+        f &= !0x20;
+    }
+    if fast_build {
+        f = (f & !0x4) | 0x8;
+    }
+    f
 }
 
 /// A geometry description as the host builds it, from its 56 bytes alone ([`describe`]), and

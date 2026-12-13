@@ -253,6 +253,9 @@ struct Buffer {
     /// A large buffer that is a reserved one: its memory follows its
     /// pieces' spans.
     sparse: Option<Arc<crate::sparse::Sparse>>,
+    /// Where the CPU writes it, a buffer in a GPU upload heap ([`direct`]):
+    /// a making's bytes go there at once, with no copy.
+    mapped: Option<*mut u8>,
 }
 
 /// What waits for the submissions started at a release to finish.
@@ -394,7 +397,9 @@ impl State {
         let host = crate::host::host()?;
         // A large buffer is a reserved one where the host can (module
         // comment): in the common state, as a committed one is.
-        let sparse = if large {
+        // `JAXE_PIECES_DIRECT`: a buffer the CPU writes in the card's memory.
+        let mapped = if direct() { host.card_mapped_buffer_as(crate::hostmem::Pool::Geometry, size, true) } else { None };
+        let sparse = if large && mapped.is_none() {
             let sparse = crate::sparse::Sparse::new(
                 size,
                 CHUNK,
@@ -408,13 +413,18 @@ impl State {
         } else {
             None
         };
-        let resource = match &sparse {
-            Some(s) => {
+        let resource = match (&sparse, &mapped) {
+            (_, Some((r, _))) => {
+                crate::host::note_buffer("streamed geometry's pieces, in a GPU upload heap", r, size);
+                Some(r.clone())
+            }
+            (Some(s), None) => {
                 crate::host::note_buffer("streamed geometry's pieces, reserved", s.resource(), size);
                 Some(s.resource().clone())
             }
-            None => host.uav_buffer(crate::hostmem::Pool::Geometry, size),
+            (None, None) => host.uav_buffer(crate::hostmem::Pool::Geometry, size),
         };
+        let mapped = mapped.map(|(_, p)| p);
         let Some(resource) = resource else {
             add(NO_BUFFER, 1);
             said_once(&SAID_BUFFER, "pieces: no buffer on the card for more pieces; buffers made from now on are served from title memory (said once; counted)");
@@ -436,7 +446,7 @@ impl State {
             crate::descriptor::stage::changed(start, start + u64::from(slots) * LARGE);
         }
         let free = large.then(|| BTreeMap::from([(0, UNITS)]));
-        self.buffers.insert(slot, Buffer { resource, slots, free, sparse });
+        self.buffers.insert(slot, Buffer { resource, slots, free, sparse, mapped });
         if large {
             self.large_made += 1;
             add(LARGE_MADE, 1);
@@ -603,6 +613,27 @@ fn upload(len: u64) -> Option<Cut> {
     Some(cut)
 }
 
+/// `JAXE_PIECES_DIRECT=1` (a test): the pieces' buffers are made in a GPU upload
+/// heap (card memory the CPU maps, over a large BAR), as the console's memory is
+/// one for both, and a making's bytes are written there at once, with no copy
+/// queue ([`go_up`]). Off where the host has no such heaps (said).
+fn direct() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::env::var("JAXE_PIECES_DIRECT").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+        if !asked {
+            return false;
+        }
+        let can = crate::host::host().is_some_and(|h| h.gpu_upload_supported());
+        if can {
+            tracing::info!("JAXE_PIECES_DIRECT: the pieces' buffers are in GPU upload heaps (large BAR); their bytes are written there at their making, not copied");
+        } else {
+            tracing::warn!("JAXE_PIECES_DIRECT: the host device has no GPU upload heaps (no large BAR / Resizable BAR off); the pieces go by the copy queue");
+        }
+        can
+    })
+}
+
 /// `n` units from the first free run that has them.
 fn take_units(free: &mut BTreeMap<u32, u32>, n: u32) -> Option<u32> {
     let (&first, &len) = free.iter().find(|&(_, &len)| len >= n)?;
@@ -726,7 +757,7 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
     add(MADE + kind as usize, 1);
     #[cfg(feature = "diagnostics")]
     made_bind(bind, kind, vtable);
-    go_up(address, id, system, len, 0);
+    go_up(address, id, system, len, 0, true);
     add(MADE_BYTES, len as u64);
     #[cfg(feature = "diagnostics")]
     add(MADE_US, began.elapsed().as_micros() as u64);
@@ -765,9 +796,35 @@ pub fn ended(object: usize, system: usize) {
 /// `len` bytes of the system copy at `system` go up to `at` bytes into the
 /// piece `id` at `address`, queued for the next submission; dropped if the
 /// piece is gone by then.
-fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
+fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64, making: bool) {
     if len == 0 {
         return;
+    }
+    // A making into a buffer the CPU writes ([`direct`]): the bytes go there
+    // now. Its space is fresh (free again only once the submissions started
+    // at its release finished), and the lists that read it are sent after
+    // this returns. A fill goes by the copy queue, which is ordered against
+    // the lists that may still read the bytes it replaces.
+    if making {
+        let into = {
+            let g = state();
+            g.as_ref().and_then(|s| {
+                let p = s.pieces.get(&address).filter(|p| p.id == id)?;
+                let base = s.buffers.get(&p.slot)?.mapped?;
+                // SAFETY: inside the buffer's mapping: the piece's range.
+                Some(unsafe { base.add((p.offset + at) as usize) })
+            })
+        };
+        if let Some(into) = into {
+            // SAFETY: the piece's `len` bytes of the mapping, which only this
+            // making writes.
+            let into = unsafe { std::slice::from_raw_parts_mut(into, len) };
+            if !crate::host::read_title(system as *const u8, into) {
+                add(UNREADABLE, 1);
+            }
+            add(DIRECT_MADE, 1);
+            return;
+        }
     }
     wait_for_room(len as u64);
     let upload = upload(len as u64);
@@ -873,7 +930,7 @@ pub(crate) fn filled(system: usize, len: usize) {
         add(FILLS_NO_PIECE, 1);
     }
     for (address, id, from, n, at) in found {
-        go_up(address, id, from, n, at);
+        go_up(address, id, from, n, at, false);
         add(FILLS, 1);
         add(FILL_BYTES, n as u64);
     }
@@ -1165,7 +1222,8 @@ mod at {
     pub(super) const ENDED_NO_PIECE: usize = 53;
     pub(super) const COPY_WAITS: usize = 54;
     pub(super) const RECTS_GONE: usize = 55;
-    pub(super) const COUNTS: usize = 56;
+    pub(super) const DIRECT_MADE: usize = 56;
+    pub(super) const COUNTS: usize = 57;
 }
 use at::*;
 
