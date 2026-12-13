@@ -569,7 +569,10 @@ function Get-Launch($hw, $s) {
     if ($s.Compile -eq 'Smooth') { $e.JAXE_PIPELINE_SMOOTH = 1 }
     # Faster shader translation options (native 16-bit, plain multiply, exact min/max and half rounding) and the
     # graphics heap fed straight from title memory: about +17 % fps on an RX 9070 XT. Extra can override either.
-    $e.JAXE_SHADER_OPT = 200959; $e.JAXE_FEED_DIRECT = 1
+    # RX 6000: the same less bit 4096 (exact float max/min by a compare). An RX 6750 XT was "device removed"
+    # (0x887A0006) a minute into the world with it, most programs the failure named having its form; with it off,
+    # 45 min with no failure (tester, 12/12). The crash message already names 196863 (minmax_watch.rs).
+    $e.JAXE_SHADER_OPT = $(if ($hw.Gen -eq 'RDNA2') { 196863 } else { 200959 }); $e.JAXE_FEED_DIRECT = 1
     # The automatic frame reset after loads (flicker cure) only with 12 GB+: it makes the renderer's resources again,
     # and on 8 GB cards testers saw the frame rate fall after such a change.
     if ($hw.VramGB -lt 12) { $e.JAXE_LOAD_RESET = '0' }
