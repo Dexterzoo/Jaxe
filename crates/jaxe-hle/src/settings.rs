@@ -438,6 +438,51 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
 /// Reads the settings file at `path`, writing it with its defaults first
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
+/// Leaves the output size to the title for this run (the settings file's resolution and `JAXE_RESOLUTION` not put in):
+/// under the community ultrawide mod, which sizes the picture and its UI itself. A size other than the title's own
+/// 3840x2160 there made the title assert at System Init (measured: 1920x1080 crashed every time, 3840x2160 ran).
+pub fn leave_output_size_to_title(why: &str) {
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return };
+    for o in s.opts.iter_mut().filter(|o| matches!(o.def.target, Target::OutputSize { .. })) {
+        if o.running.is_some() || o.env.is_some() {
+            o.running = None;
+            o.env = None;
+            println!("resolution     the title's own output size this run ({why})");
+            tracing::info!(why, "settings: the output size left to the title");
+        }
+    }
+}
+
+/// The ultrawide output this run asks for: `JAXE_ULTRAWIDE` (`off`, `auto` or `WxH`), else the settings file's
+/// `ultrawide` line (F10's, or the launcher's). `None`: off; `Some(None)`: the monitor's own size; `Some(Some(size))`.
+/// jaxe sizes the output itself with it (`jaxe-ultrawide`, in `apps/jaxe`'s run), or the community mod when the
+/// launcher still gives its dll (`JAXE_ULTRAWIDE_DLL`).
+pub fn ultrawide_requested() -> Option<Option<(u32, u32)>> {
+    let text = match std::env::var("JAXE_ULTRAWIDE") {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => {
+            let guard = state();
+            let o = guard.as_ref()?.opts.iter().find(|o| matches!(o.def.target, Target::Ultrawide))?;
+            o.def.choices[o.running.or(o.wanted)?].text.to_owned()
+        }
+    };
+    let text = text.trim().to_ascii_lowercase();
+    match text.as_str() {
+        "off" | "0" | "default" => None,
+        "auto" | "1" | "on" => Some(None),
+        _ => {
+            let (w, h) = text.split_once('x')?;
+            Some(Some((w.trim().parse().ok().filter(|w| (640..=7680).contains(w))?, h.trim().parse().ok().filter(|h| (360..=4320).contains(h))?)))
+        }
+    }
+}
+
+/// Whether this run's output is the ultrawide's: the community mod's dll is given, or [`ultrawide_requested`].
+pub fn ultrawide_on() -> bool {
+    std::env::var_os("JAXE_ULTRAWIDE_DLL").is_some_and(|p| !p.is_empty()) || ultrawide_requested().is_some()
+}
+
 /// Returns the explicitly requested output resolution `(width, height)` from
 /// `JAXE_RESOLUTION` or `settings.ini`, or `None` when left at default.
 pub fn requested_resolution() -> Option<(u32, u32)> {
@@ -580,8 +625,8 @@ pub fn load(path: PathBuf) {
         applied: false,
     });
     // The size the file asks for (F10's or the launcher's, which no longer passes JAXE_RESOLUTION) is the display's
-    // mode the title is told, as the switch's was; not under the ultrawide mod, which sizes the output itself.
-    if std::env::var_os("JAXE_ULTRAWIDE_DLL").is_none_or(|p| p.is_empty())
+    // mode the title is told, as the switch's was; not under the ultrawide output, which sizes the output itself.
+    if !ultrawide_on()
         && let Some((width, height)) = requested_resolution()
     {
         jaxe_gpu::dxgi::ask_display_size(width, height);

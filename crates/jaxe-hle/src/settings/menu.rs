@@ -158,14 +158,7 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
     };
     (0..s.opts.len())
         .filter(|&i| s.opts[i].def.page == target && !HIDDEN.contains(&s.opts[i].def.key))
-        .filter(|&i| s.opts[i].def.key != "ultrawide" || ultrawide_started())
         .collect()
-}
-
-/// The launcher started the game with the ultrawide mod (`JAXE_ULTRAWIDE_DLL`): only then does the menu list its
-/// size; off in the launcher, the menu gives no way to it.
-fn ultrawide_started() -> bool {
-    std::env::var_os("JAXE_ULTRAWIDE_DLL").is_some_and(|p| !p.is_empty())
 }
 
 /// Options the menu does not list: the upscaler (the launcher picks it; `fsr_version`'s off and FSR take its place
