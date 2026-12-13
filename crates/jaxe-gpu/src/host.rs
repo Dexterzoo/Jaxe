@@ -2196,6 +2196,10 @@ fn create() -> windows::core::Result<Host> {
             Type: D3D12_COMMAND_LIST_TYPE_COPY,
             ..Default::default()
         })?;
+        // Named for the D3D12 debug layer's messages (which queue writes a resource while another does).
+        let _ = queue.SetName(windows::core::w!("jaxe graphics queue"));
+        let _ = compute.SetName(windows::core::w!("jaxe compute queue"));
+        let _ = copy_queue.SetName(windows::core::w!("jaxe copy queue (pieces uploads)"));
         let copy_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         let tiles_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         let event = CreateEventW(None, false, false, None)?;
