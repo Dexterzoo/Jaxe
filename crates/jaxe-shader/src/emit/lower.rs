@@ -1500,6 +1500,31 @@ fn need(block: usize) {
     });
 }
 
+/// For [`Lower::live_edges`]: `None` when a state seen before (`seen`, each as its conditions
+/// sorted without repeats) holds only conditions `known` holds too, so `known` reaches no edge
+/// it did not; else `known` as `seen` keeps it. Looked up by each subset of `known` (at most
+/// `2^MAX_KNOWN` of them) rather than against every state seen: a program with thousands of
+/// states for one join spent seconds in that scan (9a33a94e28209a2f: 11 of its 12 s). The
+/// answer is the scan's.
+fn not_covered<T: Ord + Copy + std::hash::Hash>(
+    seen: &HashSet<Vec<T>>,
+    known: &[T],
+) -> Option<Vec<T>> {
+    let mut set = known.to_vec();
+    set.sort_unstable();
+    set.dedup();
+    let covered = (0u32..1 << set.len()).any(|mask| {
+        let subset: Vec<T> = set
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| mask >> j & 1 == 1)
+            .map(|(_, &c)| c)
+            .collect();
+        seen.contains(&subset)
+    });
+    (!covered).then_some(set)
+}
+
 /// VGPR values that are the same in every lane holding them (`all` is [`all_lane_blocks`]):
 /// written by an instruction every arriving lane runs (no guard), lane by lane, from scalars,
 /// constants and such values; or loaded from an address made of them. The compiler keeps
@@ -16806,17 +16831,17 @@ impl<'a> Lower<'a> {
         let mut work: Vec<(Value, Vec<(Bool, bool)>)> =
             self.read_phis.iter().map(|&v| (v, Vec::new())).collect();
         let mut live = HashSet::new();
-        let mut seen = HashMap::<Value, Vec<Vec<(Bool, bool)>>>::new();
+        let mut seen = HashMap::<Value, HashSet<Vec<(Bool, bool)>>>::new();
         while let Some((v, known)) = work.pop() {
             let Some(&(b, i)) = self.phi_at.get(&v) else {
                 continue;
             };
             let done = seen.entry(v).or_default();
             // Known of fewer lanes than before: nothing new is live.
-            if done.iter().any(|d| d.iter().all(|c| known.contains(c))) {
+            let Some(conditions) = not_covered(done, &known) else {
                 continue;
-            }
-            done.push(known.clone());
+            };
+            done.insert(conditions);
             for (n, &q) in p.blocks[b].preds.iter().enumerate() {
                 if self.tail[q].is_none() {
                     continue;
@@ -17835,5 +17860,46 @@ mod loop_body_tests {
         let mut got: Vec<usize> = body.into_iter().collect();
         got.sort();
         assert_eq!(got, [1, 2, 3]);
+    }
+}
+
+#[cfg(test)]
+mod covered_tests {
+    use super::not_covered;
+    use std::collections::HashSet;
+
+    /// The scan `not_covered` replaces: some state seen holds only conditions of `known`.
+    fn scan(seen: &[Vec<u32>], known: &[u32]) -> bool {
+        seen.iter().any(|d| d.iter().all(|c| known.contains(c)))
+    }
+
+    #[test]
+    fn answers_as_the_scan_did() {
+        let mut seen_list: Vec<Vec<u32>> = Vec::new();
+        let mut seen = HashSet::new();
+        // Every state of up to 4 conditions out of 6, in a fixed order, repeats included.
+        let mut x = 12345u32;
+        for _ in 0..2000 {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            let n = (x >> 8) as usize % 5;
+            let known: Vec<u32> = (0..n).map(|k| (x >> (12 + 3 * k)) % 6).collect();
+            let covered = scan(&seen_list, &known);
+            match not_covered(&seen, &known) {
+                None => assert!(covered, "{known:?}"),
+                Some(set) => {
+                    assert!(!covered, "{known:?}");
+                    seen_list.push(known.clone());
+                    seen.insert(set);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_state_covers_every_other() {
+        let mut seen = HashSet::new();
+        seen.insert(Vec::<u32>::new());
+        assert_eq!(not_covered(&seen, &[3, 1]), None);
+        assert_eq!(not_covered(&HashSet::new(), &[3, 1, 3]), Some(vec![1, 3]));
     }
 }
