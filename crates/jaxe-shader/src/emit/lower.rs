@@ -16681,10 +16681,19 @@ impl<'a> Lower<'a> {
     /// each loop: 192 VGPRs for the light gather (`Gather_Classified`) where 144 do, so fewer
     /// waves and 20 ms passes on AMD. A loop with no such block keeps the jump's test.
     fn fold_limits(&mut self) {
-        if !super::loop_fold() {
+        let (p, st) = (self.x.p, self.x.st);
+        // A group program with an `s_barrier` folds its loops too ([`super::loop_fold_barriers`]):
+        // a lane that left the program at the jump's limit never reached the barrier after the
+        // loop, and the group's other lanes waited there for it.
+        let barrier = || {
+            !self.s.pixel
+                && p.blocks
+                    .iter()
+                    .any(|blk| blk.insts.iter().any(|i| i.name() == "s_barrier"))
+        };
+        if !super::loop_fold() && !(super::loop_fold_barriers() && barrier()) {
             return;
         }
-        let (p, st) = (self.x.p, self.x.st);
         let n = p.blocks.len();
         let order = crate::ir::reverse_postorder(&p.blocks);
         let mut index = vec![usize::MAX; n];
