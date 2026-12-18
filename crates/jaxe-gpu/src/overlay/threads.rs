@@ -160,7 +160,7 @@ fn label(id: u32, submitter: u32) -> String {
 
 /// The process's threads and each one's CPU time (kernel and user, 100 ns
 /// units).
-fn threads() -> Vec<(u32, u64)> {
+pub(crate) fn threads() -> Vec<(u32, u64)> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -241,7 +241,7 @@ fn ticks(t: windows_sys::Win32::Foundation::FILETIME) -> u64 {
 }
 
 /// The name a thread was given (`SetThreadDescription`), if any.
-fn name_of(thread: u32) -> String {
+pub(crate) fn name_of(thread: u32) -> String {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         GetThreadDescription, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,

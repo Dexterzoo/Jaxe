@@ -47,6 +47,8 @@ mod allocators;
 pub mod antilag;
 mod askwhy;
 mod barriers;
+/// `JAXE_D3D_BG_IDLE`: the D3D12 runtime's background threads at idle priority.
+mod bgidle;
 mod bufobj;
 pub mod bvh;
 mod byteviews;
