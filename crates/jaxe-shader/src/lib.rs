@@ -69,8 +69,16 @@ const OWN_SOURCES: &[(&str, &str)] = &[
     ("emit/bitcode.rs", include_str!("emit/bitcode.rs")),
     ("emit/bitcode/opt.rs", include_str!("emit/bitcode/opt.rs")),
     (
+        "emit/bitcode/opt_old.rs",
+        include_str!("emit/bitcode/opt_old.rs"),
+    ),
+    (
         "emit/bitcode/pairs.rs",
         include_str!("emit/bitcode/pairs.rs"),
+    ),
+    (
+        "emit/bitcode/uniform.rs",
+        include_str!("emit/bitcode/uniform.rs"),
     ),
     ("emit/by_hash.rs", include_str!("emit/by_hash.rs")),
     ("emit/container.rs", include_str!("emit/container.rs")),
@@ -85,6 +93,7 @@ const OWN_SOURCES: &[(&str, &str)] = &[
     ("emit/own_bits.rs", include_str!("emit/own_bits.rs")),
     ("emit/rect.rs", include_str!("emit/rect.rs")),
     ("emit/rayquery.rs", include_str!("emit/rayquery.rs")),
+    ("emit/relay.rs", include_str!("emit/relay.rs")),
     ("emit/sampler.rs", include_str!("emit/sampler.rs")),
     ("emit/shader.rs", include_str!("emit/shader.rs")),
     ("emit/sites.rs", include_str!("emit/sites.rs")),
