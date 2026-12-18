@@ -3,8 +3,9 @@
 //! that tests one ray against one node of the title's own structures.
 //!
 //! [`crate::bvh`] says what the instruction computes. The code made here
-//! does its float operations in a fixed order (DXIL float operations carry
-//! no fast-math flags, so the host may not reorder or fuse them).
+//! does its float operations in a fixed order (they carry no fast-math flags,
+//! even with `JAXE_FAST_FP`, whose strict scope covers this code, so the host
+//! may not reorder or fuse them).
 //!
 //! The title's nodes are in title memory, named by address: they are read
 //! through the host's copies of title memory ([`Lower::memory`]), one look

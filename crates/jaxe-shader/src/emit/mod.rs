@@ -243,6 +243,61 @@ pub fn join_edges() -> bool {
 /// MS_VS_OctaSLODWindFire has a fire-record loop before its group barrier.
 pub const WIND_FIRE_MESH: u64 = 0x6308_3c77_7948_927a;
 
+/// `JAXE_FAST_FP`: LLVM's fast-math flags on the 32-bit float sums, differences, products and
+/// quotients of a translation, outside what must stay exact (`bitcode/fastfp.rs`), so that the
+/// driver's compiler may fuse a product and a sum into one multiply-add and reorder. Off unless
+/// asked: `1` (or `on`, `fast`) writes every flag of LLVM 3.7's `fast` (0x1f: unsafe algebra, no
+/// NaNs, no infinities, no signed zeros, reciprocals); `nsz` only no signed zeros and reciprocals
+/// (0x18), which allows no fusing but leaves NaN and infinity alone. Anything else is off: the
+/// translation as it was, byte for byte. Part of the translation: the shader cache keys on it
+/// ([`crate::SWITCHES`]).
+pub fn fast_fp() -> FastFp {
+    static ASKED: std::sync::OnceLock<FastFp> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| FastFp::parse(std::env::var("JAXE_FAST_FP").ok().as_deref()))
+}
+
+/// What `JAXE_FAST_FP` asks ([`fast_fp`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FastFp {
+    /// The flags written on a float operation that may have them (LLVM 3.7's fast-math
+    /// bits); 0 when off.
+    pub flags: u8,
+}
+
+impl FastFp {
+    /// Every flag of LLVM 3.7's `fast`.
+    pub const FAST: u8 = 0x1f;
+    /// No signed zeros and reciprocals alone.
+    pub const NSZ: u8 = 0x18;
+
+    fn parse(text: Option<&str>) -> Self {
+        let flags = match text.map(|t| t.trim().to_ascii_lowercase()).as_deref() {
+            Some("1" | "on" | "fast") => Self::FAST,
+            Some("nsz") => Self::NSZ,
+            _ => 0,
+        };
+        Self { flags }
+    }
+
+    /// Whether any float operation may be written with flags.
+    pub fn on(self) -> bool {
+        self.flags != 0
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fast_fp_is_off_unless_asked() {
+    assert_eq!(FastFp::parse(None), FastFp::default());
+    for off in ["", "0", "off", "2", "junk"] {
+        assert!(!FastFp::parse(Some(off)).on(), "{off:?}");
+    }
+    for on in ["1", " 1 ", "ON", "fast"] {
+        assert_eq!(FastFp::parse(Some(on)).flags, 0x1f, "{on:?}");
+    }
+    assert_eq!(FastFp::parse(Some(" NSZ ")).flags, 0x18);
+}
+
 /// Which programs have their loops closed by a jump tested against the iteration limit at a way out of their own
 /// (`lower`'s `fold_limits`) instead of at the jump, by a second way out to the program's end. `JAXE_LOOP_FOLD`:
 /// Default to light gathers, the wind/fire mesh and the group programs with a barrier

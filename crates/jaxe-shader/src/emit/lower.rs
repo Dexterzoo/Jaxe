@@ -7234,6 +7234,16 @@ impl<'a> Lower<'a> {
         }
     }
 
+    /// `lower`, with what it makes never written with `JAXE_FAST_FP`'s flags
+    /// ([`super::bitcode::Module::strict_scope`]): the ray and node test and the ray queries
+    /// do their float operations in a fixed order (`intersect.rs`, `rayquery.rs`).
+    fn strictly<R>(&mut self, lower: impl FnOnce(&mut Self) -> R) -> R {
+        self.s.m.strict_scope(true);
+        let r = lower(self);
+        self.s.m.strict_scope(false);
+        r
+    }
+
     /// One memory load behind [`Self::gone`], lowered by `lower` inside the open [`Span`].
     fn spanned(
         &mut self,
@@ -9039,7 +9049,7 @@ impl<'a> Lower<'a> {
             }
             let r = match &inst.fields {
                 Fields::Image { .. } if name.starts_with("image_bvh") => {
-                    self.spanned(inst, live, |l| l.bvh(inst, b, i))
+                    self.spanned(inst, live, |l| l.strictly(|l| l.bvh(inst, b, i)))
                         .map_err(|why| unsupported(offset, why))?;
                     return Ok(());
                 }
@@ -9059,7 +9069,7 @@ impl<'a> Lower<'a> {
         }
         if let Some(s) = super::sites::Synthetic::of(&inst.machine) {
             return self
-                .synthetic(inst, b, i, s)
+                .strictly(|l| l.synthetic(inst, b, i, s))
                 .map_err(|why| unsupported(offset, why));
         }
         // AMD BVH structure builder atomic ordering (ported from GPL-3.0 code;
@@ -9116,7 +9126,9 @@ impl<'a> Lower<'a> {
             // program where its results are needed, and two trace programs
             // came out without their test that way.
             Fields::Image { .. } if name.starts_with("image_bvh") => {
-                return self.bvh(inst, b, i).map_err(|why| unsupported(offset, why));
+                return self
+                    .strictly(|l| l.bvh(inst, b, i))
+                    .map_err(|why| unsupported(offset, why));
             }
             Fields::Image { .. } => self.image(inst, b, i),
             Fields::Buffer { .. } => self.buffer(inst, b, i),

@@ -67,6 +67,10 @@ const OWN_SOURCES: &[(&str, &str)] = &[
     ("dxil.rs", include_str!("dxil.rs")),
     ("emit/alike.rs", include_str!("emit/alike.rs")),
     ("emit/bitcode.rs", include_str!("emit/bitcode.rs")),
+    (
+        "emit/bitcode/fastfp.rs",
+        include_str!("emit/bitcode/fastfp.rs"),
+    ),
     ("emit/bitcode/opt.rs", include_str!("emit/bitcode/opt.rs")),
     (
         "emit/bitcode/opt_old.rs",
@@ -119,6 +123,7 @@ pub const SWITCHES: &[&str] = &[
     "JAXE_AMD_PLAIN_BRANCHES",
     "JAXE_BARRIER_FENCE",
     "JAXE_BVH_FENCES",
+    "JAXE_FAST_FP",
     "JAXE_HEAP_FIRST_LANE",
     "JAXE_RT_MIN_T",
     "JAXE_HEAP_NONUNIFORM",

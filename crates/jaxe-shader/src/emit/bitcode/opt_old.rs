@@ -1201,6 +1201,7 @@ impl Module {
                             if let V::Inst(f) = first {
                                 index_kinds[f as usize] |= index_kinds[i as usize];
                             }
+                            self.keep_strict(i, first);
                             repl[i as usize] = Some(first);
                             changed = true;
                             continue;

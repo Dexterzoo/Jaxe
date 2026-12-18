@@ -915,6 +915,17 @@ impl Shader {
         let amd_heap_forms = super::lower::heap_first_lane();
         self.m.set_keep_first_lane(amd_heap_forms && self.pixel);
         self.m.set_keep_non_uniform(amd_heap_forms || protect_loads);
+        // `JAXE_FAST_FP` (`bitcode/fastfp.rs`): the flags the writer may give float operations.
+        self.m.set_fast_flags(super::fast_fp().flags);
+        if super::fast_fp().on() {
+            let strict = |sig: &[super::container::SigElement]| -> Vec<u32> {
+                (0..sig.len() as u32)
+                    .filter(|&id| super::bitcode::strict_kind(sig[id as usize].kind))
+                    .collect()
+            };
+            let (outputs, prims) = (strict(&self.outputs), strict(&self.prims));
+            self.m.set_exact_outputs(outputs, prims);
+        }
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);

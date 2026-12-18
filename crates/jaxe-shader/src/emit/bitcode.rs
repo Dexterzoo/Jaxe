@@ -8,10 +8,13 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
+mod fastfp;
 pub mod opt;
 mod opt_old;
 mod pairs;
 mod uniform;
+
+pub(crate) use fastfp::strict_kind;
 
 /// Fast, deterministic non-cryptographic hasher (FxHash) for internal lookup
 /// tables that are never iterated (so output ordering never depends on hashes).
@@ -319,6 +322,8 @@ pub(crate) struct Module {
     allow_fmad_contract: bool,
     /// Pixel blocks where the lowerer proved the quad executes together (none marked in this tree yet).
     whole_quad: std::collections::HashSet<usize>,
+    /// `JAXE_FAST_FP` ([`fastfp`]): what the writer may give LLVM fast-math flags, and what stays exact.
+    fast: fastfp::FastState,
 }
 
 impl Module {
@@ -791,6 +796,7 @@ impl Module {
     fn push(&mut self, block: usize, ty: Ty, op: Op) -> V {
         let i = self.insts.len() as u32;
         self.insts.push(Inst { ty, op, flags: 0 });
+        self.fast.made(i);
         // Terminators are kept apart, so a block can still grow at its end.
         self.blocks[block].body.push(i);
         V::Inst(i)
@@ -1504,6 +1510,9 @@ impl Module {
         }
         w.exit();
 
+        // `JAXE_FAST_FP` ([`fastfp`]): the float operations written with flags; none when off, and
+        // then every record is what it always was.
+        let fast = self.fast_insts();
         w.enter(FUNCTION_BLOCK, 4);
         w.record(1, &[layout.len() as u64]);
         let mut inst_id = base;
@@ -1516,8 +1525,12 @@ impl Module {
                     u64::from(inst_id - a)
                 };
                 match &inst.op {
-                    Op::Bin(op, a, b) if inst.flags != 0 => {
-                        w.record(2, &[rel(*a), rel(*b), *op as u64, u64::from(inst.flags)])
+                    Op::Bin(op, a, b)
+                        if inst.flags != 0 || fast.get(i as usize).copied().unwrap_or(false) =>
+                    {
+                        let asked = fast.get(i as usize).copied().unwrap_or(false);
+                        let flags = inst.flags | if asked { self.fast.flags } else { 0 };
+                        w.record(2, &[rel(*a), rel(*b), *op as u64, u64::from(flags)])
                     }
                     Op::Bin(op, a, b) => w.record(2, &[rel(*a), rel(*b), *op as u64]),
                     Op::Cast(op, v) => w.record(3, &[rel(*v), u64::from(inst.ty.0), *op as u64]),
