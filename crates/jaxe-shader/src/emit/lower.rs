@@ -93,6 +93,8 @@ pub(crate) struct Parts<'a> {
 enum Stop {
     /// A phi whose incoming value has no DXIL form was read: redo with it missing.
     Retry(Value, Why),
+    /// Every phi one round of [`Lower::fill_phis`] found so, in its order: redo with all of them missing.
+    RetryAll(Vec<(Value, Why)>),
     /// Branches a stripped form left out (by block) with a meeting of the group behind
     /// them: redo with the whole group asked there whether a lane is left ([`Lower::gone`]);
     /// and those behind which lanes may not leave loops on their own ([`Lower::exit`]);
@@ -374,6 +376,17 @@ pub(super) fn lower_for_binding(parts: &Parts, relay_b: bool) -> Result<Lowered,
                         offset: 0,
                         what: "a phi that does not settle",
                     });
+                }
+            }
+            Err(Stop::RetryAll(list)) => {
+                if list.iter().any(|(v, _)| bad.contains_key(v)) {
+                    return Err(ShaderError::Unsupported {
+                        offset: 0,
+                        what: "a phi that does not settle",
+                    });
+                }
+                for (v, why) in list {
+                    bad.entry(v).or_insert(why);
                 }
             }
             Err(Stop::Ask(sites, held, own)) => {
@@ -16961,6 +16974,9 @@ impl<'a> Lower<'a> {
         // is never read.
         let live = self.live_edges();
         marked.get_or_insert(self.read_phis.len());
+        // Every join read over an edge whose value has no DXIL form: all are redone missing at
+        // once ([`Stop::RetryAll`]), not one per attempt (2e28ea6fb9dad3c2 was lowered 109 times).
+        let mut failed: Vec<(Value, Why)> = Vec::new();
         for (v, b, i) in std::mem::take(&mut self.data_phis) {
             let phi = &p.blocks[b].phis[i];
             let bit = phi.reg == Reg::Scc;
@@ -17009,7 +17025,14 @@ impl<'a> Lower<'a> {
                     {
                         match self.mask_dword(arg) {
                             Ok(x) => x,
-                            Err(why) => return Err(Stop::Retry(phi.value, why)),
+                            Err(why) => {
+                                failed.push((phi.value, why));
+                                if bit {
+                                    self.s.m.bool(false)
+                                } else {
+                                    self.s.m.i32(0)
+                                }
+                            }
                         }
                     }
                     // SCC of a mask operation ("some lane is left") joined with a scalar test:
@@ -17031,21 +17054,49 @@ impl<'a> Lower<'a> {
                             for &other in p.blocks[b].preds.iter().filter(|&&o| o != q) {
                                 need(other);
                             }
-                            return Err(Stop::Retry(phi.value, LANE_MASK));
-                        }
-                        match self.scc_some(arg) {
-                            Ok(x) => x,
-                            Err(why) => return Err(Stop::Retry(phi.value, why)),
+                            failed.push((phi.value, LANE_MASK));
+                            if bit {
+                                self.s.m.bool(false)
+                            } else {
+                                self.s.m.i32(0)
+                            }
+                        } else {
+                            match self.scc_some(arg) {
+                                Ok(x) => x,
+                                Err(why) => {
+                                    failed.push((phi.value, why));
+                                    if bit {
+                                        self.s.m.bool(false)
+                                    } else {
+                                        self.s.m.i32(0)
+                                    }
+                                }
+                            }
                         }
                     }
                     (Some(Val::Bit(_)), false) if read => {
-                        return Err(Stop::Retry(phi.value, "an SCC joined with SGPR values"));
+                        failed.push((phi.value, "an SCC joined with SGPR values"));
+                        if bit {
+                            self.s.m.bool(false)
+                        } else {
+                            self.s.m.i32(0)
+                        }
                     }
                     (Some(Val::Missing(why)), _) if read => {
-                        return Err(Stop::Retry(phi.value, why));
+                        failed.push((phi.value, why));
+                        if bit {
+                            self.s.m.bool(false)
+                        } else {
+                            self.s.m.i32(0)
+                        }
                     }
                     _ if read => {
-                        return Err(Stop::Retry(phi.value, "a join of mismatched values"));
+                        failed.push((phi.value, "a join of mismatched values"));
+                        if bit {
+                            self.s.m.bool(false)
+                        } else {
+                            self.s.m.i32(0)
+                        }
                     }
                     (val, _) => {
                         zeroed.push((
@@ -17067,6 +17118,9 @@ impl<'a> Lower<'a> {
                 incoming.push((x, qb));
             }
             self.s.m.set_phi(v, incoming);
+        }
+        if !failed.is_empty() {
+            return Err(Stop::RetryAll(failed));
         }
         for (v, b, i) in std::mem::take(&mut self.free_phis) {
             let phi = &p.blocks[b].phis[i];
