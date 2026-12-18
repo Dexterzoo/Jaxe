@@ -875,6 +875,45 @@ impl Module {
         }
     }
 
+    /// [`Self::optimise`] after [`Self::split_joins`]: without [`Self::thread`], which would lead
+    /// ways past the block they were made to meet in. By DexterZoo.
+    pub(crate) fn tidy_split(&mut self, passes: u32) {
+        // (instructions no block holds: [`Self::drop_unused_functions`] left them stale function
+        // numbers, which a pass over every instruction must not look up)
+        let mut held = vec![false; self.insts.len()];
+        for blk in &self.blocks {
+            for &i in blk.phis.iter().chain(&blk.body) {
+                held[i as usize] = true;
+            }
+        }
+        for (inst, held) in self.insts.iter_mut().zip(held) {
+            if !held {
+                inst.op = Op::Phi(Vec::new());
+            }
+        }
+        let new = passes & NEW != 0;
+        for _ in 0..4 {
+            let mut changed = if new {
+                self.merge(passes)
+            } else {
+                self.old_merge(passes & !NEW_PASSES)
+            };
+            if passes & FOLD != 0 {
+                changed |= if new { self.prune() } else { self.old_prune() };
+            }
+            if !changed {
+                break;
+            }
+        }
+        if passes & DEAD != 0 {
+            if new {
+                self.drop_dead();
+            } else {
+                self.old_drop_dead();
+            }
+        }
+    }
+
     /// Per function: what a call of it does.
     pub(super) fn effects(&self) -> Vec<Effect> {
         self.funcs.iter().map(effect).collect()

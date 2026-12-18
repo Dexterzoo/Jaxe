@@ -243,15 +243,131 @@ pub fn join_edges() -> bool {
 /// MS_VS_OctaSLODWindFire has a fire-record loop before its group barrier.
 pub const WIND_FIRE_MESH: u64 = 0x6308_3c77_7948_927a;
 
+/// `JAXE_SPLIT_JOINS`: whether this program's joins that nested ifs cannot have are split
+/// ([`bitcode::Module::split_joins`]), the form the AMD compiler takes as it comes. Off unless
+/// asked: `1` (or `on`), the programs of [`SPLIT_PROGRAMS`]; `2`, those and the raymarched light
+/// gathers ([`SPLIT_RAYMARCHED`]); `all`, every compute program; anything else, none. With any, the
+/// loop limits of the programs named for it are tested at the loops' own ways out ([`loop_fold`],
+/// unless `JAXE_LOOP_FOLD=0`), without which their branches are per lane and nothing is split. Only
+/// where `JAXE_SHADER_OPT` runs its passes. Part of the translation: the shader cache keys on it
+/// ([`crate::SWITCHES`]). By DexterZoo.
+pub fn split_joins() -> bool {
+    let asked = split_asked();
+    asked == SPLIT_ALL || split_named(asked, by_hash::current_hash())
+}
+
+/// [`split_asked`]: every compute program.
+const SPLIT_ALL: u8 = 3;
+
+/// What `JAXE_SPLIT_JOINS` asks: 0 nothing, 1 and 2 its named programs, [`SPLIT_ALL`].
+fn split_asked() -> u8 {
+    static ASKED: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| split_word(std::env::var("JAXE_SPLIT_JOINS").ok().as_deref()))
+}
+
+fn split_word(word: Option<&str>) -> u8 {
+    match word.map(str::trim) {
+        Some("1") | Some("on") => 1,
+        Some("2") => 2,
+        Some("all") => SPLIT_ALL,
+        _ => 0,
+    }
+}
+
+/// Whether program `hash` is one `asked` ([`split_asked`]) is for by name.
+fn split_named(asked: u8, hash: u64) -> bool {
+    asked >= 1 && SPLIT_PROGRAMS.binary_search(&hash).is_ok()
+        || asked >= 2 && SPLIT_RAYMARCHED.binary_search(&hash).is_ok()
+}
+
+/// The programs `JAXE_SPLIT_JOINS=1` is for (sorted; found and measured by DexterZoo): a
+/// compute pass with a decision tree of eight
+/// corners in each of two loops. RGA 2.15, gfx1100: 256 VGPRs, 3,744 bytes of scratch and 127,594
+/// instructions as it was; 88, none and 28,288 split (the console's own code: 49 VGPRs).
+///
+/// A folded loop limit ends that loop only, and the loops around it go on: name a program here or in
+/// [`SPLIT_RAYMARCHED`] once its inner loops are known to be bounded (a constant, a mask, a capped
+/// count). Not so here for the two cascade walks, bounded by a count read from a buffer: with a
+/// count of 0 and a position that is not a number they run to the limit once per sample and step
+/// (before, once and the lane left the program).
+const SPLIT_PROGRAMS: &[u64] = &[0x39f0_e9ae_b156_a61c];
+
+/// The programs `JAXE_SPLIT_JOINS=2` adds (sorted; found and measured by DexterZoo): the 32
+/// raymarched light gathers
+/// (`GatherRaymarchedLocalLightsClassified0` to `31`) and CS 308ea2eba12a6cdb, as heavy and cured
+/// the same way. RGA 2.15, gfx1100: 256 VGPRs and 816 to 1,920 bytes of scratch as they were; 140
+/// to 144 and none split (192 to 203 with the loop limits alone). Every loop of theirs is bounded
+/// by a constant, a 32-bit mask, a byte or a capped step count, far below the limit.
+const SPLIT_RAYMARCHED: &[u64] = &[
+    0x0679_6b9a_23b4_a7b1,
+    0x0d6e_8ac9_3cce_a91b,
+    0x13f1_8b27_1bfd_aca6,
+    0x1ac5_f634_86c4_698b,
+    0x20ab_5ea4_4cad_8dca,
+    0x2d1a_812e_23c2_b70f,
+    0x2dc1_a067_9103_6e46,
+    0x308e_a2eb_a12a_6cdb,
+    0x4a88_a973_2b2f_30c4,
+    0x4c97_c2ac_777e_bc3c,
+    0x4c9c_d93d_98b9_347f,
+    0x4fed_4bf6_248d_bea2,
+    0x5429_17a7_b1af_4dcd,
+    0x5b91_9f37_8a79_b1a1,
+    0x5e19_7ce9_5da2_d6ad,
+    0x6697_dff1_5287_e544,
+    0x7398_df71_d31f_c190,
+    0x782e_8e19_cfa2_1ce1,
+    0x7a07_1f90_6f98_311b,
+    0x8d08_99ce_5fcf_72a7,
+    0x9523_3550_c259_a69e,
+    0x962a_7cfc_5520_cf4f,
+    0x9c15_f00b_c280_65f6,
+    0xa998_3f75_e1e9_74a1,
+    0xab8b_d5a9_904b_af76,
+    0xb461_7349_31c9_23ed,
+    0xb90a_d53e_a8b0_86b0,
+    0xc5c4_a7e3_1b5a_a399,
+    0xd193_4235_b4c1_a802,
+    0xdafa_edf3_b3cf_3c09,
+    0xe510_f34f_4e2a_badb,
+    0xe71c_92f2_a86c_8760,
+    0xfb25_1bdc_3c45_0bd3,
+];
+
+#[test]
+fn split_joins_names_its_programs() {
+    for list in [SPLIT_PROGRAMS, SPLIT_RAYMARCHED] {
+        assert!(list.windows(2).all(|w| w[0] < w[1]), "sorted, each once");
+    }
+    assert!(SPLIT_RAYMARCHED.len() == 33);
+    let (probe, march, other) = (SPLIT_PROGRAMS[0], SPLIT_RAYMARCHED[0], 1);
+    let named = |word| {
+        let asked = split_word(word);
+        [probe, march, other].map(|h| split_named(asked, h))
+    };
+    assert!(
+        named(None) == [false; 3]
+            && named(Some("0")) == [false; 3]
+            && named(Some("x")) == [false; 3]
+    );
+    assert!(named(Some("1")) == [true, false, false]);
+    assert!(named(Some(" 2 ")) == [true, true, false]);
+    assert!(split_word(Some("all")) == SPLIT_ALL);
+}
+
 /// Which programs have their loops closed by a jump tested against the iteration limit at a way out of their own
 /// (`lower`'s `fold_limits`) instead of at the jump, by a second way out to the program's end. `JAXE_LOOP_FOLD`:
-/// Default to light gathers, the wind/fire mesh and the group programs with a barrier
-/// ([`loop_fold_barriers`]). `lights` selects only the light gathers, `all` selects every program,
-/// and `0` disables folding. Part of the cache key ([`crate::SWITCHES`]).
+/// Default to light gathers, the wind/fire mesh, the group programs with a barrier
+/// ([`loop_fold_barriers`]) and the programs `JAXE_SPLIT_JOINS` names. `lights` selects only the light
+/// gathers and those, `all` selects every program, and `0` disables folding. Part of the cache key
+/// ([`crate::SWITCHES`]).
 pub fn loop_fold() -> bool {
     match loop_fold_asked() {
         0 => false,
         2 => true,
+        // (a lane that leaves the program at a jump's limit parts from the wave for good: every
+        // branch after it is per lane for the host's compiler)
+        _ if split_named(split_asked(), by_hash::current_hash()) => true,
         3 if by_hash::current_hash() == WIND_FIRE_MESH => true,
         _ => FOLDED_PROGRAMS
             .binary_search(&by_hash::current_hash())

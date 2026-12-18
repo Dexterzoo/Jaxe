@@ -11,6 +11,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 pub mod opt;
 mod opt_old;
 mod pairs;
+mod tree;
 mod uniform;
 
 /// Fast, deterministic non-cryptographic hasher (FxHash) for internal lookup

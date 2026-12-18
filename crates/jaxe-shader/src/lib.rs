@@ -76,6 +76,7 @@ const OWN_SOURCES: &[(&str, &str)] = &[
         "emit/bitcode/pairs.rs",
         include_str!("emit/bitcode/pairs.rs"),
     ),
+    ("emit/bitcode/tree.rs", include_str!("emit/bitcode/tree.rs")),
     (
         "emit/bitcode/uniform.rs",
         include_str!("emit/bitcode/uniform.rs"),
@@ -132,6 +133,7 @@ pub const SWITCHES: &[&str] = &[
     "JAXE_NO_LIVE_QUADS",
     "JAXE_SHADER_LOOP_LIMIT",
     "JAXE_SHADER_OPT",
+    "JAXE_SPLIT_JOINS",
     "JAXE_COHERENT_VIEWS",
     "JAXE_RDNA_FLOAT",
     "JAXE_UNIFORM_LOADS",
@@ -166,6 +168,8 @@ mod switches_tests {
         "JAXE_D3D12_DEBUG",
         "JAXE_DXIL",
         "JAXE_KEY_SOURCES_DUMP",
+        "JAXE_TEST_CONTAINERS",
+        "JAXE_TEST_GRAPHS",
         "JAXE_WARP",
     ];
 

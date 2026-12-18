@@ -33,12 +33,6 @@ struct Kept {
 
 const KEPT: &[Kept] = &[
     Kept {
-        path: "emit/bitcode.rs",
-        ours: 0xb0e9070a33fda086,
-        upstream: include_str!("../key-sources/v2026.12.14.1/emit/bitcode.rs.txt"),
-        upstream_fnv: 0x8bd579a654de384a,
-    },
-    Kept {
         path: "emit/bitcode/pairs.rs",
         ours: 0x4ec22beaaec11e20,
         upstream: include_str!("../key-sources/v2026.12.14.1/emit/bitcode/pairs.rs.txt"),
@@ -58,12 +52,6 @@ const KEPT: &[Kept] = &[
         ours: 0x5c5c70d7cd4c62d0,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
-    },
-    Kept {
-        path: "lib.rs",
-        ours: 0x3609d132227b8697,
-        upstream: include_str!("../key-sources/v2026.12.18.7/lib.rs.txt"),
-        upstream_fnv: 0x77589e7033032235,
     },
 ];
 

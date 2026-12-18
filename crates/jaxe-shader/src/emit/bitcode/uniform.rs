@@ -81,7 +81,7 @@ const SOURCES: &[i64] = &[
 ];
 
 /// `dx.op` codes whose result is the same in every lane of the wave, whatever the operands.
-const WAVE_WIDE: &[i64] = &[
+pub(super) const WAVE_WIDE: &[i64] = &[
     112, // waveGetLaneCount
     113, // waveAnyTrue
     114, // waveAllTrue
@@ -119,6 +119,65 @@ const FIRST_LANE: &[&str] = &[
     "dx.op.sampleLevel.",
     "dx.op.textureGather.",
 ];
+
+/// What [`Module::uniformity`] found: per instruction whether it varies, and the loops the
+/// lanes may leave apart, which make a value made in one vary after it.
+pub(super) struct Uniformity {
+    /// [`Module::varying`].
+    pub(super) var: Vec<bool>,
+    /// Per instruction: its reached block (`usize::MAX`: none).
+    block_of: Vec<usize>,
+    /// Per natural loop: its blocks.
+    loops: Vec<Vec<bool>>,
+    /// Per block: the loops it lies in.
+    loops_of: Vec<Vec<usize>>,
+    /// Per loop: its lanes may leave it apart.
+    left: Vec<bool>,
+}
+
+impl Uniformity {
+    /// Every value varies (a module with no blocks, or with a loop of two ways in).
+    fn everything(count: usize) -> Self {
+        Self {
+            var: vec![true; count],
+            block_of: vec![usize::MAX; count],
+            loops: Vec::new(),
+            loops_of: Vec::new(),
+            left: Vec::new(),
+        }
+    }
+
+    /// Whether `v`, read in block `at`, may differ between the lanes that read it there: it
+    /// varies, is made in no reached block, or is made in a loop its lanes leave apart that
+    /// `at` lies outside of (each lane holds what it had when it left).
+    pub(super) fn varies_at(&self, v: V, at: usize) -> bool {
+        let V::Inst(i) = v else { return false };
+        let d = self.block_of[i as usize];
+        self.var[i as usize]
+            || d == usize::MAX
+            || self.loops_of[d]
+                .iter()
+                .any(|&l| self.left[l] && !self.loops[l][at])
+    }
+
+    /// Per loop its lanes may leave in different iterations: the blocks it leaves to.
+    pub(super) fn apart_exits(&self, m: &Module) -> Vec<Vec<usize>> {
+        let mut all = Vec::new();
+        for (l, body) in self.loops.iter().enumerate().filter(|&(l, _)| self.left[l]) {
+            let mut outs: Vec<usize> = (0..body.len())
+                .filter(|&b| body[b])
+                .flat_map(|b| successors(m.blocks[b].term).to_vec())
+                .filter(|&s| !self.loops[l][s])
+                .collect();
+            outs.sort_unstable();
+            outs.dedup();
+            if !outs.is_empty() {
+                all.push(outs);
+            }
+        }
+        all
+    }
+}
 
 impl Module {
     /// The global pointer `p` points into (the global, or an element or cast of a pointer
@@ -181,11 +240,17 @@ impl Module {
     /// Per instruction: whether its value may differ between the lanes of a wave that run it
     /// together (see the module notes). Instructions of unreached blocks stay `false`.
     pub(super) fn varying(&self) -> Vec<bool> {
+        self.uniformity().var
+    }
+
+    /// [`Self::varying`], with what tells whether a value varies where it is read
+    /// ([`Uniformity::varies_at`]).
+    pub(super) fn uniformity(&self) -> Uniformity {
         let n = self.blocks.len();
         let count = self.insts.len();
-        let everything = vec![true; count];
+        let everything = || Uniformity::everything(count);
         if n == 0 {
-            return everything;
+            return everything();
         }
         let (rpo, preds, idom) = self.analyze();
         let written = self.written_globals();
@@ -212,7 +277,7 @@ impl Module {
                     continue;
                 }
                 if !dominates(h, b) {
-                    return everything;
+                    return everything();
                 }
                 let l = *by_header.entry(h).or_insert_with(|| {
                     let mut body = vec![false; n];
@@ -377,7 +442,13 @@ impl Module {
                 }
             }
         }
-        var
+        Uniformity {
+            var,
+            block_of,
+            loops,
+            loops_of,
+            left,
+        }
     }
 
     /// `JAXE_UNIFORM_LOADS`: each 32-bit element (`f32` or `i32`) a read of [`FIRST_LANE`]
