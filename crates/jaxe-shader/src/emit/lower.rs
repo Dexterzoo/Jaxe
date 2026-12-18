@@ -867,6 +867,9 @@ struct Lower<'a> {
     /// those taken as true there.
     quad_live: HashMap<Value, V>,
     quad_live_on: HashSet<Value>,
+    /// `JAXE_SHADER_NONUNIFORM_HELPER`: the scalar values of the first-lane reads a pixel
+    /// program's helper lane takes its own value of ([`Self::helper_reads_own`]).
+    helper_own: HashSet<Value>,
     /// [`quad_blocks`], made at the first kill.
     quad_whole: Option<Option<Vec<bool>>>,
     /// A pixel lane's position in its quad, once asked ([`Self::quad_position`]).
@@ -1008,6 +1011,10 @@ fn loop_body(
 /// program as killed (a pixel discards).
 // shortcut: a genuine loop of more iterations than this is cut short too.
 pub(super) const LOOP_LIMIT: u32 = 1 << 20;
+
+/// How many scalar values [`Lower::helper_address`] follows back from a descriptor's address before it
+/// takes the address as per lane (`JAXE_SHADER_NONUNIFORM_HELPER`).
+const HELPER_WALK_LIMIT: usize = 4096;
 
 /// Lane masks read as numbers (`s_bcnt1`, `s_ff1`, `v_mbcnt`, scalar
 /// compares, bit tests) are ballots of the lanes' booleans, taken where the
@@ -4073,6 +4080,7 @@ impl<'a> Lower<'a> {
             },
             quad_live: HashMap::new(),
             quad_live_on: HashSet::new(),
+            helper_own: HashSet::new(),
             quad_whole: None,
             quad_pos: None,
             quad_every: None,
@@ -8204,6 +8212,67 @@ impl<'a> Lower<'a> {
         self.s.m.select(c, helper, own, first)
     }
 
+    /// `JAXE_SHADER_NONUNIFORM_HELPER` ([`super::nonuniform_helper`]): whether the scalar
+    /// load at `load` (a descriptor's) reads at an address made, through scalar instructions
+    /// and joins, from a first-lane read a helper lane takes its own value of
+    /// ([`Self::helper_reads_own`], `helper_own`). The descriptor, and the heap index read
+    /// there, may then differ between the lanes of the host wave, and the handle made from it
+    /// must say so (`NonUniformResourceIndex`): otherwise the driver may take one lane's
+    /// descriptor for the whole wave. Every other descriptor address stays as uniform as the
+    /// console's. Not seen: a first-lane read lowered after the load, which
+    /// reaches it around a loop.
+    fn helper_address(&self, load: Site) -> bool {
+        if self.helper_own.is_empty() {
+            return false;
+        }
+        let p = self.x.p;
+        // What makes the scalar value `v`: a join's incoming values, or the scalar operands of
+        // the scalar instruction that writes it. Nothing past a vector instruction (no scalar
+        // address is one) or past a first-lane read outside `helper_own` (one value for the
+        // whole wave).
+        let sources = |v: Value| -> Vec<Value> {
+            if let Some(&(b, i)) = self.phi_at.get(&v) {
+                return p.blocks[b].phis[i].args.clone();
+            }
+            let Some(&b) = self.def_block.get(&v) else {
+                return Vec::new();
+            };
+            match p.blocks[b]
+                .insts
+                .iter()
+                .find(|i| i.writes.iter().any(|w| w.1 == v))
+            {
+                Some(writer) if writer.name().starts_with("s_") => writer
+                    .reads
+                    .iter()
+                    .filter(|r| !matches!(r.0, Reg::V(_)))
+                    .map(|r| r.1)
+                    .collect(),
+                _ => Vec::new(),
+            }
+        };
+        let address = p.blocks[load.0].insts[load.1].reads.iter();
+        let mut pending: Vec<Value> = address
+            .filter(|r| matches!(r.0, Reg::S(_)))
+            .map(|r| r.1)
+            .collect();
+        let mut visited: HashSet<Value> = HashSet::new();
+        while let Some(v) = pending.pop() {
+            if self.helper_own.contains(&v) {
+                return true;
+            }
+            if !visited.insert(v) {
+                continue;
+            }
+            // A walk this long is cut short with the answer that is never wrong: per lane.
+            if visited.len() > HELPER_WALK_LIMIT {
+                return true;
+            }
+            pending.extend(sources(v));
+        }
+        false
+    }
+
     /// `x` in the first lane of this host wave where `guard` holds, and whether it has such a
     /// lane: the console reads the first lane of EXEC, and a lane that got here with EXEC clear
     /// (a guard, not a branch) is not one. With none, `x` of the wave's first lane here.
@@ -10797,8 +10866,10 @@ impl<'a> Lower<'a> {
                 let index = self.heap_index(*load, *first, sampler)?;
                 let index = self.listed(src, index, sampler, props);
                 // A waterfall loop's load at the first lane's offset reads
-                // each lane's own entry (see `resource::Waterfall`).
-                let per_lane = self.x.res.waterfall.loads.contains(load);
+                // each lane's own entry (see `resource::Waterfall`); so may a load at
+                // an address a helper lane has its own value of ([`Self::helper_address`]).
+                let per_lane =
+                    self.x.res.waterfall.loads.contains(load) || self.helper_address(*load);
                 let h = self
                     .s
                     .heap_handle(self.cur, index, sampler, per_lane, props);
@@ -11062,8 +11133,12 @@ impl<'a> Lower<'a> {
                 }
                 let entry = self.heap_index(*load, *first, false)?;
                 // A waterfall loop's load at the first lane's offset reads
-                // each lane's own entry (see `resource::Waterfall`).
-                (entry, self.x.res.waterfall.loads.contains(load))
+                // each lane's own entry (see `resource::Waterfall`); so may a load at
+                // an address a helper lane has its own value of ([`Self::helper_address`]).
+                (
+                    entry,
+                    self.x.res.waterfall.loads.contains(load) || self.helper_address(*load),
+                )
             }
             Source::Phi { block, args } => (self.descriptor_phi(*block, args, false, 8)?, false),
             Source::Select { scc, args } => (self.select_index(*scc, args, false)?, false),
@@ -12735,6 +12810,9 @@ impl<'a> Lower<'a> {
                     mine
                 };
                 let r = self.helper_reads_own(a, r);
+                if self.s.pixel && super::nonuniform_helper() {
+                    self.helper_own.extend(inst.writes.first().map(|w| w.1));
+                }
                 int(self, r)
             }
             _ => {
@@ -17896,6 +17974,98 @@ mod int_image_load_tests {
             !names.iter().any(|n| n == "dx.op.textureLoad.i32"),
             "{names:?}"
         );
+    }
+
+    /// `v_mbcnt_lo_u32_b32 v4, -1, 0`: the lane's own number.
+    const LANE_NUMBER: [u32; 2] = [0xD765_0004, 0x0001_00C1];
+
+    /// Translates a pixel program that takes a texture's descriptor from the view heap at
+    /// `s0 + s2` and samples nothing: it reads one texel and exports it. `choose` is the
+    /// instruction that sets `s2`. Gives, for each texture handle the translation makes,
+    /// whether it is marked non-uniform.
+    fn texture_marks(choose: u32, switch: bool) -> Vec<bool> {
+        let mut code = LANE_NUMBER.to_vec();
+        // The texel's other coordinate, then a first-lane read nothing uses (`s3`), so that
+        // the program has one whatever `choose` is.
+        code.extend([vop1(0x001, 5, 260), vop1(0x002, 3, 260), choose]);
+        // s_add_u32 s4, s0, s2: the descriptor's address, its high half 0.
+        code.extend([0x8004_0200, s_mov_b32(5, 0x80)]);
+        code.extend(s_load_dwordx8(8, 4));
+        code.extend(image_load_2d(0, 4, 8, 0xF));
+        // exp mrt0 v0, v1, v2, v3 done vm
+        code.extend([0xF800_180F, 0x0302_0100, S_ENDPGM]);
+
+        let heap = RootParam {
+            root: RootType::ResourceHeap,
+            table_offset_dwords: 0,
+            sgprs: 1,
+            base_register: 0,
+            user_data: 0,
+            slot: 0,
+        };
+        let native = NativeProgram {
+            stage: HwStage::Ps,
+            wave64: false,
+            vgprs: 8,
+            layout: vec![heap],
+            used: Vec::new(),
+            io: StageIo::Ps {
+                inputs: Vec::new(),
+                input_addr: 0,
+                db_shader_control: 0,
+                cb_shader_mask: 0xF,
+                patches: Vec::new(),
+            },
+            code: code.into_iter().flat_map(u32::to_le_bytes).collect(),
+        };
+        let program = ir::build(&native.code, native.wave64, native.vgprs).unwrap();
+        let shape = structure::structure(&program).unwrap();
+        let resources =
+            resource::track(&program, &native.layout, native.stage, Some(&shape)).unwrap();
+        let raised = io::raise(&program, &native).unwrap();
+        let colour = super::SigElement {
+            name: "SV_Target".into(),
+            index: 0,
+            kind: 16,
+            comp: 9,
+            interp: 0,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 15,
+            half: false,
+        };
+        let parts = super::Parts {
+            native: &native,
+            p: &program,
+            st: &shape,
+            io: &raised,
+            res: &resources,
+            inputs: Vec::new(),
+            outputs: vec![colour],
+            prims: Vec::new(),
+            mesh_stride: 0,
+        };
+        super::super::shader::HEAP_HANDLES.take();
+        super::super::TEST_NONUNIFORM_HELPER.set(Some(switch));
+        let result = super::lower(&parts);
+        super::super::TEST_NONUNIFORM_HELPER.set(None);
+        assert!(result.is_ok());
+        let made = super::super::shader::HEAP_HANDLES.take();
+        let marks: Vec<bool> = made.iter().filter(|h| !h.0).map(|h| h.1).collect();
+        assert!(!marks.is_empty(), "the program makes a texture handle");
+        marks
+    }
+
+    #[test]
+    fn only_an_address_helper_lanes_have_their_own_of_marks_its_handle() {
+        // `s2` read from the first lane, its own value in a helper lane: marked when asked.
+        let own_per_helper = vop1(0x002, 2, 260);
+        assert!(texture_marks(own_per_helper, true).iter().all(|&m| m));
+        assert!(texture_marks(own_per_helper, false).iter().all(|&m| !m));
+        // `s2` the constant 32: the same descriptor for every lane, never marked.
+        let same_for_all = s_mov_b32(2, 160);
+        assert!(texture_marks(same_for_all, true).iter().all(|&m| !m));
     }
 }
 

@@ -243,6 +243,29 @@ pub fn join_edges() -> bool {
 /// MS_VS_OctaSLODWindFire has a fire-record loop before its group barrier.
 pub const WIND_FIRE_MESH: u64 = 0x6308_3c77_7948_927a;
 
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`nonuniform_helper`], whatever the environment says.
+    pub(crate) static TEST_NONUNIFORM_HELPER: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `JAXE_SHADER_NONUNIFORM_HELPER`: a pixel program's heap handle whose descriptor address comes
+/// from a first-lane read that helper lanes take their own value of (`lower`'s
+/// `helper_reads_own`, `helper_address`) is made with `NonUniformResourceIndex`. Without it
+/// such a handle is uniform although a helper lane's index may differ from the other lanes',
+/// and the driver may take one lane's descriptor for the whole wave. A lead for the mesh-pass hangs (0x887A0006), not proven. Off
+/// unless `1`. Part of the translation: the shader cache keys on it ([`crate::SWITCHES`]). By DexterZoo.
+pub fn nonuniform_helper() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_NONUNIFORM_HELPER.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("JAXE_SHADER_NONUNIFORM_HELPER").is_ok_and(|v| v.trim() == "1")
+    })
+}
+
 /// Which programs have their loops closed by a jump tested against the iteration limit at a way out of their own
 /// (`lower`'s `fold_limits`) instead of at the jump, by a second way out to the program's end. `JAXE_LOOP_FOLD`:
 /// Default to light gathers, the wind/fire mesh and the group programs with a barrier

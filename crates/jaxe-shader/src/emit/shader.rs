@@ -268,6 +268,12 @@ pub fn view_title_limit() -> u32 {
     TITLE_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: each view-heap handle made, `(sampler, non-uniform)`.
+    pub(super) static HEAP_HANDLES: std::cell::RefCell<Vec<(bool, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub(crate) struct Shader {
     pub m: Module,
     pub t: Types,
@@ -732,6 +738,8 @@ impl Shader {
         // Programs named in `heap_nonuniform_programs` (RDNA 2: two compute programs whose lanes
         // hold different indices without the mark) have every non-constant index marked.
         let nonuniform = nonuniform || (self.force_nonuniform && !matches!(index, V::Const(_)));
+        #[cfg(test)]
+        HEAP_HANDLES.with(|h| h.borrow_mut().push((sampler, nonuniform)));
         let index = if super::lower::heap_first_lane()
             && self.pixel
             && !nonuniform
