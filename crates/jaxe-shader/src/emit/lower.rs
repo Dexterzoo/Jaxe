@@ -17758,7 +17758,8 @@ mod int_image_load_tests {
 /// `JAXE_AMD_PLAIN_BRANCHES`: on an AMD host ([`host_is_amd_vendor`]), a branch on the negation of
 /// a condition is written as a branch on the condition with its targets exchanged
 /// (the clean-up passes of `bitcode::opt`): AMD's compiler was seen to get the negated form
-/// wrong (a scene without direct sunlight on an RX 7800 XT). On by default on AMD; `0`, `off`, `false` or
+/// wrong (a scene without direct sunlight on an RX 7800 XT). With or without the NEW bit of
+/// `JAXE_SHADER_OPT` (before the old passes without it). On by default on AMD; `0`, `off`, `false` or
 /// `no` turn it off. No other host reads it. Read once; part of the translation cache key
 /// when set ([`crate::SWITCHES`]).
 pub fn amd_plain_branches() -> bool {
