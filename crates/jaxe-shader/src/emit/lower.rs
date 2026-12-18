@@ -4249,6 +4249,18 @@ impl<'a> Lower<'a> {
                 }
             }
         };
+        // `JAXE_SMEM_VEC`: whole dwords of a host buffer, up to four by one read.
+        if super::smem_vec()
+            && sub.is_none()
+            && n > 1
+            && let Some(h) = h
+        {
+            let at = self.cur;
+            for (k, x) in self.raw_dwords(at, h, off, None, n).into_iter().enumerate() {
+                self.write(inst, Reg::V(reg + k as u8), x, guard);
+            }
+            return Ok(());
+        }
         for k in 0..n {
             let x = match sub {
                 None => {
@@ -10004,7 +10016,17 @@ impl<'a> Lower<'a> {
             // The bytes the host's raw view begins early by (`view_shift`).
             let shift = self.view_shift(src)?;
             let mut raw = Vec::new();
-            for k in 0..count {
+            // `JAXE_SMEM_VEC`: up to four dwords by one read.
+            let wide = super::smem_vec() && count > 1;
+            if wide {
+                let b = self.cur;
+                raw.extend(
+                    self.raw_dwords(b, h, addr, shift, count)
+                        .into_iter()
+                        .map(|x| (x, zero)),
+                );
+            }
+            for k in (0..count).filter(|_| !wide) {
                 let b = self.cur;
                 let off = self.s.m.i32(4 * k);
                 let a = self.s.m.bin(b, Bin::Add, addr, off);
@@ -10065,6 +10087,17 @@ impl<'a> Lower<'a> {
             let h = self.handle(site, src, false, (11, 0))?;
             // The bytes the host's raw view begins early by (`view_shift`).
             let shift = self.view_shift(src)?;
+            // `JAXE_SMEM_VEC`: up to four dwords by one read.
+            if super::smem_vec() && count > 1 {
+                for (k, x) in self
+                    .raw_dwords(c, h, addr, shift, count)
+                    .into_iter()
+                    .enumerate()
+                {
+                    self.write(inst, Reg::S(code + k as u8), x, None);
+                }
+                return Ok(());
+            }
             for k in 0..count {
                 let off = self.s.m.i32(4 * k);
                 let a = self.s.m.bin(c, Bin::Add, addr, off);
@@ -10100,6 +10133,21 @@ impl<'a> Lower<'a> {
         // ([`Self::table_constants`]).
         if let Some((h, at)) = self.table_constants(src)? {
             self.note_constants(src, constant.map(|base| base.saturating_add(4 * count)));
+            // `JAXE_SMEM_VEC`, at an offset the code computes: the dwords from the first one's
+            // start (`constants_dword` takes each down to its dword), up to four by one read.
+            if super::smem_vec() && constant.is_none() && count > 1 {
+                let whole = self.s.m.i32(!3);
+                let first = self.s.m.bin(c, Bin::And, addr, whole);
+                let first = self.s.m.bin(c, Bin::Add, at, first);
+                for (k, x) in self
+                    .raw_dwords(c, h, first, None, count)
+                    .into_iter()
+                    .enumerate()
+                {
+                    self.write(inst, Reg::S(code + k as u8), x, None);
+                }
+                return Ok(());
+            }
             let mut rows: HashMap<u32, V> = HashMap::new();
             for k in 0..count {
                 let x = match constant {
@@ -11382,6 +11430,49 @@ impl<'a> Lower<'a> {
         let biased = self.s.m.bin(c, Bin::Add, off, shift);
         let wrapped = self.s.m.cmp(c, pred::IULT, biased, shift);
         self.s.m.select(c, wrapped, off, biased)
+    }
+
+    /// `JAXE_SMEM_VEC` ([`super::smem_vec`]): `count` consecutive dwords of raw buffer `h` from
+    /// byte `addr`, as integers, in block `block`, up to four by one `rawBufferLoad` (mask
+    /// `(1 << n) - 1`, alignment 4) where the per-dword form made one load each, with its own
+    /// offset sum, wrap test and clamp. The first byte of each load goes through
+    /// [`Self::shifted`] where the host's view begins `shift` bytes early.
+    ///
+    /// The same dwords where D3D checks each 32-bit component of a raw load against the
+    /// view's bounds on its own (not checked on a card yet). The one difference is a load starting within 12
+    /// bytes of 2^32, whose later components do not wrap to the view's start; the console reads
+    /// nothing there either.
+    fn raw_dwords(&mut self, block: usize, h: V, addr: V, shift: Option<V>, count: u32) -> Vec<V> {
+        let here = self.cur;
+        self.cur = block;
+        let (u, align) = (self.s.m.undef(self.s.t.i32), self.s.m.i32(4));
+        let mut out = Vec::with_capacity(count as usize);
+        for first in (0..count).step_by(4) {
+            let n = (count - first).min(4);
+            let mut at = addr;
+            if first > 0 {
+                let off = self.s.m.i32(4 * first);
+                at = self.s.m.bin(block, Bin::Add, addr, off);
+            }
+            if let Some(shift) = shift {
+                at = self.shifted(at, shift);
+            }
+            let mask = self.s.m.i8((1u8 << n) - 1);
+            let r = self.s.op(
+                block,
+                "rawBufferLoad.f32",
+                Attr::ReadOnly,
+                self.s.t.res_ret,
+                139,
+                &[h, at, u, mask, align],
+            );
+            for j in 0..n {
+                let x = self.s.m.extract(block, r, j);
+                out.push(self.as_int(x));
+            }
+        }
+        self.cur = here;
+        out
     }
 
     /// The heap index of a descriptor that may differ between lanes,

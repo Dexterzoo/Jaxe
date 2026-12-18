@@ -59,12 +59,6 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
-    Kept {
-        path: "lib.rs",
-        ours: 0x3609d132227b8697,
-        upstream: include_str!("../key-sources/v2026.12.18.7/lib.rs.txt"),
-        upstream_fnv: 0x77589e7033032235,
-    },
 ];
 
 /// The text the key takes for the file at `path` (under `src`), whose text

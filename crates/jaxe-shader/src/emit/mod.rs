@@ -243,6 +243,19 @@ pub fn join_edges() -> bool {
 /// MS_VS_OctaSLODWindFire has a fire-record loop before its group barrier.
 pub const WIND_FIRE_MESH: u64 = 0x6308_3c77_7948_927a;
 
+/// `JAXE_SMEM_VEC`: multi-dword scalar and global loads of host buffers
+/// (`s_buffer_load_dwordx2/x4/x8/x16` of a buffer picked from the view heap, of a table's
+/// buffer view, or of a table's constants at an offset the code computes;
+/// `global_load_dwordx2/x3/x4`) read up to four dwords by one raw load (`lower`'s
+/// `raw_dwords`) instead of one load per dword: an x8 load makes two reads where it made
+/// eight. The same values where D3D checks each component of a raw load against the view on
+/// its own. Off unless `1`. Part of the translation: the shader cache keys on it
+/// ([`crate::SWITCHES`]). By DexterZoo.
+pub fn smem_vec() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_SMEM_VEC").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// Which programs have their loops closed by a jump tested against the iteration limit at a way out of their own
 /// (`lower`'s `fold_limits`) instead of at the jump, by a second way out to the program's end. `JAXE_LOOP_FOLD`:
 /// Default to light gathers, the wind/fire mesh and the group programs with a barrier
