@@ -221,6 +221,46 @@ fn hardware_sample(cpu: Option<&Figures>, s: &Readings, commit: Option<(usize, u
 }
 
 #[test]
+fn cpu_temperature_reaches_the_hardware_log_without_a_gpu_reading() {
+    let readings = Readings {
+        cpu_temp: Some(68.2),
+        ..Default::default()
+    };
+    let line = hardware_sample(None, &readings, None);
+    assert!(line.contains("cpu_c=68 "));
+    assert!(!line.contains("gpu_c="));
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "start the Ryzen helper for this test process with both external monitors closed"]
+fn live_ryzen_temperature_reaches_the_hardware_log() {
+    assert_eq!(std::env::var("JAXE_RYZEN_TEMP").as_deref(), Ok("1"));
+    eprintln!(
+        "Waiting for the Ryzen temperature helper for PID {}",
+        std::process::id()
+    );
+    let start = Instant::now();
+    let mut samples = 0;
+    while start.elapsed() < Duration::from_secs(45) {
+        let s = sensors::sample(None, super::perf::CPU_TEMP);
+        if super::temperature::ryzen().is_some()
+            && let Some(t) = s.cpu_temp
+        {
+            let line = hardware_sample(None, &s, None);
+            assert!(line.contains(&format!("cpu_c={t:.0} ")));
+            eprintln!("hardware sample {line}");
+            samples += 1;
+            if samples == 3 {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1100));
+    }
+    panic!("expected three CPU temperature samples, received {samples}");
+}
+
+#[test]
 fn hardware_sample_separates_process_pressure_from_other_activity() {
     let mut s = Readings::default();
     assert!(hardware_sample(None, &s, None).is_empty());

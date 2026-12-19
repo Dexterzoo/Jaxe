@@ -146,7 +146,15 @@ Press **F9** once for compact stats and twice for the full panel. Hide individua
 | **CPU and GPU** | Check the busiest CPU threads, clock speeds and GPU load. CPU clock is an estimate. GPU busy time per game frame comes from queue activity and excludes generated frames. |
 | **Memory** | Compare VRAM usage with its budget and check free RAM. The full panel breaks down VRAM by pool. |
 
-**Missing CPU temperature?** Check **F10 → HUD → CPU temperature**. Run HWiNFO with shared memory enabled or MSI Afterburner with CPU temperature monitoring. Jaxe starts neither app and hides stale readings.
+**Missing CPU temperature?** Check **F10 → HUD → CPU temperature**. Look for °C after the clock speed on the **CPU** row. By default Jaxe reads HWiNFO shared memory or MSI Afterburner with CPU temperature monitoring enabled.
+
+**Ryzen without a monitor app** requires a Windows x64 build with the optional Jaxe sensor helper.
+
+1. Install the [AMD Ryzen Master Monitoring SDK](https://www.amd.com/en/developer/ryzen-master-monitoring-sdk.html) **3.1.1.5478** in its default folder. The Radeon driver alone is insufficient. AMD recommends running one monitoring tool at a time.
+2. Add `JAXE_RYZEN_TEMP=1` to **Advanced switches** and choose **Play** with the current engine.
+3. Windows asks to run `jaxe-ryzen-temp.exe` as administrator. Only approve the helper from a trusted build. Jaxe itself stays at its usual permissions. The helper samples once per second and exits with the game.
+
+If you decline the prompt or the reading becomes unavailable, Jaxe falls back to HWiNFO and then MSI Afterburner. Remove the switch to stop the prompts. Auto Tune and launcher benchmarks skip the helper.
 
 <details>
 <summary><strong>Find a hitch in the logs, even with F9 hidden</strong></summary>
@@ -243,7 +251,7 @@ The game log records the processor, memory speeds reported by firmware, and the 
 - **slow storage request** shows one slow worker request of at least 100 ms per reporting interval when available. Compare queue, source read, decode, cache and remaining worker time. Check the source first. A memory copy can also have a read time. File reads include OS and scheduling delays.
 - **storage waits** still measures the interval from submission to status completion. A status may wait for several requests. Its maximum can differ from the sampled request. To compare runs, repeat the same route in focus with settings and caches unchanged.
 
-Missing readings are unknown. CPU temperatures use live HWiNFO or MSI Afterburner shared readings when available. `hwinfo_thermal_limit` summarizes recognized thermal flags across sensors, which can include other adapters. These samples alone cannot confirm undervolting, cooling problems, or a particular app's memory use.
+Look for `cpu_c=` in the run log's **hardware sample** lines. F10 controls visibility only. Missing readings are unknown. `hwinfo_thermal_limit` summarizes recognized thermal flags across sensors, which can include other adapters. These samples alone cannot confirm undervolting, cooling problems, or a particular app's memory use.
 
 The additional diagnostics omit app lists, drive serial numbers and paths. The compact sharing ZIP keeps up to four recognized hardware lines from the start of a long log. Review the rest of the logs before sharing. To disable the additional lines, set `JAXE_HARDWARE_LOG=0` in the launcher's Advanced variables and restart. Remove it to restore logging.
 
@@ -257,6 +265,17 @@ cargo test --locked -p jaxe-core -p jaxe-gpu --lib
 ```
 
 The build produces the engine and CLI at `target\release\jaxe.exe`. For the complete playable package with the [PowerShell launcher](release/jaxe.ps1), use the [release ZIP](https://github.com/JaxeMaster/Jaxe/releases/latest).
+
+To include the optional Ryzen sensor, install AMD's Monitoring SDK **3.1.1.5478** and run the following from the repository root in an x64 Visual Studio Developer PowerShell.
+
+```powershell
+$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+$out = Join-Path $target 'release\ryzen-temp'
+New-Item -ItemType Directory -Force $out | Out-Null
+cl.exe /nologo /EHsc /std:c++17 /MT /O2 /I"$env:ProgramFiles\AMD\RyzenMasterMonitoringSDK\include" "/Fo$out\ryzen-temp.obj" "/Fe:$out\jaxe-ryzen-temp.exe" tools\ryzen-temp.cpp shell32.lib ole32.lib version.lib
+```
+
+Package only `jaxe-ryzen-temp.exe` in `bin\ryzen-temp` alongside the updated launcher and engine. Leave the AMD SDK, its headers, driver and DLLs out of the ZIP.
 
 Before publishing a release, check the final ZIP against its tag. For example, run
 `python -B tools/check_release_zip.py jaxe-v2026.12.18.17.zip --tag v2026.12.18.17`.

@@ -49,7 +49,7 @@
     "menu.hud.item.clocks.label": "CPU- und GPU-Takt",
     "menu.hud.item.cpu.about": "Der Anteil des Spiels an allen CPU-Kernen (das volle Panel zeigt auch die meistbelasteten Threads).",
     "menu.hud.item.cpu.label": "CPU",
-    "menu.hud.item.cpu_temp.about": "Sichtbar, wenn HWiNFO oder MSI Afterburner eine aktuelle CPU-Temperatur bereitstellt.",
+    "menu.hud.item.cpu_temp.about": "Zeigt die CPU-Temperatur aus dem Ryzen Master SDK, HWiNFO oder MSI Afterburner an.",
     "menu.hud.item.cpu_temp.label": "CPU-Temperatur",
     "menu.hud.item.errors.about": "Seit dem Start protokollierte Fehler und Warnungen, live gezählt.",
     "menu.hud.item.errors.label": "Fehler und Warnungen",

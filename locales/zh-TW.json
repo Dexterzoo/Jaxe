@@ -48,7 +48,7 @@
     "menu.hud.item.clocks.label": "CPU 和 GPU 時脈",
     "menu.hud.item.cpu.about": "遊戲佔全部 CPU 核心的比例（完整面板另加最忙的執行緒）。",
     "menu.hud.item.cpu.label": "CPU",
-    "menu.hud.item.cpu_temp.about": "當 HWiNFO 或 MSI Afterburner 分享目前的 CPU 溫度時顯示。",
+    "menu.hud.item.cpu_temp.about": "顯示 Ryzen Master SDK、HWiNFO 或 MSI Afterburner 提供的 CPU 溫度。",
     "menu.hud.item.cpu_temp.label": "CPU 溫度",
     "menu.hud.item.errors.about": "自啟動以來記錄的錯誤與警告，即時計數。",
     "menu.hud.item.errors.label": "錯誤與警告",
