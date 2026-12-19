@@ -4009,6 +4009,10 @@ impl State {
         if self.depth != 0 && self.depth_state != DEPTH_READ && self.targets.is_empty() {
             list.local_shadow.drawn(list, self.depth, p);
         }
+        // Shared by direct and indirect mesh calls, before their DRED markers.
+        if mesh {
+            crate::barriers::cable_wait(list, p.stages.iter().map(|s| s.shader.hash.as_str()));
+        }
         REC_PARTS[2].fetch_add(rec_tsc().wrapping_sub(ti), Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         {

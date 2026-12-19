@@ -6280,6 +6280,7 @@ sw.JAXE_LOAD_RESET|0 desactiva el reinicio autom\u00e1tico de fotogramas tras la
 sw.JAXE_HEAP_FIRST_LANE|Correcci\u00f3n de cierres en AMD, parte 1: los \u00edndices del heap de descriptores se leen como un solo valor por wave. 0 lo fuerza a off.
 sw.JAXE_TITLE_PRIO_CLAMP|Las prioridades de los hilos del juego se limitan a 'por encima de lo normal': los hilos que el juego eleva a la m\u00e1xima prioridad desplazan a los que espera (la inversi\u00f3n de prioridad; en el build de referencia, los frames de m\u00e1s de 50 ms bajaron del 13-28 % al 2 %). 0 lo desactiva.
 sw.JAXE_MESH_COUNTS|Correcci\u00f3n de cierres en AMD, parte 2: los programas de malla declaran los recuentos que realmente escriben.
+sw.JAXE_CABLE_BARRIER|Experimental. Sincroniza el renderizado de cables para investigar bloqueos de la GPU. Puede reducir los FPS. Desactivado por defecto.
 sw.JAXE_OWNED_SLAB|Desactiva colocar copias propiedad de la GPU en heaps compartidos para evitar bloqueos de la GPU al cargar el mundo en tarjetas AMD RX 7000 (RDNA 3).
 sw.JAXE_D3D12_DRED|Datos de cierres: registra detalles de los cierres de la GPU. Cuesta fps (alrededor de un 13 % medido en otro lugar); \u00fasalo solo para captar un cierre.
 sw.JAXE_PERF_OVERLAY|Panel de rendimiento F9 activado al inicio.
@@ -6604,6 +6605,7 @@ sw.JAXE_PRELOAD_THREADS|Threads de construction des shaders : low, medium ou max
 sw.JAXE_LOAD_RESET|0 d\u00e9sactive la r\u00e9initialisation automatique des images apr\u00e8s les chargements (le launcher l'active sur les cartes de moins de 12 Go).
 sw.JAXE_HEAP_FIRST_LANE|Correctif de plantages AMD, partie 1 : les indices du heap de descripteurs sont lus comme une seule valeur par wave. 0 force off.
 sw.JAXE_MESH_COUNTS|Correctif de plantages AMD, partie 2 : les programmes de mesh d\u00e9clarent les nombres qu'ils \u00e9crivent r\u00e9ellement.
+sw.JAXE_CABLE_BARRIER|Exp\u00e9rimental. Synchronise le rendu des c\u00e2bles pour \u00e9tudier les blocages du GPU. Peut r\u00e9duire la fr\u00e9quence d\u2019images. D\u00e9sactiv\u00e9 par d\u00e9faut.
 sw.JAXE_OWNED_SLAB|D\u00e9sactive le placement de copies appartenant au GPU dans des heaps partag\u00e9s pour \u00e9viter les blocages du GPU au chargement du monde sur cartes AMD RX 7000 (RDNA 3).
 sw.JAXE_D3D12_DRED|Donn\u00e9es de plantage : enregistre les d\u00e9tails des plantages GPU. Co\u00fbte des FPS (environ 13 % mesur\u00e9 ailleurs) ; \u00e0 utiliser seulement pour capturer un plantage.
 sw.JAXE_PERF_OVERLAY|Panneau de performance F9 activ\u00e9 au d\u00e9marrage.
@@ -6928,6 +6930,7 @@ sw.JAXE_PRELOAD_THREADS|Threads de constru\u00e7\u00e3o de shaders: low, medium 
 sw.JAXE_LOAD_RESET|0 desliga o rein\u00edcio autom\u00e1tico de quadros ap\u00f3s carregamentos (o launcher o liga em placas abaixo de 12 GB).
 sw.JAXE_HEAP_FIRST_LANE|Corre\u00e7\u00e3o de falhas na AMD, parte 1: os \u00edndices do heap de descritores s\u00e3o lidos como um \u00fanico valor por wave. 0 for\u00e7a o off.
 sw.JAXE_MESH_COUNTS|Corre\u00e7\u00e3o de falhas na AMD, parte 2: os programas de malha declaram as contagens que realmente escrevem.
+sw.JAXE_CABLE_BARRIER|Experimental. Sincroniza a renderiza\u00e7\u00e3o dos cabos para investigar travamentos da GPU. Pode reduzir o FPS. Desativado por padr\u00e3o.
 sw.JAXE_OWNED_SLAB|Desativa colocar c\u00f3pias pertencentes \u00e0 GPU em heaps compartilhados, para evitar travamentos da GPU ao carregar o mundo em placas AMD RX 7000 (RDNA 3).
 sw.JAXE_D3D12_DRED|Dados de falhas: registra detalhes das falhas da GPU. Custa FPS (cerca de 13 % medido em outro lugar); use s\u00f3 para capturar uma falha.
 sw.JAXE_PERF_OVERLAY|Painel de desempenho F9 ligado ao iniciar.
@@ -7237,6 +7240,7 @@ sw.JAXE_PRELOAD_THREADS|\u7740\u8272\u5668\u6784\u5efa\u7ebf\u7a0b\uff1alow\u300
 sw.JAXE_LOAD_RESET|0 \u5173\u95ed\u52a0\u8f7d\u540e\u7684\u81ea\u52a8\u5e27\u91cd\u7f6e\uff08\u542f\u52a8\u5668\u5728 12 GB \u4ee5\u4e0b\u7684\u663e\u5361\u4e0a\u4f1a\u5c06\u5176\u5f00\u542f\uff09\u3002
 sw.JAXE_HEAP_FIRST_LANE|AMD \u5d29\u6e83\u4fee\u590d\uff0c\u7b2c 1 \u90e8\u5206\uff1a\u63cf\u8ff0\u7b26\u5806\u7d22\u5f15\u6309\u6bcf\u4e2a wave \u8bfb\u53d6\u4e3a\u4e00\u4e2a\u503c\u30020 \u5f3a\u5236\u5173\u95ed\u3002
 sw.JAXE_MESH_COUNTS|AMD \u5d29\u6e83\u4fee\u590d\uff0c\u7b2c 2 \u90e8\u5206\uff1a\u7f51\u683c\u7a0b\u5e8f\u58f0\u660e\u5176\u5b9e\u9645\u5199\u5165\u7684\u6570\u91cf\u3002
+sw.JAXE_CABLE_BARRIER|\u5b9e\u9a8c\u6027\u9009\u9879\u3002\u540c\u6b65\u7535\u7ebf\u6e32\u67d3\u4ee5\u6392\u67e5 GPU \u5361\u6b7b\u95ee\u9898\u3002\u53ef\u80fd\u964d\u4f4e\u5e27\u7387\uff0c\u9ed8\u8ba4\u5173\u95ed\u3002
 sw.JAXE_OWNED_SLAB|\u7981\u6b62\u628a GPU \u72ec\u5360\u7684\u526f\u672c\u653e\u5165\u5171\u4eab\u5806\uff0c\u4ee5\u9632\u6b62 AMD RX 7000 (RDNA 3) \u663e\u5361\u5728\u4e16\u754c\u52a0\u8f7d\u65f6 GPU \u6302\u8d77\u3002
 sw.JAXE_D3D12_DRED|\u5d29\u6e83\u6570\u636e\uff1a\u8bb0\u5f55 GPU \u5d29\u6e83\u8be6\u60c5\u3002\u4f1a\u964d\u4f4e\u5e27\u7387\uff08\u5176\u4ed6\u73af\u5883\u6d4b\u5f97\u7ea6 13 %\uff09\uff1b\u4ec5\u5728\u9700\u8981\u6355\u83b7\u5d29\u6e83\u65f6\u4f7f\u7528\u3002
 sw.JAXE_PERF_OVERLAY|\u542f\u52a8\u65f6\u5f00\u542f F9 \u6027\u80fd\u9762\u677f\u3002
@@ -7564,6 +7568,7 @@ sw.JAXE_PRELOAD_THREADS|\u8457\u8272\u5668\u7de8\u8b6f\u57f7\u884c\u7dd2\uff1alo
 sw.JAXE_LOAD_RESET|0 \u95dc\u9589\u8f09\u5165\u5f8c\u7684\u81ea\u52d5\u5e40\u91cd\u8a2d\uff08\u555f\u52d5\u5668\u5728 12 GB \u4ee5\u4e0b\u7684\u986f\u793a\u5361\u4e0a\u6703\u5c07\u5176\u958b\u555f\uff09\u3002
 sw.JAXE_HEAP_FIRST_LANE|AMD \u5d29\u6f70\u4fee\u5fa9\uff0c\u7b2c 1 \u90e8\u5206\uff1a\u63cf\u8ff0\u7b26\u5806\u7d22\u5f15\u6309\u6bcf\u500b wave \u8b80\u53d6\u70ba\u4e00\u500b\u503c\u30020 \u5f37\u5236\u95dc\u9589\u3002
 sw.JAXE_MESH_COUNTS|AMD \u5d29\u6f70\u4fee\u5fa9\uff0c\u7b2c 2 \u90e8\u5206\uff1a\u7db2\u683c\u7a0b\u5f0f\u5ba3\u544a\u5176\u5be6\u969b\u5beb\u5165\u7684\u6578\u91cf\u3002
+sw.JAXE_CABLE_BARRIER|\u5be6\u9a57\u6027\u9078\u9805\u3002\u540c\u6b65\u96fb\u7dda\u7e6a\u88fd\u4ee5\u6392\u67e5 GPU \u7576\u6a5f\u554f\u984c\u3002\u53ef\u80fd\u964d\u4f4e\u5e40\u7387\uff0c\u9810\u8a2d\u95dc\u9589\u3002
 sw.JAXE_OWNED_SLAB|\u7981\u6b62\u628a GPU \u7368\u4f54\u7684\u526f\u672c\u653e\u5165\u5171\u4eab\u5806\uff0c\u4ee5\u9632\u6b62 AMD RX 7000 (RDNA 3) \u986f\u793a\u5361\u5728\u4e16\u754c\u8f09\u5165\u6642 GPU \u7576\u6a5f\u3002
 sw.JAXE_D3D12_DRED|\u5d29\u6f70\u8cc7\u6599\uff1a\u8a18\u9304 GPU \u5d29\u6f70\u8a73\u60c5\u3002\u6703\u964d\u4f4e\u5e40\u7387\uff08\u5176\u4ed6\u74b0\u5883\u6e2c\u5f97\u7d04 13%\uff09\uff1b\u50c5\u5728\u9700\u8981\u9396\u5b9a\u5d29\u6f70\u6642\u4f7f\u7528\u3002
 sw.JAXE_PERF_OVERLAY|\u555f\u52d5\u6642\u958b\u555f F9 \u6548\u80fd\u9762\u677f\u3002
@@ -7841,6 +7846,7 @@ sw.JAXE_PRELOAD_THREADS|\uc170\uc774\ub354 \ube4c\ub4dc \uc2a4\ub808\ub4dc: low,
 sw.JAXE_LOAD_RESET|0\uc740 \ub85c\ub529 \ud6c4 \uc790\ub3d9 \ud504\ub808\uc784 \ub9ac\uc14b\uc744 \ub055\ub2c8\ub2e4(\ub7f0\ucc98\ub294 VRAM 12 GB \ubbf8\ub9cc \uadf8\ub798\ud53d\uce74\ub4dc\uc5d0\uc11c \uc774\ub97c \ucf2d\ub2c8\ub2e4).
 sw.JAXE_HEAP_FIRST_LANE|AMD \ud06c\ub798\uc2dc \uc218\uc815 1\ubd80: \ub514\uc2a4\ud06c\ub9bd\ud130 \ud799 \uc778\ub371\uc2a4\ub97c \uc6e8\uc774\ube0c\ub2f9 \ud558\ub098\uc758 \uac12\uc73c\ub85c \uc77d\uc2b5\ub2c8\ub2e4. 0\uc740 \uac15\uc81c\ub85c \ub055\ub2c8\ub2e4.
 sw.JAXE_MESH_COUNTS|AMD \ud06c\ub798\uc2dc \uc218\uc815 2\ubd80: \uba54\uc2dc \ud504\ub85c\uadf8\ub7a8\uc774 \uc2e4\uc81c\ub85c \uae30\ub85d\ud558\ub294 \uac1c\uc218\ub97c \uc120\uc5b8\ud569\ub2c8\ub2e4.
+sw.JAXE_CABLE_BARRIER|\uc2e4\ud5d8\uc6a9 \uae30\ub2a5\uc785\ub2c8\ub2e4. GPU \uba48\ucda4 \ud604\uc0c1\uc744 \uc870\uc0ac\ud558\uae30 \uc704\ud574 \uc804\uc120 \ub80c\ub354\ub9c1\uc744 \ub3d9\uae30\ud654\ud569\ub2c8\ub2e4. FPS\uac00 \ub0ae\uc544\uc9c8 \uc218 \uc788\uc73c\uba70 \uae30\ubcf8\uac12\uc740 \uaebc\uc9d0\uc785\ub2c8\ub2e4.
 sw.JAXE_OWNED_SLAB|GPU \uc804\uc6a9 \uc0ac\ubcf8\uc744 \uacf5\uc720 \ud799\uc5d0 \ub450\uc9c0 \uc54a\ub3c4\ub85d \ud558\uc5ec, AMD RX 7000 (RDNA 3) \uadf8\ub798\ud53d\uce74\ub4dc\uc5d0\uc11c \uc6d4\ub4dc \ub85c\ub529 \uc911 GPU\uac00 \uba48\ucd94\ub294 \ud604\uc0c1\uc744 \ubc29\uc9c0\ud569\ub2c8\ub2e4.
 sw.JAXE_D3D12_DRED|\ud06c\ub798\uc2dc \ub370\uc774\ud130: GPU \ud06c\ub798\uc2dc \uc0c1\uc138 \uc815\ubcf4\ub97c \uae30\ub85d\ud569\ub2c8\ub2e4. \ud504\ub808\uc784 \ub808\uc774\ud2b8\uac00 \ub5a8\uc5b4\uc9d1\ub2c8\ub2e4(\ub2e4\ub978 \ud658\uacbd\uc5d0\uc11c \uc57d 13% \uce21\uc815). \ud06c\ub798\uc2dc\ub97c \uc7a1\uc544\ub0bc \ub54c\ub9cc \uc0ac\uc6a9\ud558\uc138\uc694.
 sw.JAXE_PERF_OVERLAY|\uc2dc\uc791\ud560 \ub54c F9 \uc131\ub2a5 \ud328\ub110\uc744 \ucf2d\ub2c8\ub2e4.
@@ -8168,6 +8174,7 @@ sw.JAXE_PRELOAD_THREADS|\u30b7\u30a7\u30fc\u30c0\u30fc\u30d3\u30eb\u30c9\u306e\u
 sw.JAXE_LOAD_RESET|0 \u306f\u8aad\u307f\u8fbc\u307f\u5f8c\u306e\u81ea\u52d5\u30d5\u30ec\u30fc\u30e0\u30ea\u30bb\u30c3\u30c8\u3092\u30aa\u30d5\u306b\u3057\u307e\u3059\uff08\u30e9\u30f3\u30c1\u30e3\u30fc\u306f VRAM 12 GB \u672a\u6e80\u306e\u30ab\u30fc\u30c9\u3067\u30aa\u30f3\u306b\u3057\u307e\u3059\uff09\u3002
 sw.JAXE_HEAP_FIRST_LANE|AMD \u30af\u30e9\u30c3\u30b7\u30e5\u4fee\u6b63 \u305d\u306e1: \u30c7\u30a3\u30b9\u30af\u30ea\u30d7\u30bf\u30d2\u30fc\u30d7\u306e\u30a4\u30f3\u30c7\u30c3\u30af\u30b9\u3092\u30a6\u30a7\u30fc\u30d6\u3054\u3068\u306b1\u3064\u306e\u5024\u3068\u3057\u3066\u8aad\u307f\u307e\u3059\u30020 \u3067\u5f37\u5236\u30aa\u30d5\u3002
 sw.JAXE_MESH_COUNTS|AMD \u30af\u30e9\u30c3\u30b7\u30e5\u4fee\u6b63 \u305d\u306e2: \u30e1\u30c3\u30b7\u30e5\u30d7\u30ed\u30b0\u30e9\u30e0\u304c\u5b9f\u969b\u306b\u66f8\u304d\u8fbc\u3080\u6570\u3092\u5ba3\u8a00\u3057\u307e\u3059\u3002
+sw.JAXE_CABLE_BARRIER|\u5b9f\u9a13\u7528\u3002GPU \u306e\u30cf\u30f3\u30b0\u3092\u8abf\u3079\u308b\u305f\u3081\u3001\u96fb\u7dda\u306e\u63cf\u753b\u3092\u540c\u671f\u3057\u307e\u3059\u3002FPS \u304c\u4f4e\u4e0b\u3059\u308b\u5834\u5408\u304c\u3042\u308a\u307e\u3059\u3002\u521d\u671f\u8a2d\u5b9a\u306f\u30aa\u30d5\u3067\u3059\u3002
 sw.JAXE_OWNED_SLAB|GPU \u5c02\u6709\u306e\u30b3\u30d4\u30fc\u3092\u5171\u6709\u30d2\u30fc\u30d7\u306b\u7f6e\u304b\u306a\u3044\u3088\u3046\u306b\u3057\u3001AMD RX 7000 (RDNA 3) \u30ab\u30fc\u30c9\u3067\u30ef\u30fc\u30eb\u30c9\u8aad\u307f\u8fbc\u307f\u4e2d\u306bGPU\u304c\u30cf\u30f3\u30b0\u3059\u308b\u306e\u3092\u9632\u304e\u307e\u3059\u3002
 sw.JAXE_D3D12_DRED|\u30af\u30e9\u30c3\u30b7\u30e5\u30c7\u30fc\u30bf: GPU \u30af\u30e9\u30c3\u30b7\u30e5\u306e\u8a73\u7d30\u3092\u8a18\u9332\u3057\u307e\u3059\u3002\u30d5\u30ec\u30fc\u30e0\u30ec\u30fc\u30c8\u304c\u4e0b\u304c\u308a\u307e\u3059\uff08\u4ed6\u74b0\u5883\u3067\u7d04 13% \u3092\u8a08\u6e2c\uff09\u3002\u30af\u30e9\u30c3\u30b7\u30e5\u3092\u6355\u6349\u3057\u305f\u3044\u3068\u304d\u3060\u3051\u4f7f\u3063\u3066\u304f\u3060\u3055\u3044\u3002
 sw.JAXE_PERF_OVERLAY|\u8d77\u52d5\u6642\u306b F9 \u30d1\u30d5\u30a9\u30fc\u30de\u30f3\u30b9\u30d1\u30cd\u30eb\u3092\u30aa\u30f3\u306b\u3057\u307e\u3059\u3002
@@ -8566,6 +8573,7 @@ sw.JAXE_PRELOAD_THREADS|\u041f\u043e\u0442\u043e\u043a\u0438 \u0441\u0431\u043e\
 sw.JAXE_LOAD_RESET|0 \u043e\u0442\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u0430\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438\u0439 \u0441\u0431\u0440\u043e\u0441 \u043a\u0430\u0434\u0440\u043e\u0432 \u043f\u043e\u0441\u043b\u0435 \u0437\u0430\u0433\u0440\u0443\u0437\u043e\u043a (\u043b\u0430\u0443\u043d\u0447\u0435\u0440 \u0432\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u0435\u0433\u043e \u043d\u0430 \u043a\u0430\u0440\u0442\u0430\u0445 \u0434\u043e 12 \u0413\u0411).
 sw.JAXE_HEAP_FIRST_LANE|\u0418\u0441\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u0435 \u0432\u044b\u043b\u0435\u0442\u043e\u0432 \u043d\u0430 AMD, \u0447\u0430\u0441\u0442\u044c 1: \u0438\u043d\u0434\u0435\u043a\u0441\u044b \u043a\u0443\u0447\u0438 \u0434\u0435\u0441\u043a\u0440\u0438\u043f\u0442\u043e\u0440\u043e\u0432 \u0447\u0438\u0442\u0430\u044e\u0442\u0441\u044f \u043a\u0430\u043a \u043e\u0434\u043d\u043e \u0437\u043d\u0430\u0447\u0435\u043d\u0438\u0435 \u043d\u0430 wave. 0 \u043f\u0440\u0438\u043d\u0443\u0434\u0438\u0442\u0435\u043b\u044c\u043d\u043e \u043e\u0442\u043a\u043b\u044e\u0447\u0430\u0435\u0442.
 sw.JAXE_MESH_COUNTS|\u0418\u0441\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u0435 \u0432\u044b\u043b\u0435\u0442\u043e\u0432 \u043d\u0430 AMD, \u0447\u0430\u0441\u0442\u044c 2: mesh-\u043f\u0440\u043e\u0433\u0440\u0430\u043c\u043c\u044b \u043e\u0431\u044a\u044f\u0432\u043b\u044f\u044e\u0442 \u0442\u0435 \u043a\u043e\u043b\u0438\u0447\u0435\u0441\u0442\u0432\u0430, \u043a\u043e\u0442\u043e\u0440\u044b\u0435 \u0440\u0435\u0430\u043b\u044c\u043d\u043e \u0437\u0430\u043f\u0438\u0441\u044b\u0432\u0430\u044e\u0442.
+sw.JAXE_CABLE_BARRIER|\u042d\u043a\u0441\u043f\u0435\u0440\u0438\u043c\u0435\u043d\u0442\u0430\u043b\u044c\u043d\u0430\u044f \u0441\u0438\u043d\u0445\u0440\u043e\u043d\u0438\u0437\u0430\u0446\u0438\u044f \u043e\u0442\u0440\u0438\u0441\u043e\u0432\u043a\u0438 \u043f\u0440\u043e\u0432\u043e\u0434\u043e\u0432 \u0434\u043b\u044f \u0434\u0438\u0430\u0433\u043d\u043e\u0441\u0442\u0438\u043a\u0438 \u0437\u0430\u0432\u0438\u0441\u0430\u043d\u0438\u0439 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u044b. \u041c\u043e\u0436\u0435\u0442 \u0441\u043d\u0438\u0437\u0438\u0442\u044c FPS. \u041f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e \u0432\u044b\u043a\u043b\u044e\u0447\u0435\u043d\u0430.
 sw.JAXE_OWNED_SLAB|\u041e\u0442\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u0440\u0430\u0437\u043c\u0435\u0449\u0435\u043d\u0438\u0435 \u043f\u0440\u0438\u043d\u0430\u0434\u043b\u0435\u0436\u0430\u0449\u0438\u0445 GPU \u043a\u043e\u043f\u0438\u0439 \u0432 \u043e\u0431\u0449\u0438\u0445 \u043a\u0443\u0447\u0430\u0445, \u0447\u0442\u043e\u0431\u044b \u0438\u0437\u0431\u0435\u0436\u0430\u0442\u044c \u0437\u0430\u0432\u0438\u0441\u0430\u043d\u0438\u0439 GPU \u043f\u0440\u0438 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0435 \u043c\u0438\u0440\u0430 \u043d\u0430 \u043a\u0430\u0440\u0442\u0430\u0445 AMD RX 7000 (RDNA 3).
 sw.JAXE_D3D12_DRED|\u0414\u0430\u043d\u043d\u044b\u0435 \u0441\u0431\u043e\u0435\u0432: \u0437\u0430\u043f\u0438\u0441\u044b\u0432\u0430\u0435\u0442 \u0434\u0435\u0442\u0430\u043b\u0438 \u0441\u0431\u043e\u0435\u0432 GPU. \u0421\u0442\u043e\u0438\u0442 \u0447\u0430\u0441\u0442\u043e\u0442\u044b \u043a\u0430\u0434\u0440\u043e\u0432 (\u043e\u043a\u043e\u043b\u043e 13 % \u043f\u043e \u0437\u0430\u043c\u0435\u0440\u0430\u043c \u0432 \u0434\u0440\u0443\u0433\u0438\u0445 \u043c\u0435\u0441\u0442\u0430\u0445); \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0439\u0442\u0435 \u0442\u043e\u043b\u044c\u043a\u043e \u0447\u0442\u043e\u0431\u044b \u043f\u043e\u0439\u043c\u0430\u0442\u044c \u0441\u0431\u043e\u0439.
 sw.JAXE_PERF_OVERLAY|\u041f\u0430\u043d\u0435\u043b\u044c \u043f\u0440\u043e\u0438\u0437\u0432\u043e\u0434\u0438\u0442\u0435\u043b\u044c\u043d\u043e\u0441\u0442\u0438 F9 \u0432\u043a\u043b\u044e\u0447\u0435\u043d\u0430 \u043f\u0440\u0438 \u0441\u0442\u0430\u0440\u0442\u0435.
@@ -8893,6 +8901,7 @@ sw.JAXE_PRELOAD_THREADS|Shader-Build-Threads: low, medium oder max. Weniger hilf
 sw.JAXE_LOAD_RESET|0 schaltet das automatische Zur\u00fccksetzen der Bilder nach dem Laden aus (der Launcher schaltet es auf Karten unter 12 GB ein).
 sw.JAXE_HEAP_FIRST_LANE|AMD-Absturzfix, Teil 1: Descriptor-Heap-Indizes werden als ein Wert pro Wave gelesen. 0 schaltet es ab.
 sw.JAXE_MESH_COUNTS|AMD-Absturzfix, Teil 2: Mesh-Programme geben die Anzahlen an, die sie wirklich schreiben.
+sw.JAXE_CABLE_BARRIER|Experimentell. Synchronisiert die Darstellung von Stromleitungen zur Untersuchung von GPU-H\u00e4ngern. Kann die Bildrate senken. Standardm\u00e4\u00dfig aus.
 sw.JAXE_OWNED_SLAB|Verhindert GPU-eigene Kopien in gemeinsamen Heaps, um GPU-H\u00e4nger beim Welt-Laden auf AMD-RX-7000-Karten (RDNA 3) zu vermeiden.
 sw.JAXE_D3D12_DRED|Absturzdaten: zeichnet Details zu GPU-Abst\u00fcrzen auf. Kostet Bildrate (anderswo etwa 13 % gemessen); nur nutzen, um einen Absturz einzufangen.
 sw.JAXE_PERF_OVERLAY|F9-Leistungspanel beim Start an.
@@ -9220,6 +9229,7 @@ sw.JAXE_PRELOAD_THREADS|Shader derleme i\u015f par\u00e7ac\u0131klar\u0131: low,
 sw.JAXE_LOAD_RESET|0 y\u00fcklemelerden sonraki otomatik kare s\u0131f\u0131rlamay\u0131 kapat\u0131r (ba\u015flat\u0131c\u0131 bunu 12 GB alt\u0131 kartlarda a\u00e7ar).
 sw.JAXE_HEAP_FIRST_LANE|AMD \u00e7\u00f6kme d\u00fczeltmesi, 1. k\u0131s\u0131m: descriptor heap indeksleri dalga ba\u015f\u0131na tek de\u011fer olarak okunur. 0 kapatmay\u0131 zorlar.
 sw.JAXE_MESH_COUNTS|AMD \u00e7\u00f6kme d\u00fczeltmesi, 2. k\u0131s\u0131m: mesh programlar\u0131 ger\u00e7ekten yazd\u0131klar\u0131 say\u0131lar\u0131 bildirir.
+sw.JAXE_CABLE_BARRIER|Deneysel. GPU kilitlenmelerini ara\u015ft\u0131rmak i\u00e7in kablo \u00e7izimini e\u015fzamanlar. FPS d\u00fc\u015febilir. Varsay\u0131lan olarak kapal\u0131d\u0131r.
 sw.JAXE_OWNED_SLAB|AMD RX 7000 (RDNA 3) kartlarda d\u00fcnya y\u00fcklenirken GPU tak\u0131lmalar\u0131n\u0131 \u00f6nlemek i\u00e7in GPU'ya ait kopyalar\u0131n payla\u015f\u0131ml\u0131 heap'lere yerle\u015ftirilmesini kapat\u0131r.
 sw.JAXE_D3D12_DRED|\u00c7\u00f6kme verisi: GPU \u00e7\u00f6kme ayr\u0131nt\u0131lar\u0131n\u0131 kaydeder. Kare h\u0131z\u0131na mal olur (ba\u015fka yerde \u00f6l\u00e7\u00fclen yakla\u015f\u0131k 13 %); yaln\u0131zca bir \u00e7\u00f6kmeyi yakalamak i\u00e7in kullan.
 sw.JAXE_PERF_OVERLAY|Ba\u015flang\u0131\u00e7ta F9 performans paneli a\u00e7\u0131k.
@@ -11994,7 +12004,7 @@ function Show-SwitchesGuide {
         JAXE_ANTILAG2 = '0'; JAXE_EVEN_PACING = '0'; JAXE_BORDERLESS_SHORT = '0'; JAXE_NO_TEARING = '0'; JAXE_VSYNC = '0'; JAXE_MNK = '1'
         JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '1'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
         JAXE_OWNED_SLAB = '0'; JAXE_PERF_OVERLAY = '0'; JAXE_NO_MODS = '0'; JAXE_OWNED_ADDONS = '1'
-        JAXE_VIGNETTE = 'off'; JAXE_DOF = 'off'; JAXE_GUARD_MESH_INDIRECT = '0'
+        JAXE_VIGNETTE = 'off'; JAXE_DOF = 'off'; JAXE_GUARD_MESH_INDIRECT = '0'; JAXE_CABLE_BARRIER = '0'
         JAXE_WEATHER_FIX = '1'; JAXE_RAIN_FIX = '1'; JAXE_RADEON_LIGHTING = '0'
     }
     # Rows that apply to this PC's graphics card are drawn in the accent colour.
@@ -12100,6 +12110,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_KEEP_MIN_FREE_MB', '8192', 'Free space to keep on the cache drive in MiB, minimum 2048. New cache writes pause when space runs low.')
         ,@('JAXE_MESH_COUNTS', 'exact', 'AMD crash fix, part 2: mesh programs declare the counts they really write.')
         ,@('JAXE_GUARD_MESH_INDIRECT', '1', 'Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this on RX 6700M, 6700 XT, 7900 XT and 7900 XTX. May reduce performance or hide geometry.')
+        ,@('JAXE_CABLE_BARRIER', '1', 'Experimental. Synchronizes power line draws to investigate GPU hangs. May lower FPS. Off by default.')
         ,@('JAXE_OWNED_SLAB', '1', 'Disables placing GPU-owned copies into shared heaps to prevent world-load GPU hangs on AMD RX 7000 (RDNA 3) cards.')
         ,@('JAXE_D3D12_DRED', '1', 'Crash data: records GPU crash details. Costs frame rate (about 13 % measured elsewhere); use only to catch a crash.')
         ,@('JAXE_PERF_OVERLAY', '1', 'F9 performance panel on at start.')
