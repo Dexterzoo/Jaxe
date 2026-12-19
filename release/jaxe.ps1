@@ -734,7 +734,10 @@ public static bool On() {
 }
 # Quick setup selects one neural renderer. Resolve its preset on a copy so
 # switching back restores the user's AMD-NR settings. Keep older advanced profiles.
-function Resolve-AmdNrQuick($s, $hw) {
+function Resolve-AmdNrQuick($s, $hw, [switch]$OverridesOnly) {
+    # The UI needs just the fields owned by the AMD-NR preset, including values
+    # that happen to match the player's saved Custom choices.
+    if ($OverridesOnly -and $s.AmdNrQuickNr -ne 'On') { return @{} }
     # Ray reconstruction / path tracing are not offered here: AMD-NR's Ray Regeneration only replaces a game's DLSS Ray
     # Reconstruction call, and this title makes none (players saw no Ray Regeneration with GPU spoofing either).
     if ($s.AmdNrQuickNr -eq 'Native Mochi') {
@@ -746,10 +749,11 @@ function Resolve-AmdNrQuick($s, $hw) {
         return $o
     }
     if ($s.AmdNrQuickNr -ne 'On') { return $s }
-    $o = [ordered]@{}; foreach ($k in @($s.Keys)) { $o[$k] = $s[$k] }
+    if ($OverridesOnly) { $o = @{} }
+    else { $o = [ordered]@{}; foreach ($k in @($s.Keys)) { $o[$k] = $s[$k] } }
     $p = [string]$s.AmdNrQuickPreset
     $o.AmdNrEnabled = 'On'
-    if ($o.AmdNrRuntime -eq 'Off') { $o.AmdNrRuntime = 'Auto' }
+    if ($s.AmdNrRuntime -eq 'Off') { $o.AmdNrRuntime = 'Auto' }
     if ($p -ne 'Custom') {
         $o.AmdNrFgPacing = switch ($p) { 'Quality' { 'Smooth (Extra pacing)' } 'Low latency' { 'Low latency' } default { 'Auto' } }
         $o.AmdNrPasses = switch ($p) { 'Quality' { '3' } 'Low latency' { '1' } default { '2' } }
@@ -6054,6 +6058,7 @@ nr.native|Native Mochi (experimental)
 page.Neural.sub|Elige un motor y un ajuste. Al jugar, Jaxe comprueba el modelo. El renderizado neuronal consume tiempo de GPU.
 help.AmdNrQuickNr|Con FSR o XeSS, Native Mochi ejecuta el modelo de DLSS 5 en Jaxe en RX 7000 y 9000. AMD-NR usa OptiScaler.
 nr.nativePreset|Balanced se aplica antes del reescalado y Quality despu\u00e9s. Low latency usa el 75% antes del reescalado. Custom permite reutilizar un fotograma.
+nr.managed|Elige {0} para ajustar los valores del preajuste. En instalaciones gestionadas por Jaxe, los cambios del men\u00fa del juego solo duran una sesi\u00f3n.
 nr.skip|Si omites este paso, se mantienen el reescalado y la generaci\u00f3n de fotogramas.
 help.Compile|Ambos modos usan la misma cach\u00e9 de shaders. Smooth limita la espera al dibujar objetos en cada fotograma, por lo que algunos pueden aparecer tarde. Los efectos de una sola vez siguen esperando. Complete espera a que el pipeline est\u00e9 listo y puede provocar tirones.
 help.Theme|Los colores de este launcher y del men\u00fa F10 y el panel F9 del juego.\nPurple: noche ne\u00f3n con siluetas de palmeras. Red: negro y rojo con un tenue tejido de carbono. Midnight: azul pizarra y cian el\u00e9ctrico con una cuadr\u00edcula de micropuntos. Santos: grafito y verde esmeralda con siluetas del horizonte de Los Santos a los lados. Gold: obsidiana y oro de lujo con un tenue patr\u00f3n dorado. Synth: ciruela medianoche y rosa ne\u00f3n con l\u00edneas de cuadr\u00edcula retro. Slate: gris de estudio neutro y limpio con acentos plateados fr\u00edos, sin patr\u00f3n. Red, Santos y Gold dan a los men\u00fas del juego el aspecto oscuro (JAXE_THEME red); los dem\u00e1s conservan los colores del juego. El launcher cambia de color al instante, sin reiniciar.
@@ -6379,6 +6384,7 @@ nr.native|Native Mochi (exp\u00e9rimental)
 page.Neural.sub|Choisissez un moteur et un pr\u00e9r\u00e9glage. Jaxe v\u00e9rifie le mod\u00e8le au lancement. Le rendu neuronal consomme du temps GPU.
 help.AmdNrQuickNr|Avec FSR ou XeSS, Native Mochi ex\u00e9cute le mod\u00e8le de DLSS 5 dans Jaxe sur RX 7000 et 9000. AMD-NR utilise OptiScaler.
 nr.nativePreset|Balanced intervient avant la mise \u00e0 l\u2019\u00e9chelle et Quality apr\u00e8s. Low latency travaille \u00e0 75 % avant la mise \u00e0 l\u2019\u00e9chelle. Custom permet de r\u00e9utiliser une image.
+nr.managed|Choisissez {0} pour modifier les r\u00e9glages du pr\u00e9r\u00e9glage. Si Jaxe g\u00e8re AMD-NR, les changements faits en jeu ne durent que le temps de la session.
 nr.skip|Ignorer cette \u00e9tape conserve la mise \u00e0 l\u2019\u00e9chelle et la g\u00e9n\u00e9ration d\u2019images.
 help.Compile|Les deux modes utilisent le m\u00eame cache de shaders. Smooth limite l\u2019attente pour les dessins r\u00e9p\u00e9t\u00e9s. Certains objets peuvent appara\u00eetre en retard. Les effets ponctuels attendent toujours. Complete attend que le pipeline soit pr\u00eat, ce qui peut provoquer des saccades.
 help.Theme|Les couleurs de ce launcher, du menu F10 et du panneau F9 du jeu.\nPurple : nuit n\u00e9on avec silhouettes de palmiers. Red : noir et rouge avec un l\u00e9ger tramage carbone. Midnight : bleu ardoise et cyan \u00e9lectrique avec une grille de micro-points. Santos : graphite et vert \u00e9meraude avec des silhouettes de l'horizon de Los Santos sur les c\u00f4t\u00e9s. Gold : obsidienne et or luxueux avec un motif dor\u00e9 discret. Synth : prune nocturne et rose n\u00e9on avec des lignes de grille r\u00e9tro. Slate : gris studio neutre et net avec des accents argent\u00e9s froids, sans motif. Red, Santos et Gold donnent aux menus du jeu l'aspect sombre (JAXE_THEME red) ; les autres gardent les couleurs du jeu. Le launcher change de couleur aussit\u00f4t, sans red\u00e9marrer.
@@ -6703,6 +6709,7 @@ nr.native|Native Mochi (experimental)
 page.Neural.sub|Escolha o renderizador e o perfil. O Jaxe verifica o modelo ao iniciar. A renderiza\u00e7\u00e3o neural usa tempo da GPU.
 help.AmdNrQuickNr|Com FSR ou XeSS, o Native Mochi executa o modelo do DLSS 5 no Jaxe em RX 7000 e 9000. O AMD-NR usa o OptiScaler.
 nr.nativePreset|Balanced atua antes do aumento de resolu\u00e7\u00e3o e Quality depois. Low latency usa 75% antes do aumento. Custom permite reutilizar um quadro.
+nr.managed|Escolha {0} para ajustar os valores da predefini\u00e7\u00e3o. Se o Jaxe gerencia o AMD-NR, as altera\u00e7\u00f5es no menu do jogo s\u00f3 valem nesta sess\u00e3o.
 nr.skip|Pular esta etapa mant\u00e9m o aumento de resolu\u00e7\u00e3o e a gera\u00e7\u00e3o de quadros.
 help.Compile|Os dois modos usam o mesmo cache de shaders. Smooth limita a espera em desenhos repetidos e alguns objetos podem aparecer com atraso. Efeitos que ocorrem uma \u00fanica vez ainda aguardam. Complete espera o pipeline ficar pronto e pode causar engasgos.
 help.Theme|As cores deste launcher e do menu F10 e do painel F9 do jogo.\nPurple: noite neon com silhuetas de palmeiras. Red: preto e vermelho com uma trama de carbono discreta. Midnight: azul-ard\u00f3sia e ciano el\u00e9trico com grade de micropontos. Santos: grafite e verde-esmeralda com silhuetas do horizonte de Los Santos nas laterais. Gold: obsidiana e dourado de luxo com padr\u00e3o dourado discreto. Synth: ameixa da meia-noite e rosa neon com linhas de grade retr\u00f4. Slate: cinza de est\u00fadio neutro e limpo com detalhes prateados frios, sem padr\u00e3o. Red, Santos e Gold d\u00e3o aos menus do jogo o visual escuro (JAXE_THEME red); os demais mant\u00eam as cores do jogo. O launcher muda de cor na hora, sem reiniciar.
@@ -7040,6 +7047,7 @@ nr.native|Native Mochi (\u5b9e\u9a8c\u6027)
 page.Neural.sub|\u9009\u62e9\u6e32\u67d3\u5668\u548c\u9884\u8bbe\u3002\u542f\u52a8\u65f6 Jaxe \u4f1a\u68c0\u67e5\u6a21\u578b\u3002\u795e\u7ecf\u6e32\u67d3\u4f1a\u589e\u52a0 GPU \u8017\u65f6\u3002
 help.AmdNrQuickNr|\u642d\u914d FSR \u6216 XeSS \u65f6\uff0cNative Mochi \u53ef\u5728 RX 7000 \u548c 9000 \u4e0a\u901a\u8fc7 Jaxe \u76f4\u63a5\u8fd0\u884c DLSS 5 \u6a21\u578b\u3002AMD-NR \u4f7f\u7528 OptiScaler\u3002
 nr.nativePreset|Balanced \u5728\u8d85\u5206\u8fa8\u7387\u524d\u8fd0\u884c\uff0cQuality \u5728\u8d85\u5206\u8fa8\u7387\u540e\u8fd0\u884c\u3002Low latency \u5728\u8d85\u5206\u8fa8\u7387\u524d\u4ee5 75% \u5206\u8fa8\u7387\u8fd0\u884c\u3002Custom \u53ef\u5f00\u542f\u5e27\u590d\u7528\u3002
+nr.managed|\u9009\u62e9 {0} \u53ef\u8c03\u6574\u9884\u8bbe\u63a7\u5236\u7684\u9009\u9879\u3002\u5982\u679c\u7531 Jaxe \u7ba1\u7406 AMD-NR\uff0c\u6e38\u620f\u5185\u83dc\u5355\u7684\u66f4\u6539\u4ec5\u5728\u672c\u6b21\u8fd0\u884c\u4e2d\u6709\u6548\u3002
 nr.skip|\u8df3\u8fc7\u6b64\u6b65\u9aa4\u4f1a\u4fdd\u7559\u8d85\u5206\u8fa8\u7387\u548c\u5e27\u751f\u6210\u8bbe\u7f6e\u3002
 help.Compile|\u4e24\u79cd\u6a21\u5f0f\u4f7f\u7528\u540c\u4e00\u4e2a\u7740\u8272\u5668\u7f13\u5b58\u3002Smooth \u9650\u5236\u91cd\u590d\u7ed8\u5236\u65f6\u7684\u7b49\u5f85\u65f6\u95f4\uff0c\u90e8\u5206\u7269\u4f53\u53ef\u80fd\u7a0d\u665a\u51fa\u73b0\u3002\u4e00\u6b21\u6027\u6548\u679c\u4ecd\u9700\u7b49\u5f85\u3002Complete \u4f1a\u7b49\u5230\u7ba1\u7ebf\u5c31\u7eea\uff0c\u53ef\u80fd\u5bfc\u81f4\u77ed\u6682\u5361\u987f\u3002
 help.Theme|\u6b64\u542f\u52a8\u5668\u4ee5\u53ca\u6e38\u620f F10 \u83dc\u5355\u548c F9 \u9762\u677f\u7684\u914d\u8272\u3002\nPurple\uff1a\u9713\u8679\u591c\u8272\u4e0e\u68d5\u6988\u6811\u526a\u5f71\u3002Red\uff1a\u9ed1\u7ea2\u914d\u8272\uff0c\u5e26\u6de1\u6de1\u7684\u78b3\u7ea4\u7ef4\u7eb9\u7406\u3002Midnight\uff1a\u677f\u5ca9\u6df1\u84dd\u4e0e\u7535\u5149\u9752\uff0c\u5e26\u5fae\u70b9\u9635\u7f51\u683c\u3002Santos\uff1a\u77f3\u58a8\u7070\u4e0e\u7fe0\u7eff\uff0c\u4e24\u4fa7\u6709\u6d1b\u5723\u90fd\u5929\u9645\u7ebf\u526a\u5f71\u3002Gold\uff1a\u9ed1\u66dc\u77f3\u4e0e\u5962\u534e\u91d1\uff0c\u5e26\u6de1\u6de1\u7684\u91d1\u8272\u56fe\u6848\u3002Synth\uff1a\u5348\u591c\u7d2b\u7ea2\u4e0e\u9713\u8679\u73ab\u7ea2\uff0c\u5e26\u590d\u53e4\u7f51\u683c\u7ebf\u3002Slate\uff1a\u5e72\u51c0\u7684\u4e2d\u6027\u5de5\u4f5c\u5ba4\u7070\uff0c\u642d\u914d\u51b7\u94f6\u8272\u70b9\u7f00\uff0c\u65e0\u56fe\u6848\u3002Red\u3001Santos \u548c Gold \u4f1a\u8ba9\u6e38\u620f\u83dc\u5355\u5448\u73b0\u6df1\u8272\u5916\u89c2 (JAXE_THEME red)\uff1b\u5176\u4ed6\u4e3b\u9898\u4fdd\u7559\u6e38\u620f\u81ea\u5e26\u7684\u989c\u8272\u3002\u542f\u52a8\u5668\u4f1a\u7acb\u5373\u6362\u8272\uff0c\u65e0\u9700\u91cd\u542f\u3002
@@ -7367,6 +7375,7 @@ nr.native|Native Mochi (\u5be6\u9a57\u6027)
 page.Neural.sub|\u9078\u64c7\u6e32\u67d3\u5668\u548c\u9810\u8a2d\u3002\u555f\u52d5\u6642 Jaxe \u6703\u6aa2\u67e5\u6a21\u578b\u3002\u795e\u7d93\u6e32\u67d3\u6703\u589e\u52a0 GPU \u8655\u7406\u6642\u9593\u3002
 help.AmdNrQuickNr|\u642d\u914d FSR \u6216 XeSS \u6642\uff0cNative Mochi \u53ef\u5728 RX 7000 \u548c 9000 \u4e0a\u900f\u904e Jaxe \u76f4\u63a5\u57f7\u884c DLSS 5 \u6a21\u578b\u3002AMD-NR \u4f7f\u7528 OptiScaler\u3002
 nr.nativePreset|Balanced \u5728\u5347\u983b\u524d\u57f7\u884c\uff0cQuality \u5728\u5347\u983b\u5f8c\u57f7\u884c\u3002Low latency \u5728\u5347\u983b\u524d\u4ee5 75% \u89e3\u6790\u5ea6\u57f7\u884c\u3002Custom \u53ef\u958b\u555f\u756b\u683c\u91cd\u7528\u3002
+nr.managed|\u9078\u64c7 {0} \u53ef\u8abf\u6574\u9810\u8a2d\u63a7\u5236\u7684\u9078\u9805\u3002\u5982\u679c\u7531 Jaxe \u7ba1\u7406 AMD-NR\uff0c\u904a\u6232\u5167\u9078\u55ae\u7684\u8b8a\u66f4\u53ea\u5728\u672c\u6b21\u57f7\u884c\u6642\u6709\u6548\u3002
 nr.skip|\u7565\u904e\u6b64\u6b65\u9a5f\u6703\u4fdd\u7559\u5347\u983b\u548c\u756b\u683c\u751f\u6210\u8a2d\u5b9a\u3002
 help.Compile|\u5169\u7a2e\u6a21\u5f0f\u5171\u7528\u8457\u8272\u5668\u5feb\u53d6\u3002Smooth \u9650\u5236\u91cd\u8907\u7e6a\u88fd\u6642\u7684\u7b49\u5f85\u6642\u9593\uff0c\u90e8\u5206\u7269\u4ef6\u53ef\u80fd\u7a0d\u665a\u51fa\u73fe\u3002\u4e00\u6b21\u6027\u7279\u6548\u4ecd\u9700\u7b49\u5f85\u3002Complete \u6703\u7b49\u5230\u7ba1\u7dda\u5c31\u7dd2\uff0c\u53ef\u80fd\u9020\u6210\u77ed\u66ab\u5361\u9813\u3002
 help.Theme|\u6b64\u555f\u52d5\u5668\u4ee5\u53ca\u904a\u6232 F10 \u9078\u55ae\u548c F9 \u9762\u677f\u7684\u914d\u8272\u3002\nPurple\uff1a\u9713\u8679\u591c\u8272\u8207\u68d5\u6ada\u6a39\u526a\u5f71\u3002Red\uff1a\u9ed1\u7d05\u914d\u8272\uff0c\u5e36\u6de1\u6de1\u7684\u78b3\u7e96\u7dad\u6750\u8cea\u3002Midnight\uff1a\u677f\u5ca9\u6df1\u85cd\u8207\u96fb\u5149\u9752\uff0c\u5e36\u5fae\u9ede\u9663\u7db2\u683c\u3002Santos\uff1a\u77f3\u58a8\u7070\u8207\u7fe0\u7da0\uff0c\u5169\u5074\u6709\u6d1b\u8056\u90fd\u5929\u969b\u7dda\u526a\u5f71\u3002Gold\uff1a\u9ed1\u66dc\u77f3\u8207\u5962\u83ef\u91d1\uff0c\u5e36\u6de1\u6de1\u7684\u91d1\u8272\u5716\u6848\u3002Synth\uff1a\u5348\u591c\u7d2b\u7d05\u8207\u9713\u8679\u73ab\u7d05\uff0c\u5e36\u5fa9\u53e4\u7db2\u683c\u7dda\u3002Slate\uff1a\u4e7e\u6de8\u7684\u4e2d\u6027\u5de5\u4f5c\u5ba4\u7070\uff0c\u642d\u914d\u51b7\u9280\u8272\u9ede\u7db4\uff0c\u7121\u5716\u6848\u3002Red\u3001Santos \u548c Gold \u6703\u8b93\u904a\u6232\u9078\u55ae\u5448\u73fe\u6df1\u8272\u5916\u89c0 (JAXE_THEME red)\uff1b\u5176\u4ed6\u4e3b\u984c\u4fdd\u7559\u904a\u6232\u81ea\u5e36\u7684\u984f\u8272\u3002\u555f\u52d5\u5668\u6703\u7acb\u5373\u63db\u8272\uff0c\u7121\u9700\u91cd\u65b0\u555f\u52d5\u3002
@@ -7695,6 +7704,7 @@ nr.native|Native Mochi (\uc2e4\ud5d8\uc801)
 page.Neural.sub|\ub80c\ub354\ub7ec\uc640 \ud504\ub9ac\uc14b\uc744 \uc120\ud0dd\ud558\uc138\uc694. \uc2dc\uc791\ud560 \ub54c Jaxe\uac00 \ubaa8\ub378\uc744 \ud655\uc778\ud569\ub2c8\ub2e4. \ub274\ub7f4 \ub80c\ub354\ub9c1\uc740 GPU \uc2dc\uac04\uc744 \ucd94\uac00\ub85c \uc0ac\uc6a9\ud569\ub2c8\ub2e4.
 help.AmdNrQuickNr|Native Mochi\ub294 RX 7000 \ubc0f 9000\uc5d0\uc11c FSR \ub610\ub294 XeSS\uc640 \ud568\uaed8 Jaxe\uc5d0\uc11c DLSS 5 \ubaa8\ub378\uc744 \uc9c1\uc811 \uc2e4\ud589\ud569\ub2c8\ub2e4. AMD-NR\uc740 OptiScaler\ub97c \uc0ac\uc6a9\ud569\ub2c8\ub2e4.
 nr.nativePreset|Balanced\ub294 \uc5c5\uc2a4\ucf00\uc77c\ub9c1 \uc804\uc5d0, Quality\ub294 \uc774\ud6c4\uc5d0 \uc2e4\ud589\ud569\ub2c8\ub2e4. Low latency\ub294 \uc5c5\uc2a4\ucf00\uc77c\ub9c1 \uc804\uc5d0 75% \ud574\uc0c1\ub3c4\ub85c \ucc98\ub9ac\ud569\ub2c8\ub2e4. Custom\uc5d0\uc11c \ud504\ub808\uc784 \uc7ac\uc0ac\uc6a9\uc744 \ucf24 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
+nr.managed|\ud504\ub9ac\uc14b\uc774 \uc9c0\uc815\ud55c \uac12\uc744 \ubcc0\uacbd\ud558\ub824\uba74 {0}\uc744 \uc120\ud0dd\ud558\uc138\uc694. Jaxe\uac00 AMD-NR\uc744 \uad00\ub9ac\ud558\uba74 \uac8c\uc784 \ub0b4 \uba54\ub274\uc758 \ubcc0\uacbd \uc0ac\ud56d\uc740 \uc774\ubc88 \uc138\uc158\uc5d0\ub9cc \uc801\uc6a9\ub429\ub2c8\ub2e4.
 nr.skip|\uac74\ub108\ub6f0\uc5b4\ub3c4 \uc5c5\uc2a4\ucf00\uc77c\ub9c1\uacfc \ud504\ub808\uc784 \uc0dd\uc131 \uc124\uc815\uc740 \uc720\uc9c0\ub429\ub2c8\ub2e4.
 help.Compile|\ub450 \ubaa8\ub4dc \ubaa8\ub450 \uac19\uc740 \uc170\uc774\ub354 \uce90\uc2dc\ub97c \uc0ac\uc6a9\ud569\ub2c8\ub2e4. Smooth\ub294 \ubc18\ubcf5 \ub80c\ub354\ub9c1\uc758 \ub300\uae30 \uc2dc\uac04\uc744 \uc81c\ud55c\ud558\ubbc0\ub85c \uc77c\ubd80 \ubb3c\uccb4\uac00 \ub2a6\uac8c \ub098\ud0c0\ub0a0 \uc218 \uc788\uc2b5\ub2c8\ub2e4. \uc77c\ud68c\uc131 \ud6a8\uacfc\ub294 \uacc4\uc18d \uae30\ub2e4\ub9bd\ub2c8\ub2e4. Complete\ub294 \ud30c\uc774\ud504\ub77c\uc778\uc774 \uc900\ube44\ub420 \ub54c\uae4c\uc9c0 \uae30\ub2e4\ub9ac\ubbc0\ub85c \uc7a0\uc2dc \ub04a\uae38 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 help.Theme|\uc774 \ub7f0\ucc98\uc640 \uac8c\uc784\uc758 F10 \uba54\ub274, F9 \ud328\ub110\uc758 \uc0c9\uc0c1\uc785\ub2c8\ub2e4.\nPurple: \ub124\uc628 \ub098\uc774\ud2b8\uc640 \uc57c\uc790\uc218 \uc2e4\ub8e8\uc5e3. Red: \ube14\ub799 & \ub808\ub4dc\uc5d0 \uc740\uc740\ud55c \uce74\ubcf8 \ubb34\ub2ac. Midnight: \uc2ac\ub808\uc774\ud2b8 \ub124\uc774\ube44\uc640 \uc77c\ub809\ud2b8\ub9ad \uc2dc\uc548, \ubbf8\uc138 \ub3c4\ud2b8 \uadf8\ub9ac\ub4dc. Santos: \uadf8\ub798\ud30c\uc774\ud2b8\uc640 \uc5d0\uba54\ub784\ub4dc \uadf8\ub9b0, \uc591\uc606\uc5d0 \ub85c\uc2a4 \uc0b0\ud1a0\uc2a4 \uc2a4\uce74\uc774\ub77c\uc778 \uc2e4\ub8e8\uc5e3. Gold: \uc635\uc2dc\ub514\uc5b8\uacfc \ub7ed\uc154\ub9ac \uace8\ub4dc, \uc740\uc740\ud55c \uace8\ub4dc \ud328\ud134. Synth: \ubbf8\ub4dc\ub098\uc774\ud2b8 \ud50c\ub7fc\uacfc \ub124\uc628 \ub85c\uc988, \ub808\ud2b8\ub85c \uadf8\ub9ac\ub4dc \ub77c\uc778. Slate: \uae54\ub054\ud55c \ub274\ud2b8\ub7f4 \uc2a4\ud29c\ub514\uc624 \uadf8\ub808\uc774\uc640 \ucfe8 \uc2e4\ubc84 \ud3ec\uc778\ud2b8, \ud328\ud134 \uc5c6\uc74c. Red, Santos, Gold\ub294 \uac8c\uc784 \uba54\ub274\ub97c \uc5b4\ub450\uc6b4 \ubaa8\uc2b5\uc73c\ub85c \ubc14\uafc9\ub2c8\ub2e4(JAXE_THEME red). \ub098\uba38\uc9c0\ub294 \uac8c\uc784 \uace0\uc720\uc758 \uc0c9\uc744 \uc720\uc9c0\ud569\ub2c8\ub2e4. \ub7f0\ucc98\uc758 \uc0c9\uc740 \uc7ac\uc2dc\uc791 \uc5c6\uc774 \uc989\uc2dc \ubc14\ub01d\ub2c8\ub2e4.
@@ -8022,6 +8032,7 @@ nr.native|Native Mochi (\u8a66\u9a13\u7248)
 page.Neural.sub|\u30ec\u30f3\u30c0\u30e9\u30fc\u3068\u30d7\u30ea\u30bb\u30c3\u30c8\u3092\u9078\u629e\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u8d77\u52d5\u6642\u306b\u30e2\u30c7\u30eb\u3092\u78ba\u8a8d\u3057\u307e\u3059\u3002\u30cb\u30e5\u30fc\u30e9\u30eb\u30ec\u30f3\u30c0\u30ea\u30f3\u30b0\u306b\u306f\u8ffd\u52a0\u306e GPU \u51e6\u7406\u6642\u9593\u304c\u304b\u304b\u308a\u307e\u3059\u3002
 help.AmdNrQuickNr|Native Mochi \u306f RX 7000 \u3068 9000 \u3067 FSR \u307e\u305f\u306f XeSS \u3068\u4f75\u7528\u3057\u3001Jaxe \u5185\u3067 DLSS 5 \u30e2\u30c7\u30eb\u3092\u76f4\u63a5\u5b9f\u884c\u3057\u307e\u3059\u3002AMD-NR \u306f OptiScaler \u3092\u4f7f\u3044\u307e\u3059\u3002
 nr.nativePreset|Balanced \u306f\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30eb\u524d\u3001Quality \u306f\u5f8c\u306b\u51e6\u7406\u3057\u307e\u3059\u3002Low latency \u306f\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30eb\u524d\u306b 75% \u306e\u89e3\u50cf\u5ea6\u3067\u51e6\u7406\u3057\u307e\u3059\u3002Custom \u3067\u30d5\u30ec\u30fc\u30e0\u306e\u518d\u5229\u7528\u3092\u6709\u52b9\u306b\u3067\u304d\u307e\u3059\u3002
+nr.managed|\u30d7\u30ea\u30bb\u30c3\u30c8\u306e\u8a2d\u5b9a\u3092\u8abf\u6574\u3059\u308b\u306b\u306f {0} \u3092\u9078\u3093\u3067\u304f\u3060\u3055\u3044\u3002Jaxe \u304c AMD-NR \u3092\u7ba1\u7406\u3057\u3066\u3044\u308b\u5834\u5408\u3001\u30b2\u30fc\u30e0\u5185\u30e1\u30cb\u30e5\u30fc\u306e\u5909\u66f4\u306f\u4eca\u56de\u306e\u30d7\u30ec\u30a4\u4e2d\u306e\u307f\u6709\u52b9\u3067\u3059\u3002
 nr.skip|\u30b9\u30ad\u30c3\u30d7\u3057\u3066\u3082\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30eb\u3068\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u306e\u8a2d\u5b9a\u306f\u7dad\u6301\u3055\u308c\u307e\u3059\u3002
 help.Compile|\u3069\u3061\u3089\u306e\u30e2\u30fc\u30c9\u3082\u540c\u3058\u30b7\u30a7\u30fc\u30c0\u30fc\u30ad\u30e3\u30c3\u30b7\u30e5\u3092\u4f7f\u3044\u307e\u3059\u3002Smooth \u306f\u7e70\u308a\u8fd4\u3059\u63cf\u753b\u306e\u5f85\u3061\u6642\u9593\u3092\u5236\u9650\u3059\u308b\u305f\u3081\u3001\u8868\u793a\u304c\u9045\u308c\u308b\u3053\u3068\u304c\u3042\u308a\u307e\u3059\u3002\u4e00\u5ea6\u3060\u3051\u306e\u30a8\u30d5\u30a7\u30af\u30c8\u306f\u5f85\u6a5f\u3057\u307e\u3059\u3002Complete \u306f\u30d1\u30a4\u30d7\u30e9\u30a4\u30f3\u306e\u6e96\u5099\u3092\u5f85\u3064\u305f\u3081\u3001\u4e00\u6642\u7684\u306b\u30ab\u30af\u3064\u304f\u3053\u3068\u304c\u3042\u308a\u307e\u3059\u3002
 help.Theme|\u3053\u306e\u30e9\u30f3\u30c1\u30e3\u30fc\u3068\u3001\u30b2\u30fc\u30e0\u306e F10 \u30e1\u30cb\u30e5\u30fc\30fbF9 \u30d1\u30cd\u30eb\u306e\u914d\u8272\u3067\u3059\u3002\nPurple: \u30cd\u30aa\u30f3\u30ca\u30a4\u30c8\u3068\u30e4\u30b7\u306e\u6728\u306e\u30b7\u30eb\u30a8\u30c3\u30c8\u3002Red: \u30d6\u30e9\u30c3\u30af\uff06\u30ec\u30c3\u30c9\u306b\u3046\u3063\u3059\u3089\u30ab\u30fc\u30dc\u30f3\u67c4\u3002Midnight: \u30b9\u30ec\u30fc\u30c8\u30cd\u30a4\u30d3\u30fc\u3068\u30a8\u30ec\u30af\u30c8\u30ea\u30c3\u30af\u30b7\u30a2\u30f3\u3001\u5fae\u7d30\u306a\u30c9\u30c3\u30c8\u30b0\u30ea\u30c3\u30c9\u3002Santos: \u30b0\u30e9\u30d5\u30a1\u30a4\u30c8\u3068\u30a8\u30e1\u30e9\u30eb\u30c9\u30b0\u30ea\u30fc\u30f3\u3001\u4e21\u5074\u306b\u30ed\u30b9\u30b5\u30f3\u30c8\u30b9\u306e\u30b9\u30ab\u30a4\u30e9\u30a4\u30f3\u3002Gold: \u30aa\u30d6\u30b7\u30c7\u30a3\u30a2\u30f3\u3068\u30e9\u30b0\u30b8\u30e5\u30a2\u30ea\u30fc\u30b4\u30fc\u30eb\u30c9\u3001\u3046\u3063\u3059\u3089\u30b4\u30fc\u30eb\u30c9\u306e\u67c4\u3002Synth: \u30df\u30c3\u30c9\u30ca\u30a4\u30c8\u30d7\u30e9\u30e0\u3068\u30cd\u30aa\u30f3\u30ed\u30fc\u30ba\u3001\u30ec\u30c8\u30ed\u306a\u30b0\u30ea\u30c3\u30c9\u7dda\u3002Slate: \u3059\u3063\u304d\u308a\u3057\u305f\u30cb\u30e5\u30fc\u30c8\u30e9\u30eb\u306a\u30b9\u30bf\u30b8\u30aa\u30b0\u30ec\u30fc\u3068\u30af\u30fc\u30eb\u30b7\u30eb\u30d0\u30fc\u3001\u67c4\u306a\u3057\u3002Red\u3001Santos\u3001Gold \u306f\u30b2\u30fc\u30e0\u306e\u30e1\u30cb\u30e5\u30fc\u3092\u30c0\u30fc\u30af\u306a\u898b\u305f\u76ee\u306b\u3057\u307e\u3059\uff08JAXE_THEME red\uff09\u3002\u305d\u308c\u4ee5\u5916\u306f\u30b2\u30fc\u30e0\u672c\u6765\u306e\u8272\u306e\u307e\u307e\u3067\u3059\u3002\u30e9\u30f3\u30c1\u30e3\u30fc\u306e\u8272\u306f\u518d\u8d77\u52d5\u306a\u3057\u3067\u3059\u3050\u306b\u5909\u308f\u308a\u307e\u3059\u3002
@@ -8351,6 +8362,7 @@ nr.native|Native Mochi (\u044d\u043a\u0441\u043f\u0435\u0440\u0438\u043c\u0435\u
 page.Neural.sub|\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0441\u043f\u043e\u0441\u043e\u0431 \u0440\u0435\u043d\u0434\u0435\u0440\u0438\u043d\u0433\u0430 \u0438 \u043f\u0440\u0435\u0441\u0435\u0442. \u041f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435 Jaxe \u043f\u0440\u043e\u0432\u0435\u0440\u0438\u0442 \u043d\u0430\u043b\u0438\u0447\u0438\u0435 \u043c\u043e\u0434\u0435\u043b\u0438. \u041d\u0435\u0439\u0440\u043e\u0440\u0435\u043d\u0434\u0435\u0440\u0438\u043d\u0433 \u0443\u0432\u0435\u043b\u0438\u0447\u0438\u0432\u0430\u0435\u0442 \u043d\u0430\u0433\u0440\u0443\u0437\u043a\u0443 \u043d\u0430 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0443.
 help.AmdNrQuickNr|Native Mochi \u0437\u0430\u043f\u0443\u0441\u043a\u0430\u0435\u0442 \u043c\u043e\u0434\u0435\u043b\u044c DLSS 5 \u043f\u0440\u044f\u043c\u043e \u0432 Jaxe \u043d\u0430 RX 7000 \u0438 9000 \u0441 FSR \u0438\u043b\u0438 XeSS. AMD-NR \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 OptiScaler.
 nr.nativePreset|Balanced \u043e\u0431\u0440\u0430\u0431\u0430\u0442\u044b\u0432\u0430\u0435\u0442 \u043a\u0430\u0434\u0440 \u0434\u043e \u043c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u044f, Quality \u2014 \u043f\u043e\u0441\u043b\u0435. Low latency \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u0434\u043e \u043c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u044f \u043f\u0440\u0438 75% \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u044f. \u0412 \u0440\u0435\u0436\u0438\u043c\u0435 Custom \u043c\u043e\u0436\u043d\u043e \u0432\u043a\u043b\u044e\u0447\u0438\u0442\u044c \u043f\u043e\u0432\u0442\u043e\u0440\u043d\u043e\u0435 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u043d\u0438\u0435 \u043a\u0430\u0434\u0440\u0430.
+nr.managed|\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 {0}, \u0447\u0442\u043e\u0431\u044b \u0438\u0437\u043c\u0435\u043d\u0438\u0442\u044c \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u043f\u0440\u0435\u0441\u0435\u0442\u0430. \u0415\u0441\u043b\u0438 AMD-NR \u0443\u043f\u0440\u0430\u0432\u043b\u044f\u0435\u0442\u0441\u044f \u0447\u0435\u0440\u0435\u0437 Jaxe, \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u044f \u0432 \u0438\u0433\u0440\u043e\u0432\u043e\u043c \u043c\u0435\u043d\u044e \u0434\u0435\u0439\u0441\u0442\u0432\u0443\u044e\u0442 \u0442\u043e\u043b\u044c\u043a\u043e \u0434\u043e \u0432\u044b\u0445\u043e\u0434\u0430 \u0438\u0437 \u0438\u0433\u0440\u044b.
 nr.skip|\u0415\u0441\u043b\u0438 \u043f\u0440\u043e\u043f\u0443\u0441\u0442\u0438\u0442\u044c \u044d\u0442\u043e\u0442 \u0448\u0430\u0433, \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u043c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u044f \u0438 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0438 \u043a\u0430\u0434\u0440\u043e\u0432 \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0442\u0441\u044f.
 help.Compile|\u041e\u0431\u0430 \u0440\u0435\u0436\u0438\u043c\u0430 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u044e\u0442 \u043e\u0434\u0438\u043d \u043a\u044d\u0448 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432. Smooth \u043e\u0433\u0440\u0430\u043d\u0438\u0447\u0438\u0432\u0430\u0435\u0442 \u043e\u0436\u0438\u0434\u0430\u043d\u0438\u0435 \u043f\u0440\u0438 \u043f\u043e\u0432\u0442\u043e\u0440\u043d\u043e\u0439 \u043e\u0442\u0440\u0438\u0441\u043e\u0432\u043a\u0435, \u043f\u043e\u044d\u0442\u043e\u043c\u0443 \u043e\u0431\u044a\u0435\u043a\u0442\u044b \u043c\u043e\u0433\u0443\u0442 \u043f\u043e\u044f\u0432\u043b\u044f\u0442\u044c\u0441\u044f \u0441 \u0437\u0430\u0434\u0435\u0440\u0436\u043a\u043e\u0439. \u0414\u043b\u044f \u0440\u0430\u0437\u043e\u0432\u044b\u0445 \u044d\u0444\u0444\u0435\u043a\u0442\u043e\u0432 \u0438\u0433\u0440\u0430 \u0432\u0441\u0451 \u0440\u0430\u0432\u043d\u043e \u0436\u0434\u0451\u0442. \u0412 \u0440\u0435\u0436\u0438\u043c\u0435 Complete \u0438\u0433\u0440\u0430 \u0436\u0434\u0451\u0442 \u0433\u043e\u0442\u043e\u0432\u043d\u043e\u0441\u0442\u0438 \u043a\u043e\u043d\u0432\u0435\u0439\u0435\u0440\u0430 \u0438 \u043c\u043e\u0436\u0435\u0442 \u043d\u0435\u043d\u0430\u0434\u043e\u043b\u0433\u043e \u0437\u0430\u0432\u0438\u0441\u043d\u0443\u0442\u044c.
 help.Theme|\u0426\u0432\u0435\u0442\u0430 \u044d\u0442\u043e\u0433\u043e \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430, \u0430 \u0442\u0430\u043a\u0436\u0435 \u0438\u0433\u0440\u043e\u0432\u043e\u0433\u043e \u043c\u0435\u043d\u044e F10 \u0438 \u043f\u0430\u043d\u0435\u043b\u0438 F9.\nPurple: \u043d\u0435\u043e\u043d\u043e\u0432\u0430\u044f \u043d\u043e\u0447\u044c \u0441 \u0441\u0438\u043b\u0443\u044d\u0442\u0430\u043c\u0438 \u043f\u0430\u043b\u044c\u043c. Red: \u0447\u0451\u0440\u043d\u044b\u0439 \u0441 \u043a\u0440\u0430\u0441\u043d\u044b\u043c \u0438 \u043b\u0451\u0433\u043a\u0438\u043c \u043a\u0430\u0440\u0431\u043e\u043d\u043e\u0432\u044b\u043c \u043f\u043b\u0435\u0442\u0435\u043d\u0438\u0435\u043c. Midnight: \u0442\u0451\u043c\u043d\u043e-\u0441\u0438\u043d\u0438\u0439 \u0441\u043b\u0430\u043d\u0435\u0446 \u0438 \u044d\u043b\u0435\u043a\u0442\u0440\u0438\u043a-\u0446\u0438\u0430\u043d \u0441 \u0441\u0435\u0442\u043a\u043e\u0439 \u0438\u0437 \u043c\u0438\u043a\u0440\u043e\u0442\u043e\u0447\u0435\u043a. Santos: \u0433\u0440\u0430\u0444\u0438\u0442 \u0438 \u0438\u0437\u0443\u043c\u0440\u0443\u0434\u043d\u043e-\u0437\u0435\u043b\u0451\u043d\u044b\u0439 \u0441 \u0441\u0438\u043b\u0443\u044d\u0442\u0430\u043c\u0438 \u0433\u043e\u0440\u043e\u0434\u0441\u043a\u043e\u0433\u043e \u0433\u043e\u0440\u0438\u0437\u043e\u043d\u0442\u0430 \u041b\u043e\u0441-\u0421\u0430\u043d\u0442\u043e\u0441\u0430 \u043f\u043e \u0431\u043e\u043a\u0430\u043c. Gold: \u043e\u0431\u0441\u0438\u0434\u0438\u0430\u043d \u0438 \u0440\u043e\u0441\u043a\u043e\u0448\u043d\u043e\u0435 \u0437\u043e\u043b\u043e\u0442\u043e \u0441 \u043b\u0451\u0433\u043a\u0438\u043c \u0437\u043e\u043b\u043e\u0442\u044b\u043c \u0443\u0437\u043e\u0440\u043e\u043c. Synth: \u043f\u043e\u043b\u0443\u043d\u043e\u0447\u043d\u0430\u044f \u0441\u043b\u0438\u0432\u0430 \u0438 \u043d\u0435\u043e\u043d\u043e\u0432\u043e-\u0440\u043e\u0437\u043e\u0432\u044b\u0439 \u0441 \u0440\u0435\u0442\u0440\u043e-\u0441\u0435\u0442\u043a\u043e\u0439. Slate: \u0447\u0438\u0441\u0442\u044b\u0439 \u043d\u0435\u0439\u0442\u0440\u0430\u043b\u044c\u043d\u044b\u0439 \u0441\u0442\u0443\u0434\u0438\u0439\u043d\u044b\u0439 \u0441\u0435\u0440\u044b\u0439 \u0441 \u0445\u043e\u043b\u043e\u0434\u043d\u044b\u043c\u0438 \u0441\u0435\u0440\u0435\u0431\u0440\u0438\u0441\u0442\u044b\u043c\u0438 \u0430\u043a\u0446\u0435\u043d\u0442\u0430\u043c\u0438, \u0431\u0435\u0437 \u0443\u0437\u043e\u0440\u0430. Red, Santos \u0438 Gold \u043f\u0440\u0438\u0434\u0430\u044e\u0442 \u043c\u0435\u043d\u044e \u0438\u0433\u0440\u044b \u0442\u0451\u043c\u043d\u044b\u0439 \u0432\u0438\u0434 (JAXE_THEME red); \u043e\u0441\u0442\u0430\u043b\u044c\u043d\u044b\u0435 \u043e\u0441\u0442\u0430\u0432\u043b\u044f\u044e\u0442 \u0446\u0432\u0435\u0442\u0430 \u0438\u0433\u0440\u044b. \u041b\u0430\u0443\u043d\u0447\u0435\u0440 \u043c\u0435\u043d\u044f\u0435\u0442 \u0446\u0432\u0435\u0442 \u0441\u0440\u0430\u0437\u0443, \u0431\u0435\u0437 \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a\u0430.
@@ -8678,6 +8690,7 @@ nr.native|Native Mochi (experimentell)
 page.Neural.sub|Renderer und Voreinstellung w\u00e4hlen. Jaxe pr\u00fcft das Modell beim Start. Neuronales Rendering kostet zus\u00e4tzliche GPU-Zeit.
 help.AmdNrQuickNr|Native Mochi f\u00fchrt das DLSS 5-Modell auf RX 7000 und 9000 mit FSR oder XeSS direkt in Jaxe aus. AMD-NR nutzt OptiScaler.
 nr.nativePreset|Balanced l\u00e4uft vor dem Hochskalieren und Quality danach. Low latency arbeitet davor mit 75 % Aufl\u00f6sung. Custom erlaubt die Wiederverwendung eines Bildes.
+nr.managed|W\u00e4hle {0}, um die Vorgaben des Presets anzupassen. Wenn Jaxe AMD-NR verwaltet, gelten \u00c4nderungen im Spielmen\u00fc nur f\u00fcr die aktuelle Sitzung.
 nr.skip|Beim \u00dcberspringen bleiben die Einstellungen f\u00fcr Hochskalierung und Frame Generation erhalten.
 help.Compile|Beide Modi nutzen denselben Shader-Cache. Smooth begrenzt die Wartezeit bei wiederholtem Zeichnen. Objekte k\u00f6nnen sp\u00e4ter erscheinen. Bei einmaligen Effekten wartet das Spiel weiterhin. Complete wartet auf die Pipeline und kann kurze Ruckler verursachen.
 help.Theme|Die Farben dieses Launchers sowie des F10-Men\u00fcs und F9-Panels im Spiel.\nPurple: Neonnacht mit Palmensilhouetten. Red: Schwarz und Rot mit schwachem Carbon-Geflecht. Midnight: Schiefer-Marineblau und elektrisches Cyan mit Mikropunkt-Raster. Santos: Graphit und Smaragdgr\u00fcn mit Los-Santos-Skyline-Silhouetten an den Seiten. Gold: Obsidian und edles Gold mit schwachem Goldmuster. Synth: Mitternachtspflaume und Neonrosa mit Retro-Gitterlinien. Slate: sauberes neutrales Studiograu mit k\u00fchlen Silberakzenten, ohne Muster. Red, Santos und Gold geben den Spielmen\u00fcs den dunklen Look (JAXE_THEME red); die anderen behalten die Farben des Spiels. Der Launcher wechselt die Farbe sofort, ohne Neustart.
@@ -8995,6 +9008,7 @@ nr.native|Native Mochi (deneysel)
 page.Neural.sub|\u0130\u015fleyiciyi ve \u00f6n ayar\u0131 se\u00e7in. Jaxe ba\u015flat\u0131rken modeli kontrol eder. N\u00f6ral i\u015fleme ek GPU s\u00fcresi kullan\u0131r.
 help.AmdNrQuickNr|Native Mochi, RX 7000 ve 9000 \u00fczerinde FSR veya XeSS ile DLSS 5 modelini do\u011frudan Jaxe i\u00e7inde \u00e7al\u0131\u015ft\u0131r\u0131r. AMD-NR, OptiScaler kullan\u0131r.
 nr.nativePreset|Dengeli y\u00fckseltmeden \u00f6nce, Kalite ise sonra \u00e7al\u0131\u015f\u0131r. D\u00fc\u015f\u00fck gecikme, y\u00fckseltmeden \u00f6nce %75 \u00e7\u00f6z\u00fcn\u00fcrl\u00fckte \u00e7al\u0131\u015f\u0131r. \u00d6zel ayar\u0131yla kareyi yeniden kullanabilirsiniz.
+nr.managed|\u00d6n ayar\u0131n belirledi\u011fi de\u011ferleri de\u011fi\u015ftirmek i\u00e7in {0} se\u00e7ene\u011fini kullan\u0131n. AMD-NR\u2019\u0131 Jaxe y\u00f6netiyorsa oyun i\u00e7i men\u00fcdeki de\u011fi\u015fiklikler yaln\u0131zca bu oturum i\u00e7in ge\u00e7erlidir.
 nr.skip|Atlamak, y\u00fckseltme ve kare olu\u015fturma ayarlar\u0131n\u0131z\u0131 korur.
 help.Compile|\u0130ki mod da ayn\u0131 shader \u00f6nbelle\u011fini kullan\u0131r. Ak\u0131c\u0131, tekrarlanan \u00e7izimlerde beklemeyi s\u0131n\u0131rlar. Baz\u0131 nesneler ge\u00e7 g\u00f6r\u00fcnebilir. Tek seferlik efektler yine bekler. Tam, i\u015flem hatt\u0131 haz\u0131r olana kadar bekledi\u011finden k\u0131sa tak\u0131lmalar olabilir.
 help.Theme|Bu ba\u015flat\u0131c\u0131n\u0131n, oyunun F10 men\u00fcs\u00fcn\u00fcn ve F9 panelinin renkleri.\nPurple: palmiye sil\u00fcetli neon gece. Red: siyah ve k\u0131rm\u0131z\u0131, hafif karbon dokulu. Midnight: arduvaz lacivert ve elektrik camg\u00f6be\u011fi, mikro nokta \u0131zgaral\u0131. Santos: grafit ve z\u00fcmr\u00fct ye\u015fili, yanlarda Los Santos siluetli. Gold: obsidyen ve l\u00fcks alt\u0131n, hafif alt\u0131n desenli. Synth: gece eri\u011fi ve neon g\u00fcl, retro \u0131zgara \u00e7izgili. Slate: temiz, n\u00f6tr st\u00fcdyo grisi ve so\u011fuk g\u00fcm\u00fc\u015f vurgular, desensiz. Red, Santos ve Gold oyunun men\u00fclerine koyu g\u00f6r\u00fcn\u00fcm verir (JAXE_THEME red); di\u011ferleri oyunun kendi renklerini korur. Ba\u015flat\u0131c\u0131 yeniden ba\u015flatmadan an\u0131nda renk de\u011fi\u015ftirir.
@@ -9806,6 +9820,7 @@ pkg.sdkFailed|DirectX 12 Agility SDK {0} indirilemedi veya y\u00fcklenemedi. Ba\
 foreach ($TrLn in ($trData -split "`r?`n")) { if ($TrLn -match '^([^|]+)\|(.*)$') { $i18n[$LangTr][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 $i18n['English']['nr.native'] = 'Native Mochi (experimental)'
 $i18n['English']['nr.nativePreset'] = 'Balanced runs before upscaling. Quality runs after it. Low latency runs at 75% before upscaling. Custom lets you reuse one frame with Model Interleave.'
+$i18n['English']['nr.managed'] = 'Choose {0} to edit preset values. When Jaxe manages AMD-NR, in-game menu changes last for one session.'
 function T($key) {
     $lang = ([string]$s.Language -replace '\s*\([^)]+\)$', '')
     $d = $script:i18n[$lang]
@@ -12639,6 +12654,7 @@ function Get-HelpHint([string]$key) {
 }
 $script:uiRows = @{}
 $boxes = @{}; $choices = @{}; $labels = @{}; $keyPage = @{}
+$script:nrOverrides = @{}
 # Setting rows fade in a soft accent wash from the left on hover (and out again) instead of switching in one frame.
 function Set-RowHover($b, $on) {
     $br = $b.Background
@@ -12888,6 +12904,14 @@ function Set-Val($key) {
     $c = $boxes[$key]; $rec = $script:uiRows[$key]
     if (!$rec -or !$choices.ContainsKey($key)) { return }
     $items = @($choices[$key]); $v = "$($s[$key])"; if ($key -eq 'Language') { $v = Get-LangLabel $v }
+    # Search and idle warmup can build a row after the preset was selected.
+    if ($c -and $script:nrOverrides -and $script:nrOverrides.ContainsKey($key)) {
+        $v = $script:nrOverrides[$key]
+        $c.IsEnabled = $key -eq 'AmdNrRuntime'
+    }
+    if ($c -and $key -eq 'AmdNrRuntime') {
+        $c.Items[0].Visibility = if ($s.AmdNrQuickNr -eq 'On') { 'Collapsed' } else { 'Visible' }
+    }
     $hit = if ($items -ccontains $v) { $v } else { $items | Where-Object { $_ -eq $v } | Select-Object -First 1 }
     if ($null -eq $hit) { $hit = $items | Where-Object { (Remove-Star $_) -eq (Remove-Star $v) } | Select-Object -First 1 }
     if ($null -eq $hit -and $key -eq 'StreamBudget') {
@@ -12929,7 +12953,10 @@ function Set-Val($key) {
 }
 # Every control's value into $s.
 function Read-Form {
-    foreach ($k in @($boxes.Keys)) { $s[$k] = Get-Val $boxes[$k] }
+    foreach ($k in @($boxes.Keys)) {
+        # The displayed preset values must never replace saved Custom choices.
+        if (!$script:nrOverrides -or !$script:nrOverrides.ContainsKey($k)) { $s[$k] = Get-Val $boxes[$k] }
+    }
     if ($s.Contains('Console')) { $s['Console'] = Remove-Star $s['Console'] }   # the star is display-only
     if ($gt) { $s.GameDir = $gt.Text.Trim() }
     if ($xt) { $s.Extra = $xt.Text.Trim() }
@@ -13915,6 +13942,9 @@ if (($hw.IsAMD -and $hw.Gen -in 'RDNA3','RDNA4') -or $s.AmdNrQuickNr -eq 'Native
 }
 Add-Choice $sec 'Neural rendering' 'AmdNrQuickNr' $nrChoices -Combo
 Add-Choice $sec 'Preset' 'AmdNrQuickPreset' @('Quality', 'Balanced', 'Low latency', 'Custom')
+$nrManagedHint = New-Tb '' 13 'MutedBrush' -Wrap
+$nrManagedHint.Margin = '0,0,0,12'
+[void]$pNr.Body.Children.Add($nrManagedHint)
 [void]$pNr.Body.Children.Add($nrStatusCard)
 
 
@@ -14461,6 +14491,21 @@ function Update-NeuralView {
     if (!$pNr) { return }
     $native = $s.AmdNrQuickNr -eq 'Native Mochi'
     $nrStatusCard.Visibility = if (!$script:searchActive -and (Test-NeuralRow 'AmdNrEnabled')) { 'Visible' } else { 'Collapsed' }
+    $previous = $script:nrOverrides
+    $script:nrOverrides = Resolve-AmdNrQuick $s $hw -OverridesOnly
+    $quick = $s.AmdNrQuickNr -eq 'On'
+    $nrManagedHint.Visibility = if ($quick -and !$script:searchActive) { 'Visible' } else { 'Collapsed' }
+    if ($quick) { $nrManagedHint.Text = (T 'nr.managed') -f (Get-OptDisplay 'AmdNrQuickPreset' 'Custom') }
+    foreach ($k in $previous.Keys) {
+        if ($boxes[$k] -and !$script:nrOverrides.ContainsKey($k)) {
+            $boxes[$k].IsEnabled = $true
+            Set-Val $k
+        }
+    }
+    foreach ($k in $script:nrOverrides.Keys) {
+        if ($boxes[$k] -and $previous[$k] -ne $script:nrOverrides[$k]) { Set-Val $k }
+    }
+    if ($boxes.AmdNrRuntime -and $quick -ne $previous.ContainsKey('AmdNrEnabled')) { Set-Val 'AmdNrRuntime' }
     if ($boxes.AmdNrInterleave) {
         # Adaptive belongs to AMD-NR. An existing selection stays saved, with
         # its effective native behaviour shown until the user chooses On or Off.
@@ -14649,6 +14694,7 @@ function Set-Desc($key) {
     [void](Add-Kids $b @($eb, $t))
     # Now / default.
     $cur = if ($key -eq 'Extra') { $xt.Text.Trim() } elseif ($boxes.ContainsKey($key)) { Get-Val $boxes[$key] } else { [string]$s[$key] }
+    if ($script:nrOverrides.ContainsKey($key)) { $cur = $script:nrOverrides[$key] }
     $base = Get-BaseVal $key
     $mod = ($key -ne 'Theme' -and $key -ne 'Language' -and "$cur" -ne "$base")
     $vg = New-Grid @('*', '10', '*'); $vg.Margin = '0,18,0,0'
@@ -14664,7 +14710,7 @@ function Set-Desc($key) {
         [void]$vg.Children.Add((Set-Cell $vb ($i * 2))); $i++
     }
     [void]$b.Children.Add($vg)
-    if ($mod) {
+    if ($mod -and !$script:nrOverrides.ContainsKey($key)) {
         $rb = New-Btn (TL 'ui.resetSetting' 'Back to default') 'Btn' 'E777'; $rb.Margin = '0,10,0,0'; $rb.HorizontalAlignment = 'Stretch'; $rb.MinHeight = 36; $rb.Tag = $key
         $rb.Add_Click({
             $k = [string]$this.Tag
@@ -14935,7 +14981,7 @@ function Show-Tier([switch]$FromEdit) {
     foreach ($rec in $script:uiRows.Values) {
         $key = $rec.Key
         if ($key -in 'Theme','Language') { continue }
-        $isMod = ([string]$s[$key] -ne $rec.Base)
+        $isMod = ([string]$s[$key] -ne $rec.Base -and !$script:nrOverrides.ContainsKey($key))
         if ($isMod -and $rec.Sec -eq $script:lensSection) {
             $isMod = if ($key -eq 'D_lens_flare_intensity') { $script:flareVisible }
                 else { $script:lensAvailable -and ($key -eq 'LensEffects' -or $s.LensEffects -eq 'Custom') }
