@@ -1954,6 +1954,12 @@ fn emit_for_binding(
         }
         _ => 0,
     };
+    // Skip hashing signatures smaller than the shortest known layout.
+    let unused_texcoords = match native.stage {
+        HwStage::Ps if inputs.len() >= 16 => unused_mesh_texcoords(c, true),
+        HwStage::Ms if outputs.len() >= 20 => unused_mesh_texcoords(c, false),
+        _ => &[],
+    };
     let parts = lower::Parts {
         native,
         p,
@@ -1963,6 +1969,7 @@ fn emit_for_binding(
         inputs,
         outputs,
         prims,
+        unused_texcoords,
         mesh_stride,
     };
     let l = lower::with_idle_lds_reads(by_hash::idle_lds_reads(c), || {
@@ -2054,6 +2061,39 @@ fn psv_interps(
         out.insert(key, e[13]);
     }
     Some(out)
+}
+
+/// Six mesh output layouts exceed D3D12's 32 KiB limit at 128 vertices.
+/// The listed pixel input layouts (including partial matches) never read
+/// the specified half-float texcoords. D3D12 still requires every declared
+/// input to link, so omit them on both sides. Match the entire original
+/// OSG1 or ISG1 part, including read masks, using the first 8 bytes of its BLAKE3 hash.
+fn unused_mesh_texcoords(c: &Container, pixel: bool) -> &'static [u32] {
+    let Some(part) = c.part(if pixel { FourCC::ISG1 } else { FourCC::OSG1 }) else {
+        return &[];
+    };
+    let hash = blake3::hash(part.data);
+    let id = u64::from_be_bytes(hash.as_bytes()[..8].try_into().expect("8 bytes"));
+    if pixel {
+        match id {
+            0x59b27df8a35bc977 | 0x78ef0154f3614d14 | 0x7d04b1a1d7635e17 | 0x8680968165330977 => {
+                &[13, 18]
+            }
+            0x04f4961f97d36a41 | 0x0656e7030796e729 | 0x06aeb3817ff13298 | 0x1f595e5fe761318d
+            | 0x50225781e1656bbd | 0x5bafd2aa450c4192 | 0x73f5a4bdde181054 | 0x751835425365d7e7
+            | 0x79a4ab8aa9257db6 | 0x821b5bd5f69260e8 | 0x97da5427f16a2d71 | 0xc942fa8054d384d0
+            | 0xd6a25f5423a01d4a => &[8],
+            _ => &[],
+        }
+    } else {
+        match id {
+            // Transform and mirror reflection.
+            0x31575733931b9b2a | 0x5dac56cee31cd51d => &[13, 18],
+            // Pedestrians, decals and fire.
+            0x416eaf6cc525f86a | 0x92475036ddf964a1 | 0x9ea5759096bb684a | 0xe54fb1395650c1f2 => &[8],
+            _ => &[],
+        }
+    }
 }
 
 /// The rows of an `ISG1`/`OSG1` part.
