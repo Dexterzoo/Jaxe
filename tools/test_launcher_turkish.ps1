@@ -61,7 +61,7 @@ try {
     $s.Engine = 'Newest'
     $s.LensEffects = 'Native'
     Update-LensEffectsView
-    foreach ($key in 'LensEffects','UploadMode','DiscordPresence','MemoryManagement') {
+    foreach ($key in 'LensEffects','UploadMode','DiscordPresence','Intro','MemoryManagement') {
         $row = $script:uiRows[$key]
         Select-Page $row.Page.Index
         Assert-Ui ($row.Label.Text -eq $dict["lbl.$key"]) "Wrong label for $key"

@@ -4231,6 +4231,12 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     # this launch. Otherwise Set-StreamPolicy sees stale values as overrides.
     Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $l = Get-Launch $hw $s -ForGame:(!$TuneInput -and !$s.Contains('_Bench'))
+    # The drive benchmark has its own complete profile. Normal launches can
+    # read just the two setup containers when the player has none.
+    $skipStartup = $s.Intro -eq 'Skip'
+    if ($skipStartup -and !$s.Contains('_Bench')) {
+        $l.Env.JAXE_STARTUP_PROFILE = Join-Path $Root 'bench\save'
+    } else { $l.Env.Remove('JAXE_STARTUP_PROFILE') }
     if ($s.Contains('_Bench')) {
         try { Initialize-BenchmarkSave $l.Env.JAXE_DATA_DIR }
         catch {
@@ -4405,7 +4411,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
         } catch { Write-Warning "Could not save launcher settings: $_" }
     }
     $a = @('run', "`"$([IO.Path]::Combine($s.GameDir, $GameExeName))`"", '--execute') + $l.Cmd + @('--')
-    if ($s.Intro -eq 'Skip') { $a += '-skipToIIS' }
+    if ($skipStartup) { $a += '-skipToIIS' }
     if (!$l.Env.JAXE_DATA_DIR) {
         try { Backup-LaunchSave } catch { Write-Warning "Save backup failed: $_" }
     }
@@ -6031,7 +6037,7 @@ lbl.Overlay|Panel F9 al iniciar
 lbl.Compile|Compilar shaders al jugar
 lbl.CompileThreads|Hilos de compilaci\u00f3n
 lbl.ModMenu|Men\u00fa de mods (VISE, F5)
-lbl.Intro|V\u00eddeos de intro
+lbl.Intro|Pantallas de inicio
 lbl.Ultimate|Edici\u00f3n Ultimate
 lbl.Mods|Mods (carpeta mods)
 lbl.CrashData|Datos de fallos
@@ -6082,7 +6088,7 @@ help.CrashData|Solo cuando el juego se cierra ('device removed'): el controlador
 help.Hdr|Imagen HDR10 en un monitor HDR. Activa antes HDR en Windows (Configuraci\u00f3n > Sistema > Pantalla > Usar HDR); sin eso la imagen sigue en SDR.\nMen\u00fas y HUD a 200 nits (Advanced: JAXE_HDR_PAPER_WHITE=80..500). La generaci\u00f3n de fotogramas funciona con \u00e9l.
 help.FirstPerson|Empieza en vista en primera persona (la c\u00e1mara a los ojos del personaje). V (c\u00e1mara: cerca, lejos, primera persona) o el men\u00fa F10 la cambian en el juego.
 help.Prompts|Con ambos ajustes en Auto, los iconos cambian al usar el mando, el teclado o el rat\u00f3n. Reinicia el juego para aplicar los ajustes.
-help.Intro|Skip: directo al juego, sin los v\u00eddeos de inicio. Play: los muestra.
+help.Intro|Elige Skip para omitir los v\u00eddeos de inicio. En un perfil nuevo, Jaxe usa los ajustes incluidos para omitir la configuraci\u00f3n inicial, el aviso de fotosensibilidad, los avisos de privacidad y los t\u00e9rminos. Elige Play para un inicio normal.
 help.Ultimate|On: el juego recibe el contenido de la edici\u00f3n Ultimate (la mejora Ultimate y su paquete adicional; las partidas hechas con ellos los necesitan). Off: solo la edici\u00f3n est\u00e1ndar.
 help.StreamBudget|Cu\u00e1nta memoria de la tarjeta usa el juego para cargar texturas y edificios. Auto: en tarjetas de 10 GB+, se gestiona mientras juegas con 2 GB de margen sobre el tama\u00f1o r\u00e1pido (3600 MB Series X, 2000 MB Series S); en tarjetas de menos de 10 GB (p. ej. 8 GB), mantiene un fondo fijo (2000 MB Series S / Low end, o hasta un tercio de la tarjeta en Series X). Elige un paso de 100 MB (1600-6000 MB) para ajustarlo a mano. Suelo o paredes borrosos o tard\u00edos: elige m\u00e1s. Los fps se reducen a la mitad tras unos minutos: elige menos.
 help.Mods|On: todo mod .dll y .asi de la carpeta mods (Herramientas > Abrir carpeta de mods) se carga al iniciar el juego, as\u00ed los mods se comparten sin una build propia. Off: no se carga ninguno (para probar si un mod causa un problema).
@@ -6356,7 +6362,7 @@ lbl.Overlay|Panneau F9 au lancement
 lbl.Compile|Compiler shaders en jeu
 lbl.CompileThreads|Threads de compilation
 lbl.ModMenu|Menu de mods (VISE, F5)
-lbl.Intro|Vid\u00e9os d'intro
+lbl.Intro|\u00c9crans de d\u00e9marrage
 lbl.Ultimate|\u00c9dition Ultimate
 lbl.Mods|Mods (dossier mods)
 lbl.CrashData|Donn\u00e9es de plantage
@@ -6407,7 +6413,7 @@ help.CrashData|Seulement quand le jeu plante ('device removed') : le pilote gard
 help.Hdr|Image HDR10 sur un \u00e9cran HDR. Activez d'abord le HDR dans Windows (Param\u00e8tres > Syst\u00e8me > Affichage > Utiliser HDR) ; sans cela, l'image reste SDR.\nMenus et HUD \u00e0 200 nits (Advanced : JAXE_HDR_PAPER_WHITE=80..500). La g\u00e9n\u00e9ration d'images fonctionne avec.
 help.FirstPerson|D\u00e9marre en vue \u00e0 la premi\u00e8re personne (la cam\u00e9ra aux yeux du personnage). V (cam\u00e9ra : proche, \u00e9loign\u00e9e, premi\u00e8re personne) ou le menu F10 la changent en jeu.
 help.Prompts|Avec les deux r\u00e9glages sur Auto, les ic\u00f4nes suivent la manette, le clavier ou la souris en cours d\u2019utilisation. Red\u00e9marrez le jeu apr\u00e8s une modification.
-help.Intro|Skip : directement dans le jeu, sans les vid\u00e9os de d\u00e9marrage. Play : les affiche.
+help.Intro|Choisissez Skip pour passer les vid\u00e9os d\u2019introduction. Pour un nouveau profil, Jaxe utilise les r\u00e9glages fournis pour passer la configuration initiale, l\u2019avertissement de photosensibilit\u00e9, les avis de confidentialit\u00e9 et les conditions d\u2019utilisation. Choisissez Play pour un d\u00e9marrage normal.
 help.Ultimate|On : le jeu re\u00e7oit le contenu de l'\u00e9dition Ultimate (la mise \u00e0 niveau Ultimate et son pack additionnel ; les sauvegardes faites avec en ont besoin). Off : \u00e9dition standard uniquement.
 help.StreamBudget|Quelle part de la m\u00e9moire de la carte le jeu utilise pour charger textures et b\u00e2timents. Auto : sur cartes 10 Go+, g\u00e9r\u00e9 en jouant avec 2 Go de marge sur la taille rapide (3600 Mo Series X, 2000 Mo Series S) ; sur cartes de moins de 10 Go (p. ex. 8 Go), garde un pool fixe (2000 Mo Series S / Low end, ou jusqu'\u00e0 un tiers de la carte en Series X). Choisissez un pas de 100 Mo (1600-6000 Mo) pour r\u00e9gler \u00e0 la main. Sol ou murs flous ou tardifs : choisissez plus. FPS divis\u00e9s par deux apr\u00e8s quelques minutes : choisissez moins.
 help.Mods|On : chaque mod .dll et .asi du dossier mods (Outils > Ouvrir le dossier des mods) se charge au d\u00e9marrage du jeu, ainsi les mods se partagent sans build d\u00e9di\u00e9. Off : aucun n'est charg\u00e9 (pour tester si un mod pose probl\u00e8me).
@@ -6680,7 +6686,7 @@ lbl.Overlay|Painel F9 ao iniciar
 lbl.Compile|Compila\u00e7\u00e3o de shaders
 lbl.CompileThreads|Threads de shaders
 lbl.ModMenu|Menu de mods (VISE, F5)
-lbl.Intro|V\u00eddeos de abertura
+lbl.Intro|Telas de inicializa\u00e7\u00e3o
 lbl.Ultimate|Edi\u00e7\u00e3o Ultimate
 lbl.Mods|Mods (pasta mods)
 lbl.CrashData|Dados de falhas
@@ -6731,7 +6737,7 @@ help.CrashData|S\u00f3 quando o jogo fecha ('device removed'): o driver guarda o
 help.Hdr|Imagem HDR10 em monitor HDR. Ative o HDR no Windows antes (Configura\u00e7\u00f5es > Sistema > V\u00eddeo > Usar HDR); sem isso a imagem continua SDR.\nMenus e HUD a 200 nits (Advanced: JAXE_HDR_PAPER_WHITE=80..500). A gera\u00e7\u00e3o de quadros funciona com ele.
 help.FirstPerson|Come\u00e7a em vis\u00e3o em primeira pessoa (a c\u00e2mera nos olhos do personagem). V (c\u00e2mera: perto, longe, primeira pessoa) ou o menu F10 trocam no jogo.
 help.Prompts|Com as duas op\u00e7\u00f5es em Auto, os \u00edcones mudam ao usar o controle, o teclado ou o mouse. Reinicie o jogo ap\u00f3s alterar as op\u00e7\u00f5es.
-help.Intro|Skip: direto para o jogo, sem os v\u00eddeos de abertura. Play: mostra os v\u00eddeos.
+help.Intro|Escolha Skip para pular os v\u00eddeos de abertura. Em um perfil novo, o Jaxe usa as configura\u00e7\u00f5es inclu\u00eddas para pular a configura\u00e7\u00e3o inicial, o aviso de fotossensibilidade, os avisos de privacidade e os termos de uso. Escolha Play para iniciar normalmente.
 help.Ultimate|On: o jogo recebe o conte\u00fado da edi\u00e7\u00e3o Ultimate (o upgrade Ultimate e seu pacote adicional; saves feitos com eles precisam deles). Off: s\u00f3 a edi\u00e7\u00e3o padr\u00e3o.
 help.StreamBudget|Quanta mem\u00f3ria da placa o jogo usa para carregar texturas e pr\u00e9dios. Auto: em placas de 10 GB+, \u00e9 gerenciada durante o jogo com 2 GB de folga sobre o tamanho r\u00e1pido (3600 MB Series X, 2000 MB Series S); em placas abaixo de 10 GB (ex.: 8 GB), mant\u00e9m um pool fixo (2000 MB Series S / Low end, ou at\u00e9 um ter\u00e7o da placa no Series X). Escolha um passo de 100 MB (1600-6000 MB) para ajustar \u00e0 m\u00e3o. Ch\u00e3o ou paredes borrados ou atrasados: escolha maior. FPS caindo pela metade ap\u00f3s alguns minutos: escolha menor.
 help.Mods|On: todo mod .dll e .asi da pasta mods (Ferramentas > Abrir pasta de mods) \u00e9 carregado quando o jogo inicia, assim os mods s\u00e3o compartilhados sem uma build pr\u00f3pria. Off: nenhum \u00e9 carregado (para testar se um mod causa problema).
@@ -7003,7 +7009,7 @@ lbl.Overlay|\u542f\u52a8\u65f6\u663e\u793a F9 \u9762\u677f
 lbl.Compile|\u6e38\u620f\u4e2d\u7f16\u8bd1\u7740\u8272\u5668
 lbl.CompileThreads|\u7740\u8272\u5668\u7f16\u8bd1\u7ebf\u7a0b\u6570
 lbl.ModMenu|Mod \u83dc\u5355 (VISE, F5)
-lbl.Intro|\u5f00\u573a\u89c6\u9891
+lbl.Intro|\u542f\u52a8\u753b\u9762
 lbl.Ultimate|\u7ec8\u6781\u7248
 lbl.Mods|Mods\uff08mods \u6587\u4ef6\u5939\uff09
 lbl.CrashData|\u5d29\u6e83\u6570\u636e
@@ -7069,7 +7075,7 @@ help.CrashData|\u4ec5\u5728\u6e38\u620f\u5d29\u6e83\uff08'device removed'\uff09\
 help.Hdr|\u5728 HDR \u663e\u793a\u5668\u4e0a\u8f93\u51fa HDR10 \u753b\u9762\u3002\u8bf7\u5148\u5728 Windows \u4e2d\u6253\u5f00 HDR\uff08\u8bbe\u7f6e > \u7cfb\u7edf > \u663e\u793a > HDR\uff09\uff1b\u5426\u5219\u753b\u9762\u4ecd\u4e3a SDR\u3002\n\u83dc\u5355\u548c HUD \u4f4d\u4e8e 200 nits\uff08\u9ad8\u7ea7\uff1aJAXE_HDR_PAPER_WHITE=80..500\uff09\u3002\u53ef\u4e0e\u5e27\u751f\u6210\u914d\u5408\u4f7f\u7528\u3002
 help.FirstPerson|\u4ee5\u7b2c\u4e00\u4eba\u79f0\u89c6\u89d2\u5f00\u59cb\uff08\u955c\u5934\u4f4d\u4e8e\u89d2\u8272\u7684\u773c\u775b\u5904\uff09\u3002\u6e38\u620f\u4e2d\u53ef\u6309 V\uff08\u955c\u5934\uff1a\u8fd1\u3001\u8fdc\u3001\u7b2c\u4e00\u4eba\u79f0\uff09\u6216\u7528 F10 \u83dc\u5355\u5207\u6362\u3002
 help.Prompts|\u5f53\u63a7\u5236\u65b9\u5f0f\u548c\u6309\u952e\u56fe\u6807\u5747\u8bbe\u4e3a Auto \u65f6\uff0c\u56fe\u6807\u4f1a\u968f\u624b\u67c4\u3001\u952e\u76d8\u6216\u9f20\u6807\u8f93\u5165\u81ea\u52a8\u5207\u6362\u3002\u66f4\u6539\u8bbe\u7f6e\u540e\u8bf7\u91cd\u542f\u6e38\u620f\u3002
-help.Intro|Skip\uff1a\u76f4\u63a5\u8fdb\u5165\u6e38\u620f\uff0c\u8df3\u8fc7\u542f\u52a8\u89c6\u9891\u3002Play\uff1a\u64ad\u653e\u5b83\u4eec\u3002
+help.Intro|\u9009\u62e9 Skip \u8df3\u8fc7\u5f00\u573a\u89c6\u9891\u3002\u4f7f\u7528\u65b0\u6863\u6848\u65f6\uff0cJaxe \u4f1a\u4f7f\u7528\u968f\u9644\u7684\u9ed8\u8ba4\u8bbe\u7f6e\uff0c\u8df3\u8fc7\u9996\u6b21\u8bbe\u7f6e\u3001\u5149\u654f\u6027\u8b66\u544a\u3001\u9690\u79c1\u58f0\u660e\u548c\u4f7f\u7528\u6761\u6b3e\u3002\u9009\u62e9 Play \u6b63\u5e38\u542f\u52a8\u6e38\u620f\u3002
 help.Ultimate|On\uff1a\u6e38\u620f\u52a0\u8f7d Ultimate \u7248\u5185\u5bb9\uff08Ultimate \u5347\u7ea7\u53ca\u5176\u9644\u52a0\u5305\uff1b\u7528\u5b83\u4eec\u521b\u5efa\u7684\u5b58\u6863\u9700\u8981\u5b83\u4eec\uff09\u3002Off\uff1a\u4ec5\u6807\u51c6\u7248\u3002
 help.StreamBudget|\u6e38\u620f\u628a\u7eb9\u7406\u548c\u5efa\u7b51\u6d41\u9001\u5230\u663e\u5361\u5185\u5b58\u4e2d\u7684\u591a\u5c11\u3002Auto\uff1a10 GB+ \u663e\u5361\u5728\u6e38\u620f\u4e2d\u52a8\u6001\u7ba1\u7406\uff0c\u76f8\u5bf9\u5feb\u901f\u5c3a\u5bf8\u4fdd\u7559 2 GB \u4f59\u91cf\uff08Series X \u4e3a 3600 MB\uff0cSeries S \u4e3a 2000 MB\uff09\uff1b10 GB \u4ee5\u4e0b\u7684\u663e\u5361\uff08\u5982 8 GB\uff09\u4f7f\u7528\u56fa\u5b9a\u5185\u5b58\u6c60\uff08Series S / Low end \u4e3a 2000 MB\uff0cSeries X \u6700\u591a\u4e3a\u663e\u5361\u7684\u4e09\u5206\u4e4b\u4e00\uff09\u3002\u9009\u4e00\u4e2a 100 MB \u6b65\u8fdb\u503c\uff081600-6000 MB\uff09\u53ef\u624b\u52a8\u8c03\u8282\u3002\u5730\u9762/\u5899\u58c1\u6a21\u7cca\u6216\u5ef6\u8fdf\u51fa\u73b0\uff1a\u9009\u5927\u4e00\u4e9b\u3002\u51e0\u5206\u949f\u540e\u5e27\u7387\u51cf\u534a\uff1a\u9009\u5c0f\u4e00\u4e9b\u3002
 help.Mods|On\uff1a\u6e38\u620f\u542f\u52a8\u65f6\u52a0\u8f7d mods \u6587\u4ef6\u5939\uff08\u5de5\u5177 > \u6253\u5f00 Mods \u6587\u4ef6\u5939\uff09\u4e2d\u7684\u6240\u6709 .dll \u548c .asi \u6a21\u7ec4\uff0c\u8fd9\u6837\u6a21\u7ec4\u65e0\u9700\u5355\u72ec\u6784\u5efa\u5373\u53ef\u5206\u4eab\u3002Off\uff1a\u5168\u90e8\u4e0d\u52a0\u8f7d\uff08\u7528\u6765\u6d4b\u8bd5\u662f\u4e0d\u662f\u67d0\u4e2a\u6a21\u7ec4\u5bfc\u81f4\u7684\u95ee\u9898\uff09\u3002
@@ -7330,7 +7336,7 @@ lbl.Overlay|\u555f\u52d5\u6642\u986f\u793a F9 \u9762\u677f
 lbl.Compile|\u904a\u6232\u4e2d\u7de8\u8b6f\u8457\u8272\u5668
 lbl.CompileThreads|\u8457\u8272\u5668\u7de8\u8b6f\u57f7\u884c\u7dd2\u6578
 lbl.ModMenu|Mod \u9078\u55ae (VISE, F5)
-lbl.Intro|\u958b\u5834\u5f71\u7247
+lbl.Intro|\u555f\u52d5\u756b\u9762
 lbl.Ultimate|\u7d42\u6975\u7248
 lbl.Mods|Mods\uff08mods \u8cc7\u6599\u593e\uff09
 lbl.CrashData|\u5d29\u6f70\u8cc7\u6599
@@ -7396,7 +7402,7 @@ help.CrashData|\u50c5\u5728\u904a\u6232\u5d29\u6f70\uff08'device removed'\uff09\
 help.Hdr|\u5728 HDR \u87a2\u5e55\u4e0a\u8f38\u51fa HDR10 \u756b\u9762\u3002\u8acb\u5148\u5728 Windows \u4e2d\u958b\u555f HDR\uff08\u8a2d\u5b9a > \u7cfb\u7d71 > \u986f\u793a > HDR\uff09\uff1b\u5426\u5247\u756b\u9762\u4ecd\u70ba SDR\u3002\n\u9078\u55ae\u548c HUD \u4f4d\u65bc 200 nits\uff08\u9032\u968e\uff1aJAXE_HDR_PAPER_WHITE=80..500\uff09\u3002\u53ef\u8207\u5e40\u751f\u6210\u914d\u5408\u4f7f\u7528\u3002
 help.FirstPerson|\u4ee5\u7b2c\u4e00\u4eba\u7a31\u8996\u89d2\u958b\u59cb\uff08\u93e1\u982d\u4f4d\u65bc\u89d2\u8272\u7684\u773c\u775b\u8655\uff09\u3002\u904a\u6232\u4e2d\u53ef\u6309 V\uff08\u93e1\u982d\uff1a\u8fd1\u3001\u9060\u3001\u7b2c\u4e00\u4eba\u7a31\uff09\u6216\u7528 F10 \u9078\u55ae\u5207\u63db\u3002
 help.Prompts|\u7576\u63a7\u5236\u65b9\u5f0f\u548c\u6309\u9375\u5716\u793a\u90fd\u8a2d\u70ba Auto \u6642\uff0c\u5716\u793a\u6703\u96a8\u63a7\u5236\u5668\u3001\u9375\u76e4\u6216\u6ed1\u9f20\u8f38\u5165\u81ea\u52d5\u5207\u63db\u3002\u8b8a\u66f4\u8a2d\u5b9a\u5f8c\u8acb\u91cd\u65b0\u555f\u52d5\u904a\u6232\u3002
-help.Intro|Skip\uff1a\u76f4\u63a5\u9032\u5165\u904a\u6232\uff0c\u8df3\u904e\u555f\u52d5\u5f71\u7247\u3002Play\uff1a\u64ad\u653e\u5b83\u5011\u3002
+help.Intro|\u9078\u64c7 Skip \u53ef\u8df3\u904e\u958b\u5834\u5f71\u7247\u3002\u4f7f\u7528\u65b0\u8a2d\u5b9a\u6a94\u6642\uff0cJaxe \u6703\u5957\u7528\u96a8\u9644\u7684\u9810\u8a2d\u503c\uff0c\u8df3\u904e\u521d\u59cb\u8a2d\u5b9a\u3001\u5149\u654f\u611f\u8b66\u544a\u3001\u96b1\u79c1\u6b0a\u8072\u660e\u548c\u4f7f\u7528\u689d\u6b3e\u3002\u9078\u64c7 Play \u5373\u53ef\u6b63\u5e38\u555f\u52d5\u904a\u6232\u3002
 help.Ultimate|On\uff1a\u904a\u6232\u8f09\u5165 Ultimate \u7248\u5167\u5bb9\uff08Ultimate \u5347\u7d1a\u53ca\u5176\u9644\u52a0\u5305\uff1b\u7528\u5b83\u5011\u5efa\u7acb\u7684\u5b58\u6a94\u9700\u8981\u5b83\u5011\uff09\u3002Off\uff1a\u50c5\u6a19\u6e96\u7248\u3002
 help.StreamBudget|\u904a\u6232\u628a\u6750\u8cea\u548c\u5efa\u7bc9\u4e32\u6d41\u5230\u986f\u793a\u5361\u8a18\u61b6\u9ad4\u4e2d\u7684\u591a\u5c11\u3002Auto\uff1a10 GB+ \u986f\u793a\u5361\u5728\u904a\u6232\u4e2d\u52d5\u614b\u7ba1\u7406\uff0c\u76f8\u5c0d\u5feb\u901f\u5c3a\u5bf8\u4fdd\u7559 2 GB \u9918\u91cf\uff08Series X \u70ba 3600 MB\uff0cSeries S \u70ba 2000 MB\uff09\uff1b10 GB \u4ee5\u4e0b\u7684\u986f\u793a\u5361\uff08\u5982 8 GB\uff09\u4f7f\u7528\u56fa\u5b9a\u8a18\u61b6\u9ad4\u6c60\uff08Series S / Low end \u70ba 2000 MB\uff0cSeries X \u6700\u591a\u70ba\u986f\u793a\u5361\u7684\u4e09\u5206\u4e4b\u4e00\uff09\u3002\u9078\u4e00\u500b 100 MB \u6b65\u9032\u503c\uff081600-6000 MB\uff09\u53ef\u624b\u52d5\u8abf\u7bc0\u3002\u5730\u9762/\u7246\u58c1\u6a21\u7cca\u6216\u5ef6\u9072\u51fa\u73fe\uff1a\u9078\u5927\u4e00\u4e9b\u3002\u5e7e\u5206\u9418\u5f8c\u5e40\u7387\u6e1b\u534a\uff1a\u9078\u5c0f\u4e00\u4e9b\u3002
 help.Mods|On\uff1a\u904a\u6232\u555f\u52d5\u6642\u8f09\u5165 mods \u8cc7\u6599\u593e\uff08\u5de5\u5177 > \u958b\u555f Mods \u8cc7\u6599\u593e\uff09\u4e2d\u7684\u6240\u6709 .dll \u548c .asi \u6a21\u7d44\uff0c\u9019\u6a23\u6a21\u7d44\u7121\u9700\u55ae\u7368\u7de8\u8b6f\u5373\u53ef\u5206\u4eab\u3002Off\uff1a\u5168\u90e8\u4e0d\u8f09\u5165\uff08\u7528\u4f86\u6e2c\u8a66\u662f\u4e0d\u662f\u67d0\u500b\u6a21\u7d44\u5c0e\u81f4\u7684\u554f\u984c\uff09\u3002
@@ -7658,7 +7664,7 @@ lbl.Overlay|\uc2dc\uc791 \uc2dc F9 \uc624\ubc84\ub808\uc774
 lbl.Compile|\ud50c\ub808\uc774 \uc911 \uc170\uc774\ub354 \ucef4\ud30c\uc77c
 lbl.CompileThreads|\uc170\uc774\ub354 \ube4c\ub4dc \uc2a4\ub808\ub4dc
 lbl.ModMenu|\ubaa8\ub4dc \uba54\ub274 (VISE, F5)
-lbl.Intro|\uc778\ud2b8\ub85c \uc601\uc0c1
+lbl.Intro|\uc2dc\uc791 \ud654\uba74
 lbl.Ultimate|\uc5bc\ud2f0\ubc0b \uc5d0\ub514\uc158
 lbl.Mods|\ubaa8\ub4dc (mods \ud3f4\ub354)
 lbl.CrashData|\ud06c\ub798\uc2dc \ub370\uc774\ud130
@@ -7724,7 +7730,7 @@ help.CrashData|\uac8c\uc784\uc774 \ud06c\ub798\uc2dc\ud560 \ub54c('device remove
 help.Hdr|HDR \ubaa8\ub2c8\ud130\uc5d0\uc11c HDR10 \ud654\uba74\uc744 \ucd9c\ub825\ud569\ub2c8\ub2e4. \uba3c\uc800 Windows\uc5d0\uc11c HDR\uc744 \ucf1c\uc138\uc694(\uc124\uc815 > \uc2dc\uc2a4\ud15c > \ub514\uc2a4\ud50c\ub808\uc774 > HDR \uc0ac\uc6a9). \ucf1c\uc9c0 \uc54a\uc73c\uba74 \ud654\uba74\uc740 SDR\ub85c \uc720\uc9c0\ub429\ub2c8\ub2e4.\n\uba54\ub274\uc640 HUD\ub294 200 nits\uc5d0 \ub9de\ucda5\ub2c8\ub2e4(\uace0\uae09: JAXE_HDR_PAPER_WHITE=80..500). \ud504\ub808\uc784 \uc0dd\uc131\uacfc \ud568\uaed8 \uc4f8 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 help.FirstPerson|1\uc778\uce6d \uc2dc\uc810\uc73c\ub85c \uc2dc\uc791\ud569\ub2c8\ub2e4(\uce74\uba54\ub77c\uac00 \uce90\ub9ad\ud130\uc758 \ub208 \uc704\uce58). \uac8c\uc784\uc5d0\uc11c\ub294 V(\uce74\uba54\ub77c: \uadfc\uac70\ub9ac, \uc6d0\uac70\ub9ac, 1\uc778\uce6d) \ub610\ub294 F10 \uba54\ub274\ub85c \uc804\ud658\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 help.Prompts|\ub450 \uc124\uc815\uc744 \ubaa8\ub450 Auto\ub85c \uc9c0\uc815\ud558\uba74 \uc0ac\uc6a9 \uc911\uc778 \ucee8\ud2b8\ub864\ub7ec, \ud0a4\ubcf4\ub4dc \ub610\ub294 \ub9c8\uc6b0\uc2a4\uc5d0 \ub530\ub77c \uc544\uc774\ucf58\uc774 \ubc14\ub01d\ub2c8\ub2e4. \uc124\uc815\uc744 \ubcc0\uacbd\ud55c \ud6c4 \uac8c\uc784\uc744 \ub2e4\uc2dc \uc2dc\uc791\ud558\uc138\uc694.
-help.Intro|Skip: \uc2dc\uc791 \uc601\uc0c1\uc744 \uac74\ub108\ub6f0\uace0 \ubc14\ub85c \uac8c\uc784\uc73c\ub85c \ub4e4\uc5b4\uac11\ub2c8\ub2e4. Play: \uc2dc\uc791 \uc601\uc0c1\uc744 \uc7ac\uc0dd\ud569\ub2c8\ub2e4.
+help.Intro|Skip\uc744 \uc120\ud0dd\ud558\uba74 \uc2dc\uc791 \uc601\uc0c1\uc744 \uac74\ub108\ub701\ub2c8\ub2e4. \uc0c8 \ud504\ub85c\ud544\uc5d0\uc11c\ub294 Jaxe\uac00 \uc81c\uacf5\ub41c \uae30\ubcf8\uac12\uc744 \uc0ac\uc6a9\ud558\uc5ec \ucd08\uae30 \uc124\uc815, \uad11\uacfc\ubbfc\uc131 \uacbd\uace0, \uac1c\uc778\uc815\ubcf4 \ucc98\ub9ac\ubc29\uce68\uacfc \uc774\uc6a9 \uc57d\uad00\ub3c4 \uac74\ub108\ub701\ub2c8\ub2e4. \ud3c9\uc18c\ucc98\ub7fc \uc2dc\uc791\ud558\ub824\uba74 Play\ub97c \uc120\ud0dd\ud558\uc138\uc694.
 help.Ultimate|On: \uac8c\uc784\uc774 \uc5bc\ud2f0\ubc0b \uc5d0\ub514\uc158 \ucf58\ud150\uce20(\uc5bc\ud2f0\ubc0b \uc5c5\uadf8\ub808\uc774\ub4dc\uc640 \ucd94\uac00 \ud329)\ub97c \ubd88\ub7ec\uc635\ub2c8\ub2e4. \uc774\ub97c \uc0ac\uc6a9\ud574 \ub9cc\ub4e0 \uc138\uc774\ube0c\uc5d0\ub294 \ud574\ub2f9 \ucf58\ud150\uce20\uac00 \ud544\uc694\ud569\ub2c8\ub2e4. Off: \uc2a4\ud0e0\ub354\ub4dc \uc5d0\ub514\uc158\ub9cc \uc0ac\uc6a9.
 help.StreamBudget|\uac8c\uc784\uc774 \ud14d\uc2a4\ucc98\uc640 \uac74\ubb3c\uc744 \uc2a4\ud2b8\ub9ac\ubc0d\ud560 \ub54c \uadf8\ub798\ud53d\uce74\ub4dc \uba54\ubaa8\ub9ac\ub97c \uc5bc\ub9c8\ub098 \uc4f8\uc9c0 \uc815\ud569\ub2c8\ub2e4. Auto: VRAM 10 GB+ \uadf8\ub798\ud53d\uce74\ub4dc\ub294 \ud50c\ub808\uc774 \uc911 \ub3d9\uc801\uc73c\ub85c \uad00\ub9ac\ud558\uba70, \ube60\ub978 \ud06c\uae30 \uae30\uc900\uc73c\ub85c 2 GB \uc5ec\uc720\ub97c \ub461\ub2c8\ub2e4(Series X 3600 MB, Series S 2000 MB). 10 GB \ubbf8\ub9cc \uadf8\ub798\ud53d\uce74\ub4dc(\uc608: 8 GB)\ub294 \uace0\uc815 \ud480\uc744 \uc720\uc9c0\ud569\ub2c8\ub2e4(Series S / \ub85c\uc6b0\uc5d4\ub4dc\ub294 2000 MB, Series X\ub294 \uadf8\ub798\ud53d\uce74\ub4dc\uc758 \ucd5c\ub300 1/3). 100 MB \ub2e8\uc704(1600-6000 MB)\ub85c \uc9c1\uc811 \uc870\uc815\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4. \uc9c0\uba74/\ubcbd\uc774 \ud750\ub9ac\uac70\ub098 \ub2a6\uac8c \ub098\ud0c0\ub098\uba74 \ub354 \ud06c\uac8c, \uba87 \ubd84 \ub4a4 \ud504\ub808\uc784 \ub808\uc774\ud2b8\uac00 \uc808\ubc18\uc73c\ub85c \ub5a8\uc5b4\uc9c0\uba74 \ub354 \uc791\uac8c \uc124\uc815\ud558\uc138\uc694.
 help.Mods|On: mods \ud3f4\ub354(\ub3c4\uad6c > \ubaa8\ub4dc \ud3f4\ub354 \uc5f4\uae30)\uc5d0 \uc788\ub294 \ubaa8\ub4e0 .dll, .asi \ubaa8\ub4dc\uac00 \uac8c\uc784 \uc2dc\uc791 \uc2dc \ub85c\ub4dc\ub418\ubbc0\ub85c \ubaa8\ub4dc\ub97c \ubcc4\ub3c4 \ube4c\ub4dc \uc5c6\uc774 \uacf5\uc720\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4. Off: \ud558\ub098\ub3c4 \ub85c\ub4dc\ud558\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4(\ubaa8\ub4dc\uac00 \ubb38\uc81c\uc758 \uc6d0\uc778\uc778\uc9c0 \ud655\uc778\ud560 \ub54c \uc0ac\uc6a9).
@@ -7985,7 +7991,7 @@ lbl.Overlay|\u8d77\u52d5\u6642\u306eF9\u30aa\u30fc\u30d0\u30fc\u30ec\u30a4
 lbl.Compile|\u30d7\u30ec\u30a4\u4e2d\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u30b3\u30f3\u30d1\u30a4\u30eb
 lbl.CompileThreads|\u30b7\u30a7\u30fc\u30c0\u30fc\u30d3\u30eb\u30c9\u30b9\u30ec\u30c3\u30c9
 lbl.ModMenu|Mod\u30e1\u30cb\u30e5\u30fc (VISE, F5)
-lbl.Intro|\u30a4\u30f3\u30c8\u30ed\u52d5\u753b
+lbl.Intro|\u8d77\u52d5\u753b\u9762
 lbl.Ultimate|\u30a2\u30eb\u30c6\u30a3\u30e1\u30c3\u30c8\u7248
 lbl.Mods|Mod\uff08mods\u30d5\u30a9\u30eb\u30c0\uff09
 lbl.CrashData|\u30af\u30e9\u30c3\u30b7\u30e5\u30c7\u30fc\u30bf
@@ -8051,7 +8057,7 @@ help.CrashData|\u30b2\u30fc\u30e0\u304c\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308
 help.Hdr|HDR \u30e2\u30cb\u30bf\u30fc\u3067 HDR10 \u6620\u50cf\u3092\u51fa\u529b\u3057\u307e\u3059\u3002\u5148\u306b Windows \u3067 HDR \u3092\u30aa\u30f3\u306b\u3057\u3066\u304f\u3060\u3055\u3044\uff08\u8a2d\u5b9a > \u30b7\u30b9\u30c6\u30e0 > \u30c7\u30a3\u30b9\u30d7\u30ec\u30a4 > HDR \u3092\u4f7f\u3046\uff09\u3002\u30aa\u30f3\u306b\u3057\u306a\u3044\u3068\u6620\u50cf\u306f SDR \u306e\u307e\u307e\u3067\u3059\u3002\n\u30e1\u30cb\u30e5\u30fc\u3068HUD\u306f 200 nits \u3067\u3059\uff08\u8a73\u7d30: JAXE_HDR_PAPER_WHITE=80..500\uff09\u3002\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3068\u4f75\u7528\u3067\u304d\u307e\u3059\u3002
 help.FirstPerson|\u4e00\u4eba\u79f0\u8996\u70b9\u3067\u958b\u59cb\u3057\u307e\u3059\uff08\u30ab\u30e1\u30e9\u304c\u30ad\u30e3\u30e9\u30af\u30bf\u30fc\u306e\u76ee\u306e\u4f4d\u7f6e\uff09\u3002\u30b2\u30fc\u30e0\u4e2d\u306f V\uff08\u30ab\u30e1\u30e9: \u8fd1\u3001\u9060\u3001\u4e00\u4eba\u79f0\uff09\u307e\u305f\u306f F10 \u30e1\u30cb\u30e5\u30fc\u3067\u5207\u308a\u66ff\u3048\u3089\u308c\u307e\u3059\u3002
 help.Prompts|\u4e21\u65b9\u3092 Auto \u306b\u3059\u308b\u3068\u3001\u4f7f\u7528\u4e2d\u306e\u30b3\u30f3\u30c8\u30ed\u30fc\u30e9\u30fc\u3001\u30ad\u30fc\u30dc\u30fc\u30c9\u3001\u30de\u30a6\u30b9\u306b\u5408\u308f\u305b\u3066\u30a2\u30a4\u30b3\u30f3\u304c\u5207\u308a\u66ff\u308f\u308a\u307e\u3059\u3002\u8a2d\u5b9a\u5909\u66f4\u5f8c\u306f\u30b2\u30fc\u30e0\u3092\u518d\u8d77\u52d5\u3057\u3066\u304f\u3060\u3055\u3044\u3002
-help.Intro|Skip: \u8d77\u52d5\u6642\u306e\u52d5\u753b\u3092\u30b9\u30ad\u30c3\u30d7\u3057\u3066\u3001\u305d\u306e\u307e\u307e\u30b2\u30fc\u30e0\u306b\u5165\u308a\u307e\u3059\u3002Play: \u52d5\u753b\u3092\u518d\u751f\u3057\u307e\u3059\u3002
+help.Intro|Skip \u3092\u9078\u3076\u3068\u30aa\u30fc\u30d7\u30cb\u30f3\u30b0\u52d5\u753b\u3092\u30b9\u30ad\u30c3\u30d7\u3057\u307e\u3059\u3002\u65b0\u3057\u3044\u30d7\u30ed\u30d5\u30a3\u30fc\u30eb\u3067\u306f\u3001\u4ed8\u5c5e\u306e\u65e2\u5b9a\u5024\u3092\u4f7f\u7528\u3057\u3066\u521d\u671f\u8a2d\u5b9a\u3001\u5149\u523a\u6fc0\u306b\u95a2\u3059\u308b\u8b66\u544a\u3001\u30d7\u30e9\u30a4\u30d0\u30b7\u30fc\u306b\u95a2\u3059\u308b\u901a\u77e5\u3001\u5229\u7528\u898f\u7d04\u3082\u30b9\u30ad\u30c3\u30d7\u3057\u307e\u3059\u3002\u901a\u5e38\u3069\u304a\u308a\u8d77\u52d5\u3059\u308b\u306b\u306f Play \u3092\u9078\u3093\u3067\u304f\u3060\u3055\u3044\u3002
 help.Ultimate|On: \u30b2\u30fc\u30e0\u304c\u30a2\u30eb\u30c6\u30a3\u30e1\u30c3\u30c8\u7248\u306e\u30b3\u30f3\u30c6\u30f3\u30c4\uff08\u30a2\u30eb\u30c6\u30a3\u30e1\u30c3\u30c8\u30a2\u30c3\u30d7\u30b0\u30ec\u30fc\u30c9\u3068\u8ffd\u52a0\u30d1\u30c3\u30af\uff09\u3092\u8aad\u307f\u8fbc\u307f\u307e\u3059\u3002\u3053\u308c\u3089\u3067\u4f5c\u3063\u305f\u30bb\u30fc\u30d6\u306b\u306f\u305d\u308c\u3089\u304c\u5fc5\u8981\u3067\u3059\u3002Off: \u30b9\u30bf\u30f3\u30c0\u30fc\u30c9\u7248\u306e\u307f\u3002
 help.StreamBudget|\u30b2\u30fc\u30e0\u304c\u30c6\u30af\u30b9\u30c1\u30e3\u3084\u5efa\u7269\u306e\u30b9\u30c8\u30ea\u30fc\u30df\u30f3\u30b0\u306b\u4f7f\u3046\u30ab\u30fc\u30c9\u30e1\u30e2\u30ea\u306e\u91cf\u3067\u3059\u3002Auto: VRAM 10 GB+ \u306e\u30ab\u30fc\u30c9\u3067\u306f\u30d7\u30ec\u30a4\u4e2d\u306b\u52d5\u7684\u306b\u7ba1\u7406\u3057\u3001\u9ad8\u901f\u30b5\u30a4\u30ba\u304b\u3089 2 GB \u306e\u4f59\u88d5\u3092\u78ba\u4fdd\u3057\u307e\u3059\uff08Series X \u306f 3600 MB\u3001Series S \u306f 2000 MB\uff09\u300210 GB \u672a\u6e80\u306e\u30ab\u30fc\u30c9\uff08\u4f8b: 8 GB\uff09\u3067\u306f\u56fa\u5b9a\u30d7\u30fc\u30eb\u3092\u7dad\u6301\u3057\u307e\u3059\uff08Series S / \u30ed\u30fc\u30a8\u30f3\u30c9\u306f 2000 MB\u3001Series X \u306f\u30ab\u30fc\u30c9\u306e\u6700\u5927 1/3\uff09\u3002100 MB \u523b\u307f\uff081600-6000 MB\uff09\u3067\u624b\u52d5\u8abf\u6574\u3067\u304d\u307e\u3059\u3002\u5730\u9762\u3084\u58c1\u304c\u307c\u3084\u3051\u308b\u30fb\u9045\u308c\u3066\u8868\u793a\u3055\u308c\u308b\u5834\u5408\u306f\u5927\u304d\u304f\u3001\u6570\u5206\u5f8c\u306b\u30d5\u30ec\u30fc\u30e0\u30ec\u30fc\u30c8\u304c\u534a\u6e1b\u3059\u308b\u5834\u5408\u306f\u5c0f\u3055\u304f\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 help.Mods|On: mods \u30d5\u30a9\u30eb\u30c0\uff08\u30c4\u30fc\u30eb > Mods\u30d5\u30a9\u30eb\u30c0\u3092\u958b\u304f\uff09\u5185\u306e .dll \u3068 .asi \u306e Mod \u304c\u3059\u3079\u3066\u30b2\u30fc\u30e0\u8d77\u52d5\u6642\u306b\u8aad\u307f\u8fbc\u307e\u308c\u308b\u305f\u3081\u3001Mod \u3092\u500b\u5225\u30d3\u30eb\u30c9\u306a\u3057\u3067\u5171\u6709\u3067\u304d\u307e\u3059\u3002Off: \u4f55\u3082\u8aad\u307f\u8fbc\u307f\u307e\u305b\u3093\uff08Mod \u304c\u554f\u984c\u306e\u539f\u56e0\u304b\u3092\u78ba\u304b\u3081\u308b\u3068\u304d\u306b\u4f7f\u7528\uff09\u3002
@@ -8313,7 +8319,7 @@ lbl.Overlay|\u041e\u0432\u0435\u0440\u043b\u0435\u0439 F9 \u043f\u0440\u0438 \u0
 lbl.Compile|\u0428\u0435\u0439\u0434\u0435\u0440\u044b \u0432 \u0438\u0433\u0440\u0435
 lbl.CompileThreads|\u041f\u043e\u0442\u043e\u043a\u0438 \u0441\u0431\u043e\u0440\u043a\u0438 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432
 lbl.ModMenu|\u041c\u043e\u0434-\u043c\u0435\u043d\u044e (VISE, F5)
-lbl.Intro|\u0412\u0441\u0442\u0443\u043f\u0438\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u0440\u043e\u043b\u0438\u043a\u0438
+lbl.Intro|\u042d\u043a\u0440\u0430\u043d\u044b \u043f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435
 lbl.Ultimate|Ultimate-\u0438\u0437\u0434\u0430\u043d\u0438\u0435
 lbl.Mods|\u041c\u043e\u0434\u044b (\u043f\u0430\u043f\u043a\u0430 mods)
 lbl.CrashData|\u0414\u0430\u043d\u043d\u044b\u0435 \u0441\u0431\u043e\u0435\u0432
@@ -8379,7 +8385,7 @@ help.CrashData|\u0422\u043e\u043b\u044c\u043a\u043e \u043a\u043e\u0433\u0434\u04
 help.Hdr|\u041a\u0430\u0440\u0442\u0438\u043d\u043a\u0430 HDR10 \u043d\u0430 HDR-\u043c\u043e\u043d\u0438\u0442\u043e\u0440\u0435. \u0421\u043d\u0430\u0447\u0430\u043b\u0430 \u0432\u043a\u043b\u044e\u0447\u0438\u0442\u0435 HDR \u0432 Windows (\u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u044b > \u0421\u0438\u0441\u0442\u0435\u043c\u0430 > \u0414\u0438\u0441\u043f\u043b\u0435\u0439 > \u0418\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u044c HDR); \u0431\u0435\u0437 \u044d\u0442\u043e\u0433\u043e \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430 \u043e\u0441\u0442\u0430\u0451\u0442\u0441\u044f SDR.\n\u041c\u0435\u043d\u044e \u0438 HUD \u0434\u0435\u0440\u0436\u0430\u0442\u0441\u044f \u043d\u0430 200 \u043d\u0438\u0442 (Advanced: JAXE_HDR_PAPER_WHITE=80..500). \u0413\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u044f \u043a\u0430\u0434\u0440\u043e\u0432 \u0441 \u043d\u0438\u043c \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442.
 help.FirstPerson|\u0421\u0442\u0430\u0440\u0442 \u0441 \u0432\u0438\u0434\u043e\u043c \u043e\u0442 \u043f\u0435\u0440\u0432\u043e\u0433\u043e \u043b\u0438\u0446\u0430 (\u043a\u0430\u043c\u0435\u0440\u0430 \u043d\u0430 \u0443\u0440\u043e\u0432\u043d\u0435 \u0433\u043b\u0430\u0437 \u043f\u0435\u0440\u0441\u043e\u043d\u0430\u0436\u0430). \u0412 \u0438\u0433\u0440\u0435 \u043f\u0435\u0440\u0435\u043a\u043b\u044e\u0447\u0430\u0435\u0442\u0441\u044f \u043a\u043b\u0430\u0432\u0438\u0448\u0435\u0439 V (\u043a\u0430\u043c\u0435\u0440\u0430: \u0431\u043b\u0438\u0437\u043a\u043e, \u0434\u0430\u043b\u0435\u043a\u043e, \u043e\u0442 \u043f\u0435\u0440\u0432\u043e\u0433\u043e \u043b\u0438\u0446\u0430) \u0438\u043b\u0438 \u043c\u0435\u043d\u044e F10.
 help.Prompts|\u0415\u0441\u043b\u0438 \u0434\u043b\u044f \u0443\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u044f \u0438 \u0437\u043d\u0430\u0447\u043a\u043e\u0432 \u0432\u044b\u0431\u0440\u0430\u043d\u043e Auto, \u0437\u043d\u0430\u0447\u043a\u0438 \u043c\u0435\u043d\u044f\u044e\u0442\u0441\u044f \u043f\u0440\u0438 \u043f\u0435\u0440\u0435\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0438 \u043c\u0435\u0436\u0434\u0443 \u0433\u0435\u0439\u043c\u043f\u0430\u0434\u043e\u043c, \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u043e\u0439 \u0438 \u043c\u044b\u0448\u044c\u044e. \u041f\u043e\u0441\u043b\u0435 \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u044f \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043a \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0438\u0433\u0440\u0443.
-help.Intro|Skip: \u0441\u0440\u0430\u0437\u0443 \u0432 \u0438\u0433\u0440\u0443, \u043c\u0438\u043d\u0443\u044f \u0441\u0442\u0430\u0440\u0442\u043e\u0432\u044b\u0435 \u0440\u043e\u043b\u0438\u043a\u0438. Play: \u043f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0435\u0442 \u0438\u0445.
+help.Intro|\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 Skip, \u0447\u0442\u043e\u0431\u044b \u043f\u0440\u043e\u043f\u0443\u0441\u0442\u0438\u0442\u044c \u0432\u0441\u0442\u0443\u043f\u0438\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u0440\u043e\u043b\u0438\u043a\u0438. \u0412 \u043d\u043e\u0432\u043e\u043c \u043f\u0440\u043e\u0444\u0438\u043b\u0435 Jaxe \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 \u0433\u043e\u0442\u043e\u0432\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0438 \u043f\u0440\u043e\u043f\u0443\u0441\u043a\u0430\u0435\u0442 \u043d\u0430\u0447\u0430\u043b\u044c\u043d\u0443\u044e \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0443, \u043f\u0440\u0435\u0434\u0443\u043f\u0440\u0435\u0436\u0434\u0435\u043d\u0438\u0435 \u043e \u0444\u043e\u0442\u043e\u0447\u0443\u0432\u0441\u0442\u0432\u0438\u0442\u0435\u043b\u044c\u043d\u043e\u0441\u0442\u0438, \u0443\u0432\u0435\u0434\u043e\u043c\u043b\u0435\u043d\u0438\u044f \u043e \u043a\u043e\u043d\u0444\u0438\u0434\u0435\u043d\u0446\u0438\u0430\u043b\u044c\u043d\u043e\u0441\u0442\u0438 \u0438 \u0443\u0441\u043b\u043e\u0432\u0438\u044f \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u043d\u0438\u044f. \u0414\u043b\u044f \u043e\u0431\u044b\u0447\u043d\u043e\u0433\u043e \u0437\u0430\u043f\u0443\u0441\u043a\u0430 \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 Play.
 help.Ultimate|On: \u0438\u0433\u0440\u0430 \u043f\u043e\u043b\u0443\u0447\u0430\u0435\u0442 \u043a\u043e\u043d\u0442\u0435\u043d\u0442 \u0438\u0437\u0434\u0430\u043d\u0438\u044f Ultimate (\u0443\u043b\u0443\u0447\u0448\u0435\u043d\u0438\u0435 Ultimate \u0438 \u0435\u0433\u043e \u0434\u043e\u043f\u043e\u043b\u043d\u0438\u0442\u0435\u043b\u044c\u043d\u044b\u0439 \u043f\u0430\u043a\u0435\u0442; \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u044f, \u0441\u0434\u0435\u043b\u0430\u043d\u043d\u044b\u0435 \u0441 \u043d\u0438\u043c\u0438, \u0442\u0440\u0435\u0431\u0443\u044e\u0442 \u0438\u0445). Off: \u0442\u043e\u043b\u044c\u043a\u043e \u0441\u0442\u0430\u043d\u0434\u0430\u0440\u0442\u043d\u043e\u0435 \u0438\u0437\u0434\u0430\u043d\u0438\u0435.
 help.StreamBudget|\u0421\u043a\u043e\u043b\u044c\u043a\u043e \u043f\u0430\u043c\u044f\u0442\u0438 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u044b \u0438\u0433\u0440\u0430 \u043e\u0442\u0432\u043e\u0434\u0438\u0442 \u043f\u043e\u0434 \u0441\u0442\u0440\u0438\u043c\u0438\u043d\u0433 \u0442\u0435\u043a\u0441\u0442\u0443\u0440 \u0438 \u0437\u0434\u0430\u043d\u0438\u0439. Auto: \u043d\u0430 \u043a\u0430\u0440\u0442\u0430\u0445 \u043e\u0442 10 \u0413\u0411 \u0443\u043f\u0440\u0430\u0432\u043b\u044f\u0435\u0442\u0441\u044f \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u0438\u0433\u0440\u044b \u0441 \u0437\u0430\u043f\u0430\u0441\u043e\u043c 2 \u0413\u0411 \u043e\u0442 \u0431\u044b\u0441\u0442\u0440\u043e\u0433\u043e \u0440\u0430\u0437\u043c\u0435\u0440\u0430 (3600 \u041c\u0411 Series X, 2000 \u041c\u0411 Series S); \u043d\u0430 \u043a\u0430\u0440\u0442\u0430\u0445 \u0434\u043e 10 \u0413\u0411 (\u043d\u0430\u043f\u0440\u0438\u043c\u0435\u0440, 8 \u0413\u0411) \u0434\u0435\u0440\u0436\u0438\u0442 \u0444\u0438\u043a\u0441\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u044b\u0439 \u043f\u0443\u043b (2000 \u041c\u0411 Series S / Low end, \u043b\u0438\u0431\u043e \u0434\u043e \u0442\u0440\u0435\u0442\u0438 \u043a\u0430\u0440\u0442\u044b \u0432 Series X). \u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0448\u0430\u0433 100 \u041c\u0411 (1600\u20136000 \u041c\u0411) \u0434\u043b\u044f \u0440\u0443\u0447\u043d\u043e\u0439 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438. \u0420\u0430\u0437\u043c\u044b\u0442\u044b\u0435 \u0438\u043b\u0438 \u0437\u0430\u043f\u043e\u0437\u0434\u0430\u043b\u044b\u0435 \u0437\u0435\u043c\u043b\u044f/\u0441\u0442\u0435\u043d\u044b: \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0431\u043e\u043b\u044c\u0448\u0435. \u0427\u0430\u0441\u0442\u043e\u0442\u0430 \u043a\u0430\u0434\u0440\u043e\u0432 \u043f\u0430\u0434\u0430\u0435\u0442 \u0432\u0434\u0432\u043e\u0435 \u0447\u0435\u0440\u0435\u0437 \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u043c\u0438\u043d\u0443\u0442: \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043c\u0435\u043d\u044c\u0448\u0435.
 help.Mods|On: \u043a\u0430\u0436\u0434\u044b\u0439 \u043c\u043e\u0434 .dll \u0438 .asi \u0438\u0437 \u043f\u0430\u043f\u043a\u0438 mods (\u0418\u043d\u0441\u0442\u0440\u0443\u043c\u0435\u043d\u0442\u044b > \u041e\u0442\u043a\u0440\u044b\u0442\u044c \u043f\u0430\u043f\u043a\u0443 \u043c\u043e\u0434\u043e\u0432) \u0437\u0430\u0433\u0440\u0443\u0436\u0430\u0435\u0442\u0441\u044f \u043f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435 \u0438\u0433\u0440\u044b, \u0442\u0430\u043a \u0447\u0442\u043e \u043c\u043e\u0434\u0430\u043c\u0438 \u043c\u043e\u0436\u043d\u043e \u0434\u0435\u043b\u0438\u0442\u044c\u0441\u044f \u0431\u0435\u0437 \u043e\u0442\u0434\u0435\u043b\u044c\u043d\u043e\u0439 \u0441\u0431\u043e\u0440\u043a\u0438. Off: \u043d\u0438\u0447\u0435\u0433\u043e \u043d\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0430\u0435\u0442\u0441\u044f (\u0447\u0442\u043e\u0431\u044b \u043f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c, \u043d\u0435 \u0432\u0438\u043d\u043e\u0432\u0430\u0442 \u043b\u0438 \u043c\u043e\u0434).
@@ -8640,7 +8646,7 @@ lbl.Overlay|F9-Overlay beim Start
 lbl.Compile|Shader live kompilieren
 lbl.CompileThreads|Shader-Build-Threads
 lbl.ModMenu|Mod-Men\u00fc (VISE, F5)
-lbl.Intro|Intro-Videos
+lbl.Intro|Startbildschirme
 lbl.Ultimate|Ultimate Edition
 lbl.Mods|Mods (Ordner mods)
 lbl.CrashData|Absturzdaten
@@ -8706,7 +8712,7 @@ help.CrashData|Nur wenn das Spiel abst\u00fcrzt ('device removed'): Der Treiber 
 help.Hdr|HDR10-Bild auf einem HDR-Monitor. Schalte zuerst HDR in Windows ein (Einstellungen > System > Anzeige > HDR verwenden); ohne bleibt das Bild SDR.\nMen\u00fcs und HUD liegen bei 200 Nits (Advanced: JAXE_HDR_PAPER_WHITE=80..500). Frame Generation funktioniert damit.
 help.FirstPerson|Startet in der Ego-Perspektive (Kamera auf Augenh\u00f6he der Figur). V (Kamera: nah, fern, Ego) oder das F10-Men\u00fc wechselt sie im Spiel.
 help.Prompts|Sind beide Einstellungen auf Auto, wechseln die Symbole beim Wechsel zwischen Controller, Tastatur und Maus. Nach einer \u00c4nderung das Spiel neu starten.
-help.Intro|Skip: direkt ins Spiel, an den Startvideos vorbei. Play: zeigt sie.
+help.Intro|Mit Skip \u00fcberspringst du die Introvideos. Bei einem neuen Profil verwendet Jaxe die mitgelieferten Voreinstellungen und \u00fcberspringt die Ersteinrichtung, die Warnung vor Lichtempfindlichkeit, die Datenschutzhinweise und die Nutzungsbedingungen. W\u00e4hle Play f\u00fcr den normalen Start.
 help.Ultimate|On: Das Spiel bekommt die Inhalte der Ultimate Edition (das Ultimate-Upgrade und sein Zusatzpaket; Saves damit brauchen sie). Off: nur die Standard Edition.
 help.StreamBudget|Wie viel Kartenspeicher das Spiel zum Streamen von Texturen und Geb\u00e4uden nutzt. Auto: auf Karten ab 10 GB w\u00e4hrend des Spielens verwaltet, mit 2 GB Reserve zur schnellen Gr\u00f6\u00dfe (3600 MB Series X, 2000 MB Series S); auf Karten unter 10 GB (z. B. 8 GB) ein fester Pool (2000 MB Series S / Low end, oder bis zu einem Drittel der Karte bei Series X). W\u00e4hle einen 100-MB-Schritt (1600\u20136000 MB) zum Feinabstimmen. Unscharfer oder sp\u00e4ter Boden/W\u00e4nde: gr\u00f6\u00dfer w\u00e4hlen. Bildrate halbiert sich nach Minuten: kleiner w\u00e4hlen.
 help.Mods|On: Jede .dll- und .asi-Mod im Ordner mods (Tools > Mods-Ordner \u00f6ffnen) wird beim Spielstart geladen, sodass Mods ohne eigenen Build geteilt werden k\u00f6nnen. Off: keine wird geladen (um zu testen, ob eine Mod ein Problem verursacht).
@@ -8968,7 +8974,7 @@ lbl.Overlay|Ba\u015flang\u0131\u00e7ta F9 paneli
 lbl.Compile|Oynarken shader derle
 lbl.CompileThreads|Derleme i\u015f par\u00e7ac\u0131klar\u0131
 lbl.ModMenu|Mod men\u00fcs\u00fc (VISE, F5)
-lbl.Intro|Giri\u015f videolar\u0131
+lbl.Intro|Ba\u015flang\u0131\u00e7 ekranlar\u0131
 lbl.Ultimate|Ultimate s\u00fcr\u00fcm
 lbl.Mods|Modlar (mods klas\u00f6r\u00fc)
 lbl.CrashData|\u00c7\u00f6kme verileri
@@ -9023,7 +9029,7 @@ help.CrashData|Yaln\u0131zca oyun \u00e7\u00f6kt\u00fc\u011f\u00fcnde ('device r
 help.Hdr|HDR monit\u00f6rde HDR10 g\u00f6r\u00fcnt\u00fc. \u00d6nce Windows'ta HDR'yi a\u00e7 (Ayarlar > Sistem > Ekran > HDR kullan); aksi halde g\u00f6r\u00fcnt\u00fc SDR kal\u0131r.\nMen\u00fcler ve HUD 200 nit'te durur (Geli\u015fmi\u015f: JAXE_HDR_PAPER_WHITE=80..500). Kare \u00fcretimi bununla \u00e7al\u0131\u015f\u0131r.
 help.FirstPerson|Birinci \u015fah\u0131s g\u00f6r\u00fcn\u00fcm\u00fcnde ba\u015fla (kamera karakterin g\u00f6zlerinde). V (kamera: yak\u0131n, uzak, birinci \u015fah\u0131s) veya F10 men\u00fcs\u00fc oyunda bunu de\u011fi\u015ftirir.
 help.Prompts|\u0130ki ayar da Auto oldu\u011funda simgeler kullan\u0131lan oyun kumandas\u0131na, klavyeye veya fareye g\u00f6re de\u011fi\u015fir. Ayarlar\u0131 de\u011fi\u015ftirdikten sonra oyunu yeniden ba\u015flat\u0131n.
-help.Intro|Skip: a\u00e7\u0131l\u0131\u015f videolar\u0131n\u0131 atlay\u0131p do\u011frudan oyuna. Play: videolar\u0131 g\u00f6sterir.
+help.Intro|A\u00e7\u0131l\u0131\u015f videolar\u0131n\u0131 ge\u00e7mek i\u00e7in Atla\u2019y\u0131 se\u00e7in. Yeni profillerde Jaxe, paketteki varsay\u0131lan ayarlar\u0131 kullanarak ilk kurulumu, \u0131\u015f\u0131\u011fa duyarl\u0131l\u0131k uyar\u0131s\u0131n\u0131, gizlilik bildirimlerini ve kullan\u0131m ko\u015fullar\u0131n\u0131 da atlar. Normal ba\u015flang\u0131\u00e7 i\u00e7in Oynat\u2019\u0131 se\u00e7in.
 help.Ultimate|On: oyun Ultimate s\u00fcr\u00fcm\u00fcn i\u00e7eri\u011fini al\u0131r (Ultimate y\u00fckseltmesi ve eklenti paketi; bunlarla yap\u0131lan kay\u0131tlar onlara ihtiya\u00e7 duyar). Off: yaln\u0131zca standart s\u00fcr\u00fcm.
 help.StreamBudget|Oyunun dokular\u0131 ve binalar\u0131 kart\u0131n belle\u011finin ne kadar\u0131na ak\u0131tt\u0131\u011f\u0131. Otomatik: 10 GB+ kartlarda oyunun kendi havuzu (Series X 6236 MB, Series S 3977 MB); 10 GB alt\u0131 kartlarda (\u00f6r. 8 GB) sabit havuz tutar (Series S / Alt Seviye 2000 MB veya Series X'te kart\u0131n \u00fc\u00e7te birine kadar). Elle ayarlamak i\u00e7in 100 MB'l\u0131k bir ad\u0131m se\u00e7 (1600-6000 MB). Bulan\u0131k veya ge\u00e7 gelen zemin/duvar: daha b\u00fcy\u00fc\u011f\u00fcn\u00fc se\u00e7. Dakikalar sonra kare h\u0131z\u0131 yar\u0131ya d\u00fc\u015f\u00fcyorsa: daha k\u00fc\u00e7\u00fc\u011f\u00fcn\u00fc se\u00e7.
 help.Mods|On: mods klas\u00f6r\u00fcndeki (Ara\u00e7lar > Mod Klas\u00f6r\u00fcn\u00fc A\u00e7) her .dll ve .asi modu oyun a\u00e7\u0131l\u0131rken y\u00fcklenir; b\u00f6ylece modlar kendi derlemeleri olmadan payla\u015f\u0131labilir. Off: hi\u00e7biri y\u00fcklenmez (bir modun sorun \u00e7\u0131kar\u0131p \u00e7\u0131karmad\u0131\u011f\u0131n\u0131 denemek i\u00e7in).
@@ -9893,7 +9899,7 @@ $help = @{
     Hdr            = "HDR10 picture on an HDR monitor. Turn HDR on in Windows first (Settings > System > Display > Use HDR); without it the picture stays SDR.`nMenus and HUD sit at 200 nits (Advanced: JAXE_HDR_PAPER_WHITE=80..500). Frame generation works with it."
     FirstPerson    = "Start in first-person view (the camera at the character's eyes). V (camera: near, far, first person) or the F10 menu switches it in the game."
     Prompts        = "Set Controls and Button icons to Auto to switch between PlayStation, Xbox and keyboard icons as you play. Pick a specific style to keep it. Restart after changing settings."
-    Intro          = "Skip: straight into the game, past the startup videos. Play: shows them."
+    Intro          = "Choose Skip to bypass the intro videos. On a fresh profile, Jaxe uses bundled defaults to skip setup, the photosensitivity warning, privacy notices and terms. Choose Play for normal startup."
     Ultimate       = "On: the game gets the Ultimate edition's content (the Ultimate upgrade and its add-on pack; saves made with them need them). Off: the standard edition only."
     UploadMode = 'Uploads move game data to your graphics card. Auto can skip an extra copy when supported. Staged uses queued copies for the feed. Off disables direct uploads for comparison. Regular uploads still work. See Play > This PC > ReBAR for support details.'
     DirectObjects = 'Auto follows the Radeon profile. On requests direct writes for eligible buffers. Off uses copies.'
@@ -14022,7 +14028,7 @@ $sec = New-UiSection $pSy 'Game window and overlay'
 Add-Choice $sec 'Window' 'Window' @('Borderless', 'Fullscreen', 'Windowed', 'Borderless (No Signal fix)')
 Add-Choice $sec 'F9 overlay at start' 'Overlay' @('Off', 'On')
 Add-Choice $sec 'F9 overlay position' 'OverlayCorner' @('Top left', 'Top right', 'Bottom left', 'Bottom right')
-Add-Choice $sec 'Intro videos' 'Intro' @('Skip', 'Play')
+Add-Choice $sec 'Startup screens' 'Intro' @('Skip', 'Play')
 $sec = New-UiSection $pSy 'Shaders'
 Add-Choice $sec 'Shader compiles in play' 'Compile' @('Complete', 'Smooth')
 Add-Choice $sec 'Shader build threads' 'CompileThreads' @('Auto', 'Max', 'Fewer', 'Few')

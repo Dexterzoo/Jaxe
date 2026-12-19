@@ -31,6 +31,9 @@ use super::xgameruntime::{
 use super::{storage, xuser};
 use crate::runtime;
 
+mod startup;
+use startup::StartupProfile;
+
 pub const PROVIDER: Guid = Guid::new(
     0x704c_3f58,
     0xe629,
@@ -193,6 +196,7 @@ fn valid_container(name: &str) -> bool {
 }
 
 /// A committed version of a container.
+#[derive(Clone)]
 struct Version {
     dir: PathBuf,
     /// Also counts newer entries we could not use. Never write over them.
@@ -463,15 +467,18 @@ fn used_bytes(root: &Path) -> u64 {
 
 struct Provider {
     root: PathBuf,
+    startup: StartupProfile,
 }
 struct Container {
     name: String,
     dir: PathBuf,
+    startup: StartupProfile,
 }
 #[derive(Clone)]
 struct Update {
     name: String,
     dir: PathBuf,
+    startup: StartupProfile,
     display: Option<String>,
     /// Blob writes (`Some`) and deletions (`None`), in order.
     changes: Vec<(String, Option<Vec<u8>>)>,
@@ -499,13 +506,16 @@ impl Provider {
     /// folder itself, where the other configurations' folders are.
     fn open(saves: &Path, config: Option<&str>) -> Result<Provider, HRESULT> {
         let config = config.filter(|c| !c.is_empty()).unwrap_or("default");
-        let root = saves
-            .join(format!("{:016X}", xuser::XUID))
-            .join(file_name(config));
+        let account = PathBuf::from(format!("{:016X}", xuser::XUID)).join(file_name(config));
+        let root = saves.join(&account);
         std::fs::create_dir_all(&root).map_err(|_| NO_ACCESS)?;
         let _saves = settled();
         containers(&root); // converts old containers now
-        Ok(Provider { root })
+        let startup = std::env::var_os("JAXE_STARTUP_PROFILE")
+            .filter(|path| !path.is_empty())
+            .map(|path| StartupProfile::load(&root, &PathBuf::from(path).join(account)))
+            .unwrap_or_default();
+        Ok(Provider { root, startup })
     }
 
     fn remaining(&self) -> u64 {
@@ -517,6 +527,7 @@ impl Provider {
         Container {
             name: name.to_owned(),
             dir: container_dir(&self.root, name),
+            startup: self.startup.clone(),
         }
     }
 }
@@ -573,6 +584,23 @@ impl Update {
                 kept.map(|(i, n)| (n.as_str(), Source::Kept(v.blob(i))))
             })
             .collect();
+        // A partial first write keeps the other profile blobs. Copy their bytes:
+        // nothing in a writable save may be hard-linked to the release package.
+        let fallback = if current.is_none() {
+            self.startup.get(&self.dir, &self.name)
+        } else {
+            None
+        };
+        let initial;
+        if let Some(v) = &fallback {
+            initial = match read_version(v, None) {
+                Ok(data) => data,
+                Err(hr) => return hr,
+            };
+            for (name, bytes) in &initial {
+                blobs.push((name, Source::Data(bytes)));
+            }
+        }
         for (name, data) in &self.changes {
             blobs.retain(|(n, _)| n != name);
             if let Some(data) = data {
@@ -603,7 +631,10 @@ impl Update {
             return hr;
         }
         let display = self.display.as_deref();
-        let display = display.or(current.as_ref().map(|v| v.display.as_str()));
+        let display = display.or(current
+            .as_ref()
+            .or(fallback.as_ref())
+            .map(|v| v.display.as_str()));
         let Some(number) = current
             .as_ref()
             .map_or(Some(1), |v| v.highest.checked_add(1))
@@ -613,6 +644,7 @@ impl Update {
         if let Err(e) = commit(&self.dir, number, &self.name, display.unwrap_or(""), &blobs) {
             return io_error(&self.dir, &e);
         }
+        self.startup.forget(&self.name);
         // The old version is garbage now; a crash here leaves it for later.
         if let Some(old) = &current {
             let _ = std::fs::remove_dir_all(&old.dir);
@@ -652,6 +684,7 @@ fn a_blob_that_cannot_be_read_is_not_lost_when_the_old_layout_is_moved() {
     let c = Container {
         dir: container_dir(&root, "slot"),
         name: "slot".into(),
+        startup: StartupProfile::default(),
     };
     let blobs = read(&c, None);
     let _ = std::fs::remove_dir_all(&root);
@@ -663,12 +696,15 @@ fn a_blob_that_cannot_be_read_is_not_lost_when_the_old_layout_is_moved() {
 }
 
 /// Deletes a container: renamed away (one step), then removed.
-fn delete(root: &Path, name: &str) -> HRESULT {
+fn delete(provider: &Provider, name: &str) -> HRESULT {
     let _saves = settled();
-    let dir = container_dir(root, name);
+    let dir = container_dir(&provider.root, name);
     match current_named(&dir, name) {
         Ok(Some(_)) => {}
-        Ok(None) => return S_OK,
+        Ok(None) => {
+            provider.startup.forget(name);
+            return S_OK;
+        }
         Err(e) => return io_error(&dir, &e),
     }
     let gone = dir.with_extension("gone");
@@ -677,15 +713,31 @@ fn delete(root: &Path, name: &str) -> HRESULT {
         return io_error(&dir, &e);
     }
     let _ = std::fs::remove_dir_all(&gone);
+    provider.startup.forget(name);
     S_OK
+}
+
+impl Container {
+    fn version(&self) -> std::io::Result<Option<Version>> {
+        Ok(current_named(&self.dir, &self.name)?
+            .or_else(|| self.startup.get(&self.dir, &self.name)))
+    }
 }
 
 /// Reads the named blobs (all of them for `None`) of a container.
 fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8>)>, HRESULT> {
     let _saves = settled();
-    let version = current_named(&c.dir, &c.name)
+    let version = c
+        .version()
         .map_err(|e| io_error(&c.dir, &e))?
         .ok_or(BLOB_NOT_FOUND)?;
+    read_version(&version, names)
+}
+
+fn read_version(
+    version: &Version,
+    names: Option<Vec<String>>,
+) -> Result<Vec<(String, Vec<u8>)>, HRESULT> {
     let names = names.unwrap_or_else(|| version.blobs.clone());
     names
         .into_iter()
@@ -695,7 +747,7 @@ fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8
                 .iter()
                 .position(|b| *b == name)
                 .ok_or(BLOB_NOT_FOUND)?;
-            let data = std::fs::read(version.blob(i)).map_err(|e| io_error(&c.dir, &e))?;
+            let data = std::fs::read(version.blob(i)).map_err(|e| io_error(&version.dir, &e))?;
             Ok((name, data))
         })
         .collect()
@@ -755,17 +807,23 @@ pub struct BlobInfo {
 /// Calls `callback` with the information of each container that passes
 /// `keep` until it returns false; never under our lock (it may call us).
 fn report(
-    root: &Path,
+    provider: &Provider,
     keep: impl Fn(&str) -> bool,
     context: *mut c_void,
     callback: ContainerCallback,
 ) {
     let infos: Vec<(CString, CString, u32, u64, i64)> = {
         let _saves = settled();
-        containers(root)
+        containers(&provider.root)
             .into_iter()
             .filter(|(name, _)| keep(name))
             .filter_map(|(name, dir)| current_named(&dir, &name).ok().flatten())
+            .chain(
+                provider
+                    .startup
+                    .visible(&provider.root)
+                    .filter(|v| keep(&v.name)),
+            )
             .map(|v| {
                 let modified = std::fs::metadata(v.dir.join(MANIFEST))
                     .and_then(|m| m.modified())
@@ -850,7 +908,7 @@ extern "system" fn delete_async(
     block: *mut AsyncBlock,
 ) -> HRESULT {
     let hr = match (get(provider), text(name)) {
-        (Some(p), Some(name)) if valid_container(&name) => delete(&p.root, &name),
+        (Some(p), Some(name)) if valid_container(&name) => delete(p, &name),
         (Some(_), Some(_)) => INVALID_CONTAINER_NAME,
         _ => E_INVALIDARG,
     };
@@ -876,7 +934,7 @@ extern "system" fn container_info(
     if !valid_container(&name) {
         return INVALID_CONTAINER_NAME;
     }
-    report(&p.root, |n| n == name, context, callback);
+    report(p, |n| n == name, context, callback);
     S_OK
 }
 
@@ -889,7 +947,7 @@ extern "system" fn enumerate_containers(
     let (Some(p), Some(callback)) = (get(provider), callback) else {
         return E_INVALIDARG;
     };
-    report(&p.root, |_| true, context, callback);
+    report(p, |_| true, context, callback);
     S_OK
 }
 
@@ -925,7 +983,7 @@ extern "system" fn enumerate_blobs(
     let prefix = text(prefix).unwrap_or_default();
     let blobs = {
         let _saves = settled();
-        let version = current_named(&c.dir, &c.name).ok().flatten();
+        let version = c.version().ok().flatten();
         version.map(|v| v.sizes()).unwrap_or_default()
     };
     for (name, size) in blobs.into_iter().filter(|(n, _)| n.starts_with(&prefix)) {
@@ -1032,6 +1090,7 @@ extern "system" fn create_update(
         give(Update {
             name: c.name.clone(),
             dir: c.dir.clone(),
+            startup: c.startup.clone(),
             display: text(display),
             changes: Vec::new(),
         }),
@@ -1162,7 +1221,7 @@ mod recovery_tests {
     use super::*;
     use std::fs;
 
-    fn with_slot(test: fn(&Container)) {
+    pub(super) fn with_slot(test: fn(&Container)) {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -1173,6 +1232,7 @@ mod recovery_tests {
         let slot = Container {
             name: "SARC0001".into(),
             dir: container_dir(&root, "SARC0001"),
+            startup: StartupProfile::default(),
         };
         commit(
             &slot.dir,
@@ -1193,6 +1253,7 @@ mod recovery_tests {
         Update {
             name: slot.name.clone(),
             dir: slot.dir.clone(),
+            startup: slot.startup.clone(),
             display: None,
             changes: vec![("extra".into(), Some(b"new".to_vec()))],
         }
@@ -1361,6 +1422,7 @@ mod async_save_tests {
             let update = give(Update {
                 name: "slot".into(),
                 dir: container_dir(&root, "slot"),
+                startup: StartupProfile::default(),
                 display: None,
                 changes: vec![("blob".into(), Some(value.to_vec()))],
             });
@@ -1377,6 +1439,7 @@ mod async_save_tests {
         let container = Container {
             name: "slot".into(),
             dir: container_dir(&root, "slot"),
+            startup: StartupProfile::default(),
         };
         let blobs = read(&container, None).unwrap();
         assert_eq!(blobs, [("blob".to_string(), b"second".to_vec())]);
