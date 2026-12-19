@@ -26,6 +26,10 @@
 //! safety"): it is made, used and destroyed under [`crate::dlssfg`]'s lock
 //! of its presenting side.
 
+mod hudless;
+
+pub(crate) use hudless::requested as proxy_hudless_requested;
+
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -240,6 +244,7 @@ pub(crate) struct Context {
     pub(crate) memory: u64,
     /// The size it generates at (AMD's swap chain: its buffers', not the title's picture's).
     display: [u32; 2],
+    proxy_scenes: hudless::Scenes,
 }
 
 // SAFETY: the runtime's handle, used under [`crate::dlssfg`]'s lock.
@@ -409,6 +414,7 @@ impl Context {
                         provider: String::new(),
                         memory: 0,
                         display: size,
+                        proxy_scenes: hudless::Scenes::default(),
                     });
                     (result, context)
                 },
@@ -461,9 +467,21 @@ impl Context {
         }
         let sc_flags = if on_proxy { 0 } else { NO_SWAP_CHAIN };
         // A context made for another size than the chain's buffers (a resize since): not generated on it.
-        if on_proxy && proxy.as_ref().and_then(|p| chain_size(&p.chain)) != Some(self.display) {
-            return Err("AMD's swap chain changed size since the context was made".to_owned());
-        }
+        let scene = if let Some(p) = proxy.as_mut().filter(|_| on_proxy) {
+            // SAFETY: the proxy lock keeps the swap chain live during this query.
+            let chain = unsafe { p.chain.GetDesc1() }
+                .map_err(|_| "could not query AMD's swap chain".to_owned())?;
+            if [chain.Width, chain.Height] != self.display {
+                return Err("AMD's swap chain changed size since the context was made".to_owned());
+            }
+            f.hudless
+                .filter(|_| f.size == self.display && f.format == chain.Format)
+                .and_then(|source| {
+                    self.proxy_scenes.prepare(list, source, &chain, || wait_for_presents(p))
+                })
+        } else {
+            f.hudless
+        };
         let rect = if on_proxy { [0, 0, self.display[0] as i32, self.display[1] as i32] } else { rect };
         let configure = Configure {
             header: Header::new(ffx::CONFIGURE_FRAMEGENERATION),
@@ -474,12 +492,7 @@ impl Context {
             generation_callback_context: if on_proxy { handle } else { std::ptr::null_mut() },
             enabled: true,
             allow_async: false,
-            // AMD's swap chain reads the composed back buffer; a HUD-less picture of another size would not match.
-            hudless: if on_proxy {
-                Resource::NONE
-            } else {
-                f.hudless.map_or(Resource::NONE, |t| ffx::resource(t, ffx::STATE_COMPUTE_READ))
-            },
+            hudless: scene.map_or(Resource::NONE, |t| ffx::resource(t, ffx::STATE_COMPUTE_READ)),
             flags: sc_flags,
             only_generated: false,
             rect,
@@ -693,14 +706,20 @@ pub(crate) fn proxy_off() {
     }
 }
 
-fn off(p: &mut Proxy) {
-    let Some((effect, frame)) = p.configured else { return };
-    let Some(api) = ffx::api() else { return };
+fn wait_for_presents(p: &mut Proxy) -> bool {
+    let Some(api) = ffx::api() else { return false };
     // SAFETY: the live swap chain context; this waits for its outstanding presents.
     let result = unsafe { (api.dispatch)(&mut p.handle, &Header::new(WAIT_FOR_PRESENTS)) };
     if result != OK {
         tracing::warn!(result, "FSR frame generation: waiting for AMD's presents failed");
     }
+    result == OK
+}
+
+fn off(p: &mut Proxy) {
+    let Some((effect, frame)) = p.configured else { return };
+    let Some(api) = ffx::api() else { return };
+    wait_for_presents(p);
     let off = Configure {
         header: Header::new(ffx::CONFIGURE_FRAMEGENERATION),
         swap_chain: p.chain.as_raw(),
