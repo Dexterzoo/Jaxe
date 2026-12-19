@@ -172,6 +172,7 @@ fn localize_start_reason(why: &str) -> &str {
             "setting.start_reason.no_upscaler_or_reset"
         }
         "the ultrawide output takes its size once, at start" => "setting.start_reason.ultrawide",
+        "reflection settings are applied at startup" => "setting.start_reason.reflections",
         _ => return why,
     };
     jaxe_core::i18n::text(key)

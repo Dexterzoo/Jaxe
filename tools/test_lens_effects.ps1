@@ -52,9 +52,34 @@ $pDe = [pscustomobject]@{ Key='Detail'; Body=(New-Stack); Sections=(New-Object C
 $start = $source.IndexOf('$script:lensSection = New-UiSection')
 $end = $source.IndexOf('# =============================== Neural Rendering', $start)
 . ([scriptblock]::Create($source.Substring($start, $end - $start)))
+# Exercise the real reflection controls, including opening Detail after Ultra was saved.
+$start = $source.IndexOf('$sec = New-UiSection $pDe ''Lighting and shadows''')
+$end = $source.IndexOf('$sec = New-UiSection $pDe ''Effects''', $start)
+$s.D_reflection_quality = 'ultra'
+$s.D_global_illumination_quality = 'medium'
+. ([scriptblock]::Create($source.Substring($start, $end - $start)))
 $script:ready = $true
 Initialize-SettingsPage $pDe
+$gi = $boxes.D_global_illumination_quality
+if ($gi.IsEnabled -or (Remove-Star (Get-Val $gi)) -ne 'high') {
+    throw 'Saved Ultra must show GI High when the Detail page opens'
+}
 Show-Tier
+if ($s.D_global_illumination_quality -ne 'medium') { throw 'Reading the form overwrote saved Medium' }
+$boxes.D_reflection_quality.SelectedIndex = 3
+foreach ($pick in 0,1,2,3) {
+    $gi.SelectedIndex = $pick
+    $saved = $s.D_global_illumination_quality
+    $boxes.D_reflection_quality.SelectedIndex = 4
+    Read-Form
+    if ($gi.IsEnabled -or (Remove-Star (Get-Val $gi)) -ne 'high' -or
+        $s.D_global_illumination_quality -ne $saved) { throw "Ultra lost GI choice $saved" }
+    $boxes.D_reflection_quality.SelectedIndex = 3
+    if (!$gi.IsEnabled -or $gi.SelectedIndex -ne $pick) { throw "Failed to restore GI choice $saved" }
+}
+$boxes.D_reflection_quality.SelectedIndex = 0
+$gi.SelectedIndex = 0
+'WPF Ultra locks GI to High and restores Profile, Low, Medium and High'
 
 $performance = 'JAXE_SUBMIT_AHEAD','JAXE_SEND_AS_PREPARED','JAXE_FOLD_SENDS','JAXE_ASYNC_RESIDENT'
 $baseline = Get-Launch $hw $s
@@ -163,6 +188,9 @@ $s.Engine = 'RX 6000 build'
 $alternate = $ExeRx6000
 try {
     $ExeRx6000 = $ExeMain
+    $boxes.D_reflection_quality.SelectedIndex = 4
+    if (!$gi.IsEnabled -or $gi.SelectedIndex -ne 0) { throw 'Legacy engine incorrectly locked GI' }
+    $boxes.D_reflection_quality.SelectedIndex = 0
     $legacy = Get-Launch $hw $s
     foreach ($key in $performance) {
         if ($legacy.Env.Contains($key)) { throw "Legacy package received $key" }
