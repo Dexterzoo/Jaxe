@@ -306,6 +306,48 @@ pub(crate) struct Frame<'a> {
     pub hdr10: bool,
 }
 
+// Adapted from sakavc's Jaxe #21. Check each attempt, including the
+// unpinned retry. Own any successful context before the second check
+// so device loss drops it before provider queries or frame preparation.
+fn create_on_live_device<T>(
+    mut check: impl FnMut() -> windows::core::Result<()>,
+    create: impl FnOnce() -> T,
+) -> Result<T, String> {
+    check().map_err(|e| format!("device removed before context creation ({e})"))?;
+    let context = create();
+    check().map_err(|e| format!("device removed during context creation ({e})"))?;
+    Ok(context)
+}
+
+#[test]
+fn removed_device_blocks_creation_or_drops_the_new_context() {
+    use std::rc::Rc;
+    use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
+    let owner = Rc::new(());
+    for lost_at in [0, 1, 2] {
+        let mut checks = 0;
+        let mut created = false;
+        let result = create_on_live_device(
+            || {
+                let lost = checks == lost_at;
+                checks += 1;
+                if lost {
+                    DXGI_ERROR_DEVICE_REMOVED.ok()
+                } else {
+                    Ok(())
+                }
+            },
+            || {
+                created = true;
+                owner.clone()
+            },
+        );
+        assert_eq!(created, lost_at != 0);
+        assert_eq!(result.is_ok(), lost_at == 2);
+        assert_eq!(Rc::strong_count(&owner), if lost_at == 2 { 2 } else { 1 });
+    }
+}
+
 impl Context {
     /// A context for pictures of `size` and `format`, from inputs of
     /// `render` at most, with creation `flags` ([`flags`]).
@@ -321,7 +363,8 @@ impl Context {
         let size = proxy_size().unwrap_or(size);
         // One creation, with the chain made anew for it: the version of the headers, the
         // pinned version if any (`JAXE_FSR_FG_VERSION`), the backend.
-        let create = |pin: Option<u64>| -> Result<(u32, ffx::Context), String> {
+        let device = &crate::host::host().ok_or("no host device")?.device;
+        let create = |pin: Option<u64>| -> Result<(u32, Option<Context>), String> {
             let mut backend = ffx::backend().ok_or("no host device")?;
             let mut over = OverrideVersion {
                 header: Header {
@@ -352,46 +395,48 @@ impl Context {
                 max_render: render,
                 format: ffx::surface_format(format),
             };
-            let mut handle: ffx::Context = std::ptr::null_mut();
-            // SAFETY: a chain of descriptions that live until the call returns;
-            // no allocation callbacks.
-            let result = unsafe { (api.create)(&mut handle, &mut desc.header, std::ptr::null()) };
-            Ok((result, handle))
+            create_on_live_device(
+                // SAFETY: the same live D3D12 device used by the backend.
+                || unsafe { device.GetDeviceRemovedReason() },
+                || {
+                    let mut handle = std::ptr::null_mut();
+                    // SAFETY: the descriptions live until the call returns.
+                    let result =
+                        unsafe { (api.create)(&mut handle, &mut desc.header, std::ptr::null()) };
+                    let context = (result == OK && !handle.is_null()).then(|| Context {
+                        handle,
+                        next: AtomicU64::new(0),
+                        provider: String::new(),
+                        memory: 0,
+                        display: size,
+                    });
+                    (result, context)
+                },
+            )
         };
         let pinned = pinned_version();
-        let (mut result, mut handle) = create(pinned.as_ref().map(|(id, _)| *id))?;
-        if pinned.is_some() && (result != OK || handle.is_null()) {
+        let (mut result, mut context) = create(pinned.as_ref().map(|(id, _)| *id))?;
+        if pinned.is_some() && context.is_none() {
             // The pin refused: the runtime's own pick, as without the switch.
             tracing::warn!(
                 result,
                 "FSR frame generation: the pinned version was refused; made with the newest instead"
             );
-            (result, handle) = create(None)?;
+            (result, context) = create(None)?;
         }
-        if result != OK || handle.is_null() {
-            return Err(format!(
-                "the context could not be made (FidelityFX {result})"
-            ));
-        }
-        let provider = ffx::provider(&mut handle).unwrap_or_else(|| "?".to_owned());
+        let mut context = context
+            .ok_or_else(|| format!("the context could not be made (FidelityFX {result})"))?;
+        context.provider = ffx::provider(&mut context.handle).unwrap_or_else(|| "?".to_owned());
         let mut usage = MemoryUsage::default();
         let mut query = MemoryQuery {
             header: Header::new(ffx::QUERY_FRAMEGENERATION_GPU_MEMORY_USAGE),
             usage: &mut usage,
         };
         // SAFETY: a context the runtime made; it writes the usage.
-        let memory = if unsafe { (api.query)(&mut handle, &mut query.header) } == OK {
-            usage.total
-        } else {
-            0
-        };
-        Ok(Context {
-            handle,
-            next: AtomicU64::new(0),
-            provider,
-            memory,
-            display: size,
-        })
+        if unsafe { (api.query)(&mut context.handle, &mut query.header) } == OK {
+            context.memory = usage.total;
+        }
+        Ok(context)
     }
 
     /// Records the generation of the frame before `f`'s picture on `list`;
@@ -472,6 +517,14 @@ impl Context {
             right: f.right,
             forward: f.forward,
         };
+        if frame == 0 {
+            tracing::info!(
+                version = %self.provider,
+                render = ?f.render,
+                on_proxy,
+                "FSR frame generation: preparing frame 0"
+            );
+        }
         // SAFETY: as above; an open list of ours and live textures.
         let result = unsafe { (api.dispatch)(&mut handle, &prepare.header) };
         if result != OK {

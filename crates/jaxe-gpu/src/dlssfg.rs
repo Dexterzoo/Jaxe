@@ -1862,6 +1862,27 @@ fn switch(
     wanted
 }
 
+// As in VGLALALA/vodka-rdna@04d66b4e, leave a failed AMD proxy frame
+// to the host. It calls proxy_off before Present. Showing the kept copy
+// here would invoke a generation callback even if Prepare failed.
+fn present_failed_frame(proxy: bool, show_kept: impl FnOnce()) -> bool {
+    if proxy {
+        return false;
+    }
+    show_kept();
+    true
+}
+
+#[test]
+fn failed_generation_leaves_the_amd_proxy_to_the_plain_presenter() {
+    for proxy in [false, true] {
+        let mut kept = 0;
+        let presented = present_failed_frame(proxy, || kept += 1);
+        assert_eq!(presented, !proxy);
+        assert_eq!(kept, u32::from(!proxy));
+    }
+}
+
 /// The title presents `shown` (a title texture's host copy of `size`)
 /// with the planes `over` it, in a window of `window`; `format` is the
 /// swap chain's, which fits `shown`. True: its picture is shown by us,
@@ -2290,11 +2311,11 @@ pub(crate) fn present(
                 );
             }
         }
-        // The title's picture is in ours: shown from there, once.
         p.anew = true;
         p.earlier = None;
-        p.show(host, Shown::Kept);
-        return true;
+        return present_failed_frame(proxy, || {
+            p.show(host, Shown::Kept);
+        });
     }
     p.failures = 0;
     p.anew = false;
