@@ -23,7 +23,9 @@ void CountGatherLanes(uint offset)
 }
 #endif
 
-GatherTriangle ReadGatherTriangle(inout RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> query)
+// Keep the query flags chosen by the caller, including back-face culling.
+template<typename Query>
+GatherTriangle ReadGatherTriangle(inout Query query)
 {
     GatherTriangle result = (GatherTriangle)0;
     result.hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
