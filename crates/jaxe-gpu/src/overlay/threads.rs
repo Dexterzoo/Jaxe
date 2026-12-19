@@ -221,6 +221,16 @@ fn hardware_sample(cpu: Option<&Figures>, s: &Readings, commit: Option<(usize, u
 }
 
 #[test]
+fn hardware_log_only_includes_a_cpu_temperature_when_available() {
+    let mut readings = Readings::default();
+    assert!(!hardware_sample(None, &readings, None).contains("cpu_c="));
+    readings.cpu_temp = Some(68.2);
+    let line = hardware_sample(None, &readings, None);
+    assert!(line.contains("cpu_c=68 "));
+    assert!(!line.contains("gpu_c="));
+}
+
+#[test]
 fn hardware_sample_separates_process_pressure_from_other_activity() {
     let mut s = Readings::default();
     assert!(hardware_sample(None, &s, None).is_empty());

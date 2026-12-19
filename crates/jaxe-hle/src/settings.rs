@@ -45,6 +45,8 @@ struct Opt {
     /// an option that takes effect at the next start, the last one given to
     /// the title for one that takes effect at once.
     running: Pick,
+    /// The full-size preset holds GI at High without replacing the file's choice.
+    fixed_by_reflections: bool,
     /// A change of an option that takes effect at once, waiting for the
     /// manager's next update.
     queued: Option<Pick>,
@@ -69,6 +71,17 @@ impl Opt {
     /// When a change takes effect in this run. One of the layer's own
     /// options does not go through the title's settings manager.
     fn when(&self, live: bool) -> When {
+        // The title can reset these fields live, but the full-size buffers and
+        // shader variants belong to this run. Change them together on restart.
+        if (self.def.key == "reflection_quality"
+            && [self.running, self.wanted]
+                .into_iter()
+                .flatten()
+                .any(|i| self.def.choices[i].text == "ultra"))
+            || self.fixed_by_reflections
+        {
+            return When::Start("reflection settings are applied at startup");
+        }
         match self.def.when {
             When::Now | When::Reset if !live && self.def.target.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
@@ -355,7 +368,11 @@ fn env(s: &Setting) -> Option<(String, f64, bool)> {
             .map(|c| c.value),
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
-        Target::TextureDetail | Target::FirstPerson | Target::FullSizeReflections => match text.trim() {
+        Target::TextureDetail
+        | Target::FirstPerson
+        | Target::FullSizeReflections
+        | Target::FullSizeGlass
+        | Target::FullSizeWater => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
@@ -447,6 +464,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::TextureDetail => jaxe_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::FullSizeReflections => crate::reflections::set(value.map(|v| v >= 0.5)),
+        Target::FullSizeGlass => crate::reflections::set_glass(value == Some(1.0)),
+        Target::FullSizeWater => crate::reflections::set_water(value == Some(1.0)),
         Target::RainFix => {
             RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed)
         }
@@ -560,6 +579,7 @@ fn ours_status(target: Target) -> String {
         },
         Target::TextureDetail => jaxe_gpu::cardmem::texture_drop_status(),
         Target::FullSizeReflections => crate::reflections::status(),
+        Target::FullSizeGlass | Target::FullSizeWater => crate::reflections::layer_status(target),
         Target::RainFix if !RAIN_HOOK.load(Ordering::Relaxed) => {
             jaxe_core::i18n::text("status.rain_fix_unavailable").to_owned()
         }
@@ -664,6 +684,33 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
     None
 }
 
+// Direct launches can read an Ultra pick that F10 saved after the launcher
+// last wrote the master switch. Resolve the pair before installing any hooks.
+fn reflection_startup(opts: &mut [Opt]) {
+    if opts.iter().any(|o| {
+        o.def.key == "reflection_quality"
+            && o.wanted.is_some_and(|i| o.def.choices[i].text == "ultra")
+    }) && let Some(master) = opts
+        .iter_mut()
+        .find(|o| o.def.target == Target::FullSizeReflections)
+    {
+        master.wanted = parse(master.def, "on").unwrap();
+    }
+}
+
+// Only the High GI preset has the requested layer sizes. Leave the saved GI
+// choice alone so switching reflections back restores it on the next launch.
+fn reflection_gi(opts: &mut [Opt], active: bool) {
+    if active
+        && let Some(gi) = opts
+            .iter_mut()
+            .find(|o| o.def.key == "global_illumination_quality")
+    {
+        gi.running = parse(gi.def, "high").unwrap();
+        gi.fixed_by_reflections = true;
+    }
+}
+
 pub fn load(path: PathBuf) {
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -696,6 +743,7 @@ pub fn load(path: PathBuf) {
             def,
             wanted: None,
             running: None,
+            fixed_by_reflections: false,
             queued: None,
             title: None,
             env: env(def),
@@ -729,6 +777,7 @@ pub fn load(path: PathBuf) {
             ),
         }
     }
+    reflection_startup(&mut opts);
     launcher_colour::settle(&path, &mut file, &mut opts);
     // F10 > Pad keeps its choices in pad.ini beside this file; nothing read it back, so vibration, layout, dead zone
     // and binds were back at the defaults every start (Fluxer 12-18).
@@ -973,6 +1022,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FirstPerson
             | Target::DualSense
             | Target::FullSizeReflections
+            | Target::FullSizeGlass
+            | Target::FullSizeWater
             | Target::RainFix
             | Target::Language => None,
         }
@@ -1023,6 +1074,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FirstPerson
             | Target::DualSense
             | Target::FullSizeReflections
+            | Target::FullSizeGlass
+            | Target::FullSizeWater
             | Target::RainFix
             | Target::Language => {}
         }
@@ -1040,6 +1093,9 @@ pub unsafe fn applying(block: *mut u8) {
     let mut guard = state();
     let Some(s) = guard.as_mut() else { return };
     let first = !s.applied;
+    if first {
+        reflection_gi(&mut s.opts, crate::reflections::active());
+    }
     s.applied = true;
     let mut ours = Vec::new();
     for o in &mut s.opts {
@@ -1114,6 +1170,8 @@ pub unsafe fn updating(manager: usize) {
 /// `manager` must be the title's settings manager, at the entry of its
 /// update's condition.
 pub unsafe fn asking(manager: usize) {
+    // SAFETY: this condition runs between frame graphs on the settings thread.
+    unsafe { crate::reflections::keep_full_size() };
     #[cfg(feature = "diagnostics")]
     count::asked();
     if !QUEUED.load(Ordering::Acquire) {

@@ -2114,6 +2114,44 @@ pub(crate) fn upscale_transitions(
     }
 }
 
+// Based on BoogieWoogie23's skuza-oss/vodka#3683 (68947162af2a, GPL-3.0).
+// Limit the experiment to the cable pair in Jaxe #3. A barrier between
+// mesh calls cannot separate records inside a single ExecuteIndirect.
+fn cable_barrier<'a>(enabled: bool, mut programs: impl Iterator<Item = &'a str>) -> Option<Global> {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_BARRIER_SYNC_PIXEL_SHADING, D3D12_BARRIER_SYNC_VERTEX_SHADING,
+    };
+    if !enabled {
+        return None;
+    }
+    const MESH: &str = "38ad582f523fd7cf";
+    const PIXEL: &str = "d42a2d8a9d2c954a";
+    match (programs.next()?, programs.next()?, programs.next()) {
+        (MESH, PIXEL, None) | (PIXEL, MESH, None) => {}
+        _ => return None,
+    }
+    let stages = D3D12_BARRIER_SYNC_VERTEX_SHADING.0 | D3D12_BARRIER_SYNC_PIXEL_SHADING.0;
+    Some(Global {
+        sync: [stages as u32; 2],
+        access: [ACCESS_UNORDERED_ACCESS; 2],
+    })
+}
+
+/// Keep the draw and its marker together. Other pipelines take no barrier.
+#[inline]
+pub(crate) fn cable_wait<'a>(list: &HostList, programs: impl Iterator<Item = &'a str>) -> bool {
+    static ENABLED: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("JAXE_CABLE_BARRIER").as_deref() == Ok("1"));
+    let Some(order) = cable_barrier(*ENABLED, programs) else {
+        return false;
+    };
+    list.note_gpu_work();
+    record(&list.list7, &[order], &[]);
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| tracing::info!("JAXE_CABLE_BARRIER: ordered cable mesh and pixel work"));
+    true
+}
+
 /// Order compute UAV producers and consumers (histogram and phone lighting).
 /// This is a compute UAV dependency only. No fence or CPU wait.
 pub(crate) fn compute_uav_wait(list: &HostList) {
@@ -2765,6 +2803,42 @@ pub(crate) mod stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CABLE: [&str; 2] = ["38ad582f523fd7cf", "d42a2d8a9d2c954a"];
+
+    #[test]
+    fn cable_draw_orders_both_shading_stages_only_when_requested() {
+        assert_eq!(cable_barrier(false, CABLE.into_iter()), None);
+        for other in [
+            [CABLE[0], "387423b7209fa45c"],
+            ["72da0ba1efaec1e0", CABLE[1]],
+            ["72da0ba1efaec1e0", "f337b57e3bff37d6"],
+        ] {
+            assert_eq!(cable_barrier(true, other.into_iter()), None);
+        }
+        let order = cable_barrier(true, CABLE.into_iter()).expect("missing cable draw barrier");
+        assert_eq!(order.sync, [0x8 | 0x10; 2]);
+        assert_eq!(order.access, [ACCESS_UNORDERED_ACCESS; 2]);
+    }
+
+    #[test]
+    #[ignore = "requires D3D12 with enhanced barriers and JAXE_CABLE_BARRIER=1"]
+    fn cable_barrier_records_and_executes_on_device() {
+        let host = crate::host::host().unwrap();
+        let list = host.new_list().unwrap();
+        assert!(!cable_wait(
+            &list,
+            [CABLE[0], "387423b7209fa45c"].into_iter()
+        ));
+        for _ in 0..2 {
+            assert!(cable_wait(&list, CABLE.into_iter()));
+        }
+        list.close();
+        host.execute(&[&list]);
+        assert_eq!(host.log_messages(), None);
+        // SAFETY: the live device is queried after the submission completed.
+        unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
+    }
 
     #[test]
     fn a_subresource_takes_the_last_barrier_that_covers_it() {

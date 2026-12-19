@@ -88,6 +88,7 @@ pub(crate) struct Parts<'a> {
     pub prims: Vec<SigElement>,
     /// Mesh: what the group id arrives multiplied by.
     pub mesh_stride: u32,
+    pub unused_texcoords: &'static [u32],
 }
 
 enum Stop {
@@ -445,6 +446,14 @@ fn mesh_wave32() -> bool {
             )
         })
     })
+}
+
+fn omit_texcoords(elements: &mut Vec<SigElement>, unused: &[u32]) {
+    if !unused.is_empty() {
+        elements.retain(|e| {
+            !(e.kind == 0 && e.name.eq_ignore_ascii_case("TEXCOORD") && unused.contains(&e.index))
+        });
+    }
 }
 
 /// A mesh group's shared memory, its outputs' included (D3D12: 28 KiB).
@@ -3560,6 +3569,9 @@ impl<'a> Lower<'a> {
         }
         let mut s = Shader::new(x.native.stage == HwStage::Ps);
         s.inputs = x.inputs.clone();
+        if s.pixel {
+            omit_texcoords(&mut s.inputs, x.unused_texcoords);
+        }
         s.outputs = x.outputs.clone();
         let quad_mask = s.pixel && QUAD_MASK.get();
         if quad_mask && !s.inputs.iter().any(|e| e.kind == 3) {
@@ -7775,9 +7787,9 @@ impl<'a> Lower<'a> {
         if !fits(mesh) {
             mesh.max_vertices = mesh.max_vertices.min(threads);
             mesh.max_primitives = mesh.max_primitives.min(threads);
-            // shortcut: outputs past the cap even at the lane count are
-            // still emitted with the lower maxima (drivers take them);
-            // refuse them here if one hangs.
+            if !fits(mesh) {
+                omit_texcoords(&mut self.s.outputs, self.x.unused_texcoords);
+            }
             self.s.mesh = Some(mesh);
         }
         if self.relay_b {
@@ -14502,7 +14514,7 @@ impl<'a> Lower<'a> {
                 .find(|i| i.row == attribute.row && i.fp16)
                 .map(|i| {
                     let packs = if i.pack2 {
-                        input_packs(&self.x.native.io, &self.s.inputs)
+                        input_packs(&self.x.native.io, &self.x.inputs)
                     } else {
                         Vec::new()
                     };
@@ -14531,7 +14543,7 @@ impl<'a> Lower<'a> {
                 // per dword (`packed_half`); the host's are 32-bit floats.
                 let half = |l: &mut Self, h: u8| -> Result<Option<V>, Why> {
                     let src = if pack2 {
-                        packed_half(&l.s.inputs, &packs, attribute.row, h)
+                        packed_half(&l.x.inputs, &packs, attribute.row, h)
                     } else {
                         h.is_multiple_of(2).then_some((attribute.row, h / 2))
                     };
@@ -16333,7 +16345,10 @@ impl<'a> Lower<'a> {
                 for high in [false, true] {
                     let h = 2 * ch + u8::from(high);
                     let src = if pack2 {
-                        packed_half(outputs, &packs, row, h)
+                        // The source still packs the unused rows. Resolve the
+                        // half against the original signature before looking up
+                        // its destination in the possibly smaller host signature.
+                        packed_half(&self.x.outputs, &packs, row, h)
                     } else {
                         (!high).then_some((row, ch))
                     };
@@ -16630,7 +16645,7 @@ impl<'a> Lower<'a> {
                 .any(|o| o.param & 0x80 == 0 && o.usage != Usage::Other(0) && u32::from(o.row) == r)
         };
         let free: std::collections::BTreeSet<u32> = self
-            .s
+            .x
             .outputs
             .iter()
             .filter(|o| o.kind == 0)
@@ -17697,6 +17712,7 @@ mod int_image_load_tests {
             outputs: vec![target],
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         });
         super::TEST_HOST_AMD.set(was_amd);
         super::TEST_HOST_WAVE32.set(was_wave32);
@@ -17834,6 +17850,7 @@ mod int_image_load_tests {
             outputs: Vec::new(),
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         })
         .expect("lower");
         lowered.dxil
@@ -18148,6 +18165,7 @@ mod int_image_load_tests {
             outputs: vec![colour],
             prims: Vec::new(),
             mesh_stride: 0,
+            unused_texcoords: &[],
         };
         super::super::shader::HEAP_HANDLES.take();
         super::super::TEST_NONUNIFORM_HELPER.set(Some(switch));

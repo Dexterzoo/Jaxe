@@ -5,9 +5,10 @@
 //!
 //! An update is all or nothing, as documented: each one writes a complete
 //! new version of the container (`v<N>.new/`, unchanged blobs hard-linked
-//! from the previous version), flushed to disk, and one directory rename
-//! commits it (`v<N>`). Use the newest complete version, even if a later
-//! folder was only partly copied. Never mix blobs from different versions.
+//! locally or copied from a linked version), flushed to disk, and one
+//! directory rename commits it (`v<N>`). Use the newest complete version,
+//! even if a later folder was only partly copied. Never mix blobs from
+//! different versions.
 //! Deleting a container renames it away first.
 //!
 //! Names are exact: a version's `manifest` holds the container's name, its
@@ -199,6 +200,8 @@ fn valid_container(name: &str) -> bool {
 #[derive(Clone)]
 struct Version {
     dir: PathBuf,
+    /// A linked version or the local target of another version's link.
+    linked: bool,
     /// Also counts newer entries we could not use. Never write over them.
     highest: u64,
     name: String,
@@ -247,7 +250,7 @@ fn parse_manifest(bytes: &[u8]) -> Option<Vec<String>> {
 
 /// Missing files can mean a partial copy. A sharing or permission error
 /// must stop the operation instead of rolling back a complete save.
-fn load_version(dir: PathBuf, highest: u64) -> std::io::Result<Option<Version>> {
+fn load_version(dir: PathBuf, highest: u64, linked: bool) -> std::io::Result<Option<Version>> {
     let bytes = match std::fs::read(dir.join(MANIFEST)) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -270,6 +273,7 @@ fn load_version(dir: PathBuf, highest: u64) -> std::io::Result<Option<Version>> 
     }
     Ok(Some(Version {
         dir,
+        linked,
         highest,
         name,
         display,
@@ -293,8 +297,9 @@ fn current(dir: &Path) -> std::io::Result<Option<Version>> {
             && file == format!("v{n}")
         {
             highest = highest.max(n);
-            if entry.file_type()?.is_dir() {
-                committed.push(n);
+            let kind = entry.file_type()?;
+            if kind.is_dir() || kind.is_symlink() {
+                committed.push((n, kind.is_symlink()));
             }
         }
     }
@@ -302,11 +307,22 @@ fn current(dir: &Path) -> std::io::Result<Option<Version>> {
         return Ok(None);
     }
     committed.sort_unstable();
-    while let Some(number) = committed.pop() {
-        if let Some(version) = load_version(dir.join(format!("v{number}")), highest)? {
+    while let Some((number, linked)) = committed.pop() {
+        let path = dir.join(format!("v{number}"));
+        // DirEntry describes the link itself. Follow it only when checking
+        // this candidate, so a stale older link cannot hide a newer save.
+        if linked {
+            match std::fs::metadata(&path) {
+                Ok(info) if info.is_dir() => {}
+                Ok(_) => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        if let Some(mut version) = load_version(path, highest, linked)? {
             // A complete manifest copied from a different slot cannot
             // authorize deleting the older versions in this one.
-            if !committed.is_empty()
+            if (linked || !committed.is_empty())
                 && let Some(root) = dir.parent()
                 && !container_dir(root, &version.name)
                     .as_os_str()
@@ -317,8 +333,25 @@ fn current(dir: &Path) -> std::io::Result<Option<Version>> {
                     "save container name mismatch",
                 ));
             }
-            for old in committed {
-                std::fs::remove_dir_all(dir.join(format!("v{old}")))?;
+            // A junction can refer to an older sibling, or to this version.
+            // Keep the latter alive across the next update, too.
+            if !linked && committed.iter().any(|&(_, link)| link) {
+                // If the target cannot be checked, keep the local copy.
+                let here = version.dir.canonicalize();
+                version.linked = committed.iter().any(|&(n, link)| {
+                    if !link {
+                        return false;
+                    }
+                    match (&here, dir.join(format!("v{n}")).canonicalize()) {
+                        (Ok(here), Ok(to)) => to.as_os_str().eq_ignore_ascii_case(here.as_os_str()),
+                        (_, Err(e)) if e.kind() == std::io::ErrorKind::NotFound => false,
+                        _ => true,
+                    }
+                });
+            } else if !linked {
+                for (old, _) in committed {
+                    std::fs::remove_dir_all(dir.join(format!("v{old}")))?;
+                }
             }
             return Ok(Some(version));
         }
@@ -343,6 +376,7 @@ fn current_named(dir: &Path, name: &str) -> std::io::Result<Option<Version>> {
 enum Source<'a> {
     Data(&'a [u8]),
     Kept(PathBuf),
+    Shared(PathBuf),
 }
 
 /// Writes version `number` of the container in `dir` and commits it.
@@ -367,6 +401,8 @@ fn commit(
         let path = staged.join(i.to_string());
         match source {
             Source::Data(data) => write(path, data)?,
+            // A sync tool can modify the source file in place after commit.
+            Source::Shared(from) => std::fs::copy(from, &path).map(drop)?,
             // Files are never changed in place, so sharing one is safe.
             Source::Kept(from) => {
                 std::fs::hard_link(from, &path).or_else(|_| std::fs::copy(from, &path).map(drop))?
@@ -581,7 +617,14 @@ impl Update {
             .iter()
             .flat_map(|v| {
                 let kept = v.blobs.iter().enumerate();
-                kept.map(|(i, n)| (n.as_str(), Source::Kept(v.blob(i))))
+                kept.map(|(i, n)| {
+                    let source = if v.linked {
+                        Source::Shared(v.blob(i))
+                    } else {
+                        Source::Kept(v.blob(i))
+                    };
+                    (n.as_str(), source)
+                })
             })
             .collect();
         // A partial first write keeps the other profile blobs. Copy their bytes:
@@ -612,7 +655,7 @@ impl Update {
             .iter()
             .map(|(_, s)| match s {
                 Source::Data(d) => d.len(),
-                Source::Kept(_) => 0,
+                Source::Kept(_) | Source::Shared(_) => 0,
             })
             .sum();
         if written > MAX_UPDATE {
@@ -645,8 +688,10 @@ impl Update {
             return io_error(&self.dir, &e);
         }
         self.startup.forget(&self.name);
-        // The old version is garbage now; a crash here leaves it for later.
-        if let Some(old) = &current {
+        // Only local, unshared versions are ours to remove.
+        if let Some(old) = &current
+            && !old.linked
+        {
             let _ = std::fs::remove_dir_all(&old.dir);
         }
         S_OK
@@ -1258,6 +1303,123 @@ mod recovery_tests {
             changes: vec![("extra".into(), Some(b"new".to_vec()))],
         }
         .submit()
+    }
+
+    // A directory junction works without Developer Mode or elevated symlink rights.
+    #[cfg(windows)]
+    fn junction(link: &Path, target: &Path) {
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg("New-Item -ItemType Junction -Path $env:JAXE_LINK -Target $env:JAXE_TARGET -ErrorAction Stop")
+            .env("JAXE_LINK", link)
+            .env("JAXE_TARGET", target)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn newer_linked_version_supplies_the_read_and_next_update() {
+        with_slot(|slot| {
+            let dir = &slot.dir;
+            let shared = dir.parent().unwrap().join("shared.save");
+            commit(
+                dir,
+                7,
+                &slot.name,
+                "linked",
+                &[("story", Source::Data(b"latest"))],
+            )
+            .unwrap();
+            fs::rename(dir.join("v7"), &shared).unwrap();
+            junction(&dir.join("v7"), &shared);
+            assert_eq!(
+                read(slot, None).unwrap(),
+                [("story".into(), b"latest".to_vec())]
+            );
+            assert_eq!(update(slot), S_OK);
+            assert!(dir.join("v8/manifest").is_file());
+            assert_eq!(current(dir).unwrap().unwrap().display, "linked");
+            assert!(dir.join("v7").is_symlink());
+            assert_eq!(fs::read(shared.join("0")).unwrap(), b"latest");
+            fs::write(shared.join("0"), b"synced again").unwrap();
+            assert_eq!(
+                read(slot, Some(vec!["story".into()])).unwrap()[0].1,
+                b"latest"
+            );
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_linked_version_is_listed_and_a_broken_link_cannot_be_overwritten() {
+        with_slot(|slot| {
+            let root = slot.dir.parent().unwrap();
+            let shared = root.join("shared.save");
+            let link = slot.dir.join("v6");
+            fs::rename(&link, &shared).unwrap();
+            junction(&link, &shared);
+            assert_eq!(containers(root), [(slot.name.clone(), slot.dir.clone())]);
+            assert_eq!(read(slot, None).unwrap()[0].1, b"old");
+            fs::rename(&shared, root.join("offline.save")).unwrap();
+            assert_eq!(update(slot), NO_ACCESS);
+            assert!(link.is_symlink());
+            assert!(!slot.dir.join("v7").exists());
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn linked_saves_root_still_updates_local_versions_in_place() {
+        with_slot(|slot| {
+            let root = slot.dir.parent().unwrap();
+            let saves = root.join("saves");
+            let shared = root.join("shared.save");
+            let provider = Provider::open(&shared, None).unwrap();
+            let original = provider.container(&slot.name);
+            fs::rename(&slot.dir, &original.dir).unwrap();
+            junction(&saves, &shared);
+            let via_link = Provider::open(&saves, None).unwrap().container(&slot.name);
+            assert_eq!(read(&via_link, None).unwrap()[0].1, b"old");
+            assert_eq!(update(&via_link), S_OK);
+            assert!(saves.is_symlink());
+            assert!(original.dir.join("v7/manifest").is_file());
+            assert!(!original.dir.join("v6").exists());
+            assert_eq!(
+                read(&original, Some(vec!["story".into()])).unwrap()[0].1,
+                b"old"
+            );
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn older_link_keeps_its_target_when_the_slot_is_updated() {
+        with_slot(|slot| {
+            let link = slot.dir.join("v5");
+            junction(&link, &slot.dir.join("v6"));
+            assert_eq!(update(slot), S_OK);
+            assert_eq!(fs::read(link.join("0")).unwrap(), b"old");
+            assert!(slot.dir.join("v7/manifest").is_file());
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn linked_version_can_point_to_an_older_folder_in_the_same_slot() {
+        with_slot(|slot| {
+            let link = slot.dir.join("v7");
+            junction(&link, &slot.dir.join("v6"));
+            assert_eq!(current(&slot.dir).unwrap().unwrap().dir, link);
+            assert_eq!(update(slot), S_OK);
+            assert_eq!(read(slot, Some(vec!["story".into()])).unwrap()[0].1, b"old");
+            assert_eq!(fs::read(link.join("0")).unwrap(), b"old");
+        });
     }
 
     #[test]

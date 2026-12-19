@@ -99,7 +99,7 @@ foreach ($node in $ast.FindAll({param($n)
     $fixture = Join-Path $env:TEMP ('jx-path-' + [guid]::NewGuid().ToString('N'))
     try {
         $Root = Join-Path $fixture 'Jaxe [12]'
-        $Ini = Join-Path $Root 'jaxe.ini'
+        $script:Ini = Join-Path $Root 'jaxe.ini'
         [void][IO.Directory]::CreateDirectory($Root)
         [IO.File]::WriteAllText("$Root\version.txt", '2026.12.18.17')
         Save-Settings ([ordered]@{ FrameRate='40' })

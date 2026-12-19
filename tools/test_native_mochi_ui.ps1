@@ -60,9 +60,44 @@ try {
     Update-AmdNrStatusCard
     Assert-Ui ($nrStatusCard.Visibility -eq 'Visible' -and $s.AmdNrQuickNr -eq 'On') 'Existing AMD-NR path still available'
     Assert-Ui ($script:nrChipSuite.Label.Text.Contains('0.3.5.8.30') -and $script:nrDlSuiteBtn.Label.Text.Contains($AmdNrVer)) 'Separate installed and available versions'
+    # A saved Off / one-pass configuration can still launch Auto x3 through Quick setup.
+    $boxes.AmdNrQuickPreset.SelectedIndex = 0
+    Assert-Ui ((Get-Val $boxes.AmdNrRuntime) -eq 'Auto' -and $boxes.AmdNrRuntime.IsEnabled) 'Quick setup must show the selectable Auto runtime'
+    Assert-Ui ($boxes.AmdNrRuntime.Items[0].Visibility -eq 'Collapsed') 'Quick setup cannot use the Off runtime'
+    Assert-Ui ($boxes.AmdNrEnabled.IsChecked -and !$boxes.AmdNrEnabled.IsEnabled) 'Quick setup requires the suite'
+    Assert-Ui ($nrManagedHint.Text -and $nrManagedHint.Visibility -eq 'Visible') 'Explain preset ownership and overlay edits'
+    Update-GlobalSearch 'XeFG frame pacing'
+    Assert-Ui ($boxes.AmdNrFgPacing -and !$boxes.AmdNrFgPacing.IsEnabled -and (Get-Val $boxes.AmdNrFgPacing) -eq 'Smooth (Extra pacing)') 'Search builds the pacing control with the active preset'
+    Stop-GlobalSearch $true
+    Select-Page $pFg.Index
+    foreach ($preset in 0,1,2) {
+        $boxes.AmdNrQuickPreset.SelectedIndex = $preset
+        $expected = Resolve-AmdNrQuick $s $hw
+        foreach ($k in 'AmdNrPasses','AmdNrPlacement','AmdNrWorkingScale','AmdNrInterleave','AmdNrFastMode','AmdNrFgPacing') {
+            Assert-Ui (!$boxes[$k].IsEnabled -and (Get-Val $boxes[$k]) -eq $expected[$k]) "$k must follow $($s.AmdNrQuickPreset)"
+        }
+        Read-Form
+        Assert-Ui ($s.AmdNrRuntime -eq 'Off' -and $s.AmdNrEnabled -eq 'Off' -and $s.AmdNrPasses -eq '1' -and $s.AmdNrWorkingScale -eq '50%') 'Keep manual values when saving'
+    }
+    Save-Settings $s
+    $saved = Load-Settings
+    Assert-Ui ($saved.AmdNrRuntime -eq 'Off' -and $saved.AmdNrQuickPreset -eq 'Low latency' -and $saved.AmdNrWorkingScale -eq '50%') 'Reload the preset without saving its overrides'
+    $boxes.AmdNrQuickPreset.SelectedIndex = 3
+    Assert-Ui ($boxes.AmdNrWorkingScale.IsEnabled -and (Get-Val $boxes.AmdNrWorkingScale) -eq '50%' -and $boxes.AmdNrFgPacing.IsEnabled) 'Custom restores editable settings on both pages'
+    $boxes.AmdNrPasses.SelectedIndex = 2
+    $boxes.AmdNrRuntime.SelectedIndex = 4
+    $boxes.AmdNrQuickPreset.SelectedIndex = 1
+    Read-Form
+    Assert-Ui ($s.AmdNrPasses -eq '3' -and (Get-Val $boxes.AmdNrPasses) -eq '2' -and $s.AmdNrRuntime -eq 'Daniel NeuralHub') 'Presets leave the chosen backend and custom pass count intact'
+    $boxes.AmdNrQuickPreset.SelectedIndex = 3
+    Assert-Ui ((Get-Val $boxes.AmdNrPasses) -eq '3') 'Return to the edited pass count'
     $boxes.AmdNrRuntime.SelectedIndex = 1
     $boxes.AmdNrQuickNr.SelectedIndex = 0
     Assert-Ui ($s.AmdNrRuntime -eq 'Off') 'Explicit Off clears the manual runtime'
+    Assert-Ui ($boxes.AmdNrRuntime.Items[0].Visibility -eq 'Visible' -and !$boxes.AmdNrEnabled.IsChecked -and $boxes.AmdNrEnabled.IsEnabled) 'Off restores the manual suite controls'
+    foreach ($lang in $LangShow.Keys) {
+        Assert-Ui ($script:i18n[$lang]['nr.managed'] -and (($script:i18n[$lang]['nr.managed'] -f 'test') -match 'test')) "Missing preset guidance in $lang"
+    }
     'Native Mochi selection, presets, search and AMD-NR compatibility passed'
 } finally {
     $env:LOCALAPPDATA = $originalLocal

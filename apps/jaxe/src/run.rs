@@ -300,9 +300,14 @@ pub fn run(
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
-    // Full-size car-paint reflections (`full_size_reflections`, ported from larp PR #46, GPL-3.0-or-later).
+    // Full-size car paint and optional glass and water reflections (see jaxe_hle::reflections).
     // SAFETY: the mapped title image; no title thread runs yet.
-    unsafe { jaxe_hle::reflections::install(&hash, image.base()) };
+    if unsafe { jaxe_hle::reflections::install(&hash, image.base()) } {
+        jaxe_shader::native::enable_full_size_reflections();
+        tracing::info!(
+            "Ultra reflections: GI High, spatial filters, temporal resolves and glass sampling enabled"
+        );
+    }
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::population(&hash, image.base());
     crate::hooks::camera_turn_limit(&hash, image.base());

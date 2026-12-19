@@ -29,7 +29,8 @@ fn bundled(source: &Path, name: &str) -> Option<Version> {
     if highest == 0 {
         return None;
     }
-    let v = load_version(dir.join(format!("v{highest}")), highest).ok()??;
+    // The bundled profile is shared read-only data, never a local save.
+    let v = load_version(dir.join(format!("v{highest}")), highest, true).ok()??;
     (v.name == name
         && v.blobs.len() == 2
         && v.blobs.iter().any(|b| b == "Save Game Data")

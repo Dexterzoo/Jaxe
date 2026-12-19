@@ -672,12 +672,20 @@ pub(crate) fn after_present() {
     };
     let mut status = PresentStatus::default();
     // SAFETY: live contexts and room for the answer.
-    unsafe {
+    let query = unsafe {
         (api.xell_marker)(r.xell, r.id, XELL_PRESENT_END);
-        (api.last_status)(r.fg, &mut status);
-    }
+        (api.last_status)(r.fg, &mut status)
+    };
     r.id = r.id.wrapping_add(1);
     COUNTS[PRESENTS].fetch_add(1, Relaxed);
+    if query < SUCCESS {
+        // A failed query tells us nothing about interpolation itself.
+        SHOWN_EACH.store(0, Relaxed);
+        LAST_RESULT.store(query, Relaxed);
+        LAST_ENABLED.store(0, Relaxed);
+        report();
+        return;
+    }
     if status.frames_presented > 1 {
         COUNTS[WITH_GENERATED].fetch_add(1, Relaxed);
     }
@@ -697,16 +705,32 @@ pub(crate) fn after_present() {
         set_enabled(api, r, false);
         return;
     }
-    if status.frames_presented > 1 {
-        // The overlay's count of pictures shown: the generated ones too.
-        crate::overlay::perf::presented_besides(status.frames_presented - 1);
-        if GENERATED.fetch_add(u64::from(status.frames_presented - 1), Relaxed) == 0 {
+    let extra = record_shown(&SHOWN_EACH, status.frames_presented);
+    if extra > 0 {
+        crate::overlay::perf::presented_besides(extra);
+        if GENERATED.fetch_add(u64::from(extra), Relaxed) == 0 {
             tracing::info!(
                 shown = status.frames_presented,
                 "XeSS frame generation: generating"
             );
         }
-        SHOWN_EACH.store(status.frames_presented, Relaxed);
+    }
+}
+
+// framesPresented describes only the last Present, even when generation
+// stayed enabled. A single real frame ends the previous multiplier.
+fn record_shown(shown: &AtomicU32, frames: u32) -> u32 {
+    let extra = frames.saturating_sub(1);
+    shown.store(if extra > 0 { frames } else { 0 }, Relaxed);
+    extra
+}
+
+#[test]
+fn xess_plain_present_clears_the_previous_multiplier_and_can_resume() {
+    let shown = AtomicU32::new(0);
+    for (frames, multiplier, extra) in [(3, 3, 2), (1, 0, 0), (2, 2, 1), (0, 0, 0)] {
+        assert_eq!(record_shown(&shown, frames), extra);
+        assert_eq!(shown.load(Relaxed), multiplier);
     }
 }
 
