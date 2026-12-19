@@ -229,9 +229,11 @@ The **Fixes** page offers targeted changes. The Radeon lighting fix is opt-in an
 
 ### Report a bug
 
-1. [Check existing issues](https://github.com/JaxeMaster/Jaxe/issues) or [open a report](https://github.com/JaxeMaster/Jaxe/issues/new). Include your Jaxe version, CPU, RAM, GPU, VRAM, driver and steps to reproduce.
+1. [Check existing issues](https://github.com/JaxeMaster/Jaxe/issues) or [choose a bug report or feature request](https://github.com/JaxeMaster/Jaxe/issues/new/choose). For a bug, include your Jaxe version, CPU, RAM, GPU, VRAM, driver and steps to reproduce.
 2. Use **Tools → Copy Launch Info** for the profile, resolution, upscaler and switches. Mention active mods and frame generation. For stutters, attach a **Shift + 2** capture of the full F9 panel.
 3. **Tools → Save Logs** saves a full ZIP to your desktop. For large logs, attach the smaller `jaxe-share-*.zip` if available. Review it for private information first. Enable **System → Crash data** or **Debug mode** only when collecting additional diagnostics.
+
+If your bug has the `needs-logs` label, you can attach the reviewed ZIP to the original report or a follow-up comment on GitHub. The label clears automatically when the workflow recognizes your upload.
 
 #### Reading a stutter or late texture report
 

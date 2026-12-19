@@ -1,0 +1,31 @@
+name: Label issue reports
+
+on:
+  issues:
+    types: [opened, edited, reopened, labeled, unlabeled]
+  issue_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  triage:
+    if: >-
+      !github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      github.event.sender.type != 'Bot' &&
+      (!github.event.label || github.event.label.name == 'bug') &&
+      (!github.event.comment || github.event.comment.user.id == github.event.issue.user.id)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    concurrency: issue-labels-${{ github.event.issue.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - run: python3 -B .github/scripts/issue_labels.py
+        env:
+          GH_TOKEN: ${{ github.token }}
