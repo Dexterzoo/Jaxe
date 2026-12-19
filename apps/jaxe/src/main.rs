@@ -200,6 +200,15 @@ fn main() -> Result<()> {
     jaxe_tracy::wait_for_profiler();
     let cli = Cli::parse();
     jaxe_core::i18n::initialize(cli.lang.as_deref());
+    // Offline commands have no mapped title. Play uses the result of the actual
+    // reflection setup instead, including F10 changes made since launcher preview.
+    if matches!(
+        &cli.command,
+        Command::Precompile | Command::Translate { .. }
+    ) && std::env::var("JAXE_FULL_SIZE_REFLECTIONS").as_deref() == Ok("1")
+    {
+        jaxe_shader::native::enable_full_size_reflections();
+    }
     match cli.command {
         Command::GpuProbe => Ok(jaxe_gpu::rebar::probe()?),
         Command::Inspect {

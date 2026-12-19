@@ -28,7 +28,7 @@ The **Newest** engine includes the [ZonX 1.3.3 rendering and frame pacing change
 
 On AMD, Jaxe skips the car lens alpha prepass (`3f1c61d954b46f31`) to address sparkling pixels on headlights and taillights. The game still draws the lenses and the light beams. The workaround applies to all three lens presets. To compare it, enter `JAXE_AMD_SKIP_LENS_PREPASS=0` in Advanced switches and restart. Keep the same car and camera position. Compare the lamps at noon and at night, then check the beam on a nearby wall.
 
-For full-size car paint reflections, use the existing **Detail > Reflections > Ultra** setting and **Global illumination > High** on game build 1.0.2.1. Restart after changing it. The game traces glass and water at half size in this mode. Full-size paint can increase GPU load. The two temporal reflection shaders now get the larger workgroup memory allocation by default. The other Radeon lighting options remain separate.
+On game build 1.0.2.1, **Detail > Reflections > Ultra** selects full-size car paint, High global illumination and the matching reflection shaders at startup. Glass and water each have a separate full-size option. Restart after changing these settings. Leaving Ultra restores the saved GI preference. Full-size reflections can increase GPU load. Other Radeon lighting options remain independent.
 
 The launcher enables ordered queue submission on a worker, dependency-checked groups and asynchronous paging of committed read-only textures. It retains the normal creation path if a driver rejects paging. Only compatible graphics buffer uploads with explicit transitions can join the game lists. Mixed uploads and card checks retain their fence boundary. The worker drains before presentation, queue release and blocking fence waits. GPU timing disables it.
 
@@ -42,7 +42,7 @@ To compare frame pacing, use the same route at the same resolution after shader 
 | `JAXE_FOLD_SENDS=0` | Keep the upload signal boundary. The alias `JAXE_COALESCE_SENDS=0` also disables folding. |
 | `JAXE_ASYNC_RESIDENT=0` | Create read-only textures resident. |
 | `JAXE_CULL_FIRST=0` | Restore the previous pipeline wait policy for depth and culling. |
-| `JAXE_GI_REFLECT_FIX=0` | Disable both temporal reflection rules and their extra group memory. An explicit `JAXE_REFLECTION_RULES=0` also disables them unless the new switch overrides it. |
+| `JAXE_GI_REFLECT_FIX=0` | Outside full-size mode, disable both temporal reflection rules and their extra group memory. An explicit `JAXE_REFLECTION_RULES=0` also disables them unless the new switch overrides it. |
 | `JAXE_AMD_PLAIN_BRANCHES=0` | Disable branch normalization on AMD. |
 
 The shader translator also separates AMD texture size queries with four character head exceptions, keeps 32-lane ballots and computed lane reads within their half of a 64-lane AMD wave, and raises the default iteration budget only for loops containing whole-wave sections. This targets missing fire pixels and long triangles from burning trees.

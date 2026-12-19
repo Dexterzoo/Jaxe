@@ -68,6 +68,8 @@
 // - What the table bin's bits (0x1000, 0x800, 0x3c000, 9) and the outputs mean to the code after X.
 // - Which scene the two views are: the views file places them; what the title builds there is not read here.
 
+#include "gather_triangle.hlsli"
+
 static uint _592;
 static bool _13229;
 
@@ -869,14 +871,15 @@ void comp_main()
                                         float2 _q1_bary = 0.0f.xx;
                                         if (_q1_traced)
                                         {
-                                            _q1_hit = _q1.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-                                            _q1_t = _q1.CommittedRayT();
-                                            _q1_front = _q1.CommittedTriangleFrontFace();
-                                            _q1_bary = _q1.CommittedTriangleBarycentrics();
-                                            _q1_contribution = _q1_hit ? _q1.CommittedInstanceContributionToHitGroupIndex() : 0u;
-                                            _q1_instance_index = _q1_hit ? _q1.CommittedInstanceIndex() : 0u;
-                                            _q1_geometry = _q1_hit ? (_q1.CommittedGeometryIndex() << 8u) : 0u;
-                                            _q1_primitive = _q1_hit ? _q1.CommittedPrimitiveIndex() : 0u;
+                                            GatherTriangle triangleHit = ReadGatherTriangle(_q1);
+                                            _q1_hit = triangleHit.hit;
+                                            _q1_t = triangleHit.rayT;
+                                            _q1_front = triangleHit.frontFace;
+                                            _q1_bary = triangleHit.barycentrics;
+                                            _q1_contribution = triangleHit.instanceContribution;
+                                            _q1_instance_index = triangleHit.instanceIndex;
+                                            _q1_geometry = triangleHit.geometryIndex << 8u;
+                                            _q1_primitive = triangleHit.primitiveIndex;
                                         }
                                         _4505 = _2730;
                                         _4506 = _q1_count;

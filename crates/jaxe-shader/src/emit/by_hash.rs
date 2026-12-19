@@ -72,6 +72,7 @@ fn fog_enabled() -> bool {
 }
 
 const REFLECTION_CODE: &[Code] = include!("by_hash/reflection_code.rs");
+const GLASS_CODE: &[Code] = include!("by_hash/glass.rs");
 const LDS_BYTES: &[(usize, u64, u32)] = include!("by_hash/lds_bytes.rs");
 
 fn reflection_enabled() -> bool {
@@ -79,9 +80,12 @@ fn reflection_enabled() -> bool {
     *ON.get_or_init(|| std::env::var("JAXE_REFLECTION_RULES").map_or(cfg!(test), |s| s == "1"))
 }
 
-// ZonX 1.3.3 enables only the two temporal resolves. Jaxe's other
-// reflection rules stay tied to the existing Radeon lighting option.
+// At full size the temporal and spatial rules are a set. At half size retain
+// the independent temporal default and the existing diagnostic overrides.
 fn reflection_rule_enabled(len: usize, fnv: u64) -> bool {
+    if crate::native::full_size_reflections_enabled() {
+        return true;
+    }
     if !LDS_BYTES.iter().any(|e| (e.0, e.1) == (len, fnv)) {
         return reflection_enabled();
     }
@@ -103,6 +107,11 @@ fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
         .chain(if fog_enabled() { FOG_CODE } else { &[] })
         .chain(if reflection_rule_enabled(len, fnv) {
             REFLECTION_CODE
+        } else {
+            &[]
+        })
+        .chain(if crate::native::full_size_reflections_enabled() {
+            GLASS_CODE
         } else {
             &[]
         })
@@ -551,6 +560,13 @@ pub(super) fn rule(c: &Container) -> Option<Rule> {
 }
 
 fn rule_of(h: u64) -> Option<Rule> {
+    // Larp #4059 via VGLALALA/vodka-rdna 0a516e6 (GPL-3.0). Both SSR ray
+    // prepasses need the console wave's full mask to avoid 4x4 blocks.
+    if matches!(h, 0x7168_dd78_1ca7_efb9 | 0xd2b1_69b8_2f67_ec5b)
+        && crate::native::full_size_reflections_enabled()
+    {
+        return Some(Rule::WaveWide);
+    }
     WHOLE.iter().find(|e| e.0 == h).map(|e| e.1)
 }
 

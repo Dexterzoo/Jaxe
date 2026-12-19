@@ -288,6 +288,49 @@ try {
     if ($signature -ne (Get-TestSignature 18 '0x887A0006' 'e30970f1727063fd') -or
         $signature -eq (Get-TestSignature 18 '0x887A0007' 'e30970f1727063fd') -or
         $signature -eq (Get-TestSignature 18 '0x887A0006' 'a1f6cdf8874960a9')) { throw 'Crash grouping failed' }
+    function Get-TestRemoval($details, $reason = '0x887A0006') {
+        $prefix = 'jaxe: host GPU failure: host GPU device removed after 45 submissions sent ahead of 256 lists'
+        $end = if ($reason) { "; device removed: GPU error ($reason)" } else { '' }
+        [IO.File]::WriteAllText($run, "$prefix; $details$end")
+        Get-CrashHeadline @{Path=$run}
+    }
+    $noData = 'no breadcrumbs (' + ('unsupported ' * 22) + '(0x887A0004))'
+    $hang = Get-TestRemoval $noData
+    $reset = Get-TestRemoval $noData '0x887A0007'
+    if ($hang.Summary.Length -gt 300 -or $hang.Summary -notmatch '0x887A0006' -or
+        $hang.Summary -match '0x887A0004' -or $hang.Signature -eq $reset.Signature) {
+        throw 'Breadcrumb query error hid the GPU removal reason'
+    }
+    if ((Get-TestRemoval $noData '').Summary -match '0x887A0004') { throw 'Guessed a removal reason' }
+
+    # Unstarted lists can be followed by the partially completed list.
+    # Only the matching command on that list identifies the stopped draw.
+    $idle = 'a list stopped at command 0 of 3 (op 46), its pipelines {"[compute e30970f1727063fd]"}; '
+    $more = $idle.Replace('e30970f1727063fd', 'a1f6cdf8874960a9')
+    if ((Get-TestRemoval ($idle + $more)).Summary -match 'compute' -or
+        (Get-TestRemoval $idle).Summary -notmatch 'queued \[compute e30970f1727063fd\]') {
+        throw 'Ambiguous queued pipeline attribution'
+    }
+    $marker = 'a list stopped at command 152 of 545 (op 42), commands 148..157 between its barriers: ' +
+        '; command 150 (op 42): mesh [mesh 1111111111111111, pixel 2222222222222222]' +
+        '; command 152 (op 42): mesh [mesh 38ad582f523fd7cf, pixel d42a2d8a9d2c954a]'
+    $cable = Get-TestRemoval ($idle + $marker)
+    if ($cable.Summary -notmatch '38ad582f523fd7cf, pixel d42a2d8a9d2c954a' -or
+        $cable.Summary -match 'e30970f1727063fd|1111111111111111' -or
+        $cable.Signature -ne (Get-TestRemoval ($marker.Replace('152','168'))).Signature -or
+        $cable.Signature -eq (Get-TestRemoval ($marker.Replace('d42a2d8a9d2c954a','aaaaaaaaaaaaaaaa'))).Signature) {
+        throw 'Wrong shader pair for a partial command list'
+    }
+    $barrier = 'a list stopped at command 5 of 235 (op 45); command 3 (op 3): draw [vertex ed8559670386bfe1, pixel 387423b7209fa45c]; command 5 (op 45): no marker'
+    $unmarked = Get-TestRemoval ($barrier + '; ' + $idle)
+    if ($unmarked.Summary -match 'ed8559670386bfe1|e30970f1727063fd' -or
+        $unmarked.Signature -ne (Get-TestRemoval $barrier).Signature) { throw 'Borrowed an unrelated marker' }
+    $fault = Get-TestRemoval ("page fault at 0x123456789ab; " + $barrier)
+    if ($fault.Summary -notmatch 'page fault' -or $fault.Signature -eq $unmarked.Signature) { throw 'Lost page fault' }
+    $indirect = 'a list stopped at command 518 of 705 (op 5); command 518 (op 5): indirect [mesh 7f7b42a21c8e68e3, pixel b5640b1075483a54] list=77'
+    if ((Get-TestRemoval $indirect).Summary -notmatch '7f7b42a21c8e68e3, pixel b5640b1075483a54') {
+        throw 'Missing indirect pipeline'
+    }
     'PASS small and large desktop ZIPs, binary fidelity, sharing, worker and relay isolation'
 } finally {
     $env:USERNAME = $oldName
