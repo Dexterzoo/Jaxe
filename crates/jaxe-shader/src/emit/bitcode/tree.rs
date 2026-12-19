@@ -1,3 +1,5 @@
+//! Split joins, by DexterZoo.
+//!
 //! `JAXE_SPLIT_JOINS` ([`crate::emit::split_joins`]): a program whose branches leave a decision
 //! tree sideways gets its nested ifs back.
 //!

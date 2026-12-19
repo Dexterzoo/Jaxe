@@ -741,7 +741,11 @@ impl Module {
                     changed |= self.coalesce_raw_loads();
                 }
                 if passes & REUSE != 0 {
-                    changed |= self.hoist_loop_invariant();
+                    // (not for the light gathers: a value made before a loop holds its
+                    // registers all through it)
+                    if super::super::hoist_loops() {
+                        changed |= self.hoist_loop_invariant();
+                    }
                     changed |= self.hoist_heap_handles();
                 }
                 if passes & FOLD != 0 {

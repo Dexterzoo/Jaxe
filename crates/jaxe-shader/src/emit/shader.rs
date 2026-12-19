@@ -937,7 +937,7 @@ impl Shader {
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
-            // `JAXE_SPLIT_JOINS` (`bitcode/tree.rs`): compute programs only.
+            // `JAXE_SPLIT_JOINS` (`bitcode/tree.rs`, by DexterZoo): compute programs only.
             if self.threads.is_some()
                 && self.mesh.is_none()
                 && super::split_joins()

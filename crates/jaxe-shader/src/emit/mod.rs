@@ -227,6 +227,52 @@ pub fn uniform_loads() -> bool {
     *ON.get_or_init(|| windows_switch("JAXE_UNIFORM_LOADS"))
 }
 
+/// Whether the clean-up ([`bitcode::opt::NEW`]) moves what does not change in this program's
+/// loops out of them (`hoist_loop_invariant`). Every program but the light gathers
+/// ([`FOLDED_PROGRAMS`]) and, when `JAXE_SPLIT_JOINS` splits them, the raymarched ones
+/// ([`SPLIT_RAYMARCHED`]): a value made before a loop holds its registers all through it, and
+/// these are the programs that lack registers. `JAXE_HOIST_LOOPS`: `all`, every program, as
+/// before; `0`, none. Part of the translation: the shader cache keys on it
+/// ([`crate::SWITCHES`]). Found and measured by DexterZoo.
+pub fn hoist_loops() -> bool {
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let asked =
+        *ASKED.get_or_init(|| hoist_word(std::env::var("JAXE_HOIST_LOOPS").ok().as_deref()));
+    hoists(asked, split_asked(), by_hash::current_hash())
+}
+
+fn hoist_word(word: Option<&str>) -> Option<bool> {
+    match word.map(str::trim) {
+        Some("all") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    }
+}
+
+/// `asked`: `JAXE_HOIST_LOOPS` ([`hoist_word`]); `split`: `JAXE_SPLIT_JOINS` ([`split_asked`]).
+fn hoists(asked: Option<bool>, split: u8, hash: u64) -> bool {
+    asked.unwrap_or_else(|| {
+        FOLDED_PROGRAMS.binary_search(&hash).is_err()
+            && !(split >= 2 && SPLIT_RAYMARCHED.binary_search(&hash).is_ok())
+    })
+}
+
+#[test]
+fn loops_are_hoisted_but_in_the_light_gathers() {
+    let programs = [
+        FOLDED_PROGRAMS[0],
+        SPLIT_RAYMARCHED[0],
+        SPLIT_PROGRAMS[0],
+        1,
+    ];
+    let of = |word, split| programs.map(|h| hoists(hoist_word(word), split, h));
+    assert_eq!(of(None, 0), [false, true, true, true]);
+    assert_eq!(of(None, 1), [false, true, true, true]);
+    assert_eq!(of(Some("junk"), 2), [false, false, true, true]);
+    assert_eq!(of(Some(" all "), 2), [true; 4]);
+    assert_eq!(of(Some("0"), 0), [false; 4]);
+}
+
 /// `JAXE_JOIN_EDGES`: empty edge blocks are left out of the module
 /// ([`bitcode::Module::skip_empty_edges`]), so that a loop whose exits all lead to one join
 /// has one exit block, as DXC's code has, not one empty block per exit, which the AMD
@@ -341,7 +387,7 @@ pub fn nonuniform_helper() -> bool {
 /// loop limits of the programs named for it are tested at the loops' own ways out ([`loop_fold`],
 /// unless `JAXE_LOOP_FOLD=0`), without which their branches are per lane and nothing is split. Only
 /// where `JAXE_SHADER_OPT` runs its passes. Part of the translation: the shader cache keys on it
-/// ([`crate::SWITCHES`]).
+/// ([`crate::SWITCHES`]). By DexterZoo.
 pub fn split_joins() -> bool {
     let asked = split_asked();
     asked == SPLIT_ALL || split_named(asked, by_hash::current_hash())
@@ -382,7 +428,8 @@ fn split_named(asked: u8, hash: u64) -> bool {
 /// (before, once and the lane left the program).
 const SPLIT_PROGRAMS: &[u64] = &[0x39f0_e9ae_b156_a61c];
 
-/// The programs `JAXE_SPLIT_JOINS=2` adds (sorted): the 32 raymarched light gathers
+/// The programs `JAXE_SPLIT_JOINS=2` adds (sorted; found and measured by DexterZoo): the 32
+/// raymarched light gathers
 /// (`GatherRaymarchedLocalLightsClassified0` to `31`) and CS 308ea2eba12a6cdb, as heavy and cured
 /// the same way. RGA 2.15, gfx1100: 256 VGPRs and 816 to 1,920 bytes of scratch as they were; 140
 /// to 144 and none split (192 to 203 with the loop limits alone). Every loop of theirs is bounded
