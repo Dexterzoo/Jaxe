@@ -1140,6 +1140,16 @@ pub struct RecordPool {
     pub records_at: usize,
     pub stride_at: usize,
     pub record: usize,
+    /// Final allocator store and the global index reserved for missing records.
+    pub taken: Function,
+    pub none: usize,
+    /// Layout call and globals it publishes before pool initialization.
+    /// Pool bytes are u32, the addresses and region size are pointer-sized.
+    pub laid_out: CallSite,
+    pub records: usize,
+    pub bytes: usize,
+    pub region: usize,
+    pub region_size: usize,
 }
 
 /// TEMPORARY (phone audio): the title's speech functions, detoured in a
@@ -2273,6 +2283,21 @@ const HOOKS: &[Hooks] = &[Hooks {
             records_at: 16,
             stride_at: 32,
             record: 48,
+            // Series 1.0.2.1, from sanleesam (VODKA #3802).
+            taken: Function {
+                rva: 0x4F3_FC06,
+                entry: &[0x89, 0x06, 0x48, 0x89, 0xF8],
+                rip_relative: &[],
+            },
+            none: 0x6BA_7C30,
+            laid_out: CallSite {
+                rva: 0xCB_A720,
+                bytes: [0xE8, 0x4B, 0xDA, 0x00, 0x00],
+            },
+            records: 0x77A_E2F8,
+            bytes: 0x77A_E300,
+            region: 0x77A_EB08,
+            region_size: 0x77A_EB18,
         },
         draw_record_at: 0x60,
         draw_record: 92,

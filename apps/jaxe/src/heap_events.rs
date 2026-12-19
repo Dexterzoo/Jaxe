@@ -5,6 +5,8 @@
 //! for the build is `jaxe_game::hooks::HeapEvents`. What the feed does
 //! with a range is its own.
 
+mod records;
+
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
@@ -1344,7 +1346,8 @@ extern "system" fn record_rebuilt(set: usize) -> u64 {
                 let records: usize = load(pool + r.records_at);
                 let stride = load::<u32>(pool + r.stride_at) as usize;
                 let index = (result & r.index_mask) as usize;
-                if records != 0 {
+                // A failed allocation writes only to the worker's scratch space.
+                if records != 0 && index != global::<u32>(image + r.none) as usize {
                     heapfeed::written(records + index * stride, r.record, Event::RecordPool);
                 }
             }
@@ -1659,7 +1662,10 @@ pub fn heap_events(blake3_hex: &str, base: usize) {
         Ok(()) => tracing::info!("view finish: bounded instance lookup installed"),
         Err(e) => tracing::warn!("view finish: instance lookup remains unbounded: {e}"),
     }
-    let _ = TABLE.set((events, base));
+    if TABLE.set((events, base)).is_err() {
+        return;
+    }
+    records::install(base, &events.record_pool);
     let e = &events;
     // The enqueues and the discard first, which take what the kicks note
     // and mark; the flip before the write-back, whose marks it takes. Until
