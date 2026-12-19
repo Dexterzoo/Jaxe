@@ -86,7 +86,7 @@ Switching profiles can reset overrides. Keep a copy under **Play → Saved setup
 | Under Play → Quick setup | What happens |
 | --- | --- |
 | **Detect now** | Picks a profile, resolution, upscaler and frame cap from your hardware without starting the game. |
-| **Run tune** | Repeatedly starts the game, loads your save and tests detail settings against a target FPS at 1080p. Leave the controls alone until the result appears. |
+| **Run tune** | Repeatedly starts the game, loads your save and tests detail settings against a target FPS at 1080p. Leave the controls alone until the result appears. If a step has too few gameplay readings, Tune stops and keeps your launcher settings. Load your save once in normal Play before retrying. The result names the report in `logs/tune-*.txt` and the game log for each step. |
 | **Run benchmark** | Runs one automated lap with fixed settings and an isolated copy of the bundled SARC0015 save, closes the game and writes `logs\bench-<timestamp>\result.txt`. Your normal settings stay in place. |
 
 If the benchmark cannot prepare SARC0015, extract the complete ZIP including `bench\save` to a writable folder and check your game folder. The benchmark stops before starting the game. Each run uses a fresh folder under `bench-data`. You can remove those copies with Jaxe closed.

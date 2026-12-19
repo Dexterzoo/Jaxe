@@ -577,15 +577,30 @@ $TuneSteps = @(
     @{ N = 'as above, FSR Quality (renders at 2/3 size)'; D_lod_scale = '0.5'; D_grass_lod = '0.25'; D_small_cull_threshold = '4'; D_directional_shadow_quality = 'medium'; D_reflection_quality = 'medium'; UpscaleQuality = 'Quality' }
 )
 
-function Measure-RunFps($err, $from) {
+function Measure-RunFps($err, [switch]$Started) {
+    # The countdown and the score must use the same gameplay samples.
+    if (!$err -or ![IO.File]::Exists($err)) { return }
+    $from = $null; $fs = $null; $rd = $null
     $v = @()
-    foreach ($line in [IO.File]::ReadAllLines($err)) {
-        $line = $line -replace "$([char]27)\[[0-9;]*m", ''
-        if ($line -match '(\d\d:\d\d:\d\d)\.\d+Z.*host: ([\d.]+) fps, .*?, (\d+) draws/frame' -and [int]$Matches[3] -ge 1500) {
-            $t = [TimeSpan]::Parse($Matches[1])
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    try {
+        $fs = [IO.File]::Open($err, 'Open', 'Read', 'ReadWrite')
+        $rd = [IO.StreamReader]::new($fs)
+        while ($null -ne ($line = $rd.ReadLine())) {
+            if ($line.IndexOf('draws/frame', [StringComparison]::Ordinal) -lt 0) { continue }
+            $line = $line -replace "\x1b\[[0-9;]*m", ''
+            if ($line -notmatch '^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d+Z\s+.*?jaxe_gpu::host:?\s+(\d+(?:\.\d+)?) fps, .*?, (\d+) draws/frame') { continue }
+            if ([double]$Matches[3] -lt 1500) { continue }
+            $t = [datetime]::MinValue
+            if (![datetime]::TryParseExact($Matches[1], 'yyyy-MM-ddTHH:mm:ss', $inv, 'None', [ref]$t)) { continue }
+            if ($Started) { return $true }
             if ($null -eq $from) { $from = $t }
             if (($t - $from).TotalSeconds -ge 40) { $v += [double]$Matches[2] }
         }
+    } catch [IO.IOException], [UnauthorizedAccessException] {
+        return
+    } finally {
+        if ($rd) { $rd.Dispose() } elseif ($fs) { $fs.Dispose() }
     }
     if ($v.Count -lt 8) { return $null }
     $v = $v | Sort-Object; $v[[int]($v.Count / 2)]
@@ -611,9 +626,7 @@ function Invoke-Tune($target) {
         }
         foreach ($step in $steps) {
             $st = $step.Clone()
-            # A missing baseline cannot establish a win. After the trial keep
-            # the faster version for lower-detail runs, preferring Auto on ties.
-            if ($trial -and $st.FsrVersion -and !$best) { continue }
+            # Keep the faster version for lower-detail runs, preferring Auto on ties.
             if ($trial -and !$st.FsrVersion -and $best.FsrVersion) {
                 $st.FsrVersion = $best.FsrVersion
                 $st.N += ' with FSR 3.1'
@@ -624,21 +637,24 @@ function Invoke-Tune($target) {
             foreach ($k in $st.Keys) { if ($k -ne 'N') { $run[$k] = $st[$k] } }
             $run.FrameRate = 'Uncapped'; $run.FrameGen = 'Off'
             $p = Start-Game $run $hw -TuneInput $tuneInput
-            if (-not $p) { break }
+            if (-not $p) { $best = $null; break }
             Start-Sleep -Seconds 3
-            $err = (Get-ChildItem -LiteralPath "$Root\logs" -Filter 'run-*.log.err' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
-            # Up to 6 minutes to the world (a first start compiles), then 100 s of it.
+            $err = $p.JaxeRunLog
+            # Allow up to seven minutes overall, including 100 s in the world.
             $inWorld = $null; $t0 = Get-Date
             while (-not $p.HasExited -and ((Get-Date) - $t0).TotalMinutes -lt 7) {
                 Start-Sleep -Seconds 5
-                if (-not $inWorld -and (Select-String -LiteralPath $err -Pattern ', (\d{4,}) draws/frame' -Quiet)) { $inWorld = Get-Date }
+                if (-not $inWorld -and (Measure-RunFps $err -Started)) { $inWorld = Get-Date }
                 if ($inWorld -and ((Get-Date) - $inWorld).TotalSeconds -ge 100) { break }
             }
             if (-not $p.HasExited) { [void]$p.CloseMainWindow(); if (-not $p.WaitForExit(25000)) { Stop-Process -Id $p.Id -Force } }
-            $fps = Measure-RunFps $err $null
-            $results += "$($st.N): $(if ($fps) { "$fps fps" } else { 'no reading' })"
-            if ($fps -and (-not $best -or $fps -gt $bestFps)) { $best = $st; $bestFps = $fps }
-            if ($fps -and $fps -ge $target) { $chosen = $st; break }
+            $fps = Measure-RunFps $err
+            $results += "$($st.N): $(if ($fps) { "$fps fps" } else { 'no reading' })  $([IO.Path]::GetFileName($err))"
+            # A stalled step would repeat the same menu on every remaining launch.
+            # Do not commit a partial comparison even if an earlier step scored.
+            if (!$fps) { $best = $null; break }
+            if (!$best -or $fps -gt $bestFps) { $best = $st; $bestFps = $fps }
+            if ($fps -ge $target) { $chosen = $st; break }
         }
     } finally {
         if ($env:JAXE_INPUT_SCRIPT -eq $tuneInput) { Remove-Item Env:JAXE_INPUT_SCRIPT }
@@ -657,11 +673,13 @@ function Invoke-Tune($target) {
         if ($boxes) { Show-Tier }
         $head = if ($chosen) { "Kept: $($chosen.N) (reaches $target fps)." } else { "No step reached $target fps; kept the closest: $($last.N) ($bestFps fps)." }
     } else {
-        $head = 'No FPS reading. Auto Tune left your launcher settings unchanged.'
+        $head = 'Auto Tune stopped without enough gameplay FPS readings. Launcher settings are unchanged. Start a normal game and load a save before retrying.'
+        if (!$script:Tune) { $head = TL 'play.tuneStopped' $head }
     }
-    $report = "$head`n`n" + ($results -join "`n")
+    $file = "logs\tune-$(Get-Date -Format 'yyyyMMdd-HHmmss').txt"
+    $report = "$head`n`n" + ($results -join "`n") + "`n`n$file"
     New-Item -ItemType Directory -Force "$Root\logs" | Out-Null
-    Set-Content -LiteralPath "$Root\logs\tune-$(Get-Date -Format 'yyyyMMdd-HHmmss').txt" -Value $report
+    Set-Content -LiteralPath (Join-Path $Root $file) -Value $report
     if ($script:Tune) { $report } else { Show-Msg $report | Out-Null }
 }
 
@@ -5951,6 +5969,7 @@ play.openSaves|Partidas y datos
 play.profile|Perfil
 play.detect|Detectar mejores ajustes para este PC
 play.tune|Ajustar fps (ejecuta el juego)
+play.tuneStopped|El ajuste autom\u00e1tico se detuvo porque no hubo suficientes mediciones de FPS durante la partida. Se conservan los ajustes del lanzador. Inicia el juego normalmente y carga una partida antes de volver a intentarlo.
 play.tuneNote|Ajustar ejecuta una prueba: el juego se reinicia solo varias veces (hasta 25 min).
 play.prof.High end|Gama alta \u2014 Series X\nDetalle completo y trazado de rayos, 1080p, FSR 4 nativo (solo antialiasing), tope de 60 fps. Para tarjetas de 12 GB+ y 24 GB+ de RAM.
 play.prof.Low end|Gama baja \u2014 Series S\n1080p, FSR Performance (mitad de tama\u00f1o), 60 fps, menos detalle del mundo, sombras y memoria de texturas. Para tarjetas de 8 GB+ / 16 GB+ de RAM.
@@ -6275,6 +6294,7 @@ play.openSaves|Sauvegardes et donn\u00e9es
 play.profile|Profil
 play.detect|D\u00e9tecter les meilleurs r\u00e9glages pour ce PC
 play.tune|Optimiser pour ces FPS (lance le jeu)
+play.tuneStopped|Le r\u00e9glage automatique s\u2019est arr\u00eat\u00e9 faute de mesures de FPS en jeu. Les param\u00e8tres du lanceur sont inchang\u00e9s. Lancez le jeu normalement et chargez une sauvegarde avant de r\u00e9essayer.
 play.tuneNote|L'optimisation lance un benchmark : le jeu red\u00e9marre plusieurs fois tout seul (jusqu'\u00e0 25 min).
 play.prof.High end|Haut de gamme \u2014 Series X\nD\u00e9tail complet et ray tracing, 1080p, FSR 4 en taille native (anti-aliasing seul), limite de 60 FPS. Pour cartes de 12 Go+ et 24 Go+ de RAM.
 play.prof.Low end|Entr\u00e9e de gamme \u2014 Series S\n1080p, FSR Performance (demi-taille), 60 FPS, d\u00e9tail du monde, ombres et m\u00e9moire de textures r\u00e9duits. Pour cartes de 8 Go+ / 16 Go+ de RAM.
@@ -6598,6 +6618,7 @@ play.openSaves|Abrir saves/dados
 play.profile|Perfil
 play.detect|Detectar melhores ajustes para este PC
 play.tune|Ajustar FPS (executa o jogo)
+play.tuneStopped|O ajuste autom\u00e1tico parou por falta de medi\u00e7\u00f5es de FPS durante o jogo. As configura\u00e7\u00f5es do inicializador foram mantidas. Inicie o jogo normalmente e carregue um jogo salvo antes de tentar novamente.
 play.tuneNote|Ajustar executa um benchmark: o jogo reinicia sozinho v\u00e1rias vezes (at\u00e9 25 min).
 play.prof.High end|Alto desempenho \u2014 Series X\nDetalhe total e ray tracing, 1080p, FSR 4 em tamanho nativo (s\u00f3 antialiasing), limite de 60 FPS. Para placas de 12 GB+ e 24 GB+ de RAM.
 play.prof.Low end|Baixo desempenho \u2014 Series S\n1080p, FSR Performance (metade do tamanho), 60 FPS, menos detalhe do mundo, sombras e mem\u00f3ria de texturas. Para placas de 8 GB+ / 16 GB+ de RAM.
@@ -6921,6 +6942,7 @@ play.openSaves|\u6253\u5f00\u5b58\u6863/\u6570\u636e
 play.profile|\u914d\u7f6e\u6863
 play.detect|\u68c0\u6d4b\u6b64\u7535\u8111\u7684\u6700\u4f73\u8bbe\u7f6e
 play.tune|\u6309\u6b64\u5e27\u7387\u8c03\u4f18\uff08\u4f1a\u8fd0\u884c\u6e38\u620f\uff09
+play.tuneStopped|\u6e38\u620f\u4e2d\u7684\u5e27\u7387\u6570\u636e\u4e0d\u8db3\uff0c\u81ea\u52a8\u8c03\u4f18\u5df2\u505c\u6b62\u3002\u542f\u52a8\u5668\u8bbe\u7f6e\u672a\u66f4\u6539\u3002\u8bf7\u5148\u6b63\u5e38\u542f\u52a8\u6e38\u620f\u5e76\u52a0\u8f7d\u5b58\u6863\uff0c\u7136\u540e\u91cd\u8bd5\u3002
 play.tuneNote|\u8c03\u4f18\u4f1a\u8fd0\u884c\u57fa\u51c6\u6d4b\u8bd5\uff1a\u6e38\u620f\u4f1a\u81ea\u52a8\u91cd\u542f\u591a\u6b21\uff08\u6700\u957f 25 \u5206\u949f\uff09\u3002
 play.prof.High end|\u9ad8\u7aef \u2014 Series X\n\u6e38\u620f\u5b8c\u6574\u7ec6\u8282\u4e0e\u5149\u7ebf\u8ffd\u8e2a\uff0c1080p\uff0cFSR 4 \u539f\u751f\u5c3a\u5bf8\uff08\u4ec5\u6297\u952f\u9f7f\uff09\uff0c60 fps \u4e0a\u9650\u3002\u9002\u7528\u4e8e 12 GB+ \u663e\u5361\u300124 GB+ \u5185\u5b58\u3002
 play.prof.Low end|\u5165\u95e8 \u2014 Series S\n1080p\uff0cFSR Performance\uff08\u534a\u5c3a\u5bf8\uff09\uff0c60 fps\uff0c\u964d\u4f4e\u4e16\u754c\u7ec6\u8282\u3001\u9634\u5f71\u548c\u7eb9\u7406\u5185\u5b58\u3002\u9002\u7528\u4e8e 8 GB+ \u663e\u5361 / 16 GB+ \u5185\u5b58\u3002
@@ -7247,6 +7269,7 @@ play.openSaves|\u958b\u555f\u5b58\u6a94/\u8cc7\u6599
 play.profile|\u8a2d\u5b9a\u6a94
 play.detect|\u5075\u6e2c\u6b64\u96fb\u8166\u7684\u6700\u4f73\u8a2d\u5b9a
 play.tune|\u4f9d\u6b64\u5e40\u7387\u8abf\u6821\uff08\u6703\u57f7\u884c\u904a\u6232\uff09
+play.tuneStopped|\u904a\u6232\u4e2d\u7684\u5e40\u7387\u8cc7\u6599\u4e0d\u8db3\uff0c\u81ea\u52d5\u8abf\u6821\u5df2\u505c\u6b62\u3002\u555f\u52d5\u5668\u8a2d\u5b9a\u672a\u8b8a\u66f4\u3002\u8acb\u5148\u6b63\u5e38\u555f\u52d5\u904a\u6232\u4e26\u8f09\u5165\u5b58\u6a94\uff0c\u7136\u5f8c\u518d\u8a66\u4e00\u6b21\u3002
 play.tuneNote|\u8abf\u6821\u6703\u57f7\u884c\u57fa\u6e96\u6e2c\u8a66\uff1a\u904a\u6232\u6703\u81ea\u52d5\u91cd\u65b0\u555f\u52d5\u591a\u6b21\uff08\u6700\u9577 25 \u5206\u9418\uff09\u3002
 play.prof.High end|\u9ad8\u968e \u2014 Series X\n\u904a\u6232\u5b8c\u6574\u7d30\u7bc0\u8207\u5149\u7dda\u8ffd\u8e64\uff0c1080p\uff0cFSR 4 \u539f\u751f\u5c3a\u5bf8\uff08\u50c5\u6297\u92f8\u9f52\uff09\uff0c60 fps \u4e0a\u9650\u3002\u9069\u7528\u65bc 12 GB+ \u986f\u793a\u5361\u300124 GB+ \u8a18\u61b6\u9ad4\u3002
 play.prof.Low end|\u5165\u9580 \u2014 Series S\n1080p\uff0cFSR Performance\uff08\u534a\u5c3a\u5bf8\uff09\uff0c60 fps\uff0c\u964d\u4f4e\u4e16\u754c\u7d30\u7bc0\u3001\u9670\u5f71\u548c\u6750\u8cea\u8a18\u61b6\u9ad4\u3002\u9069\u7528\u65bc 8 GB+ \u986f\u793a\u5361 / 16 GB+ \u8a18\u61b6\u9ad4\u3002
@@ -7574,6 +7597,7 @@ play.openSaves|\uc138\uc774\ube0c/\ub370\uc774\ud130 \uc5f4\uae30
 play.profile|\ud504\ub85c\ud544
 play.detect|\uc774 PC\uc5d0 \ub9de\ub294 \ucd5c\uc801 \uc124\uc815 \uac10\uc9c0
 play.tune|\uc774 FPS\uc5d0 \ub9de\uac8c \ud29c\ub2dd (\uac8c\uc784 \uc2e4\ud589)
+play.tuneStopped|\uac8c\uc784 \uc911 FPS \uce21\uc815\uac12\uc774 \ubd80\uc871\ud558\uc5ec \uc790\ub3d9 \uc870\uc815\uc774 \uc911\uc9c0\ub418\uc5c8\uc2b5\ub2c8\ub2e4. \ub7f0\ucc98 \uc124\uc815\uc740 \uadf8\ub300\ub85c \uc720\uc9c0\ub429\ub2c8\ub2e4. \uac8c\uc784\uc744 \uc815\uc0c1\uc801\uc73c\ub85c \uc2dc\uc791\ud558\uc5ec \uc800\uc7a5\ub41c \uac8c\uc784\uc744 \ubd88\ub7ec\uc628 \ud6c4 \ub2e4\uc2dc \uc2dc\ub3c4\ud558\uc138\uc694.
 play.tuneNote|\ud29c\ub2dd\uc740 \ubca4\uce58\ub9c8\ud06c\ub97c \uc2e4\ud589\ud569\ub2c8\ub2e4. \uac8c\uc784\uc774 \uc5ec\ub7ec \ubc88 \uc790\ub3d9\uc73c\ub85c \uc7ac\uc2dc\uc791\ub429\ub2c8\ub2e4(\ucd5c\ub300 25\ubd84).
 play.prof.High end|\ud558\uc774\uc5d4\ub4dc \u2014 Series X\n\uac8c\uc784\uc758 \uc804\uccb4 \ub514\ud14c\uc77c\uacfc \ub808\uc774 \ud2b8\ub808\uc774\uc2f1, 1080p, FSR 4 \ub124\uc774\ud2f0\ube0c \ud06c\uae30(\uc548\ud2f0\uc568\ub9ac\uc5b4\uc2f1\ub9cc), 60 fps \uc81c\ud55c. VRAM 12 GB+ \uadf8\ub798\ud53d\uce74\ub4dc, RAM 24 GB+ \ub300\uc0c1.
 play.prof.Low end|\ub85c\uc6b0\uc5d4\ub4dc \u2014 Series S\n1080p, FSR Performance(\uc808\ubc18 \ud06c\uae30), 60 fps, \uc6d4\ub4dc \ub514\ud14c\uc77c\u00b7\uadf8\ub9bc\uc790\u00b7\ud14d\uc2a4\ucc98 \uba54\ubaa8\ub9ac \ub0ae\ucda4. VRAM 8 GB+ \uadf8\ub798\ud53d\uce74\ub4dc / RAM 16 GB+ \ub300\uc0c1.
@@ -7900,6 +7924,7 @@ play.openSaves|\u30bb\u30fc\u30d6/\u30c7\u30fc\u30bf\u3092\u958b\u304f
 play.profile|\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb
 play.detect|\u3053\u306ePC\u306b\u6700\u9069\u306a\u8a2d\u5b9a\u3092\u691c\u51fa
 play.tune|\u3053\u306eFPS\u306b\u5408\u308f\u305b\u3066\u8abf\u6574\uff08\u30b2\u30fc\u30e0\u3092\u5b9f\u884c\uff09
+play.tuneStopped|\u30d7\u30ec\u30a4\u4e2d\u306e FPS \u306e\u6e2c\u5b9a\u56de\u6570\u304c\u8db3\u308a\u306a\u3044\u305f\u3081\u3001\u81ea\u52d5\u8abf\u6574\u3092\u505c\u6b62\u3057\u307e\u3057\u305f\u3002\u30e9\u30f3\u30c1\u30e3\u30fc\u306e\u8a2d\u5b9a\u306f\u5909\u66f4\u3055\u308c\u3066\u3044\u307e\u305b\u3093\u3002\u901a\u5e38\u3069\u304a\u308a\u30b2\u30fc\u30e0\u3092\u8d77\u52d5\u3057\u3066\u30bb\u30fc\u30d6\u30c7\u30fc\u30bf\u3092\u8aad\u307f\u8fbc\u3093\u3067\u304b\u3089\u3001\u3082\u3046\u4e00\u5ea6\u304a\u8a66\u3057\u304f\u3060\u3055\u3044\u3002
 play.tuneNote|\u8abf\u6574\u306f\u30d9\u30f3\u30c1\u30de\u30fc\u30af\u3092\u5b9f\u884c\u3057\u307e\u3059\u3002\u30b2\u30fc\u30e0\u304c\u81ea\u52d5\u3067\u4f55\u5ea6\u304b\u518d\u8d77\u52d5\u3057\u307e\u3059\uff08\u6700\u592725\u5206\uff09\u3002
 play.prof.High end|\u30cf\u30a4\u30a8\u30f3\u30c9 \u2014 Series X\n\u30b2\u30fc\u30e0\u672c\u6765\u306e\u30d5\u30eb\u30c7\u30a3\u30c6\u30fc\u30eb\u3068\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30f3\u30b0\u30011080p\u3001FSR 4 \u30cd\u30a4\u30c6\u30a3\u30d6\u30b5\u30a4\u30ba\uff08\u30a2\u30f3\u30c1\u30a8\u30a4\u30ea\u30a2\u30b9\u306e\u307f\uff09\u300160 fps \u4e0a\u9650\u3002VRAM 12 GB+ \u306e\u30ab\u30fc\u30c9\u3001RAM 24 GB+ \u5411\u3051\u3002
 play.prof.Low end|\u30ed\u30fc\u30a8\u30f3\u30c9 \u2014 Series S\n1080p\u3001FSR Performance\uff08\u534a\u5206\u306e\u30b5\u30a4\u30ba\uff09\u300160 fps\u3001\u30ef\u30fc\u30eb\u30c9\u8a73\u7d30\u30fb\u5f71\u30fb\u30c6\u30af\u30b9\u30c1\u30e3\u30e1\u30e2\u30ea\u3092\u6291\u3048\u3081\u3002VRAM 8 GB+ \u306e\u30ab\u30fc\u30c9 / RAM 16 GB+ \u5411\u3051\u3002
@@ -8227,6 +8252,7 @@ play.openSaves|\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u044f
 play.profile|\u041f\u0440\u043e\u0444\u0438\u043b\u044c
 play.detect|\u041f\u043e\u0434\u043e\u0431\u0440\u0430\u0442\u044c \u043b\u0443\u0447\u0448\u0438\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0434\u043b\u044f \u044d\u0442\u043e\u0433\u043e \u041f\u041a
 play.tune|\u041d\u0430\u0441\u0442\u0440\u043e\u0438\u0442\u044c \u043f\u043e\u0434 \u044d\u0442\u043e\u0442 FPS (\u0437\u0430\u043f\u0443\u0441\u043a\u0430\u0435\u0442 \u0438\u0433\u0440\u0443)
+play.tuneStopped|\u0410\u0432\u0442\u043e\u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430 \u043e\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d\u0430. \u041d\u0435\u0434\u043e\u0441\u0442\u0430\u0442\u043e\u0447\u043d\u043e \u0437\u0430\u043c\u0435\u0440\u043e\u0432 FPS \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u0438\u0433\u0440\u044b. \u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430 \u043d\u0435 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0438\u0441\u044c. \u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0438\u0433\u0440\u0443 \u043a\u0430\u043a \u043e\u0431\u044b\u0447\u043d\u043e, \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u0435 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u0438 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435 \u043f\u043e\u043f\u044b\u0442\u043a\u0443.
 play.tuneNote|\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430 \u0437\u0430\u043f\u0443\u0441\u043a\u0430\u0435\u0442 \u0431\u0435\u043d\u0447\u043c\u0430\u0440\u043a: \u0438\u0433\u0440\u0430 \u0441\u0430\u043c\u0430 \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0441\u044f \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u0440\u0430\u0437 (\u0434\u043e 25 \u043c\u0438\u043d\u0443\u0442).
 play.prof.High end|\u0422\u043e\u043f-\u0443\u0440\u043e\u0432\u0435\u043d\u044c \u2014 Series X\n\u041f\u043e\u043b\u043d\u0430\u044f \u0434\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f \u0438 \u0442\u0440\u0430\u0441\u0441\u0438\u0440\u043e\u0432\u043a\u0430 \u043b\u0443\u0447\u0435\u0439, 1080p, FSR 4 Quality, 60 fps. \u041e\u0442 12 \u0413\u0411 VRAM \u0438 24 \u0413\u0411 \u041e\u0417\u0423.
 play.prof.Low end|\u0411\u044e\u0434\u0436\u0435\u0442\u043d\u044b\u0439 \u2014 Series S\n1080p, FSR Performance (\u043f\u043e\u043b\u043e\u0432\u0438\u043d\u0430 \u0440\u0430\u0437\u043c\u0435\u0440\u0430), 60 fps, \u0441\u043d\u0438\u0436\u0435\u043d\u043d\u0430\u044f \u0434\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f \u043c\u0438\u0440\u0430, \u0442\u0435\u043d\u0435\u0439 \u0438 \u043f\u0430\u043c\u044f\u0442\u0438 \u0442\u0435\u043a\u0441\u0442\u0443\u0440. \u0414\u043b\u044f \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442 \u043e\u0442 8 GB, \u041e\u0417\u0423 \u043e\u0442 16 GB.
@@ -8553,6 +8579,7 @@ play.openSaves|Saves/Daten \u00f6ffnen
 play.profile|Profil
 play.detect|Beste Einstellungen f\u00fcr diesen PC erkennen
 play.tune|Auf diese FPS abstimmen (startet das Spiel)
+play.tuneStopped|Die automatische Anpassung wurde wegen zu weniger FPS-Messungen im Spiel gestoppt. Die Launcher-Einstellungen bleiben unver\u00e4ndert. Starte das Spiel normal und lade einen Spielstand, bevor du es erneut versuchst.
 play.tuneNote|Das Abstimmen startet einen Benchmark: Das Spiel startet mehrmals selbst neu (bis zu 25 Min.).
 play.prof.High end|High End \u2014 Series X\nVolle Spieldetails und Raytracing, 1080p, FSR 4 in nativer Gr\u00f6\u00dfe (nur Kantengl\u00e4ttung), 60-fps-Limit. F\u00fcr Karten ab 12 GB, ab 24 GB RAM.
 play.prof.Low end|Low End \u2014 Series S\n1080p, FSR Performance (halbe Gr\u00f6\u00dfe), 60 fps, weniger Weltdetails, Schatten und Texturspeicher. F\u00fcr Karten ab 8 GB, ab 16 GB RAM.
@@ -8880,6 +8907,7 @@ play.openSaves|Kay\u0131tlar ve Veriler
 play.profile|Profil
 play.detect|Bu PC i\u00e7in en iyi ayarlar\u0131 alg\u0131la
 play.tune|Bu fps i\u00e7in ayarla (oyunu \u00e7al\u0131\u015ft\u0131r\u0131r)
+play.tuneStopped|Oyun s\u0131ras\u0131nda yeterli FPS \u00f6l\u00e7\u00fcm\u00fc al\u0131namad\u0131\u011f\u0131 i\u00e7in otomatik ayarlama durduruldu. Ba\u015flat\u0131c\u0131 ayarlar\u0131 de\u011fi\u015fmedi. Tekrar denemeden \u00f6nce oyunu normal \u015fekilde ba\u015flat\u0131p bir kay\u0131t y\u00fckleyin.
 play.tuneNote|Ayarlama bir k\u0131yaslama \u00e7al\u0131\u015ft\u0131r\u0131r: oyun kendili\u011finden birka\u00e7 kez yeniden ba\u015flar (en fazla 25 dk).
 play.prof.High end|\u00dcst Seviye \u2014 Series X\nTam ayr\u0131nt\u0131 ve \u0131\u015f\u0131n izleme, 1080p, yerel FSR 4 (yaln\u0131zca anti-aliasing), 60 fps s\u0131n\u0131r\u0131. 12 GB+ ekran kartlar\u0131 ve 24 GB+ RAM i\u00e7in.
 play.prof.Low end|Alt Seviye \u2014 Series S\n1080p, FSR Performance (yar\u0131 boyut), 60 fps, daha az d\u00fcnya ayr\u0131nt\u0131s\u0131, g\u00f6lge ve doku belle\u011fi. 8 GB+ ekran kartlar\u0131 / 16 GB+ RAM i\u00e7in.
