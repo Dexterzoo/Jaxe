@@ -46,8 +46,10 @@ function Measure-RunFps($log) {
     if (!$log -or !(Test-Path -LiteralPath $log -PathType Leaf)) { throw 'Tune lost its run log' }
     $readings.Dequeue()
 }
-function Start-Process($FilePath,$RedirectStandardError) {
+function Start-Process($FilePath,$RedirectStandardError,$ArgumentList) {
     if ($FilePath -eq 'powershell') { $script:watchers++; return }
+    $script:lastArguments = $ArgumentList
+    $script:lastStartupProfile = $env:JAXE_STARTUP_PROFILE
     if ($env:JAXE_INPUT_SCRIPT -and $env:JAXE_DATA_DIR -ne $DataRoot) { throw 'Tune used the benchmark data folder' }
     if (($env:JAXE_INPUT_SCRIPT -or $env:JAXE_DRIVE_BENCH) -and $env:JAXE_QUICKSAVE) { throw 'Automated run enabled story hotkeys' }
     if ($script:failStart) { throw 'Simulated launch failure' }
@@ -158,6 +160,16 @@ try {
         $env:JAXE_CULL_TRACE -or $env:JAXE_UPLOAD_JOURNAL) { throw 'First AMD game must use DRED alone' }
     if ($env:JAXE_QUICKSAVE -ne '1') { throw 'Normal Play did not enable story hotkeys' }
     if ($env:JAXE_INPUT_SCRIPT -or 'game: frame_rate = 75' -notin $runs[-1]) { throw 'Play did not sync normally' }
+    if ($script:lastStartupProfile -ne "$Root\bench\save" -or $script:lastArguments[-1] -ne '-skipToIIS') {
+        throw 'Skip did not request both startup movies and the read-only profile'
+    }
+    $boxes.Intro = 'Play'
+    Read-Form
+    Start-Game $s $hw | Out-Null
+    if ($script:lastStartupProfile -or '-skipToIIS' -in $script:lastArguments) { throw 'Play inherited Skip' }
+    $boxes.Intro = 'Skip'
+    Read-Form
+    'PASS Startup screens keeps Intro=Skip and clears both options on Play'
 
     # Reuse the launcher process. Each Play must pass both opt-outs to the child.
     $s.MemoryManagement = 'Off'
@@ -262,6 +274,7 @@ try {
     $bench = [ordered]@{_Bench=1}
     foreach ($k in $s.Keys) { $bench[$k] = $s[$k] }
     Start-Game $bench $hw | Out-Null
+    if ($script:lastStartupProfile) { throw 'Benchmark inherited the normal startup profile' }
     if ($env:JAXE_DATA_DIR -eq $firstData) { throw 'Benchmark reused an earlier save' }
     if ($env:JAXE_D3D12_DRED -or $env:JAXE_CULL_TRACE -or $env:JAXE_UPLOAD_JOURNAL -or
         $bench.CrashData -ne 'Next game' -or 'CrashData=Next game' -notin (Get-Content -LiteralPath $Ini)) { throw 'Benchmark spent one-time capture' }

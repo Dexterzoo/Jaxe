@@ -78,9 +78,13 @@ Under **Controls**, choose **Auto** to mix mouse, keyboard and controller, or se
 | **Frame generation** | FSR 2×, XeSS 2×–4×, ANR via OptiScaler and AMD-NR up to 6×, depending on hardware. Adjust pacing, target FPS and AMD Anti-Lag 2. |
 | **Neural Rendering** | Set up [AMD-NR](#neural-rendering), choose a preset and manage its optional components. |
 | **Frame warp** | Update camera turns just before display while keeping the HUD still. Enable **With frame generation** to combine the two. |
-| **System** | Change language, theme, UI scale, window mode, F9 startup and position, shader workers and diagnostics. |
+| **System** | Change language, theme, UI scale, window mode, startup screens, F9 startup and position, shader workers and diagnostics. |
 
 Switching profiles can reset overrides. Keep a copy under **Play → Saved setups** or use **Tools → Export Settings** and **Import Settings**. Values marked **Profile** follow the selected preset.
+
+**System → Startup screens** keeps your existing **Intro videos** choice. Choose **Skip** to bypass the movies and, on a fresh profile, the setup menu, photosensitivity warning, privacy notices and terms. You still select your account. Choose **Play** for the game's normal startup.
+
+With the current engine, **Skip** reads missing `Player` and `SettingsProfileSettings` data from `bench\save` in the full release. These read-only defaults work without story progress. Your own profile files take precedence, and the game writes changes to your save folder. If the defaults are missing, the game handles first-time setup normally.
 
 <details>
 <summary><strong>Detect, tune or benchmark?</strong></summary>
