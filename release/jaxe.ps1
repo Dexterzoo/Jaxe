@@ -316,6 +316,34 @@ public static CpuLayout Parse(byte[] records, int bytes, ulong allowed) {
     } catch { return }
 }
 
+function Get-GpuGeneration([string]$name) {
+    switch -Regex ($name) {
+        'RX\s*9\d{3}' { 'RDNA4'; break }
+        'RX\s*7\d{3}' { 'RDNA3'; break }
+        'RX\s*6\d{3}' { 'RDNA2'; break }
+        'Radeon\s*(8\d{2}0S|8\d0M)' { 'RDNA3.5'; break }
+        default { 'Other' }
+    }
+}
+
+# The engine prints the selected device before probing Vulkan. Only use that
+# record for local hardware. Never substitute the CPU-visible heap size.
+function Update-ProfileAdapter($hw, $result) {
+    if (!$result.Gpu -or $result.Kind -notin 'discrete','uma' -or $result.State -eq 'nonlocal') { return $false }
+    if ($result.Kind -eq 'discrete' -and $result.State -eq 'shared') { return $false }
+    $gb = if ($result.Kind -eq 'discrete') { [Math]::Round($result.DedicatedMB / 1024.0) } else { 0 }
+    if (!$gb -and $result.Kind -eq 'discrete') { return $false }
+    if ($hw.Gpu -eq $result.Gpu -and $hw.VramGB -eq $gb) { return $false }
+    $vendor,$device = $result.Pci -split ':'
+    $drivers = @($hw.VideoControllers | Where-Object { $_.PNPDeviceID -like "PCI\VEN_$vendor&DEV_$device&*" })
+    $hw.Gpu = $result.Gpu
+    $hw.Gen = Get-GpuGeneration $hw.Gpu
+    $hw.IsAMD = $vendor -eq '1002'
+    $hw.DriverVersion = if ($drivers.Count -eq 1) { $drivers[0].DriverVersion }
+    $hw.VramGB = $gb
+    return $true
+}
+
 function Get-Hardware {
     # A missing WMI class must not prevent manual profile selection.
     function Get-HardwareClass($className) {
@@ -336,15 +364,18 @@ function Get-Hardware {
         $v = $p.'HardwareInformation.qwMemorySize'
         if ($name -and $p.DriverDesc -eq $name -and $v -and [uint64]$v -gt $vram) { $vram = [uint64]$v }
     }
-    if (-not $vram -and $gpu.AdapterRAM) { $vram = [uint64]$gpu.AdapterRAM }
-    $gen = switch -Regex ($name) {
-        'RX\s*9\d{3}' { 'RDNA4' } 'RX\s*7\d{3}' { 'RDNA3' } 'RX\s*6\d{3}' { 'RDNA2' } 'Radeon\s*(8\d{2}0S|8\d0M)' { 'RDNA3.5' } default { 'Other' }
-    }
+    # A saturated 32-bit reading cannot distinguish 4 GB from a larger card.
+    # Treat it as unknown until the engine reports its dedicated capacity.
+    if (!$vram -and $gpu.AdapterRAM -and [uint64]$gpu.AdapterRAM -lt (4GB - 256MB)) { $vram = [uint64]$gpu.AdapterRAM }
+    $classicVram = if (!$vram -and $gpu.AdapterRAM) { [math]::Round($gpu.AdapterRAM / 1GB) }
+    $gen = Get-GpuGeneration $name
     [pscustomobject]@{
         Gpu = $name; Gen = $gen; IsAMD = ($name -match 'AMD|Radeon')
         DriverVersion = $gpu.DriverVersion
         VideoControllers = @($controllers | Select-Object Name, PNPDeviceID, DriverVersion, DriverDate)
         VramGB = [math]::Round($vram / 1GB)
+        # Preserve the old streaming and adapter choices for pre-update setups.
+        ClassicVramGB = $classicVram
         RamGB = [math]::Round((Get-HardwareClass Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
         Threads = $threads
         Cpu = ([string]$processors[0].Name).Trim()
@@ -357,7 +388,7 @@ $Defaults = [ordered]@{
     UploadMode = 'Auto'; DirectObjects = 'Auto'; DirectPieces = 'Off'; UploadReserve = 'Off'
     LensEffects = 'Native'; StarburstStrength = '100%'; GhostStrength = '100%'
     LensBloom = 'Native'; LensPrecision = 'Default'; LensExposure = 'Default'
-    GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
+    GameDir = ''; ProfileRules = 'Classic'; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
     D_full_size_glass = 'Profile'; D_full_size_water = 'Profile'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
@@ -431,16 +462,19 @@ function Get-UserSwitches([string]$value) {
 # Pin profile reads and writes to the launcher's script scope.
 function Load-Settings {
     $s = [ordered]@{}; foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
-    if (Test-Path -LiteralPath $script:Ini) { Get-Content -LiteralPath $script:Ini | Where-Object { $_ -match '^(\w+)=(.*)$' } | ForEach-Object { if ($s.Contains($Matches[1])) { $s[$Matches[1]] = $Matches[2] } } }
+    if (Test-Path -LiteralPath $script:Ini) {
+        # Existing Profile and Monitor picks must keep their original meaning.
+        $s.ProfileRules = 'Classic'
+        Get-Content -LiteralPath $script:Ini | Where-Object { $_ -match '^(\w+)=(.*)$' } | ForEach-Object {
+            if ($s.Contains($Matches[1])) { $s[$Matches[1]] = $Matches[2] }
+        }
+        if ($s.ProfileRules -ne 'Updated') { $s.ProfileRules = 'Classic' }
+    }
     if ($s.Contains('Language')) { $s['Language'] = ([string]$s['Language'] -replace '\s*\([^)]+\)$', '') }
     if (-not $s.GameDir) {
         foreach ($d in @((Split-Path $Root), $Root)) { if (Read-TitleInfo $d) { $s.GameDir = $d; break } }
     }
     [void](Set-Title $s.GameDir)
-    # Smooth is the default (with Complete, pipelines the game meets the first time stop the frame until made, which
-    # players read as lag): every install moves to Smooth once; picking Complete again stays.
-    # Crash data costs frame rate (a marker before every draw; ~13% measured elsewhere) and many turned it on for a
-    # crash report: it goes back Off once, to be picked only to catch a crash.
     # Global illumination at ultra speckles reflections with purple, green and blue dots: not offered, and a saved
     # ultra goes to high.
     # Scripted pad presses are the Tune benchmark's alone: one left in the switches (a Tune ended early) would press
@@ -455,29 +489,10 @@ function Load-Settings {
     if ([string]$s.Console -match 'Ultra') { $s.Console = 'Profile' }
     if ($s.Profile -eq 'Ultra') { $s.Profile = 'Auto' }
     $s.ShowUltraPill = 'Off'
-    # Step 6 (2026.12.13) was not in this list: a 6 went back to 3, so steps 4 and 5 ran again on every start and put
-    # the player's resolution, upscaler, quality, frame generation and more back to the defaults (PR 79, Nahkaisukki).
-    if ($s.SmoothOnce -notmatch '^\d+$' -or [int]$s.SmoothOnce -lt 3) { $s.Compile = 'Smooth'; $s.CrashData = 'Off'; $s.SmoothOnce = '3' }
-    # Once more for the new defaults: frame generation off, and the profile's picture (FSR 4/3.1 at
-    # native size, anti-aliasing only, instead of the game's own upscaler, which looked blurry).
-    # Each step runs once: SmoothOnce only grows (3, 4, 5). Comparing with -ne made both steps run again on every
-    # start (5 is not 4), which put these settings back to the profile's each time the launcher opened.
-    if ([int]$s.SmoothOnce -lt 4) {
-        $s.FrameGen = 'Off'; $s.Upscaler = 'Profile'; $s.UpscaleQuality = 'Profile'; $s.Resolution = 'Profile'
-        $s.SmoothOnce = '4'
-        if ($NoGui -and (Test-Path -LiteralPath $script:Ini)) { Save-Settings $s }
-    }
-    # 2026.12.11: every profile at the monitor's size, FSR 4.1 Native, no frame generation, Anti-Lag 2, HDR when
-    # Windows has it on.
-    if ([int]$s.SmoothOnce -lt 5) {
-        $s.FrameGen = 'Off'; $s.AntiLag = 'On'; $s.Hdr = 'Auto'; $s.Console = 'Profile'; $s.Vignette = 'Off'; $s.DepthOfField = 'Off'
-        $s.Resolution = 'Profile'; $s.D_motion_blur = 'Profile'; $s.Upscaler = 'Profile'; $s.UpscaleQuality = 'Profile'; $s.FsrVersion = 'Auto'
-        $s.SmoothOnce = '5'
-        if ($NoGui -and (Test-Path -LiteralPath $script:Ini)) { Save-Settings $s }
-    }
-    # Step 6 requests DRED on the first AMD game launch, without changing
-    # the player's Crash data setting or enabling binary GPU captures.
-    if ([int]$s.SmoothOnce -lt 6) {
+    # Earlier migrations replaced saved graphics settings. Defaults already fill
+    # missing keys. Keep valid choices even if an old file lacks the step marker.
+    # Step 6 still requests DRED on the first AMD launch.
+    if ($s.SmoothOnce -notmatch '^\d+$' -or [int]$s.SmoothOnce -lt 6) {
         $s.SmoothOnce = '6'
         if ($NoGui -and (Test-Path -LiteralPath $script:Ini)) { Save-Settings $s }
     }
@@ -536,48 +551,60 @@ $UltraGame = @{
     global_illumination_quality = 'high'
 }
 
-# Auto: Low end below 10 GB of video memory, or below 16 GB of RAM.
-# Detect best settings: the PC's card, memory and processor to one of the tiers below, from player logs so far.
-# - Card memory decides most: past the card's budget the game spills into system RAM and the frame rate halves.
-#   12 GB and less cards ran at 10-25 fps on High end and fine on Low end; 16 GB+ hold High end.
-# - System RAM: 16 GB PCs (with a browser and Discord open) need Low end; 24 GB+ hold High end.
-# - RX 6000 (RDNA2): FSR 4 runs on the driver's fallback path there and costs more, so it renders smaller (Quality).
-# - Laptop cards (RX ...M/S) and 6-thread processors: Low end, 40 fps cap for even pacing (the processor is the limit
-#   in busy streets: 13-18 fps at 8-11k draws on a 6-core).
-# Returns the settings to apply and one line per reason.
-function Get-AutoSettings($hw) {
-    $set = [ordered]@{ FrameGen = 'Off'; AntiLag = 'On'; Compile = 'Smooth'; CrashFix = 'Auto'; CrashData = 'Off'; Window = 'Borderless'
-        Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; FrameRate = 'Profile'; FsrVersion = 'Auto'; StreamBudget = 'Auto' }
-    $why = @()
-    $laptop = $hw.Gpu -match 'RX\s*\d{4}\s*M\b|Radeon\s*\d{3}M|8\d0M'
-    $low = $hw.VramGB -lt 10 -or $hw.RamGB -lt 15 -or $laptop
-    $set.Profile = Get-Series $hw
-    if ($hw.VramGB -lt 10) { $why += "$($hw.VramGB) GB graphics memory: Low end (High end needs 10 GB+)" }
-    if ($laptop) { $why += 'Laptop graphics: Low end' }
-    if (-not $low) {
-        if ($hw.Gen -eq 'RDNA2' -or $hw.VramGB -lt 16) { $set.UpscaleQuality = 'Quality'; $why += "$(if ($hw.Gen -eq 'RDNA2') { 'RX 6000' } else { "$($hw.VramGB) GB card" }): High end, FSR Quality (renders at 2/3 size)" }
-        else { $why += "$($hw.Gen) with $($hw.VramGB) GB and $($hw.RamGB) GB RAM: High end, FSR at native size (sharpest)" }
+# First start, Detect and Profile use one output limit. Monitor is a separate manual
+# choice. Keep the requested output within the supported sizes on smaller displays.
+function Get-ProfileDisplay($hw, $s, $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds) {
+    $aboveQuality = $bounds.Width -ge 1920 -and $bounds.Width -lt 2880
+    if ($s.ProfileRules -eq 'Classic') {
+        # Older setups used the desktop height for both Profile and Monitor.
+        $monitor = if ($bounds.Height -ge 2160 -and $hw.VramGB -ge 10) { 'Game' }
+            elseif ($bounds.Height -ge 1440) { '1440p' } else { '1080p' }
+        $quality = if ($hw.Gen -eq 'RDNA2') { 'Quality' } else { 'Monitor' }
+        return [pscustomobject]@{ Resolution=$monitor; Monitor=$monitor; Quality=$quality
+            Cap='60'; MonitorAboveQuality=$aboveQuality }
     }
-    if ($hw.Threads -lt 12) { $set.FrameRate = '40'; $why += "$($hw.Threads) processor threads: 40 fps cap (even frame pacing)" }
-    $mh = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height
-    if ($mh -lt 1080) { $set.Resolution = 'Monitor'; $why += "Monitor ${mh}p: renders at the monitor's size" }
-    $why += 'Anti-Lag 2 on, frame generation off, smooth shader compiles'
-    [pscustomobject]@{ Set = $set; Why = $why }
+    $height = [Math]::Min([int]$bounds.Height, [int][Math]::Floor($bounds.Width * 9.0 / 16))
+    $monitor = if ($height -ge 2160 -and $hw.VramGB -ge 10) { 'Game' }
+        elseif ($height -ge 1440) { '1440p' }
+        elseif ($height -ge 1080) { '1080p' }
+        elseif ($height -ge 936) { '936p' }
+        else { '720p' }
+    $low = (Get-Profile $hw $s) -eq 'Low end'
+    $resolution = if ($height -lt 1080) { $monitor }
+        elseif (!$low -and $hw.VramGB -ge 16 -and $height -ge 1440) { '1440p' }
+        else { '1080p' }
+
+    # The lighter tier must not request more pixels than the 10-15 GB Quality
+    # path. Preserve the engine's lower monitor-derived scale on wide screens
+    # (1920 / desktop width, or 0.5 outside its supported range).
+    $quality = 'Monitor'
+    if ($hw.Gen -eq 'RDNA2' -or $resolution -eq '720p' -or (!$low -and $hw.VramGB -lt 16)) { $quality = 'Quality' }
+    elseif ($low) {
+        if ($bounds.Width -ge 3840 -or $bounds.Width -lt 1920) { $quality = 'Performance' }
+        elseif ($bounds.Width -le 2880) { $quality = 'Quality' }
+    }
+    $cap = if ($hw.Threads -gt 0 -and $hw.Threads -lt 12) { '40' } else { '60' }
+    [pscustomobject]@{ Resolution=$resolution; Monitor=$monitor; Quality=$quality; Cap=$cap
+        MonitorAboveQuality=$aboveQuality }
 }
 
-# Tune at 1080p with FSR at native size. RX 7000 Auto also tries FSR 3.1
-# before reducing world detail (draw distance, grass, small
-# objects: what the processor draws each frame; then shadows and reflections), each time loading into the world with
-# the camera turning (the busiest view), uncapped. Kept: the most detailed step that reaches the target, else the
-# step closest to it. The game restarts between steps: the settings it reads at start can't change while it runs.
-# About 3 to 4 minutes a step.
+# Save the automatic choices, not a snapshot of the first Windows adapter.
+# Get-Launch resolves them after the GPU check and on later hardware changes.
+function Reset-AutoSettings($s) {
+    foreach ($key in 'ProfileRules','Profile','Console','Resolution','Upscaler','UpscaleQuality','Taa','FsrVersion',
+        'FrameRate','FrameGen','AmdNrFgMode','AntiLag','Compile','CrashFix','CrashData','Window','StreamBudget') {
+        $s[$key] = $Defaults[$key]
+    }
+    foreach ($key in @($s.Keys)) { if ($key -like 'D_*') { $s[$key] = 'Profile' } }
+}
+
+# Try render scale at the profile's detail before reducing the world settings.
+# Both profiles already request medium shadows and reflections.
 $TuneSteps = @(
     @{ N = "the profile's detail" },
     @{ N = 'draw distance 0.75, grass 0.5'; D_lod_scale = '0.75'; D_grass_lod = '0.5' },
     @{ N = 'draw distance 0.75, grass 0.25, small objects 2'; D_lod_scale = '0.75'; D_grass_lod = '0.25'; D_small_cull_threshold = '2' },
-    @{ N = 'draw distance 0.5, grass 0.25, small objects 4'; D_lod_scale = '0.5'; D_grass_lod = '0.25'; D_small_cull_threshold = '4' },
-    @{ N = 'as above, shadows and reflections medium'; D_lod_scale = '0.5'; D_grass_lod = '0.25'; D_small_cull_threshold = '4'; D_directional_shadow_quality = 'medium'; D_reflection_quality = 'medium' },
-    @{ N = 'as above, FSR Quality (renders at 2/3 size)'; D_lod_scale = '0.5'; D_grass_lod = '0.25'; D_small_cull_threshold = '4'; D_directional_shadow_quality = 'medium'; D_reflection_quality = 'medium'; UpscaleQuality = 'Quality' }
+    @{ N = 'draw distance 0.5, grass 0.25, small objects 4'; D_lod_scale = '0.5'; D_grass_lod = '0.25'; D_small_cull_threshold = '4' }
 )
 
 function Measure-RunFps($err, [switch]$Started) {
@@ -606,13 +633,17 @@ function Measure-RunFps($err, [switch]$Started) {
         if ($rd) { $rd.Dispose() } elseif ($fs) { $fs.Dispose() }
     }
     if ($v.Count -lt 8) { return $null }
-    $v = $v | Sort-Object; $v[[int]($v.Count / 2)]
+    $v = $v | Sort-Object
+    # PowerShell casts 5.5 to 6. Use integer division for the zero-based midpoint.
+    $mid = $v.Count -shr 1
+    if ($v.Count % 2) { return $v[$mid] }
+    ($v[$mid - 1] + $v[$mid]) / 2
 }
 
 function Invoke-Tune($target) {
     if (-not (Test-Ready $s)) { return }
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
-    if (-not $script:Tune -and (Show-Msg "BENCHMARK: this runs the game as a test, not to play.`n`nThe game starts and closes by itself once per step (about 3-4 minutes each, up to 7 steps). Each time it presses through the menus, loads your save and turns the camera around the busiest view, to find the most world detail that holds $target fps at 1080p with your profile. RX 7000 on Auto also tries FSR 3.1 before reducing detail.`n`nDon't touch the mouse, keyboard or controller until the result shows. Start?" 'YesNo' 'Warning') -ne 'Yes') { return }
+    if (-not $script:Tune -and (Show-Msg "BENCHMARK: this runs the game as a test, not to play.`n`nThe game starts and closes by itself once per step (about 3-4 minutes each, up to 6 steps). Each time it presses through the menus, loads your save and turns the camera around the busiest view, to measure median game FPS against your $target fps target. Tune applies 1080p, FSR and default TAA on success. Frame generation is off during testing. RX 7000 on Auto also tries FSR 3.1 before reducing detail.`n`nDon't touch the mouse, keyboard or controller until the result shows. Start?" 'YesNo' 'Warning') -ne 'Yes') { return }
     # Cache migration can save settings. Do it and sync the form once, before applying test values.
     Initialize-Cache
     [void](Sync-FromGame)
@@ -622,13 +653,23 @@ function Invoke-Tune($target) {
     try {
         Set-Content -LiteralPath $tuneInput -Value @('45s press A', '60s press A', '75s press A', '90s press A', '20s stick r 0.6 0') -Encoding ASCII
         $trial = $hw.Gen -eq 'RDNA3' -and $s.FsrVersion -eq 'Auto' -and $s.Engine -ne 'RX 6000 build'
-        $steps = @($TuneSteps)
-        if ($trial) {
-            $steps = @($TuneSteps[0], @{ N = "the profile's detail with FSR 3.1"; FsrVersion = '3.1 (FSR 3)' }) +
-                @($TuneSteps | Select-Object -Skip 1)
+        $display = Get-ProfileDisplay $hw $s
+        $scale = $s.UpscaleQuality
+        if (!$scale -or $scale -eq 'Profile') {
+            $scale = if ($display.Quality -eq 'Monitor') { 'Profile' } else { $display.Quality }
         }
+        $steps = @($TuneSteps[0])
+        if ($trial) { $steps += @{ N = "the profile's detail with FSR 3.1"; FsrVersion = '3.1 (FSR 3)' } }
+        if ($scale -in 'Native','Ultra Quality' -or ($scale -eq 'Profile' -and $display.MonitorAboveQuality)) {
+            $steps += @{ N = "the profile's detail"; UpscaleQuality = 'Quality' }
+        }
+        $steps += @($TuneSteps | Select-Object -Skip 1)
+        $seen = @{}
         foreach ($step in $steps) {
             $st = $step.Clone()
+            if ($st.UpscaleQuality) { $scale = $st.UpscaleQuality }
+            $st.UpscaleQuality = $scale
+            $st.N += ", FSR $scale"
             # Keep the faster version for lower-detail runs, preferring Auto on ties.
             if ($trial -and !$st.FsrVersion -and $best.FsrVersion) {
                 $st.FsrVersion = $best.FsrVersion
@@ -636,9 +677,15 @@ function Invoke-Tune($target) {
             }
             $run = [ordered]@{}
             foreach ($k in $s.Keys) { $run[$k] = if ($k -like 'D_*') { 'Profile' } else { $s[$k] } }
-            $run.Resolution = '1080p'; $run.Upscaler = 'FSR'; $run.UpscaleQuality = 'Native'
+            $run.Resolution = '1080p'; $run.Upscaler = 'FSR'; $run.Taa = 'Default'
             foreach ($k in $st.Keys) { if ($k -ne 'N') { $run[$k] = $st[$k] } }
-            $run.FrameRate = 'Uncapped'; $run.FrameGen = 'Off'
+            $run.FrameRate = 'Uncapped'; $run.FrameGen = 'Off'; $run.AmdNrFgMode = 'Off'
+            # Compare what the game receives. The first reduction already matches
+            # Low end, and the draw-distance slider can collapse further steps.
+            $game = (Get-Launch $hw $run).Game
+            $key = @($game.fsr_version, $game.upscaler_mode, $game.lod_scale, $game.grass_lod, $game.small_cull_threshold) -join '|'
+            if ($seen.ContainsKey($key)) { continue }
+            $seen[$key] = $true
             $p = Start-Game $run $hw -TuneInput $tuneInput
             if (-not $p) { $best = $null; break }
             Start-Sleep -Seconds 3
@@ -667,14 +714,14 @@ function Invoke-Tune($target) {
     if ($best) {
         $last = if ($chosen) { $chosen } else { $best }
         foreach ($k in @($s.Keys)) { if ($k -like 'D_*') { $s[$k] = 'Profile' } }
-        $s.Resolution = '1080p'; $s.Upscaler = 'FSR'; $s.UpscaleQuality = 'Native'
+        $s.Resolution = '1080p'; $s.Upscaler = 'FSR'; $s.Taa = 'Default'
         foreach ($k in $last.Keys) { if ($k -ne 'N') { $s[$k] = $last[$k] } }
         $s.FrameRate = "$target"
         # Show-Tier reads the form, so update the controls first.
         if ($boxes) { foreach ($k in @($boxes.Keys)) { if ($s.Contains($k)) { Set-Val $k } } }
         Save-Settings $s
         if ($boxes) { Show-Tier }
-        $head = if ($chosen) { "Kept: $($chosen.N) (reaches $target fps)." } else { "No step reached $target fps; kept the closest: $($last.N) ($bestFps fps)." }
+        $head = if ($chosen) { "Kept: $($chosen.N) (median $fps fps, target $target fps)." } else { "No step reached $target fps; kept the closest: $($last.N) ($bestFps fps)." }
     } else {
         $head = 'Auto Tune stopped without enough gameplay FPS readings. Launcher settings are unchanged. Start a normal game and load a save before retrying.'
         if (!$script:Tune) { $head = TL 'play.tuneStopped' $head }
@@ -686,14 +733,13 @@ function Invoke-Tune($target) {
     if ($script:Tune) { $report } else { Show-Msg $report | Out-Null }
 }
 
-# Ultra, High end and Low end are returned as picked; only Auto follows the PC (never Ultra: it is a deliberate choice).
-# Profiles are per card series (players picked Ultra on cards it could not run): the series the PC has is picked by
-# itself, and the settings under it follow the PC's memory (Low end below 12 GB of card memory, 24 GB of RAM, or a laptop).
+# Series is the UI selection. The tier and hardware fixes follow the actual GPU.
 $SeriesProfiles = 'RX 9000', 'RX 7000', 'RX 6000', 'Other'
 function Get-Series($hw) { switch ($hw.Gen) { 'RDNA4' { 'RX 9000' } 'RDNA3' { 'RX 7000' } 'RDNA3.5' { 'RX 7000' } 'RDNA2' { 'RX 6000' } default { 'Other' } } }
 function Get-SeriesProfile($hw, $s) { if ($s.Profile -in $SeriesProfiles) { $s.Profile } else { Get-Series $hw } }
 function Get-Profile($hw, $s) {
     $laptop = $hw.Gpu -match 'RX\s*\d{4}\s*M\b|Radeon\s*\d{3}M|8\d0M'
+    if ($s.ProfileRules -ne 'Classic' -and $hw.Gpu -match 'RX\s*\d{4}\s*S\b|\bLaptop GPU\b') { $laptop = $true }
     # Video memory decides (2026.12.11); RAM only below 16 GB (a 16 GB PC reports about 15.9).
     if ($hw.VramGB -lt 10 -or $hw.RamGB -lt 15 -or $laptop) { 'Low end' } else { 'High end' }
 }
@@ -921,6 +967,7 @@ function ConvertFrom-GpuProbe([string]$text, [string]$failure) {
     [pscustomobject]@{
         Label="ReBAR: $label"; Tip=($tip -join [Environment]::NewLine); Color=$color
         State=$state; Gpu=$gpu; Upload=$upload; Pci=$pci
+        Kind=$kind; DedicatedMB=($dx.Groups[3].Value -as [uint32])
     }
 }
 
@@ -1096,6 +1143,8 @@ function Start-RebarProbe {
                 $result = ConvertFrom-GpuProbe $text $failure
             }
         } catch { $failure = "The GPU check failed. $($_.Exception.Message)" }
+        # A modal download can pump UI events partway through Play.
+        if ($script:bgBusy) { return }
         $script:barTimer.Stop()
         $script:barPid = $null
         $script:barProcess.Dispose()
@@ -1418,34 +1467,17 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     $pick = { param($v, $hi, $lo) if ($v -eq 'Profile') { if ($low) { $lo } else { $hi } } else { $v } }
     $console = Remove-Star (& $pick $s.Console 'Series X' 'Series X')
     if ($console -eq 'Ultra PC') { $console = 'Series X' }   # Ultra PC runs the game's native Series X mode
-    $rate = & $pick $s.FrameRate '60' '60'
-    $res = & $pick $s.Resolution 'Monitor' 'Monitor'   # every profile: the monitor's own size
-    if ($ultra -and $s.Resolution -eq 'Profile') { $res = '1440p' }   # Ultra: 1440p by default
-    # Monitor: the primary monitor's height at 16:9, at most 4K (the game's own size). A 4K output on a 1440p
-    # monitor drew 2.25x the pixels the monitor shows (RX 9070 XT spin bench: 36 fps 4K, 52 fps 1440p, same look).
-    if ($res -eq 'Monitor') {
-        $h = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height
-        $res = if ($h -ge 2160) { 'Game' } elseif ($h -ge 1440) { '1440p' } else { '1080p' }
-        # Under 10 GB of card memory a 4K monitor gets 1440p: the game's interface targets and the swap chain are
-        # made at the output size, and at 4K they pushed 8 GB cards over budget. A Resolution picked by hand stays.
-        if ($res -eq 'Game' -and $hw.VramGB -lt 10) { $res = '1440p' }
+    $rate = $s.FrameRate
+    $res = $s.Resolution
+    $uq = $s.UpscaleQuality
+    if ($res -in 'Profile','Monitor' -or $uq -eq 'Profile' -or $rate -eq 'Profile') {
+        $display = Get-ProfileDisplay $hw $s
+        if ($rate -eq 'Profile') { $rate = $display.Cap }
+        if ($res -eq 'Profile') { $res = $display.Resolution }
+        elseif ($res -eq 'Monitor') { $res = $display.Monitor }
+        if ($uq -eq 'Profile') { $uq = $display.Quality }
     }
     $up = & $pick $s.Upscaler 'FSR' 'FSR'
-    # Low end renders at half size (FSR Performance), as up to 06.13: native at 1080p (07.2-08.1) drew 4x the pixels and
-    # weak cards lost the most there (players: 25-40 fps on 06.13, 17-23 after). High end keeps native (anti-aliasing only).
-    # Every profile FSR Native (2026.12.11): anti-aliasing at full size; Low end saves on detail, not on the upscaler.
-    # The profile's pick is the reference build's render size: the monitor's own width scaled to
-    # 1920 wide (the layer's JAXE_MATCH_MONITOR fallback), so the picture is the reference's and
-    # the rasterised pixels are 1920 wide instead of the monitor's full width.
-    $uq = & $pick $s.UpscaleQuality 'Monitor' 'Monitor'
-    # RX 6000 (2026.12.14.1): FSR Quality (2/3 size) when the profile picks, as in 09.3, which RX 6000 players kept using on High end:
-    # the monitor-size render since 12.11 draws about 2.25x 09.3's pixels on a 1440p screen. A quality picked by hand is kept.
-    if ($hw.Gen -eq 'RDNA2' -and $s.UpscaleQuality -eq 'Profile' -and -not $ultra) { $uq = 'Quality' }
-    # Native (anti-aliasing only) is the profiles' pick at 1080p. Above it FSR Quality: 4K renders at 1440p and 1440p
-    # at 960p, as before 07.2 (native 4K rendered 2.25x the pixels for a look players could not tell apart).
-    if ($ultra -and $s.UpscaleQuality -eq 'Profile') { $uq = 'Ultra Quality' }   # Ultra: FSR Ultra Quality (0.77x), at every size
-    # Series profiles: FSR Quality at every size (2/3 render size: more frames than native for a look players could not
-    # tell apart at 1080p), Low end too.
     # 30 game, 60 shown: the game runs at its own 30 (its clock steps in 1/30 s, so above 30 everything runs fast),
     # FSR frame generation shows 60. Needs an upscaler of ours; frame generation set here unless one was picked.
     $fg30 = $rate -eq '30 game, 60 shown'
@@ -5201,6 +5233,26 @@ function Write-LauncherSettings($settings, [string]$path) {
     if ($path) { $lines | Set-Content -LiteralPath $path -Encoding UTF8 } else { $lines }
 }
 
+function Import-LauncherSettings($settings, [string]$path) {
+    $accepted = @{}
+    foreach ($entry in Get-Content -LiteralPath $path) {
+        # Only known choices can be shared. Never import arbitrary paths or switches.
+        if ($entry -notmatch '^(\w+)=(.*)$') { continue }
+        $key = $Matches[1]; $value = $Matches[2]
+        if (!$choices.Contains($key) -or $key -eq 'CrashReports') { continue }
+        $pick = $choices[$key] | Where-Object { $_ -eq $value -or (Remove-Star $_) -eq (Remove-Star $value) } | Select-Object -First 1
+        if ($null -ne $pick) { $accepted[$key] = $pick }
+    }
+    # Older complete exports predate the selector. A partial import must not
+    # switch profiles just because the file contains unrelated settings.
+    if (!$accepted.Contains('ProfileRules') -and $accepted.Contains('Resolution') -and
+        $accepted.Contains('UpscaleQuality') -and $accepted.Contains('FrameRate')) {
+        $settings.ProfileRules = 'Classic'
+    }
+    foreach ($key in $accepted.Keys) { $settings[$key] = $accepted[$key] }
+    $accepted.Count
+}
+
 # Apply this before any username replacement or tail clipping, including
 # to older settings files and switches echoed by the engine or pasted in feedback.
 function Protect-ReportSecrets([string]$text) {
@@ -5945,6 +5997,19 @@ function Start-Compile {
     Show-Msg (TL 'msg.shaderReady' 'Shader cache prepared. The game still loads cached pipelines at startup and may compile new ones as you play.') | Out-Null
 }
 
+# Classic uses the Windows adapter selected by the previous launcher. Keep
+# the engine's result separately so switching back works without another probe.
+function Initialize-ProfileHardware {
+    $script:updatedHardware = $hw
+    $script:classicHardware = $hw.PSObject.Copy()
+    # Only Classic uses a capped reading, and only for compatibility.
+    if ($hw.ClassicVramGB) { $script:updatedHardware.ClassicVramGB = $null }
+    if (!$script:Rx6700Test -and $script:classicHardware.ClassicVramGB) {
+        $script:classicHardware.VramGB = $script:classicHardware.ClassicVramGB
+    }
+    if ($s.ProfileRules -eq 'Classic') { $script:hw = $script:classicHardware }
+}
+
 # ---------- window ----------
 try {
 $hw = Get-Hardware
@@ -5955,14 +6020,11 @@ if ($Rx6700Test) {
 }
 $firstEver = -not (Test-Path -LiteralPath $Ini)
 $s = Load-Settings
-# The very first start only: the PC's own best settings (Detect best settings), with a fixed resolution from the card's
-# memory so later starts never re-pick it from the monitor. After that every pick the player makes stays as saved.
+Initialize-ProfileHardware
+# Run detection once. Ordinary restarts retain explicit settings and F10 changes.
 if ($firstEver -and -not $NoGui -and $hw.Gpu -and $hw.RamGB) {
     try {
-        $a = Get-AutoSettings $hw
-        foreach ($k in $a.Set.Keys) { $s[$k] = $a.Set[$k] }
-        $mh = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height
-        if ($s.Resolution -ne 'Monitor') { $s.Resolution = if ($hw.VramGB -ge 16 -and $mh -ge 1440) { '1440p' } else { '1080p' } }
+        Reset-AutoSettings $s
         Save-Settings $s
     } catch { }
 }
@@ -5974,7 +6036,11 @@ foreach ($d in $Bin, (Join-Path $Root 'optiscaler'), (Join-Path $Root 'amdnr')) 
 if ($s.CacheDir) { $Cache = $s.CacheDir }
 if (-not (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue)) { Remove-OldMods }
 # -Tune <fps>: the tuner without the window (and without its question).
-if ($Tune) { Invoke-Tune $Tune; exit }
+if ($Tune) {
+    if (!$LinkedRate.Contains("$Tune")) { throw "Unsupported Tune target of $Tune fps. Choose a supported frame rate cap." }
+    Invoke-Tune $Tune
+    exit
+}
 if ($IrradianceLimit) { $s.Engine = 'Newest' }
 if ($NoGui) { if ($Benchmark) { Start-Benchmark $s $hw | Out-Null } else { Start-Game $s $hw | Out-Null }; exit }
 
@@ -6070,6 +6136,15 @@ play.detect|Detectar mejores ajustes para este PC
 play.tune|Ajustar fps (ejecuta el juego)
 play.tuneStopped|El ajuste autom\u00e1tico se detuvo porque no hubo suficientes mediciones de FPS durante la partida. Se conservan los ajustes del lanzador. Inicia el juego normalmente y carga una partida antes de volver a intentarlo.
 play.tuneNote|Ajustar ejecuta una prueba: el juego se reinicia solo varias veces (hasta 25 min).
+ui.profLowNote|Se reduce el detalle con menos de 10 GB de VRAM o 15 GB de RAM y en ciertas GPU port\u00e1tiles.
+ui.smallCard|Memoria de v\u00eddeo limitada. Series S puede reducir su uso.
+ui.seriesSNoFg|Series S sin generaci\u00f3n de fotogramas
+ui.profileReset|Elegir una tarjeta restablece los ajustes del perfil. Las correcciones dependen de la GPU real.
+lbl.ProfileRules|Perfiles autom\u00e1ticos
+opt.Classic|Cl\u00e1sico
+opt.Updated|Actualizado
+help.ProfileRules|El modo cl\u00e1sico conserva los ajustes autom\u00e1ticos anteriores. El actualizado usa la GPU del motor y ajusta detalle, resoluci\u00f3n, escala y l\u00edmite de FPS. Puedes volver al modo cl\u00e1sico sin perder tus ajustes manuales.
+ui.confirmDetect|\u00bfRestablecer gr\u00e1ficos, detalle, l\u00edmite de FPS y generaci\u00f3n de fotogramas con el perfil actualizado? Para conservar tus ajustes, usa Gr\u00e1ficos > Perfiles autom\u00e1ticos.
 play.prof.High end|Gama alta \u2014 Series X\nDetalle completo y trazado de rayos, 1080p, FSR 4 nativo (solo antialiasing), tope de 60 fps. Para tarjetas de 12 GB+ y 24 GB+ de RAM.
 play.prof.Low end|Gama baja \u2014 Series S\n1080p, FSR Performance (mitad de tama\u00f1o), 60 fps, menos detalle del mundo, sombras y memoria de texturas. Para tarjetas de 8 GB+ / 16 GB+ de RAM.
 play.prof.Ultra|\u2605 Ultra \u2014 PC al m\u00e1ximo\nSeries X al m\u00e1ximo: 1440p, FSR Ultra Quality (0.77x), 60 fps, trazado de rayos completo y detalle ultra. Recomendado para 16 GB+ de VRAM / 32 GB+ de RAM.
@@ -6137,12 +6212,12 @@ lbl.Ultimate|Edici\u00f3n Ultimate
 lbl.Mods|Mods (carpeta mods)
 lbl.CrashData|Datos de fallos
 lbl.Extra|Variables avanzadas
-help.Console|Lo que el juego cree que es su plataforma. Series X: detalle completo (tarjetas de 12 GB+, 24 GB+ de RAM). Series S: menos memoria y tiempo de GPU (tarjetas de 8 GB+, 16 GB+ de RAM). Ultra (PC al m\u00e1ximo): Series X al m\u00e1ximo (16 GB+ de VRAM, 32 GB+ de RAM). El trazado de rayos sigue activo en todos: el juego lo necesita para su iluminaci\u00f3n.\nProfile: X con High end o Ultra, S con Low end. Se aplica en el pr\u00f3ximo inicio.
-help.Resolution|El tama\u00f1o al que el juego dibuja la imagen y el HUD.\nGame: el propio (4K en Series X). Los tama\u00f1os menores son m\u00e1s r\u00e1pidos. Monitor: el tama\u00f1o de este monitor (1440p en un monitor 1440p, como m\u00e1ximo 4K). Profile: Monitor con High end, 1080p con Low end.
-help.Upscaler|Lo que escala la imagen renderizada hasta la salida.\nGame: el FSR integrado del juego. FSR: AMD FSR 4 (ML) en la serie RX 9000, o FSR 3.1 en RX 6000/7000, NVIDIA e Intel. XeSS: Intel XeSS (m\u00e1s n\u00edtido en Intel Arc, funciona en cualquier tarjeta). Off: salida nativa sin escalado.\nLa generaci\u00f3n de fotogramas requiere FSR o XeSS.
-help.UpscaleQuality|Escala de resoluci\u00f3n interna antes del escalado FSR o XeSS:\n- Native (1.0x): resoluci\u00f3n de salida completa (solo antialiasing \u2014 la imagen m\u00e1s n\u00edtida, mayor coste de GPU)\n- Ultra Quality (0.77x / escala 1.3x): claridad casi nativa con una ligera mejora de fps\n- Quality (0.67x / escala 1.5x): 2/3 por eje (1440p -> 960p, 4K -> 1440p) \u2014 el mejor equilibrio\n- Balanced (0.58x / escala 1.72x): buen punto medio para escenas exigentes\n- Performance (0.50x / escala 2.0x): mitad de resoluci\u00f3n por eje (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / escala 3.0x): un tercio por eje \u2014 m\u00e1ximos fps, imagen m\u00e1s suave\nSolo activo cuando Upscaler es FSR o XeSS. Predeterminado de Profile: Native a 1080p, Quality por encima de 1080p en High end; Performance en Low end.
-help.FsrVersion|Elige la versi\u00f3n de AMD FidelityFX Super Resolution usada por el escalado FSR y la generaci\u00f3n de fotogramas FSR 2x.\nAuto: usa FSR 4 en GPU RX 9000 y FSR 3.1 en todas las dem\u00e1s. Elegir 3.1 en una RX 9000 fuerza la ruta anal\u00edtica de shaders, m\u00e1s ligera, si prefieres m\u00e1s fps a la reconstrucci\u00f3n ML.
-help.FrameRate|El l\u00edmite de fotogramas. El juego va a velocidad normal con cualquier tasa (sus temporizadores siguen el tiempo real).\n60: predeterminado. Uncapped: lo m\u00e1s r\u00e1pido que d\u00e9 el PC. 30 game, 60 shown: el juego a 30 y generaci\u00f3n de fotogramas FSR hasta 60 (m\u00e1s fluido en PC modestos).\nProfile: 60.
+help.Console|La opci\u00f3n Perfil usa Series X. Prueba Series S si falta memoria de v\u00eddeo.
+help.Resolution|El modo cl\u00e1sico sigue el monitor. El actualizado limita la resoluci\u00f3n a 1440p seg\u00fan la pantalla y la memoria. Juego usa la resoluci\u00f3n del juego.
+help.Upscaler|Perfil usa FSR. Tambi\u00e9n puedes usar XeSS, el escalado del juego o desactivar el escalado. La generaci\u00f3n de fotogramas requiere FSR o XeSS.
+help.UpscaleQuality|Escala de resoluci\u00f3n interna antes del escalado FSR o XeSS:\n- Native (1.0x): resoluci\u00f3n de salida completa (solo antialiasing \u2014 la imagen m\u00e1s n\u00edtida, mayor coste de GPU)\n- Ultra Quality (0.77x / escala 1.3x): claridad casi nativa con una ligera mejora de fps\n- Quality (0.67x / escala 1.5x): 2/3 por eje (1440p -> 960p, 4K -> 1440p) \u2014 el mejor equilibrio\n- Balanced (0.58x / escala 1.72x): buen punto medio para escenas exigentes\n- Performance (0.50x / escala 2.0x): mitad de resoluci\u00f3n por eje (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / escala 3.0x): un tercio por eje \u2014 m\u00e1ximos fps, imagen m\u00e1s suave\nCon FSR o XeSS, Perfil ajusta la escala seg\u00fan la GPU y la pantalla.
+help.FsrVersion|Auto solicita FSR 4.1 para el escalado. La versi\u00f3n disponible depende del controlador. Fuera de la serie RX 9000, FSR 2x genera fotogramas con la versi\u00f3n 3.1.
+help.FrameRate|El perfil cl\u00e1sico limita a 60 FPS. El actualizado limita a 40 FPS si hay menos de 12 procesadores l\u00f3gicos, y a 60 en los dem\u00e1s casos.
 help.FrameGen|Fotogramas extra generados entre los del juego: movimiento m\u00e1s fluido, no m\u00e1s velocidad de juego ni de respuesta. \u00dasalo solo desde unos 40 fps reales; por debajo, emborrona.\nFSR 2x / XeSS 2x: cualquier tarjeta. XeSS 3x / 4x: solo Intel Arc (las dem\u00e1s obtienen 2x). XeSS 3x / 4x (OptiScaler): cualquier tarjeta mediante OptiFG -> XeFG con baja latencia XeLL (Home abre el men\u00fa). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, se descarga bajo demanda, cualquier tarjeta.\nActiva FSR si el escalador es Game. Desactiva Anti-Lag 2.
 help.AntiLag|AMD Radeon Anti-Lag 2: menos retardo entre tu entrada y la imagen.\nSolo tarjetas AMD con controlador de 2024 o posterior (RX 6000 en adelante). Funciona con Frame generation Off o FSR 2x (para 60 estables: frame rate '30 game, 60 shown' con Frame generation FSR 2x); no con XeSS, ANR ni la generaci\u00f3n de fotogramas de OptiScaler.
 help.CrashFix|Correcci\u00f3n para tarjetas AMD que se cierran con 'device removed' unos segundos despu\u00e9s de entrar al mundo (sobre todo RX 6000; tambi\u00e9n ayud\u00f3 a una RX 9000 en la tienda de armas).\nAuto: activada en RX 6000. On: en toda tarjeta AMD: el\u00edgela si el juego se cierra en la tienda de armas, al bucear o en el campo de tiro (puede hacer parpadear las sombras en RX 9000). El primer inicio tras un cambio reconstruye los shaders. Off: solo si da problemas. Sin efecto en NVIDIA o Intel.
@@ -6401,6 +6476,15 @@ play.detect|D\u00e9tecter les meilleurs r\u00e9glages pour ce PC
 play.tune|Optimiser pour ces FPS (lance le jeu)
 play.tuneStopped|Le r\u00e9glage automatique s\u2019est arr\u00eat\u00e9 faute de mesures de FPS en jeu. Les param\u00e8tres du lanceur sont inchang\u00e9s. Lancez le jeu normalement et chargez une sauvegarde avant de r\u00e9essayer.
 play.tuneNote|L'optimisation lance un benchmark : le jeu red\u00e9marre plusieurs fois tout seul (jusqu'\u00e0 25 min).
+ui.profLowNote|D\u00e9tails r\u00e9duits sous 10 Go de VRAM ou 15 Go de RAM et sur certains GPU mobiles.
+ui.smallCard|M\u00e9moire vid\u00e9o limit\u00e9e. Series S peut r\u00e9duire la consommation.
+ui.seriesSNoFg|Series S sans g\u00e9n\u00e9ration d\u2019images
+ui.profileReset|Choisir une carte r\u00e9initialise les r\u00e9glages du profil. Les correctifs d\u00e9pendent du GPU d\u00e9tect\u00e9.
+lbl.ProfileRules|Profils automatiques
+opt.Classic|Classique
+opt.Updated|Actualis\u00e9
+help.ProfileRules|Le mode classique conserve les anciens r\u00e9glages automatiques. Le mode actualis\u00e9 utilise le GPU du moteur et ajuste les d\u00e9tails, la r\u00e9solution, l\u2019\u00e9chelle et la limite d\u2019images par seconde. Vos choix manuels sont conserv\u00e9s.
+ui.confirmDetect|R\u00e9initialiser les graphismes, les d\u00e9tails, la limite d\u2019images par seconde et la g\u00e9n\u00e9ration d\u2019images avec le profil actualis\u00e9 ? Pour conserver vos choix, utilisez Graphismes > Profils automatiques.
 play.prof.High end|Haut de gamme \u2014 Series X\nD\u00e9tail complet et ray tracing, 1080p, FSR 4 en taille native (anti-aliasing seul), limite de 60 FPS. Pour cartes de 12 Go+ et 24 Go+ de RAM.
 play.prof.Low end|Entr\u00e9e de gamme \u2014 Series S\n1080p, FSR Performance (demi-taille), 60 FPS, d\u00e9tail du monde, ombres et m\u00e9moire de textures r\u00e9duits. Pour cartes de 8 Go+ / 16 Go+ de RAM.
 play.prof.Ultra|\u2605 Ultra \u2014 PC au maximum\nSeries X au maximum : 1440p, FSR Ultra Quality (0.77x), 60 FPS, ray tracing complet et d\u00e9tail ultra. Recommand\u00e9 pour 16 Go+ de VRAM / 32 Go+ de RAM.
@@ -6468,12 +6552,12 @@ lbl.Ultimate|\u00c9dition Ultimate
 lbl.Mods|Mods (dossier mods)
 lbl.CrashData|Donn\u00e9es de plantage
 lbl.Extra|Variables avanc\u00e9es
-help.Console|Ce que le jeu croit \u00eatre sa plateforme. Series X : d\u00e9tail complet (cartes 12 Go+, 24 Go+ de RAM). Series S : moins de m\u00e9moire et de temps GPU (cartes 8 Go+, 16 Go+ de RAM). Ultra (PC au maximum) : Series X pouss\u00e9e \u00e0 fond (16 Go+ de VRAM, 32 Go+ de RAM). Le ray tracing reste activ\u00e9 partout : le jeu en a besoin pour son \u00e9clairage.\nProfile : X avec High end ou Ultra, S avec Low end. Pris en compte au prochain d\u00e9marrage.
-help.Resolution|La taille \u00e0 laquelle le jeu dessine l'image et le HUD.\nGame : celle du jeu (4K sur Series X). Les tailles plus petites sont plus rapides. Monitor : la taille de cet \u00e9cran (1440p sur un \u00e9cran 1440p, 4K maximum). Profile : Monitor avec High end, 1080p avec Low end.
-help.Upscaler|Ce qui agrandit l'image rendue jusqu'\u00e0 la sortie.\nGame : le FSR int\u00e9gr\u00e9 au jeu. FSR : AMD FSR 4 (ML) sur la s\u00e9rie RX 9000, ou FSR 3.1 sur RX 6000/7000, NVIDIA et Intel. XeSS : Intel XeSS (plus net sur Intel Arc, fonctionne sur toute carte). Off : sortie native, sans upscaling.\nLa g\u00e9n\u00e9ration d'images exige FSR ou XeSS.
-help.UpscaleQuality|\u00c9chelle de la r\u00e9solution interne avant l'upscaling FSR ou XeSS :\n- Native (1.0x) : r\u00e9solution de sortie compl\u00e8te (anti-aliasing seul \u2014 l'image la plus nette, co\u00fbt GPU maximal)\n- Ultra Quality (0.77x / \u00e9chelle 1.3x) : clart\u00e9 quasi native avec un l\u00e9ger gain de FPS\n- Quality (0.67x / \u00e9chelle 1.5x) : 2/3 par axe (1440p -> 960p, 4K -> 1440p) \u2014 le meilleur compromis\n- Balanced (0.58x / \u00e9chelle 1.72x) : bon compromis pour les sc\u00e8nes exigeantes\n- Performance (0.50x / \u00e9chelle 2.0x) : la moiti\u00e9 de la r\u00e9solution par axe (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / \u00e9chelle 3.0x) : un tiers par axe \u2014 FPS maximaux, image la plus douce\nActif seulement si l'Upscaler est sur FSR ou XeSS. Par d\u00e9faut du profil : Native en 1080p, Quality au-dessus de 1080p en High end ; Performance en Low end.
-help.FsrVersion|Choisit la version d'AMD FidelityFX Super Resolution utilis\u00e9e pour l'upscaling FSR et la g\u00e9n\u00e9ration d'images FSR 2x.\nAuto : FSR 4 sur les GPU RX 9000, FSR 3.1 sur tous les autres. Choisir 3.1 sur une RX 9000 force le chemin analytique, plus l\u00e9ger, si vous pr\u00e9f\u00e9rez plus de FPS \u00e0 la reconstruction ML.
-help.FrameRate|La limite d'images par seconde. Le jeu tourne \u00e0 vitesse normale \u00e0 n'importe quelle cadence (ses minuteurs suivent le temps r\u00e9el).\n60 : par d\u00e9faut. Uncapped : aussi vite que le PC le peut. 30 game, 60 shown : le jeu \u00e0 30 et la g\u00e9n\u00e9ration d'images FSR jusqu'\u00e0 60 (plus fluide sur les PC modestes).\nProfile : 60.
+help.Console|Le profil utilise Series X. Essayez Series S si la m\u00e9moire vid\u00e9o manque.
+help.Resolution|Le mode classique suit l\u2019\u00e9cran. Le mode actualis\u00e9 adapte la r\u00e9solution \u00e0 l\u2019\u00e9cran et \u00e0 la m\u00e9moire, jusqu\u2019\u00e0 1440p. Jeu utilise la r\u00e9solution du jeu.
+help.Upscaler|Le profil utilise FSR. Vous pouvez choisir XeSS, la mise \u00e0 l\u2019\u00e9chelle du jeu ou la d\u00e9sactiver. La g\u00e9n\u00e9ration d\u2019images n\u00e9cessite FSR ou XeSS.
+help.UpscaleQuality|\u00c9chelle de la r\u00e9solution interne avant l'upscaling FSR ou XeSS :\n- Native (1.0x) : r\u00e9solution de sortie compl\u00e8te (anti-aliasing seul \u2014 l'image la plus nette, co\u00fbt GPU maximal)\n- Ultra Quality (0.77x / \u00e9chelle 1.3x) : clart\u00e9 quasi native avec un l\u00e9ger gain de FPS\n- Quality (0.67x / \u00e9chelle 1.5x) : 2/3 par axe (1440p -> 960p, 4K -> 1440p) \u2014 le meilleur compromis\n- Balanced (0.58x / \u00e9chelle 1.72x) : bon compromis pour les sc\u00e8nes exigeantes\n- Performance (0.50x / \u00e9chelle 2.0x) : la moiti\u00e9 de la r\u00e9solution par axe (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / \u00e9chelle 3.0x) : un tiers par axe \u2014 FPS maximaux, image la plus douce\nAvec FSR ou XeSS, le profil adapte l\u2019\u00e9chelle au GPU et \u00e0 l\u2019\u00e9cran.
+help.FsrVersion|Auto demande FSR 4.1 pour la mise \u00e0 l\u2019\u00e9chelle. La version disponible d\u00e9pend du pilote. Hors RX 9000, la g\u00e9n\u00e9ration d\u2019images FSR 2x utilise la version 3.1.
+help.FrameRate|Le profil classique limite \u00e0 60 images par seconde. Le profil actualis\u00e9 limite \u00e0 40 avec moins de 12 processeurs logiques et \u00e0 60 sinon.
 help.FrameGen|Images suppl\u00e9mentaires g\u00e9n\u00e9r\u00e9es entre celles du jeu : mouvement plus fluide, pas de vitesse de jeu ni de r\u00e9activit\u00e9 en plus. \u00c0 utiliser seulement \u00e0 partir d'environ 40 FPS r\u00e9els ; en dessous, l'image bave.\nFSR 2x / XeSS 2x : toute carte. XeSS 3x / 4x : Intel Arc uniquement (les autres obtiennent 2x). XeSS 3x / 4x (OptiScaler) : toute carte via OptiFG -> XeFG avec faible latence XeLL (Home ouvre le menu). ANR 2x / 3x / 4x (OptiScaler) : Apex Neural Rendering FG, t\u00e9l\u00e9charg\u00e9 \u00e0 la demande, toute carte.\nActive FSR si l'upscaler est Game. D\u00e9sactive Anti-Lag 2.
 help.AntiLag|AMD Radeon Anti-Lag 2 : moins de d\u00e9lai entre votre commande et l'image.\nCartes AMD avec pilote 2024 ou plus r\u00e9cent uniquement (RX 6000 et plus). Fonctionne avec Frame generation Off ou FSR 2x (pour 60 affich\u00e9s stables : cadence '30 game, 60 shown' avec Frame generation FSR 2x) ; pas avec XeSS, ANR ni la g\u00e9n\u00e9ration d'images d'OptiScaler.
 help.CrashFix|Correctif pour les cartes AMD qui plantent avec 'device removed' quelques secondes apr\u00e8s l'entr\u00e9e dans le monde (surtout RX 6000 ; a aussi aid\u00e9 une RX 9000 \u00e0 l'armurerie).\nAuto : activ\u00e9 sur RX 6000. On : toute carte AMD : \u00e0 choisir si le jeu plante \u00e0 l'armurerie, en plong\u00e9e ou au stand de tir (peut faire scintiller les ombres sur RX 9000). Le premier lancement apr\u00e8s un changement reconstruit les shaders. Off : seulement en cas de probl\u00e8me. Sans effet sur NVIDIA ou Intel.
@@ -6731,6 +6815,15 @@ play.detect|Detectar melhores ajustes para este PC
 play.tune|Ajustar FPS (executa o jogo)
 play.tuneStopped|O ajuste autom\u00e1tico parou por falta de medi\u00e7\u00f5es de FPS durante o jogo. As configura\u00e7\u00f5es do inicializador foram mantidas. Inicie o jogo normalmente e carregue um jogo salvo antes de tentar novamente.
 play.tuneNote|Ajustar executa um benchmark: o jogo reinicia sozinho v\u00e1rias vezes (at\u00e9 25 min).
+ui.profLowNote|Detalhes reduzidos com menos de 10 GB de VRAM ou 15 GB de RAM e em algumas GPUs m\u00f3veis.
+ui.smallCard|Mem\u00f3ria de v\u00eddeo limitada. O Series S pode reduzir o uso.
+ui.seriesSNoFg|Series S sem gera\u00e7\u00e3o de quadros
+ui.profileReset|Selecionar uma placa restaura os ajustes do perfil. As corre\u00e7\u00f5es dependem da GPU detectada.
+lbl.ProfileRules|Perfis autom\u00e1ticos
+opt.Classic|Cl\u00e1ssico
+opt.Updated|Atualizado
+help.ProfileRules|O modo cl\u00e1ssico mant\u00e9m os ajustes autom\u00e1ticos anteriores. O atualizado usa a GPU do motor e ajusta detalhes, resolu\u00e7\u00e3o, escala e limite de FPS. Suas escolhas manuais s\u00e3o mantidas.
+ui.confirmDetect|Redefinir gr\u00e1ficos, detalhes, limite de FPS e gera\u00e7\u00e3o de quadros com o perfil atualizado? Para manter suas escolhas, use Gr\u00e1ficos > Perfis autom\u00e1ticos.
 play.prof.High end|Alto desempenho \u2014 Series X\nDetalhe total e ray tracing, 1080p, FSR 4 em tamanho nativo (s\u00f3 antialiasing), limite de 60 FPS. Para placas de 12 GB+ e 24 GB+ de RAM.
 play.prof.Low end|Baixo desempenho \u2014 Series S\n1080p, FSR Performance (metade do tamanho), 60 FPS, menos detalhe do mundo, sombras e mem\u00f3ria de texturas. Para placas de 8 GB+ / 16 GB+ de RAM.
 play.prof.Ultra|\u2605 Ultra \u2014 PC no m\u00e1ximo\nSeries X no m\u00e1ximo: 1440p, FSR Ultra Quality (0.77x), 60 FPS, ray tracing completo e detalhe ultra. Recomendado para 16 GB+ de VRAM / 32 GB+ de RAM.
@@ -6798,12 +6891,12 @@ lbl.Ultimate|Edi\u00e7\u00e3o Ultimate
 lbl.Mods|Mods (pasta mods)
 lbl.CrashData|Dados de falhas
 lbl.Extra|Vari\u00e1veis avan\u00e7adas
-help.Console|O que o jogo acha que \u00e9 a sua plataforma. Series X: detalhe total (placas de 12 GB+, 24 GB+ de RAM). Series S: menos mem\u00f3ria e menos tempo de GPU (placas de 8 GB+, 16 GB+ de RAM). Ultra (PC no m\u00e1ximo): Series X no m\u00e1ximo (16 GB+ de VRAM, 32 GB+ de RAM). O ray tracing continua ativo em todos: o jogo precisa dele para a ilumina\u00e7\u00e3o.\nProfile: X com High end ou Ultra, S com Low end. Vale a partir da pr\u00f3xima inicializa\u00e7\u00e3o.
-help.Resolution|O tamanho em que o jogo desenha a imagem e a HUD.\nGame: o do pr\u00f3prio jogo (4K no Series X). Tamanhos menores s\u00e3o mais r\u00e1pidos. Monitor: o tamanho deste monitor (1440p num monitor 1440p, no m\u00e1ximo 4K). Profile: Monitor com High end, 1080p com Low end.
-help.Upscaler|O que amplia a imagem renderizada at\u00e9 a sa\u00edda.\nGame: o FSR embutido do jogo. FSR: AMD FSR 4 (ML) na s\u00e9rie RX 9000, ou FSR 3.1 em RX 6000/7000, NVIDIA e Intel. XeSS: Intel XeSS (mais n\u00edtido em Intel Arc, funciona em qualquer placa). Off: sa\u00edda nativa, sem upscaling.\nA gera\u00e7\u00e3o de quadros exige FSR ou XeSS.
-help.UpscaleQuality|Escala da resolu\u00e7\u00e3o interna antes do upscaling FSR ou XeSS:\n- Native (1.0x): resolu\u00e7\u00e3o de sa\u00edda completa (s\u00f3 antialiasing \u2014 a imagem mais n\u00edtida, maior custo de GPU)\n- Ultra Quality (0.77x / escala 1.3x): clareza quase nativa com um pequeno ganho de FPS\n- Quality (0.67x / escala 1.5x): 2/3 por eixo (1440p -> 960p, 4K -> 1440p) \u2014 o melhor equil\u00edbrio\n- Balanced (0.58x / escala 1.72x): bom meio-termo para cenas pesadas\n- Performance (0.50x / escala 2.0x): metade da resolu\u00e7\u00e3o por eixo (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / escala 3.0x): um ter\u00e7o por eixo \u2014 FPS m\u00e1ximo, imagem mais suave\nS\u00f3 vale com o Upscaler em FSR ou XeSS. Padr\u00e3o do Profile: Native em 1080p, Quality acima de 1080p no High end; Performance no Low end.
-help.FsrVersion|Escolhe a vers\u00e3o do AMD FidelityFX Super Resolution usada no upscaling FSR e na gera\u00e7\u00e3o de quadros FSR 2x.\nAuto: usa FSR 4 em GPUs RX 9000 e FSR 3.1 em todas as outras. Escolher 3.1 numa RX 9000 for\u00e7a o caminho anal\u00edtico, mais leve, se voc\u00ea prefere mais FPS \u00e0 reconstru\u00e7\u00e3o ML.
-help.FrameRate|O limite de quadros. O jogo roda em velocidade normal em qualquer taxa (seus timers seguem o tempo real).\n60: padr\u00e3o. Uncapped: o mais r\u00e1pido que o PC aguentar. 30 game, 60 shown: o jogo a 30 e gera\u00e7\u00e3o de quadros FSR at\u00e9 60 (mais fluido em PCs fracos).\nProfile: 60.
+help.Console|O perfil usa o Series X. Tente o Series S se faltar mem\u00f3ria de v\u00eddeo.
+help.Resolution|O modo cl\u00e1ssico segue o monitor. O atualizado ajusta a resolu\u00e7\u00e3o \u00e0 tela e \u00e0 mem\u00f3ria, at\u00e9 1440p. Jogo usa a resolu\u00e7\u00e3o do jogo.
+help.Upscaler|O perfil usa FSR. Tamb\u00e9m \u00e9 poss\u00edvel usar XeSS, a amplia\u00e7\u00e3o do jogo ou desativar a amplia\u00e7\u00e3o. A gera\u00e7\u00e3o de quadros requer FSR ou XeSS.
+help.UpscaleQuality|Escala da resolu\u00e7\u00e3o interna antes do upscaling FSR ou XeSS:\n- Native (1.0x): resolu\u00e7\u00e3o de sa\u00edda completa (s\u00f3 antialiasing \u2014 a imagem mais n\u00edtida, maior custo de GPU)\n- Ultra Quality (0.77x / escala 1.3x): clareza quase nativa com um pequeno ganho de FPS\n- Quality (0.67x / escala 1.5x): 2/3 por eixo (1440p -> 960p, 4K -> 1440p) \u2014 o melhor equil\u00edbrio\n- Balanced (0.58x / escala 1.72x): bom meio-termo para cenas pesadas\n- Performance (0.50x / escala 2.0x): metade da resolu\u00e7\u00e3o por eixo (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / escala 3.0x): um ter\u00e7o por eixo \u2014 FPS m\u00e1ximo, imagem mais suave\nCom FSR ou XeSS, o perfil ajusta a escala \u00e0 GPU e \u00e0 tela.
+help.FsrVersion|Auto solicita FSR 4.1 para amplia\u00e7\u00e3o. A vers\u00e3o dispon\u00edvel depende do driver. Fora da s\u00e9rie RX 9000, a gera\u00e7\u00e3o de quadros FSR 2x usa a vers\u00e3o 3.1.
+help.FrameRate|O perfil cl\u00e1ssico limita a 60 FPS. O atualizado limita a 40 FPS com menos de 12 processadores l\u00f3gicos e a 60 nos demais casos.
 help.FrameGen|Quadros extras gerados entre os do jogo: movimento mais fluido, n\u00e3o mais velocidade nem resposta. Use s\u00f3 a partir de uns 40 FPS reais; abaixo disso borra.\nFSR 2x / XeSS 2x: qualquer placa. XeSS 3x / 4x: s\u00f3 Intel Arc (as demais recebem 2x). XeSS 3x / 4x (OptiScaler): qualquer placa via OptiFG -> XeFG com baixa lat\u00eancia XeLL (Home abre o menu). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, baixado sob demanda, qualquer placa.\nLiga o FSR se o upscaler for Game. Desliga o Anti-Lag 2.
 help.AntiLag|AMD Radeon Anti-Lag 2: menos atraso entre o seu comando e a imagem.\nS\u00f3 placas AMD com driver de 2024 ou mais novo (RX 6000 em diante). Funciona com Frame generation Off ou FSR 2x (para 60 est\u00e1veis: frame rate '30 game, 60 shown' com Frame generation FSR 2x); n\u00e3o funciona com XeSS, ANR nem com a gera\u00e7\u00e3o de quadros do OptiScaler.
 help.CrashFix|Corre\u00e7\u00e3o para placas AMD que fecham com 'device removed' alguns segundos depois de entrar no mundo (principalmente RX 6000; tamb\u00e9m ajudou uma RX 9000 na loja de armas).\nAuto: ligada nas RX 6000. On: em toda placa AMD: escolha se o jogo fecha na loja de armas, ao mergulhar ou no estande de tiro (pode fazer sombras piscarem na RX 9000). A primeira inicializa\u00e7\u00e3o ap\u00f3s a troca refaz os shaders. Off: s\u00f3 se der problema. Sem efeito em NVIDIA ou Intel.
@@ -7061,6 +7154,15 @@ play.detect|\u68c0\u6d4b\u6b64\u7535\u8111\u7684\u6700\u4f73\u8bbe\u7f6e
 play.tune|\u6309\u6b64\u5e27\u7387\u8c03\u4f18\uff08\u4f1a\u8fd0\u884c\u6e38\u620f\uff09
 play.tuneStopped|\u6e38\u620f\u4e2d\u7684\u5e27\u7387\u6570\u636e\u4e0d\u8db3\uff0c\u81ea\u52a8\u8c03\u4f18\u5df2\u505c\u6b62\u3002\u542f\u52a8\u5668\u8bbe\u7f6e\u672a\u66f4\u6539\u3002\u8bf7\u5148\u6b63\u5e38\u542f\u52a8\u6e38\u620f\u5e76\u52a0\u8f7d\u5b58\u6863\uff0c\u7136\u540e\u91cd\u8bd5\u3002
 play.tuneNote|\u8c03\u4f18\u4f1a\u8fd0\u884c\u57fa\u51c6\u6d4b\u8bd5\uff1a\u6e38\u620f\u4f1a\u81ea\u52a8\u91cd\u542f\u591a\u6b21\uff08\u6700\u957f 25 \u5206\u949f\uff09\u3002
+ui.profLowNote|\u663e\u5b58\u4e0d\u8db3 10 GB\u3001\u5185\u5b58\u4e0d\u8db3 15 GB \u6216\u4f7f\u7528\u90e8\u5206\u79fb\u52a8\u663e\u5361\u65f6\u964d\u4f4e\u7ec6\u8282\u3002
+ui.smallCard|\u663e\u5b58\u6709\u9650\u3002Series S \u53ef\u51cf\u5c11\u663e\u5b58\u5360\u7528\u3002
+ui.seriesSNoFg|Series S\uff0c\u5173\u95ed\u5e27\u751f\u6210
+ui.profileReset|\u9009\u62e9\u663e\u5361\u4f1a\u91cd\u7f6e\u914d\u7f6e\u6587\u4ef6\u8bbe\u7f6e\u3002\u663e\u5361\u4fee\u590d\u4ecd\u4ee5\u5b9e\u9645\u786c\u4ef6\u4e3a\u51c6\u3002
+lbl.ProfileRules|\u81ea\u52a8\u914d\u7f6e
+opt.Classic|\u7ecf\u5178
+opt.Updated|\u65b0\u7248
+help.ProfileRules|\u7ecf\u5178\u6a21\u5f0f\u4fdd\u7559\u539f\u6765\u7684\u81ea\u52a8\u8bbe\u7f6e\u3002\u65b0\u7248\u4f7f\u7528\u5f15\u64ce\u9009\u4e2d\u7684 GPU\uff0c\u8c03\u6574\u7ec6\u8282\u3001\u5206\u8fa8\u7387\u3001\u6e32\u67d3\u6bd4\u4f8b\u548c\u5e27\u7387\u4e0a\u9650\u3002\u624b\u52a8\u9009\u62e9\u7684\u8bbe\u7f6e\u4f1a\u4fdd\u7559\u3002
+ui.confirmDetect|\u4f7f\u7528\u65b0\u7248\u914d\u7f6e\u91cd\u7f6e\u56fe\u5f62\u3001\u7ec6\u8282\u3001\u5e27\u7387\u4e0a\u9650\u548c\u5e27\u751f\u6210\u8bbe\u7f6e\uff1f\u5982\u9700\u4fdd\u7559\u624b\u52a8\u9009\u62e9\uff0c\u8bf7\u4f7f\u7528\u201c\u56fe\u5f62 > \u81ea\u52a8\u914d\u7f6e\u201d\u3002
 play.prof.High end|\u9ad8\u7aef \u2014 Series X\n\u6e38\u620f\u5b8c\u6574\u7ec6\u8282\u4e0e\u5149\u7ebf\u8ffd\u8e2a\uff0c1080p\uff0cFSR 4 \u539f\u751f\u5c3a\u5bf8\uff08\u4ec5\u6297\u952f\u9f7f\uff09\uff0c60 fps \u4e0a\u9650\u3002\u9002\u7528\u4e8e 12 GB+ \u663e\u5361\u300124 GB+ \u5185\u5b58\u3002
 play.prof.Low end|\u5165\u95e8 \u2014 Series S\n1080p\uff0cFSR Performance\uff08\u534a\u5c3a\u5bf8\uff09\uff0c60 fps\uff0c\u964d\u4f4e\u4e16\u754c\u7ec6\u8282\u3001\u9634\u5f71\u548c\u7eb9\u7406\u5185\u5b58\u3002\u9002\u7528\u4e8e 8 GB+ \u663e\u5361 / 16 GB+ \u5185\u5b58\u3002
 play.prof.Ultra|\u2605 Ultra \u2014 \u6ee1\u914d\u7535\u8111\nSeries X \u62c9\u6ee1\uff1a1440p\uff0cFSR Ultra Quality (0.77x)\uff0c60 fps\uff0c\u5b8c\u6574\u5149\u7ebf\u8ffd\u8e2a\u4e0e\u8d85\u9ad8\u7ec6\u8282\u3002\u63a8\u8350 16 GB+ \u663e\u5b58 / 32 GB+ \u5185\u5b58\u3002
@@ -7141,12 +7243,12 @@ ctl.open|\u6253\u5f00 bindings.ini
 foreach ($ZhSLn in ($ZhSData -split "`r?`n")) { if ($ZhSLn -match '^([^|]+)\|(.*)$') { $i18n[$LangZhS][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Simplified Chinese Part 2: help texts, Tools, Controls guide, Switches and Launcher Mods changelog.
 $ZhSP2Data = @'
-help.Console|\u6e38\u620f\u8ba4\u4e3a\u81ea\u5df1\u8fd0\u884c\u5728\u4ec0\u4e48\u4e3b\u673a\u4e0a\u3002Series X\uff1a\u5b8c\u6574\u7ec6\u8282\uff0812 GB+ \u663e\u5361\u300124 GB+ \u5185\u5b58\uff09\u3002Series S\uff1a\u5360\u7528\u66f4\u5c11\u663e\u5b58\u548c GPU \u65f6\u95f4\uff088 GB+ \u663e\u5361\u300116 GB+ \u5185\u5b58\uff09\u3002Ultra\uff08\u9876\u914d PC\uff09\uff1a\u62c9\u6ee1\u7684 Series X\uff0816 GB+ \u663e\u5b58\u300132 GB+ \u5185\u5b58\uff09\u3002\u6240\u6709\u9009\u9879\u4e0b\u5149\u7ebf\u8ffd\u8e2a\u90fd\u4fdd\u6301\u5f00\u542f\uff1a\u6e38\u620f\u7684\u5149\u7167\u9700\u8981\u5b83\u3002\nProfile\uff1aHigh end \u6216 Ultra \u7528 X\uff0cLow end \u7528 S\u3002\u4e0b\u6b21\u542f\u52a8\u65f6\u751f\u6548\u3002
-help.Resolution|\u6e38\u620f\u6e32\u67d3\u753b\u9762\u548c HUD \u6240\u7528\u7684\u5c3a\u5bf8\u3002\nGame\uff1a\u6e38\u620f\u81ea\u8eab\u7684\u5c3a\u5bf8\uff08Series X \u4e0a\u4e3a 4K\uff09\u3002\u5c3a\u5bf8\u8d8a\u5c0f\u8d8a\u5feb\u3002Monitor\uff1a\u672c\u663e\u793a\u5668\u7684\u5c3a\u5bf8\uff081440p \u663e\u793a\u5668\u5373 1440p\uff0c\u6700\u9ad8 4K\uff09\u3002Profile\uff1aHigh end \u7528 Monitor\uff0cLow end \u7528 1080p\u3002
-help.Upscaler|\u628a\u6e32\u67d3\u753b\u9762\u653e\u5927\u5230\u8f93\u51fa\u5c3a\u5bf8\u6240\u7528\u7684\u65b9\u5f0f\u3002\nGame\uff1a\u6e38\u620f\u5185\u7f6e\u7684 FSR\u3002FSR\uff1aRX 9000 \u7cfb\u5217\u7528 AMD FSR 4 (ML)\uff0cRX 6000/7000\u3001NVIDIA \u548c Intel \u663e\u5361\u7528 FSR 3.1\u3002XeSS\uff1aIntel XeSS\uff08\u5728 Intel Arc \u4e0a\u6700\u9510\u5229\uff0c\u4efb\u4f55\u663e\u5361\u90fd\u80fd\u8fd0\u884c\uff09\u3002Off\uff1a\u539f\u751f\u8f93\u51fa\uff0c\u4e0d\u505a\u653e\u5927\u3002\n\u5e27\u751f\u6210\u9700\u8981 FSR \u6216 XeSS\u3002
-help.UpscaleQuality|FSR \u6216 XeSS \u653e\u5927\u4e4b\u524d\u7684\u5185\u90e8\u6e32\u67d3\u5206\u8fa8\u7387\u6bd4\u4f8b\uff1a\n- Native (1.0x)\uff1a\u5b8c\u6574\u8f93\u51fa\u5206\u8fa8\u7387\uff08\u4ec5\u6297\u952f\u9f7f\u2014\u753b\u9762\u6700\u9510\u5229\uff0cGPU \u5f00\u9500\u6700\u9ad8\uff09\n- Ultra Quality (0.77x / 1.3x \u7f29\u653e)\uff1a\u63a5\u8fd1\u539f\u751f\u7684\u6e05\u6670\u5ea6\uff0c\u5e27\u6570\u7565\u6709\u63d0\u5347\n- Quality (0.67x / 1.5x \u7f29\u653e)\uff1a\u6bcf\u8f74 2/3\uff081440p -> 960p\uff0c4K -> 1440p\uff09\u2014\u6700\u4f73\u5e73\u8861\n- Balanced (0.58x / 1.72x \u7f29\u653e)\uff1a\u9762\u5bf9\u5403\u914d\u7f6e\u7684\u573a\u666f\u662f\u4e0d\u9519\u7684\u6298\u4e2d\n- Performance (0.50x / 2.0x \u7f29\u653e)\uff1a\u6bcf\u8f74\u4e00\u534a\u5206\u8fa8\u7387\uff081080p -> 540p\uff0c4K -> 1080p\uff09\n- Ultra Performance (0.33x / 3.0x \u7f29\u653e)\uff1a\u6bcf\u8f74\u4e09\u5206\u4e4b\u4e00\u2014\u5e27\u6570\u6700\u9ad8\uff0c\u753b\u9762\u6700\u8f6f\n\u4ec5\u5728\u653e\u5927\u5668\u8bbe\u4e3a FSR \u6216 XeSS \u65f6\u751f\u6548\u3002Profile \u9ed8\u8ba4\uff1aHigh end \u5728 1080p \u4e0b\u7528 Native\uff0c\u9ad8\u4e8e 1080p \u7528 Quality\uff1bLow end \u7528 Performance\u3002
-help.FsrVersion|\u9009\u62e9 FSR \u653e\u5927\u548c FSR 2x \u5e27\u751f\u6210\u6240\u4f7f\u7528\u7684 AMD FidelityFX Super Resolution \u7248\u672c\u3002\nAuto\uff1aRX 9000 \u663e\u5361\u7528 FSR 4\uff0c\u5176\u4ed6\u663e\u5361\u7528 FSR 3.1\u3002\u5728 RX 9000 \u4e0a\u9009 3.1 \u4f1a\u5f3a\u5236\u8d70\u66f4\u8f7b\u91cf\u7684\u89e3\u6790\u7740\u8272\u5668\u8def\u5f84\uff0c\u9002\u5408\u60f3\u7528 ML \u91cd\u5efa\u6362\u53d6\u66f4\u9ad8\u5e27\u6570\u7684\u60c5\u51b5\u3002
-help.FrameRate|\u5e27\u7387\u4e0a\u9650\u3002\u6e38\u620f\u5728\u4efb\u4f55\u5e27\u7387\u4e0b\u90fd\u4ee5\u6b63\u5e38\u901f\u5ea6\u8fd0\u884c\uff08\u5176\u8ba1\u65f6\u5668\u8ddf\u968f\u771f\u5b9e\u65f6\u95f4\uff09\u3002\n60\uff1a\u9ed8\u8ba4\u3002Uncapped\uff1a\u7535\u8111\u80fd\u8dd1\u591a\u5feb\u5c31\u591a\u5feb\u300230 game, 60 shown\uff1a\u6e38\u620f\u4ee5 30 \u5e27\u8fd0\u884c\uff0c\u518d\u7528 FSR \u5e27\u751f\u6210\u8865\u5230 60\uff08\u914d\u7f6e\u8f83\u5f31\u7684\u7535\u8111\u4e0a\u66f4\u6d41\u7545\uff09\u3002\nProfile\uff1a60\u3002
+help.Console|\u914d\u7f6e\u4f7f\u7528 Series X\u3002\u663e\u5b58\u4e0d\u8db3\u65f6\u53ef\u5c1d\u8bd5 Series S\u3002
+help.Resolution|\u7ecf\u5178\u914d\u7f6e\u8ddf\u968f\u663e\u793a\u5668\u3002\u65b0\u7248\u6839\u636e\u5c4f\u5e55\u548c\u663e\u5b58\u8c03\u6574\u5206\u8fa8\u7387\uff0c\u6700\u9ad8 1440p\u3002\u201c\u6e38\u620f\u201d\u4f7f\u7528\u6e38\u620f\u81ea\u8eab\u7684\u5206\u8fa8\u7387\u3002
+help.Upscaler|\u914d\u7f6e\u6587\u4ef6\u4f7f\u7528 FSR\u3002\u4e5f\u53ef\u4ee5\u9009\u62e9 XeSS\u3001\u6e38\u620f\u81ea\u5e26\u7684\u653e\u5927\u529f\u80fd\u6216\u5173\u95ed\u653e\u5927\u3002\u5e27\u751f\u6210\u9700\u8981 FSR \u6216 XeSS\u3002
+help.UpscaleQuality|FSR \u6216 XeSS \u653e\u5927\u4e4b\u524d\u7684\u5185\u90e8\u6e32\u67d3\u5206\u8fa8\u7387\u6bd4\u4f8b\uff1a\n- Native (1.0x)\uff1a\u5b8c\u6574\u8f93\u51fa\u5206\u8fa8\u7387\uff08\u4ec5\u6297\u952f\u9f7f\u2014\u753b\u9762\u6700\u9510\u5229\uff0cGPU \u5f00\u9500\u6700\u9ad8\uff09\n- Ultra Quality (0.77x / 1.3x \u7f29\u653e)\uff1a\u63a5\u8fd1\u539f\u751f\u7684\u6e05\u6670\u5ea6\uff0c\u5e27\u6570\u7565\u6709\u63d0\u5347\n- Quality (0.67x / 1.5x \u7f29\u653e)\uff1a\u6bcf\u8f74 2/3\uff081440p -> 960p\uff0c4K -> 1440p\uff09\u2014\u6700\u4f73\u5e73\u8861\n- Balanced (0.58x / 1.72x \u7f29\u653e)\uff1a\u9762\u5bf9\u5403\u914d\u7f6e\u7684\u573a\u666f\u662f\u4e0d\u9519\u7684\u6298\u4e2d\n- Performance (0.50x / 2.0x \u7f29\u653e)\uff1a\u6bcf\u8f74\u4e00\u534a\u5206\u8fa8\u7387\uff081080p -> 540p\uff0c4K -> 1080p\uff09\n- Ultra Performance (0.33x / 3.0x \u7f29\u653e)\uff1a\u6bcf\u8f74\u4e09\u5206\u4e4b\u4e00\u2014\u5e27\u6570\u6700\u9ad8\uff0c\u753b\u9762\u6700\u8f6f\n\u4f7f\u7528 FSR \u6216 XeSS \u65f6\uff0c\u914d\u7f6e\u4f1a\u6839\u636e\u663e\u5361\u548c\u5c4f\u5e55\u9009\u62e9\u6e32\u67d3\u6bd4\u4f8b\u3002
+help.FsrVersion|\u81ea\u52a8\u6a21\u5f0f\u8bf7\u6c42\u4f7f\u7528 FSR 4.1 \u653e\u5927\u753b\u9762\u3002\u53ef\u7528\u7248\u672c\u53d6\u51b3\u4e8e\u9a71\u52a8\u7a0b\u5e8f\u3002\u9664 RX 9000 \u7cfb\u5217\u5916\uff0cFSR 2x \u5e27\u751f\u6210\u4f7f\u7528 3.1 \u7248\u3002
+help.FrameRate|\u7ecf\u5178\u914d\u7f6e\u7684\u5e27\u7387\u4e0a\u9650\u4e3a 60 FPS\u3002\u65b0\u7248\u5728\u903b\u8f91\u5904\u7406\u5668\u5c11\u4e8e 12 \u4e2a\u65f6\u9650\u5236\u4e3a 40 FPS\uff0c\u5426\u5219\u4e3a 60 FPS\u3002
 help.FrameGen|\u5728\u6e38\u620f\u81ea\u8eab\u7684\u5e27\u4e4b\u95f4\u63d2\u5165\u989d\u5916\u751f\u6210\u7684\u5e27\uff1a\u52a8\u4f5c\u66f4\u6d41\u7545\uff0c\u4f46\u4e0d\u4f1a\u52a0\u5feb\u6e38\u620f\u901f\u5ea6\u6216\u964d\u4f4e\u8f93\u5165\u5ef6\u8fdf\u3002\u771f\u5b9e\u5e27\u6570\u7ea6 40 fps \u4ee5\u4e0a\u518d\u7528\uff0c\u4f4e\u4e8e\u6b64\u4f1a\u4ea7\u751f\u62d6\u5f71\u3002\nFSR 2x / XeSS 2x\uff1a\u4efb\u4f55\u663e\u5361\u3002XeSS 3x / 4x\uff1a\u4ec5\u9650 Intel Arc\uff08\u5176\u4ed6\u663e\u5361\u4e3a 2x\uff09\u3002XeSS 3x / 4x (OptiScaler)\uff1a\u4efb\u4f55\u663e\u5361\uff0c\u7ecf OptiFG -> XeFG \u5e76\u914d\u5408 XeLL \u4f4e\u5ef6\u8fdf\uff08Home \u6253\u5f00\u83dc\u5355\uff09\u3002ANR 2x / 3x / 4x (OptiScaler)\uff1aApex Neural Rendering FG\uff0c\u6309\u9700\u4e0b\u8f7d\uff0c\u4efb\u4f55\u663e\u5361\u3002\n\u653e\u5927\u5668\u4e3a Game \u65f6\u4f1a\u6253\u5f00 FSR\u3002\u4f1a\u5173\u95ed Anti-Lag 2\u3002
 help.AntiLag|AMD Radeon Anti-Lag 2\uff1a\u964d\u4f4e\u8f93\u5165\u5230\u753b\u9762\u4e4b\u95f4\u7684\u5ef6\u8fdf\u3002\n\u4ec5\u9650\u9a71\u52a8\u4e3a 2024 \u5e74\u6216\u66f4\u65b0\u7248\u672c\u7684 AMD \u663e\u5361\uff08RX 6000 \u53ca\u4ee5\u4e0a\uff09\u3002\u53ef\u4e0e\u5e27\u751f\u6210 Off \u6216 FSR 2x \u642d\u914d\uff08\u8981\u7a33\u5b9a\u663e\u793a 60\uff1a\u5e27\u7387\u9009 '30 game, 60 shown' \u5e76\u642d\u914d\u5e27\u751f\u6210 FSR 2x\uff09\uff1b\u4e0d\u9002\u7528\u4e8e XeSS\u3001ANR \u6216 OptiScaler \u5e27\u751f\u6210\u3002
 help.CrashFix|\u4fee\u590d\u90e8\u5206 AMD \u663e\u5361\u8fdb\u5165\u6e38\u620f\u4e16\u754c\u51e0\u79d2\u540e\u51fa\u73b0 'device removed' \u5d29\u6e83\u7684\u95ee\u9898\uff08\u4e3b\u8981\u662f RX 6000\uff1bRX 9000 \u5728\u67aa\u5e97\u5904\u4e5f\u6709\u6539\u5584\uff09\u3002\nAuto\uff1aRX 6000 \u5f00\u542f\u3002On\uff1a\u6240\u6709 AMD \u663e\u5361\uff1a\u5982\u679c\u6e38\u620f\u5728\u67aa\u5e97\u3001\u6f5c\u6c34\u6216\u9776\u573a\u5d29\u6e83\u5c31\u9009\u5b83\uff08\u5728 RX 9000 \u4e0a\u53ef\u80fd\u5bfc\u81f4\u9634\u5f71\u95ea\u70c1\uff09\u3002\u66f4\u6539\u540e\u7684\u9996\u6b21\u542f\u52a8\u4f1a\u91cd\u65b0\u6784\u5efa\u7740\u8272\u5668\u3002Off\uff1a\u4ec5\u5728\u5b83\u5f15\u53d1\u95ee\u9898\u65f6\u4f7f\u7528\u3002\u5bf9 NVIDIA \u548c Intel \u65e0\u6548\u3002
@@ -7394,6 +7496,15 @@ play.detect|\u5075\u6e2c\u6b64\u96fb\u8166\u7684\u6700\u4f73\u8a2d\u5b9a
 play.tune|\u4f9d\u6b64\u5e40\u7387\u8abf\u6821\uff08\u6703\u57f7\u884c\u904a\u6232\uff09
 play.tuneStopped|\u904a\u6232\u4e2d\u7684\u5e40\u7387\u8cc7\u6599\u4e0d\u8db3\uff0c\u81ea\u52d5\u8abf\u6821\u5df2\u505c\u6b62\u3002\u555f\u52d5\u5668\u8a2d\u5b9a\u672a\u8b8a\u66f4\u3002\u8acb\u5148\u6b63\u5e38\u555f\u52d5\u904a\u6232\u4e26\u8f09\u5165\u5b58\u6a94\uff0c\u7136\u5f8c\u518d\u8a66\u4e00\u6b21\u3002
 play.tuneNote|\u8abf\u6821\u6703\u57f7\u884c\u57fa\u6e96\u6e2c\u8a66\uff1a\u904a\u6232\u6703\u81ea\u52d5\u91cd\u65b0\u555f\u52d5\u591a\u6b21\uff08\u6700\u9577 25 \u5206\u9418\uff09\u3002
+ui.profLowNote|\u986f\u793a\u8a18\u61b6\u9ad4\u4f4e\u65bc 10 GB\u3001\u7cfb\u7d71\u8a18\u61b6\u9ad4\u4f4e\u65bc 15 GB \u6216\u4f7f\u7528\u90e8\u5206\u884c\u52d5\u986f\u793a\u5361\u6642\u6703\u964d\u4f4e\u7d30\u7bc0\u3002
+ui.smallCard|\u986f\u793a\u8a18\u61b6\u9ad4\u6709\u9650\u3002Series S \u53ef\u6e1b\u5c11\u7528\u91cf\u3002
+ui.seriesSNoFg|Series S\uff0c\u95dc\u9589\u756b\u683c\u751f\u6210
+ui.profileReset|\u9078\u64c7\u986f\u793a\u5361\u6703\u91cd\u8a2d\u8a2d\u5b9a\u6a94\u9078\u9805\u3002\u986f\u793a\u5361\u4fee\u6b63\u4ecd\u4ee5\u5be6\u969b\u786c\u9ad4\u70ba\u6e96\u3002
+lbl.ProfileRules|\u81ea\u52d5\u8a2d\u5b9a\u6a94
+opt.Classic|\u7d93\u5178
+opt.Updated|\u65b0\u7248
+help.ProfileRules|\u7d93\u5178\u6a21\u5f0f\u4fdd\u7559\u5148\u524d\u7684\u81ea\u52d5\u8a2d\u5b9a\u3002\u65b0\u7248\u4f7f\u7528\u5f15\u64ce\u9078\u53d6\u7684 GPU\uff0c\u8abf\u6574\u7d30\u7bc0\u3001\u89e3\u6790\u5ea6\u3001\u6e32\u67d3\u6bd4\u4f8b\u548c\u5e40\u7387\u4e0a\u9650\u3002\u624b\u52d5\u9078\u64c7\u7684\u8a2d\u5b9a\u6703\u4fdd\u7559\u3002
+ui.confirmDetect|\u4f7f\u7528\u65b0\u7248\u8a2d\u5b9a\u6a94\u91cd\u8a2d\u5716\u5f62\u3001\u7d30\u7bc0\u3001\u5e40\u7387\u4e0a\u9650\u548c\u5f71\u683c\u751f\u6210\u8a2d\u5b9a\u55ce\uff1f\u82e5\u8981\u4fdd\u7559\u624b\u52d5\u9078\u64c7\uff0c\u8acb\u4f7f\u7528\u300c\u5716\u5f62 > \u81ea\u52d5\u8a2d\u5b9a\u6a94\u300d\u3002
 play.prof.High end|\u9ad8\u968e \u2014 Series X\n\u904a\u6232\u5b8c\u6574\u7d30\u7bc0\u8207\u5149\u7dda\u8ffd\u8e64\uff0c1080p\uff0cFSR 4 \u539f\u751f\u5c3a\u5bf8\uff08\u50c5\u6297\u92f8\u9f52\uff09\uff0c60 fps \u4e0a\u9650\u3002\u9069\u7528\u65bc 12 GB+ \u986f\u793a\u5361\u300124 GB+ \u8a18\u61b6\u9ad4\u3002
 play.prof.Low end|\u5165\u9580 \u2014 Series S\n1080p\uff0cFSR Performance\uff08\u534a\u5c3a\u5bf8\uff09\uff0c60 fps\uff0c\u964d\u4f4e\u4e16\u754c\u7d30\u7bc0\u3001\u9670\u5f71\u548c\u6750\u8cea\u8a18\u61b6\u9ad4\u3002\u9069\u7528\u65bc 8 GB+ \u986f\u793a\u5361 / 16 GB+ \u8a18\u61b6\u9ad4\u3002
 play.prof.Ultra|\u2605 Ultra \u2014 \u6eff\u914d\u96fb\u8166\nSeries X \u5168\u958b\uff1a1440p\uff0cFSR Ultra Quality (0.77x)\uff0c60 fps\uff0c\u5b8c\u6574\u5149\u7dda\u8ffd\u8e64\u8207\u8d85\u9ad8\u7d30\u7bc0\u3002\u5efa\u8b70 16 GB+ \u986f\u793a\u8a18\u61b6\u9ad4 / 32 GB+ \u8a18\u61b6\u9ad4\u3002
@@ -7474,12 +7585,12 @@ ctl.open|\u958b\u555f bindings.ini
 foreach ($ZhTLn in ($ZhTData -split "`r?`n")) { if ($ZhTLn -match '^([^|]+)\|(.*)$') { $i18n[$LangZhT][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Traditional Chinese Part 2: help texts, Tools, Controls guide, Switches and Launcher Mods changelog.
 $ZhTP2Data = @'
-help.Console|\u904a\u6232\u8a8d\u70ba\u81ea\u5df1\u57f7\u884c\u5728\u4ec0\u9ebc\u4e3b\u6a5f\u4e0a\u3002Series X\uff1a\u5b8c\u6574\u7d30\u7bc0\uff0812 GB+ \u986f\u793a\u5361\u300124 GB+ \u8a18\u61b6\u9ad4\uff09\u3002Series S\uff1a\u4f7f\u7528\u8f03\u5c11\u8a18\u61b6\u9ad4\u8207 GPU \u6642\u9593\uff088 GB+ \u986f\u793a\u5361\u300116 GB+ \u8a18\u61b6\u9ad4\uff09\u3002Ultra\uff08\u9802\u898f PC\uff09\uff1a\u62c9\u5230\u6700\u9ad8\u7684 Series X\uff0816 GB+ \u986f\u793a\u8a18\u61b6\u9ad4\u300132 GB+ \u8a18\u61b6\u9ad4\uff09\u3002\u6240\u6709\u9078\u9805\u4e0b\u5149\u7dda\u8ffd\u8e64\u90fd\u4fdd\u6301\u958b\u555f\uff1a\u904a\u6232\u7684\u5149\u7167\u9700\u8981\u5b83\u3002\nProfile\uff1aHigh end \u6216 Ultra \u7528 X\uff0cLow end \u7528 S\u3002\u4e0b\u6b21\u555f\u52d5\u6642\u751f\u6548\u3002
-help.Resolution|\u904a\u6232\u6e32\u67d3\u756b\u9762\u548c HUD \u6240\u7528\u7684\u5c3a\u5bf8\u3002\nGame\uff1a\u904a\u6232\u81ea\u8eab\u7684\u5c3a\u5bf8\uff08Series X \u4e0a\u70ba 4K\uff09\u3002\u5c3a\u5bf8\u8d8a\u5c0f\u8d8a\u5feb\u3002Monitor\uff1a\u672c\u87a2\u5e55\u7684\u5c3a\u5bf8\uff081440p \u87a2\u5e55\u5373 1440p\uff0c\u6700\u9ad8 4K\uff09\u3002Profile\uff1aHigh end \u7528 Monitor\uff0cLow end \u7528 1080p\u3002
-help.Upscaler|\u628a\u6e32\u67d3\u756b\u9762\u653e\u5927\u5230\u8f38\u51fa\u5c3a\u5bf8\u6240\u7528\u7684\u65b9\u5f0f\u3002\nGame\uff1a\u904a\u6232\u5167\u5efa\u7684 FSR\u3002FSR\uff1aRX 9000 \u7cfb\u5217\u7528 AMD FSR 4 (ML)\uff0cRX 6000/7000\u3001NVIDIA \u548c Intel \u986f\u793a\u5361\u7528 FSR 3.1\u3002XeSS\uff1aIntel XeSS\uff08\u5728 Intel Arc \u4e0a\u6700\u92b3\u5229\uff0c\u4efb\u4f55\u986f\u793a\u5361\u90fd\u80fd\u57f7\u884c\uff09\u3002Off\uff1a\u539f\u751f\u8f38\u51fa\uff0c\u4e0d\u505a\u653e\u5927\u3002\n\u5e40\u751f\u6210\u9700\u8981 FSR \u6216 XeSS\u3002
-help.UpscaleQuality|FSR \u6216 XeSS \u653e\u5927\u4e4b\u524d\u7684\u5167\u90e8\u6e32\u67d3\u89e3\u6790\u5ea6\u6bd4\u4f8b\uff1a\n- Native (1.0x)\uff1a\u5b8c\u6574\u8f38\u51fa\u89e3\u6790\u5ea6\uff08\u50c5\u6297\u92f8\u9f52\u2014\u756b\u9762\u6700\u92b3\u5229\uff0cGPU \u958b\u92b7\u6700\u9ad8\uff09\n- Ultra Quality (0.77x / 1.3x \u7e2e\u653e)\uff1a\u63a5\u8fd1\u539f\u751f\u7684\u6e05\u6670\u5ea6\uff0c\u5e40\u6578\u7565\u6709\u63d0\u5347\n- Quality (0.67x / 1.5x \u7e2e\u653e)\uff1a\u6bcf\u8ef8 2/3\uff081440p -> 960p\uff0c4K -> 1440p\uff09\u2014\u6700\u4f73\u5e73\u8861\n- Balanced (0.58x / 1.72x \u7e2e\u653e)\uff1a\u9762\u5c0d\u5403\u914d\u7f6e\u7684\u5834\u666f\u662f\u4e0d\u932f\u7684\u6298\u4e2d\n- Performance (0.50x / 2.0x \u7e2e\u653e)\uff1a\u6bcf\u8ef8\u4e00\u534a\u89e3\u6790\u5ea6\uff081080p -> 540p\uff0c4K -> 1080p\uff09\n- Ultra Performance (0.33x / 3.0x \u7e2e\u653e)\uff1a\u6bcf\u8ef8\u4e09\u5206\u4e4b\u4e00\u2014\u5e40\u6578\u6700\u9ad8\uff0c\u756b\u9762\u6700\u8edf\n\u50c5\u5728\u653e\u5927\u5668\u8a2d\u70ba FSR \u6216 XeSS \u6642\u751f\u6548\u3002Profile \u9810\u8a2d\uff1aHigh end \u5728 1080p \u4e0b\u7528 Native\uff0c\u9ad8\u65bc 1080p \u7528 Quality\uff1bLow end \u7528 Performance\u3002
-help.FsrVersion|\u9078\u64c7 FSR \u653e\u5927\u548c FSR 2x \u5e40\u751f\u6210\u6240\u4f7f\u7528\u7684 AMD FidelityFX Super Resolution \u7248\u672c\u3002\nAuto\uff1aRX 9000 \u986f\u793a\u5361\u7528 FSR 4\uff0c\u5176\u4ed6\u986f\u793a\u5361\u7528 FSR 3.1\u3002\u5728 RX 9000 \u4e0a\u9078 3.1 \u6703\u5f37\u5236\u8d70\u66f4\u8f15\u91cf\u7684\u89e3\u6790\u8457\u8272\u5668\u8def\u5f91\uff0c\u9069\u5408\u60f3\u7528 ML \u91cd\u5efa\u63db\u53d6\u66f4\u9ad8\u5e40\u6578\u7684\u60c5\u6cc1\u3002
-help.FrameRate|\u5e40\u7387\u4e0a\u9650\u3002\u904a\u6232\u5728\u4efb\u4f55\u5e40\u7387\u4e0b\u90fd\u4ee5\u6b63\u5e38\u901f\u5ea6\u57f7\u884c\uff08\u5176\u8a08\u6642\u5668\u8ddf\u96a8\u771f\u5373\u6642\u9593\uff09\u3002\n60\uff1a\u9810\u8a2d\u3002Uncapped\uff1a\u96fb\u8166\u80fd\u8dd1\u591a\u5feb\u5c31\u591a\u5feb\u300230 game, 60 shown\uff1a\u904a\u6232\u4ee5 30 \u5e40\u57f7\u884c\uff0c\u518d\u7528 FSR \u5e40\u751f\u6210\u88dc\u5230 60\uff08\u914d\u7f6e\u8f03\u5f31\u7684\u96fb\u8166\u4e0a\u66f4\u6d41\u66a2\uff09\u3002\nProfile\uff1a60\u3002
+help.Console|\u8a2d\u5b9a\u6a94\u4f7f\u7528 Series X\u3002\u986f\u793a\u8a18\u61b6\u9ad4\u4e0d\u8db3\u6642\u53ef\u5617\u8a66 Series S\u3002
+help.Resolution|\u7d93\u5178\u8a2d\u5b9a\u6a94\u4f9d\u7167\u986f\u793a\u5668\u8abf\u6574\u3002\u65b0\u7248\u4f9d\u87a2\u5e55\u548c\u8a18\u61b6\u9ad4\u8abf\u6574\u89e3\u6790\u5ea6\uff0c\u6700\u9ad8 1440p\u3002\u300c\u904a\u6232\u300d\u4f7f\u7528\u904a\u6232\u672c\u8eab\u7684\u89e3\u6790\u5ea6\u3002
+help.Upscaler|\u8a2d\u5b9a\u6a94\u4f7f\u7528 FSR\u3002\u4e5f\u53ef\u4ee5\u9078\u64c7 XeSS\u3001\u904a\u6232\u5167\u5efa\u7684\u653e\u5927\u529f\u80fd\u6216\u95dc\u9589\u653e\u5927\u3002\u5f71\u683c\u751f\u6210\u9700\u8981 FSR \u6216 XeSS\u3002
+help.UpscaleQuality|FSR \u6216 XeSS \u653e\u5927\u4e4b\u524d\u7684\u5167\u90e8\u6e32\u67d3\u89e3\u6790\u5ea6\u6bd4\u4f8b\uff1a\n- Native (1.0x)\uff1a\u5b8c\u6574\u8f38\u51fa\u89e3\u6790\u5ea6\uff08\u50c5\u6297\u92f8\u9f52\u2014\u756b\u9762\u6700\u92b3\u5229\uff0cGPU \u958b\u92b7\u6700\u9ad8\uff09\n- Ultra Quality (0.77x / 1.3x \u7e2e\u653e)\uff1a\u63a5\u8fd1\u539f\u751f\u7684\u6e05\u6670\u5ea6\uff0c\u5e40\u6578\u7565\u6709\u63d0\u5347\n- Quality (0.67x / 1.5x \u7e2e\u653e)\uff1a\u6bcf\u8ef8 2/3\uff081440p -> 960p\uff0c4K -> 1440p\uff09\u2014\u6700\u4f73\u5e73\u8861\n- Balanced (0.58x / 1.72x \u7e2e\u653e)\uff1a\u9762\u5c0d\u5403\u914d\u7f6e\u7684\u5834\u666f\u662f\u4e0d\u932f\u7684\u6298\u4e2d\n- Performance (0.50x / 2.0x \u7e2e\u653e)\uff1a\u6bcf\u8ef8\u4e00\u534a\u89e3\u6790\u5ea6\uff081080p -> 540p\uff0c4K -> 1080p\uff09\n- Ultra Performance (0.33x / 3.0x \u7e2e\u653e)\uff1a\u6bcf\u8ef8\u4e09\u5206\u4e4b\u4e00\u2014\u5e40\u6578\u6700\u9ad8\uff0c\u756b\u9762\u6700\u8edf\n\u4f7f\u7528 FSR \u6216 XeSS \u6642\uff0c\u8a2d\u5b9a\u6a94\u6703\u6839\u64da\u986f\u793a\u5361\u548c\u87a2\u5e55\u9078\u64c7\u6e32\u67d3\u6bd4\u4f8b\u3002
+help.FsrVersion|\u81ea\u52d5\u6a21\u5f0f\u8981\u6c42\u4f7f\u7528 FSR 4.1 \u653e\u5927\u756b\u9762\u3002\u53ef\u7528\u7248\u672c\u53d6\u6c7a\u65bc\u9a45\u52d5\u7a0b\u5f0f\u3002\u9664 RX 9000 \u7cfb\u5217\u5916\uff0cFSR 2x \u5f71\u683c\u751f\u6210\u4f7f\u7528 3.1 \u7248\u3002
+help.FrameRate|\u7d93\u5178\u8a2d\u5b9a\u6a94\u9650\u5236\u70ba 60 FPS\u3002\u65b0\u7248\u5728\u908f\u8f2f\u8655\u7406\u5668\u5c11\u65bc 12 \u500b\u6642\u9650\u5236\u70ba 40 FPS\uff0c\u5426\u5247\u70ba 60 FPS\u3002
 help.FrameGen|\u5728\u904a\u6232\u81ea\u8eab\u7684\u5e40\u4e4b\u9593\u63d2\u5165\u984d\u5916\u751f\u6210\u7684\u5e40\uff1a\u52d5\u4f5c\u66f4\u6d41\u66a2\uff0c\u4f46\u4e0d\u6703\u52a0\u5feb\u904a\u6232\u901f\u5ea6\u6216\u964d\u4f4e\u8f38\u5165\u5ef6\u9072\u3002\u771f\u5be6\u5e40\u6578\u7d04 40 fps \u4ee5\u4e0a\u518d\u7528\uff0c\u4f4e\u65bc\u6b64\u6703\u7522\u751f\u62d6\u5f71\u3002\nFSR 2x / XeSS 2x\uff1a\u4efb\u4f55\u986f\u793a\u5361\u3002XeSS 3x / 4x\uff1a\u50c5\u9650 Intel Arc\uff08\u5176\u4ed6\u986f\u793a\u5361\u70ba 2x\uff09\u3002XeSS 3x / 4x (OptiScaler)\uff1a\u4efb\u4f55\u986f\u793a\u5361\uff0c\u7d93 OptiFG -> XeFG \u4e26\u914d\u5408 XeLL \u4f4e\u5ef6\u9072\uff08Home \u958b\u555f\u9078\u55ae\uff09\u3002ANR 2x / 3x / 4x (OptiScaler)\uff1aApex Neural Rendering FG\uff0c\u6309\u9700\u4e0b\u8f09\uff0c\u4efb\u4f55\u986f\u793a\u5361\u3002\n\u653e\u5927\u5668\u70ba Game \u6642\u6703\u958b\u555f FSR\u3002\u6703\u95dc\u9589 Anti-Lag 2\u3002
 help.AntiLag|AMD Radeon Anti-Lag 2\uff1a\u964d\u4f4e\u8f38\u5165\u5230\u756b\u9762\u4e4b\u9593\u7684\u5ef6\u9072\u3002\n\u50c5\u9650\u9a45\u52d5\u7a0b\u5f0f\u70ba 2024 \u5e74\u6216\u66f4\u65b0\u7248\u672c\u7684 AMD \u986f\u793a\u5361\uff08RX 6000 \u53ca\u4ee5\u4e0a\uff09\u3002\u53ef\u8207\u5e40\u751f\u6210 Off \u6216 FSR 2x \u642d\u914d\uff08\u8981\u7a69\u5b9a\u986f\u793a 60\uff1a\u5e40\u7387\u9078 '30 game, 60 shown' \u4e26\u642d\u914d\u5e40\u751f\u6210 FSR 2x\uff09\uff1b\u4e0d\u9069\u7528\u65bc XeSS\u3001ANR \u6216 OptiScaler \u5e40\u751f\u6210\u3002
 help.CrashFix|\u4fee\u5fa9\u90e8\u5206 AMD \u986f\u793a\u5361\u9032\u5165\u904a\u6232\u4e16\u754c\u5e7e\u79d2\u5f8c\u51fa\u73fe 'device removed' \u5d29\u6f70\u7684\u554f\u984c\uff08\u4e3b\u8981\u662f RX 6000\uff1bRX 9000 \u5728\u69cd\u5e97\u8655\u4e5f\u6709\u6539\u5584\uff09\u3002\nAuto\uff1aRX 6000 \u958b\u555f\u3002On\uff1a\u6240\u6709 AMD \u986f\u793a\u5361\uff1a\u5982\u679c\u904a\u6232\u5728\u69cd\u5e97\u3001\u6f5b\u6c34\u6216\u9776\u5834\u5d29\u6f70\u5c31\u9078\u5b83\uff08\u5728 RX 9000 \u4e0a\u53ef\u80fd\u5c0e\u81f4\u9670\u5f71\u9583\u720d\uff09\u3002\u8b8a\u66f4\u5f8c\u7684\u9996\u6b21\u555f\u52d5\u6703\u91cd\u65b0\u7de8\u8b6f\u8457\u8272\u5668\u3002Off\uff1a\u50c5\u5728\u5b83\u5f15\u767c\u554f\u984c\u6642\u4f7f\u7528\u3002\u5c0d NVIDIA \u548c Intel \u7121\u6548\u3002
@@ -7728,6 +7839,15 @@ play.detect|\uc774 PC\uc5d0 \ub9de\ub294 \ucd5c\uc801 \uc124\uc815 \uac10\uc9c0
 play.tune|\uc774 FPS\uc5d0 \ub9de\uac8c \ud29c\ub2dd (\uac8c\uc784 \uc2e4\ud589)
 play.tuneStopped|\uac8c\uc784 \uc911 FPS \uce21\uc815\uac12\uc774 \ubd80\uc871\ud558\uc5ec \uc790\ub3d9 \uc870\uc815\uc774 \uc911\uc9c0\ub418\uc5c8\uc2b5\ub2c8\ub2e4. \ub7f0\ucc98 \uc124\uc815\uc740 \uadf8\ub300\ub85c \uc720\uc9c0\ub429\ub2c8\ub2e4. \uac8c\uc784\uc744 \uc815\uc0c1\uc801\uc73c\ub85c \uc2dc\uc791\ud558\uc5ec \uc800\uc7a5\ub41c \uac8c\uc784\uc744 \ubd88\ub7ec\uc628 \ud6c4 \ub2e4\uc2dc \uc2dc\ub3c4\ud558\uc138\uc694.
 play.tuneNote|\ud29c\ub2dd\uc740 \ubca4\uce58\ub9c8\ud06c\ub97c \uc2e4\ud589\ud569\ub2c8\ub2e4. \uac8c\uc784\uc774 \uc5ec\ub7ec \ubc88 \uc790\ub3d9\uc73c\ub85c \uc7ac\uc2dc\uc791\ub429\ub2c8\ub2e4(\ucd5c\ub300 25\ubd84).
+ui.profLowNote|VRAM\uc774 10GB \ubbf8\ub9cc\uc774\uac70\ub098 RAM\uc774 15GB \ubbf8\ub9cc\uc77c \ub54c \ub610\ub294 \uc77c\ubd80 \ubaa8\ubc14\uc77c GPU\uc5d0\uc11c \uc138\ubd80 \ubb18\uc0ac\ub97c \ub0ae\ucda5\ub2c8\ub2e4.
+ui.smallCard|\ube44\ub514\uc624 \uba54\ubaa8\ub9ac\uac00 \uc81c\ud55c\uc801\uc785\ub2c8\ub2e4. Series S\ub85c \uc0ac\uc6a9\ub7c9\uc744 \uc904\uc77c \uc218 \uc788\uc2b5\ub2c8\ub2e4.
+ui.seriesSNoFg|Series S \ubc0f \ud504\ub808\uc784 \uc0dd\uc131 \ub044\uae30
+ui.profileReset|\uce74\ub4dc\ub97c \uc120\ud0dd\ud558\uba74 \ud504\ub85c\ud544 \uc124\uc815\uc774 \ucd08\uae30\ud654\ub429\ub2c8\ub2e4. GPU \uad00\ub828 \uc218\uc815\uc740 \uc2e4\uc81c \ud558\ub4dc\uc6e8\uc5b4\uc5d0 \ub530\ub77c \uc801\uc6a9\ub429\ub2c8\ub2e4.
+lbl.ProfileRules|\uc790\ub3d9 \ud504\ub85c\ud544
+opt.Classic|\uae30\uc874
+opt.Updated|\uc2e0\uaddc
+help.ProfileRules|\uae30\uc874 \ubaa8\ub4dc\ub294 \uc774\uc804 \uc790\ub3d9 \uc124\uc815\uc744 \uc720\uc9c0\ud569\ub2c8\ub2e4. \uc2e0\uaddc \ubaa8\ub4dc\ub294 \uc5d4\uc9c4\uc774 \uc120\ud0dd\ud55c GPU\ub97c \uc0ac\uc6a9\ud558\uace0 \uc138\ubd80 \ubb18\uc0ac, \ud574\uc0c1\ub3c4, \ub80c\ub354\ub9c1 \ubc30\uc728 \ubc0f \ud504\ub808\uc784 \uc81c\ud55c\uc744 \uc870\uc815\ud569\ub2c8\ub2e4. \uc218\ub3d9 \uc124\uc815\uc740 \uc720\uc9c0\ub429\ub2c8\ub2e4.
+ui.confirmDetect|\uc2e0\uaddc \ud504\ub85c\ud544\ub85c \uadf8\ub798\ud53d, \uc138\ubd80 \ubb18\uc0ac, \ud504\ub808\uc784 \uc81c\ud55c \ubc0f \ud504\ub808\uc784 \uc0dd\uc131 \uc124\uc815\uc744 \ucd08\uae30\ud654\ud560\uae4c\uc694? \uc218\ub3d9 \uc124\uc815\uc744 \uc720\uc9c0\ud558\ub824\uba74 \uadf8\ub798\ud53d > \uc790\ub3d9 \ud504\ub85c\ud544\uc744 \uc0ac\uc6a9\ud558\uc138\uc694.
 play.prof.High end|\ud558\uc774\uc5d4\ub4dc \u2014 Series X\n\uac8c\uc784\uc758 \uc804\uccb4 \ub514\ud14c\uc77c\uacfc \ub808\uc774 \ud2b8\ub808\uc774\uc2f1, 1080p, FSR 4 \ub124\uc774\ud2f0\ube0c \ud06c\uae30(\uc548\ud2f0\uc568\ub9ac\uc5b4\uc2f1\ub9cc), 60 fps \uc81c\ud55c. VRAM 12 GB+ \uadf8\ub798\ud53d\uce74\ub4dc, RAM 24 GB+ \ub300\uc0c1.
 play.prof.Low end|\ub85c\uc6b0\uc5d4\ub4dc \u2014 Series S\n1080p, FSR Performance(\uc808\ubc18 \ud06c\uae30), 60 fps, \uc6d4\ub4dc \ub514\ud14c\uc77c\u00b7\uadf8\ub9bc\uc790\u00b7\ud14d\uc2a4\ucc98 \uba54\ubaa8\ub9ac \ub0ae\ucda4. VRAM 8 GB+ \uadf8\ub798\ud53d\uce74\ub4dc / RAM 16 GB+ \ub300\uc0c1.
 play.prof.Ultra|\u2605 Ultra \u2014 \ud480\uc635\uc158 PC\nSeries X \ucd5c\ub300\uce58: 1440p, FSR Ultra Quality (0.77x), 60 fps, \ud480 \ub808\uc774 \ud2b8\ub808\uc774\uc2f1\uacfc \uc6b8\ud2b8\ub77c \ub514\ud14c\uc77c. VRAM 16 GB+ / RAM 32 GB+ \uad8c\uc7a5.
@@ -7808,12 +7928,12 @@ ctl.open|bindings.ini \uc5f4\uae30
 foreach ($KoLn in ($KoData -split "`r?`n")) { if ($KoLn -match '^([^|]+)\|(.*)$') { $i18n[$LangKo][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Korean Part 2: help texts, Tools, Controls guide, Switches and Launcher Mods changelog.
 $KoP2Data = @'
-help.Console|\uac8c\uc784\uc774 \uc790\uc2e0\uc774 \uc5b4\ub5a4 \uae30\uae30\uc5d0\uc11c \uc2e4\ud589 \uc911\uc774\ub77c\uace0 \uc778\uc2dd\ud560\uc9c0 \uc815\ud569\ub2c8\ub2e4. Series X: \uc804\uccb4 \ub514\ud14c\uc77c(12GB+ \uadf8\ub798\ud53d \uce74\ub4dc, 24GB+ RAM). Series S: \uba54\ubaa8\ub9ac\uc640 GPU \uc2dc\uac04 \uc808\uc57d(8GB+ \uadf8\ub798\ud53d \uce74\ub4dc, 16GB+ RAM). Ultra(\ub9e5\uc2a4 PC): \ucd5c\ub300\ub85c \ub04c\uc5b4\uc62c\ub9b0 Series X(16GB+ VRAM, 32GB+ RAM). \ub808\uc774 \ud2b8\ub808\uc774\uc2f1\uc740 \ubaa8\ub4e0 \uc635\uc158\uc5d0\uc11c \ucf1c\uc9c4 \uc0c1\ud0dc\ub85c \uc720\uc9c0\ub429\ub2c8\ub2e4. \uac8c\uc784 \uc870\uba85\uc5d0 \ud544\uc694\ud558\uae30 \ub54c\ubb38\uc785\ub2c8\ub2e4.\nProfile: High end \ub610\ub294 Ultra\ub294 X, Low end\ub294 S. \ub2e4\uc74c \uc2dc\uc791 \ub54c \uc801\uc6a9\ub429\ub2c8\ub2e4.
-help.Resolution|\uac8c\uc784\uc774 \ud654\uba74\uacfc HUD\ub97c \ub80c\ub354\ub9c1\ud558\ub294 \ud06c\uae30\uc785\ub2c8\ub2e4.\nGame: \uac8c\uc784 \uc790\uccb4 \ud06c\uae30(Series X\uc5d0\uc11c\ub294 4K). \ud06c\uae30\uac00 \uc791\uc744\uc218\ub85d \ube60\ub985\ub2c8\ub2e4. Monitor: \uc774 \ubaa8\ub2c8\ud130\uc758 \ud06c\uae30(1440p \ubaa8\ub2c8\ud130\uc5d0\uc11c\ub294 1440p, \ucd5c\ub300 4K). Profile: \ud558\uc774\uc5d4\ub4dc\ub294 Monitor, \ub85c\uc6b0\uc5d4\ub4dc\ub294 1080p.
-help.Upscaler|\ub80c\ub354\ub9c1\ub41c \ud654\uba74\uc744 \ucd9c\ub825 \ud574\uc0c1\ub3c4\ub85c \ud0a4\uc6b0\ub294 \ubc29\uc2dd\uc785\ub2c8\ub2e4.\nGame: \uac8c\uc784 \uc790\uccb4 \ub0b4\uc7a5 FSR. FSR: RX 9000 \uc2dc\ub9ac\uc988\ub294 AMD FSR 4 (ML), RX 6000/7000\u00b7NVIDIA\u00b7Intel \uadf8\ub798\ud53d\uce74\ub4dc\ub294 FSR 3.1. XeSS: Intel XeSS(Intel Arc\uc5d0\uc11c \uac00\uc7a5 \uc120\uba85\ud558\uba70 \ubaa8\ub4e0 \uadf8\ub798\ud53d\uce74\ub4dc\uc5d0\uc11c \ub3d9\uc791). Off: \uc5c5\uc2a4\ucf00\uc77c \uc5c6\uc774 \ub124\uc774\ud2f0\ube0c \ucd9c\ub825.\n\ud504\ub808\uc784 \uc0dd\uc131\uc5d0\ub294 FSR \ub610\ub294 XeSS\uac00 \ud544\uc694\ud569\ub2c8\ub2e4.
-help.UpscaleQuality|FSR \ub610\ub294 XeSS \uc5c5\uc2a4\ucf00\uc77c \uc804\uc758 \ub0b4\ubd80 \ub80c\ub354\ub9c1 \ud574\uc0c1\ub3c4 \ube44\uc728\uc785\ub2c8\ub2e4.\n- Native (1.0x): \ucd9c\ub825 \ud574\uc0c1\ub3c4 \uadf8\ub300\ub85c(\uc548\ud2f0\uc568\ub9ac\uc5b4\uc2f1\ub9cc \uc801\uc6a9. \uac00\uc7a5 \uc120\uba85\ud558\uc9c0\ub9cc GPU \ubd80\ub2f4 \ucd5c\ub300)\n- Ultra Quality (0.77x / 1.3x \ubc30\uc728): \ub124\uc774\ud2f0\ube0c\uc5d0 \uac00\uae4c\uc6b4 \uc120\uba85\ub3c4\uc5d0 \uc57d\uac04\uc758 FPS \ud5a5\uc0c1\n- Quality (0.67x / 1.5x \ubc30\uc728): \ucd95\ub9c8\ub2e4 2/3(1440p -> 960p, 4K -> 1440p). \uac00\uc7a5 \uade0\ud615 \uc7a1\ud78c \uc120\ud0dd\n- Balanced (0.58x / 1.72x \ubc30\uc728): \ubb34\uac70\uc6b4 \uc7a5\uba74\uc5d0 \uc54c\ub9de\uc740 \uc808\ucda9\uc548\n- Performance (0.50x / 2.0x \ubc30\uc728): \ucd95\ub9c8\ub2e4 \uc808\ubc18(1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / 3.0x \ubc30\uc728): \ucd95\ub9c8\ub2e4 1/3. FPS \ucd5c\ub300, \ud654\uba74\uc740 \uac00\uc7a5 \ud750\ub9bc\nUpscaler\uac00 FSR \ub610\ub294 XeSS\uc77c \ub54c\ub9cc \uc801\uc6a9\ub429\ub2c8\ub2e4. Profile \uae30\ubcf8\uac12: \ud558\uc774\uc5d4\ub4dc\ub294 1080p\uc5d0\uc11c Native, 1080p \ucd08\uacfc\uc5d0\uc11c\ub294 Quality, \ub85c\uc6b0\uc5d4\ub4dc\ub294 Performance.
-help.FsrVersion|FSR \uc5c5\uc2a4\ucf00\uc77c\uacfc FSR 2x \ud504\ub808\uc784 \uc0dd\uc131\uc5d0 \uc0ac\uc6a9\ud560 AMD FidelityFX Super Resolution \ubc84\uc804\uc744 \uace0\ub985\ub2c8\ub2e4.\nAuto: RX 9000 GPU\ub294 FSR 4, \uadf8 \uc678 GPU\ub294 FSR 3.1\uc744 \uc0ac\uc6a9\ud569\ub2c8\ub2e4. RX 9000\uc5d0\uc11c 3.1\uc744 \uace0\ub974\uba74 ML \ubcf5\uc6d0 \ub300\uc2e0 \ub354 \uac00\ubcbc\uc6b4 \ubd84\uc11d\ud615 \uc170\uc774\ub354 \uacbd\ub85c\ub97c \uac15\uc81c\ub85c \uc0ac\uc6a9\ud558\ubbc0\ub85c, \ub354 \ub192\uc740 FPS\uac00 \ud544\uc694\ud560 \ub54c \uc720\uc6a9\ud569\ub2c8\ub2e4.
-help.FrameRate|\ud504\ub808\uc784 \uc81c\ud55c\uc785\ub2c8\ub2e4. \uac8c\uc784\uc740 \uc5b4\ub5a4 \ud504\ub808\uc784 \ub808\uc774\ud2b8\uc5d0\uc11c\ub3c4 \uc815\uc0c1 \uc18d\ub3c4\ub85c \ub3d9\uc791\ud569\ub2c8\ub2e4(\ud0c0\uc774\uba38\uac00 \uc2e4\uc81c \uc2dc\uac04\uc744 \ub530\ub77c\uac11\ub2c8\ub2e4).\n60: \uae30\ubcf8\uac12. Uncapped: PC\uac00 \ub0bc \uc218 \uc788\ub294 \ucd5c\ub300 \uc18d\ub3c4. 30 game, 60 shown: \uac8c\uc784\uc740 30 \ud504\ub808\uc784\uc73c\ub85c \ub3cc\ub9ac\uace0 FSR \ud504\ub808\uc784 \uc0dd\uc131\uc73c\ub85c 60\uae4c\uc9c0 \ub04c\uc5b4\uc62c\ub9bd\ub2c8\ub2e4(\uc0ac\uc591\uc774 \ub0ae\uc740 PC\uc5d0\uc11c \ub354 \ubd80\ub4dc\ub7ec\uc6c0).\nProfile: 60.
+help.Console|\ud504\ub85c\ud544\uc740 Series X\ub97c \uc0ac\uc6a9\ud569\ub2c8\ub2e4. \ube44\ub514\uc624 \uba54\ubaa8\ub9ac\uac00 \ubd80\uc871\ud558\uba74 Series S\ub97c \uc0ac\uc6a9\ud574 \ubcf4\uc138\uc694.
+help.Resolution|\uae30\uc874 \ud504\ub85c\ud544\uc740 \ubaa8\ub2c8\ud130\ub97c \ub530\ub985\ub2c8\ub2e4. \uc2e0\uaddc \ud504\ub85c\ud544\uc740 \ud654\uba74\uacfc \uba54\ubaa8\ub9ac\uc5d0 \ub530\ub77c \ucd5c\ub300 1440p\ub85c \uc870\uc815\ud569\ub2c8\ub2e4. \uac8c\uc784 \uc635\uc158\uc740 \uac8c\uc784 \uc790\uccb4 \ud574\uc0c1\ub3c4\ub97c \uc0ac\uc6a9\ud569\ub2c8\ub2e4.
+help.Upscaler|\ud504\ub85c\ud544\uc740 FSR\uc744 \uc0ac\uc6a9\ud569\ub2c8\ub2e4. XeSS\ub098 \uac8c\uc784 \uc790\uccb4 \uc5c5\uc2a4\ucf00\uc77c\ub9c1\uc744 \uc120\ud0dd\ud558\uac70\ub098 \uc5c5\uc2a4\ucf00\uc77c\ub9c1\uc744 \ub04c \uc218 \uc788\uc2b5\ub2c8\ub2e4. \ud504\ub808\uc784 \uc0dd\uc131\uc5d0\ub294 FSR \ub610\ub294 XeSS\uac00 \ud544\uc694\ud569\ub2c8\ub2e4.
+help.UpscaleQuality|FSR \ub610\ub294 XeSS \uc5c5\uc2a4\ucf00\uc77c \uc804\uc758 \ub0b4\ubd80 \ub80c\ub354\ub9c1 \ud574\uc0c1\ub3c4 \ube44\uc728\uc785\ub2c8\ub2e4.\n- Native (1.0x): \ucd9c\ub825 \ud574\uc0c1\ub3c4 \uadf8\ub300\ub85c(\uc548\ud2f0\uc568\ub9ac\uc5b4\uc2f1\ub9cc \uc801\uc6a9. \uac00\uc7a5 \uc120\uba85\ud558\uc9c0\ub9cc GPU \ubd80\ub2f4 \ucd5c\ub300)\n- Ultra Quality (0.77x / 1.3x \ubc30\uc728): \ub124\uc774\ud2f0\ube0c\uc5d0 \uac00\uae4c\uc6b4 \uc120\uba85\ub3c4\uc5d0 \uc57d\uac04\uc758 FPS \ud5a5\uc0c1\n- Quality (0.67x / 1.5x \ubc30\uc728): \ucd95\ub9c8\ub2e4 2/3(1440p -> 960p, 4K -> 1440p). \uac00\uc7a5 \uade0\ud615 \uc7a1\ud78c \uc120\ud0dd\n- Balanced (0.58x / 1.72x \ubc30\uc728): \ubb34\uac70\uc6b4 \uc7a5\uba74\uc5d0 \uc54c\ub9de\uc740 \uc808\ucda9\uc548\n- Performance (0.50x / 2.0x \ubc30\uc728): \ucd95\ub9c8\ub2e4 \uc808\ubc18(1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / 3.0x \ubc30\uc728): \ucd95\ub9c8\ub2e4 1/3. FPS \ucd5c\ub300, \ud654\uba74\uc740 \uac00\uc7a5 \ud750\ub9bc\nFSR \ub610\ub294 XeSS\ub97c \uc0ac\uc6a9\ud560 \ub54c \ud504\ub85c\ud544\uc740 GPU\uc640 \ud654\uba74\uc5d0 \ub9de\ucdb0 \ubc30\uc728\uc744 \uc815\ud569\ub2c8\ub2e4.
+help.FsrVersion|\uc790\ub3d9 \ubaa8\ub4dc\ub294 \uc5c5\uc2a4\ucf00\uc77c\ub9c1\uc5d0 FSR 4.1\uc744 \uc694\uccad\ud569\ub2c8\ub2e4. \uc0ac\uc6a9 \uac00\ub2a5\ud55c \ubc84\uc804\uc740 \ub4dc\ub77c\uc774\ubc84\uc5d0 \ub530\ub77c \ub2e4\ub985\ub2c8\ub2e4. RX 9000 \uc2dc\ub9ac\uc988 \uc774\uc678\uc5d0\uc11c\ub294 FSR 2x \ud504\ub808\uc784 \uc0dd\uc131\uc5d0 3.1\uc744 \uc0ac\uc6a9\ud569\ub2c8\ub2e4.
+help.FrameRate|\uae30\uc874 \ud504\ub85c\ud544\uc758 \uc81c\ud55c\uc740 60 FPS\uc785\ub2c8\ub2e4. \uc2e0\uaddc \ud504\ub85c\ud544\uc740 \ub17c\ub9ac \ud504\ub85c\uc138\uc11c\uac00 12\uac1c \ubbf8\ub9cc\uc774\uba74 40 FPS, \uadf8 \uc678\uc5d0\ub294 60 FPS\ub85c \uc81c\ud55c\ud569\ub2c8\ub2e4.
 help.FrameGen|\uac8c\uc784 \uace0\uc720 \ud504\ub808\uc784 \uc0ac\uc774\uc5d0 \uc0dd\uc131\ub41c \ud504\ub808\uc784\uc744 \ucd94\uac00\ud569\ub2c8\ub2e4. \uc6c0\uc9c1\uc784\uc740 \ubd80\ub4dc\ub7ec\uc6cc\uc9c0\uc9c0\ub9cc \uac8c\uc784 \uc18d\ub3c4\ub098 \uc785\ub825 \ubc18\uc751\uc740 \ube68\ub77c\uc9c0\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4. \uc2e4\uc81c \ud504\ub808\uc784\uc774 \uc57d 40 fps \uc774\uc0c1\uc77c \ub54c\ub9cc \uc0ac\uc6a9\ud558\uc138\uc694. \uadf8\ubcf4\ub2e4 \ub0ae\uc73c\uba74 \uc794\uc0c1\uc774 \uc0dd\uae41\ub2c8\ub2e4.\nFSR 2x / XeSS 2x: \ubaa8\ub4e0 \uadf8\ub798\ud53d\uce74\ub4dc. XeSS 3x / 4x: Intel Arc \uc804\uc6a9(\ub2e4\ub978 \uadf8\ub798\ud53d\uce74\ub4dc\ub294 2x). XeSS 3x / 4x (OptiScaler): \ubaa8\ub4e0 \uadf8\ub798\ud53d\uce74\ub4dc, OptiFG -> XeFG\uc640 XeLL \uc800\uc9c0\uc5f0 \uc0ac\uc6a9(Home\ub85c \uba54\ub274 \uc5f4\uae30). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, \ud544\uc694\ud560 \ub54c \ub2e4\uc6b4\ub85c\ub4dc\ub418\uba70 \ubaa8\ub4e0 \uadf8\ub798\ud53d\uce74\ub4dc\uc5d0\uc11c \uc0ac\uc6a9 \uac00\ub2a5.\n\uc5c5\uc2a4\ucf00\uc77c\ub7ec\uac00 Game\uc774\uba74 FSR\uc744 \ucf2d\ub2c8\ub2e4. Anti-Lag 2\ub294 \ub055\ub2c8\ub2e4.
 help.AntiLag|AMD Radeon Anti-Lag 2: \uc785\ub825\ubd80\ud130 \ud654\uba74\uc5d0 \ubc18\uc601\ub418\uae30\uae4c\uc9c0\uc758 \uc9c0\uc5f0\uc744 \uc904\uc785\ub2c8\ub2e4.\n2024\ub144 \uc774\ud6c4 \ub4dc\ub77c\uc774\ubc84\ub97c \uc4f0\ub294 AMD \uadf8\ub798\ud53d\uce74\ub4dc(RX 6000 \uc774\uc0c1)\uc5d0\uc11c\ub9cc \ub3d9\uc791\ud569\ub2c8\ub2e4. \ud504\ub808\uc784 \uc0dd\uc131 Off \ub610\ub294 FSR 2x\uc640 \ud568\uaed8 \uc4f8 \uc218 \uc788\uc2b5\ub2c8\ub2e4(60\uc744 \uc548\uc815\uc801\uc73c\ub85c \ud45c\uc2dc\ud558\ub824\uba74 \ud504\ub808\uc784 \ub808\uc774\ud2b8\ub97c '30 game, 60 shown', \ud504\ub808\uc784 \uc0dd\uc131\uc744 FSR 2x\ub85c \uc124\uc815). XeSS, ANR, OptiScaler \ud504\ub808\uc784 \uc0dd\uc131\uacfc\ub294 \ud568\uaed8 \uc4f8 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4.
 help.CrashFix|\uc6d4\ub4dc\uc5d0 \ub4e4\uc5b4\uac00\uace0 \uba87 \ucd08 \ub4a4 'device removed'\ub85c \ud06c\ub798\uc2dc\ud558\ub294 AMD \uadf8\ub798\ud53d\uce74\ub4dc\ub97c \uc704\ud55c \uc218\uc815\uc785\ub2c8\ub2e4(\uc8fc\ub85c RX 6000. RX 9000\uc5d0\uc11c\ub3c4 \ucd1d\ud3ec\uc0c1\uc5d0\uc11c \ub3c4\uc6c0\uc774 \ub41c \uc0ac\ub840\uac00 \uc788\uc2b5\ub2c8\ub2e4).\nAuto: RX 6000\uc5d0\uc11c \ucf1c\uc9d0. On: \ubaa8\ub4e0 AMD \uadf8\ub798\ud53d\uce74\ub4dc. \ucd1d\ud3ec\uc0c1, \ub2e4\uc774\ube59, \uc0ac\uaca9\uc7a5\uc5d0\uc11c \ud06c\ub798\uc2dc\uac00 \ub098\uba74 \uc120\ud0dd\ud558\uc138\uc694(RX 9000\uc5d0\uc11c\ub294 \uadf8\ub9bc\uc790\uac00 \uae5c\ube61\uc77c \uc218 \uc788\uc74c). \ubcc0\uacbd \ud6c4 \uccab \uc2e4\ud589\uc5d0\uc11c \uc170\uc774\ub354\ub97c \ub2e4\uc2dc \ube4c\ub4dc\ud569\ub2c8\ub2e4. Off: \uc774 \uc635\uc158 \ub54c\ubb38\uc5d0 \ubb38\uc81c\uac00 \uc0dd\uae38 \ub54c\ub9cc. NVIDIA\uc640 Intel\uc5d0\ub294 \uc601\ud5a5\uc774 \uc5c6\uc2b5\ub2c8\ub2e4.
@@ -8061,6 +8181,15 @@ play.detect|\u3053\u306ePC\u306b\u6700\u9069\u306a\u8a2d\u5b9a\u3092\u691c\u51fa
 play.tune|\u3053\u306eFPS\u306b\u5408\u308f\u305b\u3066\u8abf\u6574\uff08\u30b2\u30fc\u30e0\u3092\u5b9f\u884c\uff09
 play.tuneStopped|\u30d7\u30ec\u30a4\u4e2d\u306e FPS \u306e\u6e2c\u5b9a\u56de\u6570\u304c\u8db3\u308a\u306a\u3044\u305f\u3081\u3001\u81ea\u52d5\u8abf\u6574\u3092\u505c\u6b62\u3057\u307e\u3057\u305f\u3002\u30e9\u30f3\u30c1\u30e3\u30fc\u306e\u8a2d\u5b9a\u306f\u5909\u66f4\u3055\u308c\u3066\u3044\u307e\u305b\u3093\u3002\u901a\u5e38\u3069\u304a\u308a\u30b2\u30fc\u30e0\u3092\u8d77\u52d5\u3057\u3066\u30bb\u30fc\u30d6\u30c7\u30fc\u30bf\u3092\u8aad\u307f\u8fbc\u3093\u3067\u304b\u3089\u3001\u3082\u3046\u4e00\u5ea6\u304a\u8a66\u3057\u304f\u3060\u3055\u3044\u3002
 play.tuneNote|\u8abf\u6574\u306f\u30d9\u30f3\u30c1\u30de\u30fc\u30af\u3092\u5b9f\u884c\u3057\u307e\u3059\u3002\u30b2\u30fc\u30e0\u304c\u81ea\u52d5\u3067\u4f55\u5ea6\u304b\u518d\u8d77\u52d5\u3057\u307e\u3059\uff08\u6700\u592725\u5206\uff09\u3002
+ui.profLowNote|VRAM \u304c 10 GB \u672a\u6e80\u3001RAM \u304c 15 GB \u672a\u6e80\u3001\u307e\u305f\u306f\u4e00\u90e8\u306e\u30e2\u30d0\u30a4\u30eb GPU \u3067\u306f\u63cf\u753b\u306e\u8a73\u7d30\u5ea6\u3092\u4e0b\u3052\u307e\u3059\u3002
+ui.smallCard|\u30d3\u30c7\u30aa\u30e1\u30e2\u30ea\u304c\u9650\u3089\u308c\u3066\u3044\u307e\u3059\u3002Series S \u3067\u4f7f\u7528\u91cf\u3092\u6291\u3048\u3089\u308c\u307e\u3059\u3002
+ui.seriesSNoFg|Series S \u3067\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3092\u30aa\u30d5
+ui.profileReset|\u30ab\u30fc\u30c9\u3092\u9078\u3076\u3068\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u8a2d\u5b9a\u304c\u30ea\u30bb\u30c3\u30c8\u3055\u308c\u307e\u3059\u3002GPU \u306e\u4fee\u6b63\u306f\u5b9f\u969b\u306e\u30cf\u30fc\u30c9\u30a6\u30a7\u30a2\u306b\u5fdc\u3058\u3066\u9069\u7528\u3055\u308c\u307e\u3059\u3002
+lbl.ProfileRules|\u81ea\u52d5\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb
+opt.Classic|\u5f93\u6765\u7248
+opt.Updated|\u65b0\u7248
+help.ProfileRules|\u5f93\u6765\u7248\u306f\u4ee5\u524d\u306e\u81ea\u52d5\u8a2d\u5b9a\u3092\u7dad\u6301\u3057\u307e\u3059\u3002\u65b0\u7248\u306f\u30a8\u30f3\u30b8\u30f3\u304c\u9078\u3093\u3060 GPU \u3092\u4f7f\u3044\u3001\u8a73\u7d30\u5ea6\u3001\u89e3\u50cf\u5ea6\u3001\u63cf\u753b\u500d\u7387\u3001FPS \u4e0a\u9650\u3092\u8abf\u6574\u3057\u307e\u3059\u3002\u624b\u52d5\u8a2d\u5b9a\u306f\u4fdd\u6301\u3055\u308c\u307e\u3059\u3002
+ui.confirmDetect|\u65b0\u7248\u306e\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u3067\u30b0\u30e9\u30d5\u30a3\u30c3\u30af\u3001\u8a73\u7d30\u5ea6\u3001FPS \u4e0a\u9650\u3001\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u306e\u8a2d\u5b9a\u3092\u30ea\u30bb\u30c3\u30c8\u3057\u307e\u3059\u304b\uff1f\u624b\u52d5\u8a2d\u5b9a\u3092\u6b8b\u3059\u306b\u306f\u300c\u30b0\u30e9\u30d5\u30a3\u30c3\u30af > \u81ea\u52d5\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u300d\u3092\u4f7f\u3063\u3066\u304f\u3060\u3055\u3044\u3002
 play.prof.High end|\u30cf\u30a4\u30a8\u30f3\u30c9 \u2014 Series X\n\u30b2\u30fc\u30e0\u672c\u6765\u306e\u30d5\u30eb\u30c7\u30a3\u30c6\u30fc\u30eb\u3068\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30f3\u30b0\u30011080p\u3001FSR 4 \u30cd\u30a4\u30c6\u30a3\u30d6\u30b5\u30a4\u30ba\uff08\u30a2\u30f3\u30c1\u30a8\u30a4\u30ea\u30a2\u30b9\u306e\u307f\uff09\u300160 fps \u4e0a\u9650\u3002VRAM 12 GB+ \u306e\u30ab\u30fc\u30c9\u3001RAM 24 GB+ \u5411\u3051\u3002
 play.prof.Low end|\u30ed\u30fc\u30a8\u30f3\u30c9 \u2014 Series S\n1080p\u3001FSR Performance\uff08\u534a\u5206\u306e\u30b5\u30a4\u30ba\uff09\u300160 fps\u3001\u30ef\u30fc\u30eb\u30c9\u8a73\u7d30\u30fb\u5f71\u30fb\u30c6\u30af\u30b9\u30c1\u30e3\u30e1\u30e2\u30ea\u3092\u6291\u3048\u3081\u3002VRAM 8 GB+ \u306e\u30ab\u30fc\u30c9 / RAM 16 GB+ \u5411\u3051\u3002
 play.prof.Ultra|\u2605 Ultra \u2014 \u30d5\u30eb\u30b9\u30da\u30c3\u30afPC\nSeries X \u3092\u6700\u5927\u8a2d\u5b9a\u306b\uff1a1440p\u3001FSR Ultra Quality (0.77x)\u300160 fps\u3001\u30d5\u30eb\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30f3\u30b0\u3068\u30a6\u30eb\u30c8\u30e9\u8a73\u7d30\u3002VRAM 16 GB+ / RAM 32 GB+ \u63a8\u5968\u3002
@@ -8141,12 +8270,12 @@ ctl.open|bindings.ini \u3092\u958b\u304f
 foreach ($JaLn in ($JaData -split "`r?`n")) { if ($JaLn -match '^([^|]+)\|(.*)$') { $i18n[$LangJa][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Japanese Part 2: help texts, Tools, Controls guide, Switches and Launcher Mods changelog.
 $JaP2Data = @'
-help.Console|\u30b2\u30fc\u30e0\u304c\u81ea\u5206\u306e\u52d5\u4f5c\u74b0\u5883\u3092\u3069\u3046\u8a8d\u8b58\u3059\u308b\u304b\u3092\u6c7a\u3081\u307e\u3059\u3002Series X: \u30d5\u30eb\u30c7\u30a3\u30c6\u30fc\u30eb\uff0812 GB\u4ee5\u4e0a\u306e\u30ab\u30fc\u30c9\u300124 GB\u4ee5\u4e0a\u306eRAM\uff09\u3002Series S: \u30e1\u30e2\u30ea\u3068GPU\u6642\u9593\u3092\u7bc0\u7d04\uff088 GB\u4ee5\u4e0a\u306e\u30ab\u30fc\u30c9\u300116 GB\u4ee5\u4e0a\u306eRAM\uff09\u3002Ultra\uff08Maxed PC\uff09: \u9650\u754c\u307e\u3067\u5f15\u304d\u4e0a\u3052\u305fSeries X\uff0816 GB\u4ee5\u4e0a\u306eVRAM\u300132 GB\u4ee5\u4e0a\u306eRAM\uff09\u3002\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30f3\u30b0\u306f\u3059\u3079\u3066\u3067\u30aa\u30f3\u306e\u307e\u307e\u3067\u3059\u3002\u30b2\u30fc\u30e0\u306e\u30e9\u30a4\u30c6\u30a3\u30f3\u30b0\u306b\u5fc5\u8981\u306a\u305f\u3081\u3067\u3059\u3002\nProfile: High end\u307e\u305f\u306fUltra\u306fX\u3001Low end\u306fS\u3002\u6b21\u56de\u306e\u8d77\u52d5\u6642\u306b\u53cd\u6620\u3055\u308c\u307e\u3059\u3002
-help.Resolution|\u30b2\u30fc\u30e0\u304c\u6620\u50cf\u3068HUD\u3092\u63cf\u753b\u3059\u308b\u30b5\u30a4\u30ba\u3067\u3059\u3002\nGame: \u30b2\u30fc\u30e0\u672c\u6765\u306e\u30b5\u30a4\u30ba\uff08Series X \u3067\u306f 4K\uff09\u3002\u5c0f\u3055\u3044\u307b\u3069\u9ad8\u901f\u3067\u3059\u3002Monitor: \u3053\u306e\u30e2\u30cb\u30bf\u30fc\u306e\u30b5\u30a4\u30ba\uff081440p\u30e2\u30cb\u30bf\u30fc\u306a\u30891440p\u3001\u6700\u59274K\uff09\u3002Profile: \u30cf\u30a4\u30a8\u30f3\u30c9\u306f Monitor\u3001\u30ed\u30fc\u30a8\u30f3\u30c9\u306f1080p\u3002
-help.Upscaler|\u63cf\u753b\u3057\u305f\u6620\u50cf\u3092\u51fa\u529b\u30b5\u30a4\u30ba\u306b\u62e1\u5927\u3059\u308b\u65b9\u5f0f\u3067\u3059\u3002\nGame: \u30b2\u30fc\u30e0\u5185\u8535\u306eFSR\u3002FSR: RX 9000 \u30b7\u30ea\u30fc\u30ba\u306f AMD FSR 4 (ML)\u3001RX 6000/7000\u30fbNVIDIA\u30fbIntel \u306e\u30ab\u30fc\u30c9\u306f FSR 3.1\u3002XeSS: Intel XeSS\uff08Intel Arc \u3067\u6700\u3082\u30b7\u30e3\u30fc\u30d7\u3001\u3069\u306e\u30ab\u30fc\u30c9\u3067\u3082\u52d5\u4f5c\uff09\u3002Off: \u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30eb\u306a\u3057\u306e\u30cd\u30a4\u30c6\u30a3\u30d6\u51fa\u529b\u3002\n\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u306b\u306f FSR \u307e\u305f\u306f XeSS \u304c\u5fc5\u8981\u3067\u3059\u3002
-help.UpscaleQuality|FSR \u307e\u305f\u306f XeSS \u3067\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30eb\u3059\u308b\u524d\u306e\u5185\u90e8\u63cf\u753b\u89e3\u50cf\u5ea6\u306e\u6bd4\u7387\u3067\u3059\u3002\n- Native (1.0x): \u51fa\u529b\u89e3\u50cf\u5ea6\u305d\u306e\u307e\u307e\uff08\u30a2\u30f3\u30c1\u30a8\u30a4\u30ea\u30a2\u30b9\u306e\u307f\u3002\u6700\u3082\u30b7\u30e3\u30fc\u30d7\u3060\u304cGPU\u8ca0\u8377\u306f\u6700\u5927\uff09\n- Ultra Quality (0.77x / 1.3x \u62e1\u5927): \u30cd\u30a4\u30c6\u30a3\u30d6\u306b\u8fd1\u3044\u9bae\u660e\u3055\u3067\u3001FPS\u304c\u5c11\u3057\u5411\u4e0a\n- Quality (0.67x / 1.5x \u62e1\u5927): \u5404\u8ef8 2/3\uff081440p -> 960p\u30014K -> 1440p\uff09\u3002\u6700\u3082\u30d0\u30e9\u30f3\u30b9\u304c\u826f\u3044\u8a2d\u5b9a\n- Balanced (0.58x / 1.72x \u62e1\u5927): \u8ca0\u8377\u306e\u9ad8\u3044\u30b7\u30fc\u30f3\u5411\u3051\u306e\u307b\u3069\u3088\u3044\u59a5\u5354\u70b9\n- Performance (0.50x / 2.0x \u62e1\u5927): \u5404\u8ef8 \u534a\u5206\uff081080p -> 540p\u30014K -> 1080p\uff09\n- Ultra Performance (0.33x / 3.0x \u62e1\u5927): \u5404\u8ef8 1/3\u3002FPS\u6700\u5927\u3001\u6620\u50cf\u306f\u6700\u3082\u307c\u3084\u3051\u308b\nUpscaler \u304c FSR \u307e\u305f\u306f XeSS \u306e\u3068\u304d\u306e\u307f\u6709\u52b9\u3067\u3059\u3002Profile \u306e\u65e2\u5b9a\u5024: \u30cf\u30a4\u30a8\u30f3\u30c9\u306f1080p\u3067Native\u30011080p\u8d85\u3067Quality\u3002\u30ed\u30fc\u30a8\u30f3\u30c9\u306fPerformance\u3002
-help.FsrVersion|FSR \u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30eb\u3068 FSR 2x \u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3067\u4f7f\u3046 AMD FidelityFX Super Resolution \u306e\u30d0\u30fc\u30b8\u30e7\u30f3\u3092\u9078\u3073\u307e\u3059\u3002\nAuto: RX 9000 \u306e GPU \u306f FSR 4\u3001\u305d\u308c\u4ee5\u5916\u306e GPU \u306f FSR 3.1 \u3092\u4f7f\u7528\u3057\u307e\u3059\u3002RX 9000 \u3067 3.1 \u3092\u9078\u3076\u3068\u3001ML \u518d\u69cb\u6210\u306e\u4ee3\u308f\u308a\u306b\u8efd\u91cf\u306a\u89e3\u6790\u7684\u30b7\u30a7\u30fc\u30c0\u30fc\u7d4c\u8def\u3092\u5f37\u5236\u3059\u308b\u305f\u3081\u3001FPS\u3092\u512a\u5148\u3057\u305f\u3044\u3068\u304d\u306b\u6709\u52b9\u3067\u3059\u3002
-help.FrameRate|\u30d5\u30ec\u30fc\u30e0\u30ec\u30fc\u30c8\u306e\u4e0a\u9650\u3067\u3059\u3002\u30b2\u30fc\u30e0\u306f\u3069\u306e\u30d5\u30ec\u30fc\u30e0\u30ec\u30fc\u30c8\u3067\u3082\u901a\u5e38\u306e\u901f\u5ea6\u3067\u52d5\u4f5c\u3057\u307e\u3059\uff08\u30bf\u30a4\u30de\u30fc\u306f\u5b9f\u6642\u9593\u306b\u8ffd\u5f93\u3057\u307e\u3059\uff09\u3002\n60: \u65e2\u5b9a\u5024\u3002Uncapped: PC\u306e\u9650\u754c\u307e\u3067\u300230 game, 60 shown: \u30b2\u30fc\u30e0\u306f30\u3067\u52d5\u304b\u3057\u3001FSR \u30d5\u30ec\u30fc\u30e0\u751f\u6210\u306760\u307e\u3067\u5f15\u304d\u4e0a\u3052\u307e\u3059\uff08\u4f4e\u30b9\u30da\u30c3\u30afPC\u3067\u3088\u308a\u6ed1\u3089\u304b\uff09\u3002\nProfile: 60\u3002
+help.Console|\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u306f Series X \u3092\u4f7f\u3044\u307e\u3059\u3002\u30d3\u30c7\u30aa\u30e1\u30e2\u30ea\u304c\u4e0d\u8db3\u3059\u308b\u5834\u5408\u306f Series S \u3092\u304a\u8a66\u3057\u304f\u3060\u3055\u3044\u3002
+help.Resolution|\u5f93\u6765\u7248\u306f\u30e2\u30cb\u30bf\u30fc\u306b\u5408\u308f\u305b\u307e\u3059\u3002\u65b0\u7248\u306f\u753b\u9762\u3068\u30e1\u30e2\u30ea\u306b\u5fdc\u3058\u3066\u6700\u5927 1440p \u307e\u3067\u8abf\u6574\u3057\u307e\u3059\u3002\u300c\u30b2\u30fc\u30e0\u300d\u306f\u30b2\u30fc\u30e0\u672c\u6765\u306e\u89e3\u50cf\u5ea6\u3092\u4f7f\u3044\u307e\u3059\u3002
+help.Upscaler|\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u3067\u306f FSR \u3092\u4f7f\u3044\u307e\u3059\u3002XeSS \u3084\u30b2\u30fc\u30e0\u5185\u306e\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30ea\u30f3\u30b0\u3092\u9078\u3076\u304b\u3001\u7121\u52b9\u306b\u3067\u304d\u307e\u3059\u3002\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u306b\u306f FSR \u307e\u305f\u306f XeSS \u304c\u5fc5\u8981\u3067\u3059\u3002
+help.UpscaleQuality|FSR \u307e\u305f\u306f XeSS \u3067\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30eb\u3059\u308b\u524d\u306e\u5185\u90e8\u63cf\u753b\u89e3\u50cf\u5ea6\u306e\u6bd4\u7387\u3067\u3059\u3002\n- Native (1.0x): \u51fa\u529b\u89e3\u50cf\u5ea6\u305d\u306e\u307e\u307e\uff08\u30a2\u30f3\u30c1\u30a8\u30a4\u30ea\u30a2\u30b9\u306e\u307f\u3002\u6700\u3082\u30b7\u30e3\u30fc\u30d7\u3060\u304cGPU\u8ca0\u8377\u306f\u6700\u5927\uff09\n- Ultra Quality (0.77x / 1.3x \u62e1\u5927): \u30cd\u30a4\u30c6\u30a3\u30d6\u306b\u8fd1\u3044\u9bae\u660e\u3055\u3067\u3001FPS\u304c\u5c11\u3057\u5411\u4e0a\n- Quality (0.67x / 1.5x \u62e1\u5927): \u5404\u8ef8 2/3\uff081440p -> 960p\u30014K -> 1440p\uff09\u3002\u6700\u3082\u30d0\u30e9\u30f3\u30b9\u304c\u826f\u3044\u8a2d\u5b9a\n- Balanced (0.58x / 1.72x \u62e1\u5927): \u8ca0\u8377\u306e\u9ad8\u3044\u30b7\u30fc\u30f3\u5411\u3051\u306e\u307b\u3069\u3088\u3044\u59a5\u5354\u70b9\n- Performance (0.50x / 2.0x \u62e1\u5927): \u5404\u8ef8 \u534a\u5206\uff081080p -> 540p\u30014K -> 1080p\uff09\n- Ultra Performance (0.33x / 3.0x \u62e1\u5927): \u5404\u8ef8 1/3\u3002FPS\u6700\u5927\u3001\u6620\u50cf\u306f\u6700\u3082\u307c\u3084\u3051\u308b\nFSR \u307e\u305f\u306f XeSS \u4f7f\u7528\u6642\u306f GPU \u3068\u753b\u9762\u306b\u5408\u308f\u305b\u3066\u63cf\u753b\u500d\u7387\u3092\u9078\u3073\u307e\u3059\u3002
+help.FsrVersion|\u81ea\u52d5\u3067\u306f\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30ea\u30f3\u30b0\u306b FSR 4.1 \u3092\u8981\u6c42\u3057\u307e\u3059\u3002\u4f7f\u7528\u3067\u304d\u308b\u30d0\u30fc\u30b8\u30e7\u30f3\u306f\u30c9\u30e9\u30a4\u30d0\u30fc\u306b\u3088\u3063\u3066\u7570\u306a\u308a\u307e\u3059\u3002RX 9000 \u30b7\u30ea\u30fc\u30ba\u4ee5\u5916\u3067\u306f FSR 2x \u306e\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u306b 3.1 \u3092\u4f7f\u3044\u307e\u3059\u3002
+help.FrameRate|\u5f93\u6765\u7248\u306e\u4e0a\u9650\u306f 60 FPS \u3067\u3059\u3002\u65b0\u7248\u306f\u8ad6\u7406\u30d7\u30ed\u30bb\u30c3\u30b5\u304c 12 \u500b\u672a\u6e80\u306a\u3089 40 FPS\u3001\u305d\u308c\u4ee5\u5916\u306f 60 FPS \u3067\u3059\u3002
 help.FrameGen|\u30b2\u30fc\u30e0\u672c\u6765\u306e\u30d5\u30ec\u30fc\u30e0\u306e\u9593\u306b\u751f\u6210\u30d5\u30ec\u30fc\u30e0\u3092\u633f\u5165\u3057\u307e\u3059\u3002\u52d5\u304d\u306f\u6ed1\u3089\u304b\u306b\u306a\u308a\u307e\u3059\u304c\u3001\u30b2\u30fc\u30e0\u901f\u5ea6\u3084\u5165\u529b\u306e\u53cd\u5fdc\u306f\u901f\u304f\u306a\u308a\u307e\u305b\u3093\u3002\u5b9f\u30d5\u30ec\u30fc\u30e0\u304c\u7d04 40 fps \u4ee5\u4e0a\u306e\u3068\u304d\u3060\u3051\u4f7f\u3063\u3066\u304f\u3060\u3055\u3044\u3002\u305d\u308c\u672a\u6e80\u3067\u306f\u6b8b\u50cf\u304c\u51fa\u307e\u3059\u3002\nFSR 2x / XeSS 2x: \u3069\u306e\u30ab\u30fc\u30c9\u3067\u3082\u53ef\u3002XeSS 3x / 4x: Intel Arc \u5c02\u7528\uff08\u4ed6\u306e\u30ab\u30fc\u30c9\u306f 2x\uff09\u3002XeSS 3x / 4x (OptiScaler): \u3069\u306e\u30ab\u30fc\u30c9\u3067\u3082\u53ef\u3002OptiFG -> XeFG \u3068 XeLL \u4f4e\u9045\u5ef6\u3092\u4f7f\u7528\uff08Home \u3067\u30e1\u30cb\u30e5\u30fc\u3092\u958b\u304f\uff09\u3002ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG\u3002\u5fc5\u8981\u6642\u306b\u30c0\u30a6\u30f3\u30ed\u30fc\u30c9\u3055\u308c\u3001\u3069\u306e\u30ab\u30fc\u30c9\u3067\u3082\u53ef\u3002\n\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30e9\u30fc\u304c Game \u306e\u5834\u5408\u306f FSR \u3092\u30aa\u30f3\u306b\u3057\u307e\u3059\u3002Anti-Lag 2 \u306f\u30aa\u30d5\u306b\u3057\u307e\u3059\u3002
 help.AntiLag|AMD Radeon Anti-Lag 2: \u5165\u529b\u304b\u3089\u6620\u50cf\u306b\u53cd\u6620\u3055\u308c\u308b\u307e\u3067\u306e\u9045\u5ef6\u3092\u6e1b\u3089\u3057\u307e\u3059\u3002\n2024\u5e74\u4ee5\u964d\u306e\u30c9\u30e9\u30a4\u30d0\u30fc\u3092\u4f7f\u3046 AMD \u30ab\u30fc\u30c9\uff08RX 6000 \u4ee5\u4e0a\uff09\u306e\u307f\u5bfe\u5fdc\u3002\u30d5\u30ec\u30fc\u30e0\u751f\u6210 Off \u307e\u305f\u306f FSR 2x \u3068\u4f75\u7528\u3067\u304d\u307e\u3059\uff0860\u3092\u5b89\u5b9a\u3057\u3066\u8868\u793a\u3059\u308b\u306b\u306f\u3001\u30d5\u30ec\u30fc\u30e0\u30ec\u30fc\u30c8\u3092 '30 game, 60 shown'\u3001\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3092 FSR 2x \u306b\u8a2d\u5b9a\uff09\u3002XeSS\u3001ANR\u3001OptiScaler \u306e\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3068\u306f\u4f75\u7528\u3067\u304d\u307e\u305b\u3093\u3002
 help.CrashFix|\u30ef\u30fc\u30eb\u30c9\u306b\u5165\u3063\u3066\u6570\u79d2\u5f8c\u306b 'device removed' \u3067\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308b AMD \u30ab\u30fc\u30c9\u5411\u3051\u306e\u4fee\u6b63\u3067\u3059\uff08\u4e3b\u306b RX 6000\u3002RX 9000 \u3067\u3082\u9283\u7832\u5e97\u3067\u6539\u5584\u3057\u305f\u4f8b\u304c\u3042\u308a\u307e\u3059\uff09\u3002\nAuto: RX 6000 \u3067\u30aa\u30f3\u3002On: \u3059\u3079\u3066\u306e AMD \u30ab\u30fc\u30c9\u3002\u9283\u7832\u5e97\u3001\u30c0\u30a4\u30d3\u30f3\u30b0\u3001\u5c04\u6483\u5834\u3067\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308b\u5834\u5408\u306b\u9078\u3093\u3067\u304f\u3060\u3055\u3044\uff08RX 9000 \u3067\u306f\u5f71\u304c\u3061\u3089\u3064\u304f\u3053\u3068\u304c\u3042\u308a\u307e\u3059\uff09\u3002\u5909\u66f4\u5f8c\u306e\u521d\u56de\u8d77\u52d5\u3067\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u518d\u30d3\u30eb\u30c9\u3057\u307e\u3059\u3002Off: \u3053\u306e\u8a2d\u5b9a\u304c\u554f\u984c\u3092\u8d77\u3053\u3059\u5834\u5408\u306e\u307f\u3002NVIDIA \u3068 Intel \u306b\u306f\u5f71\u97ff\u3057\u307e\u305b\u3093\u3002
@@ -8395,6 +8524,15 @@ play.detect|\u041f\u043e\u0434\u043e\u0431\u0440\u0430\u0442\u044c \u043b\u0443\
 play.tune|\u041d\u0430\u0441\u0442\u0440\u043e\u0438\u0442\u044c \u043f\u043e\u0434 \u044d\u0442\u043e\u0442 FPS (\u0437\u0430\u043f\u0443\u0441\u043a\u0430\u0435\u0442 \u0438\u0433\u0440\u0443)
 play.tuneStopped|\u0410\u0432\u0442\u043e\u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430 \u043e\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d\u0430. \u041d\u0435\u0434\u043e\u0441\u0442\u0430\u0442\u043e\u0447\u043d\u043e \u0437\u0430\u043c\u0435\u0440\u043e\u0432 FPS \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u0438\u0433\u0440\u044b. \u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430 \u043d\u0435 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0438\u0441\u044c. \u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0438\u0433\u0440\u0443 \u043a\u0430\u043a \u043e\u0431\u044b\u0447\u043d\u043e, \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u0435 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u0438 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435 \u043f\u043e\u043f\u044b\u0442\u043a\u0443.
 play.tuneNote|\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430 \u0437\u0430\u043f\u0443\u0441\u043a\u0430\u0435\u0442 \u0431\u0435\u043d\u0447\u043c\u0430\u0440\u043a: \u0438\u0433\u0440\u0430 \u0441\u0430\u043c\u0430 \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0441\u044f \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u0440\u0430\u0437 (\u0434\u043e 25 \u043c\u0438\u043d\u0443\u0442).
+ui.profLowNote|\u0414\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f \u0441\u043d\u0438\u0436\u0435\u043d\u0430 \u043f\u0440\u0438 \u043e\u0431\u044a\u0451\u043c\u0435 \u0432\u0438\u0434\u0435\u043e\u043f\u0430\u043c\u044f\u0442\u0438 \u043c\u0435\u043d\u0435\u0435 10 \u0413\u0411, \u041e\u0417\u0423 \u043c\u0435\u043d\u0435\u0435 15 \u0413\u0411 \u0438\u043b\u0438 \u043d\u0430 \u043d\u0435\u043a\u043e\u0442\u043e\u0440\u044b\u0445 \u043c\u043e\u0431\u0438\u043b\u044c\u043d\u044b\u0445 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0430\u0445.
+ui.smallCard|\u041c\u0430\u043b\u043e \u0432\u0438\u0434\u0435\u043e\u043f\u0430\u043c\u044f\u0442\u0438. \u0420\u0435\u0436\u0438\u043c Series S \u043c\u043e\u0436\u0435\u0442 \u0441\u043d\u0438\u0437\u0438\u0442\u044c \u0435\u0451 \u0440\u0430\u0441\u0445\u043e\u0434.
+ui.seriesSNoFg|Series S \u0431\u0435\u0437 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0438 \u043a\u0430\u0434\u0440\u043e\u0432
+ui.profileReset|\u0412\u044b\u0431\u043e\u0440 \u043a\u0430\u0440\u0442\u044b \u0441\u0431\u0440\u0430\u0441\u044b\u0432\u0430\u0435\u0442 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u043f\u0440\u043e\u0444\u0438\u043b\u044f. \u0418\u0441\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u044f \u0437\u0430\u0432\u0438\u0441\u044f\u0442 \u043e\u0442 \u0443\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d\u043d\u043e\u0439 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u044b.
+lbl.ProfileRules|\u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438\u0435 \u043f\u0440\u043e\u0444\u0438\u043b\u0438
+opt.Classic|\u041a\u043b\u0430\u0441\u0441\u0438\u0447\u0435\u0441\u043a\u0438\u0439
+opt.Updated|\u041e\u0431\u043d\u043e\u0432\u043b\u0451\u043d\u043d\u044b\u0439
+help.ProfileRules|\u041a\u043b\u0430\u0441\u0441\u0438\u0447\u0435\u0441\u043a\u0438\u0439 \u0440\u0435\u0436\u0438\u043c \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u0442 \u043f\u0440\u0435\u0436\u043d\u0438\u0435 \u0430\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438. \u041e\u0431\u043d\u043e\u0432\u043b\u0451\u043d\u043d\u044b\u0439 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0443, \u0432\u044b\u0431\u0440\u0430\u043d\u043d\u0443\u044e \u0434\u0432\u0438\u0436\u043a\u043e\u043c, \u0438 \u043f\u043e\u0434\u0431\u0438\u0440\u0430\u0435\u0442 \u0434\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044e, \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0435, \u043c\u0430\u0441\u0448\u0442\u0430\u0431 \u0440\u0435\u043d\u0434\u0435\u0440\u0438\u043d\u0433\u0430 \u0438 \u043b\u0438\u043c\u0438\u0442 FPS. \u0420\u0443\u0447\u043d\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u044e\u0442\u0441\u044f.
+ui.confirmDetect|\u0421\u0431\u0440\u043e\u0441\u0438\u0442\u044c \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0433\u0440\u0430\u0444\u0438\u043a\u0438, \u0434\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u0438, \u043b\u0438\u043c\u0438\u0442\u0430 FPS \u0438 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0438 \u043a\u0430\u0434\u0440\u043e\u0432 \u043f\u043e \u043e\u0431\u043d\u043e\u0432\u043b\u0451\u043d\u043d\u043e\u043c\u0443 \u043f\u0440\u043e\u0444\u0438\u043b\u044e? \u0427\u0442\u043e\u0431\u044b \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u0432\u043e\u0438 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438, \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u00ab\u0413\u0440\u0430\u0444\u0438\u043a\u0430 > \u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438\u0435 \u043f\u0440\u043e\u0444\u0438\u043b\u0438\u00bb.
 play.prof.High end|\u0422\u043e\u043f-\u0443\u0440\u043e\u0432\u0435\u043d\u044c \u2014 Series X\n\u041f\u043e\u043b\u043d\u0430\u044f \u0434\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f \u0438 \u0442\u0440\u0430\u0441\u0441\u0438\u0440\u043e\u0432\u043a\u0430 \u043b\u0443\u0447\u0435\u0439, 1080p, FSR 4 Quality, 60 fps. \u041e\u0442 12 \u0413\u0411 VRAM \u0438 24 \u0413\u0411 \u041e\u0417\u0423.
 play.prof.Low end|\u0411\u044e\u0434\u0436\u0435\u0442\u043d\u044b\u0439 \u2014 Series S\n1080p, FSR Performance (\u043f\u043e\u043b\u043e\u0432\u0438\u043d\u0430 \u0440\u0430\u0437\u043c\u0435\u0440\u0430), 60 fps, \u0441\u043d\u0438\u0436\u0435\u043d\u043d\u0430\u044f \u0434\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f \u043c\u0438\u0440\u0430, \u0442\u0435\u043d\u0435\u0439 \u0438 \u043f\u0430\u043c\u044f\u0442\u0438 \u0442\u0435\u043a\u0441\u0442\u0443\u0440. \u0414\u043b\u044f \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442 \u043e\u0442 8 GB, \u041e\u0417\u0423 \u043e\u0442 16 GB.
 play.prof.Ultra|\u2605 Ultra \u2014 \u041c\u0430\u043a\u0441\u0438\u043c\u0430\u043b\u044c\u043d\u044b\u0439 \u041f\u041a\nSeries X \u043d\u0430 \u043c\u0430\u043a\u0441\u0438\u043c\u0443\u043c\u0435: 1440p, FSR Ultra Quality (0.77x), 60 fps, \u043f\u043e\u043b\u043d\u0430\u044f \u0442\u0440\u0430\u0441\u0441\u0438\u0440\u043e\u0432\u043a\u0430 \u043b\u0443\u0447\u0435\u0439 \u0438 \u0443\u043b\u044c\u0442\u0440\u0430-\u0434\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f. \u0420\u0435\u043a\u043e\u043c\u0435\u043d\u0434\u0443\u0435\u0442\u0441\u044f \u043e\u0442 16 GB \u0432\u0438\u0434\u0435\u043e\u043f\u0430\u043c\u044f\u0442\u0438 \u0438 32 GB \u041e\u0417\u0423.
@@ -8476,12 +8614,12 @@ foreach ($RuLn in ($RuData -split "`r?`n")) { if ($RuLn -match '^([^|]+)\|(.*)$'
 # Russian Part 2: help texts, Tools, Controls guide, Switches reference and changelog.
 $RuP2Data = @'
 help.UiScale|\u041c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u0443\u0435\u0442 \u0432\u0435\u0441\u044c \u0438\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430 (\u0448\u0440\u0438\u0444\u0442\u044b, \u0432\u044b\u0441\u043e\u0442\u0443 \u0441\u0442\u0440\u043e\u043a, \u0431\u043e\u043a\u043e\u0432\u0443\u044e \u043f\u0430\u043d\u0435\u043b\u044c, \u043a\u0430\u0440\u0442\u043e\u0447\u043a\u0438 \u0438 \u043a\u043d\u043e\u043f\u043a\u0438) \u0434\u043b\u044f \u0434\u0438\u0441\u043f\u043b\u0435\u0435\u0432 1080p, 1440p \u0438\u043b\u0438 4K. Auto \u043f\u043b\u0430\u0432\u043d\u043e \u043c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u0443\u0435\u0442 \u043f\u043e \u0448\u0438\u0440\u0438\u043d\u0435 \u043e\u043a\u043d\u0430.
-help.Console|\u0427\u0442\u043e \u0438\u0433\u0440\u0430 \u0441\u0447\u0438\u0442\u0430\u0435\u0442 \u0441\u0432\u043e\u0435\u0439 \u043f\u043b\u0430\u0442\u0444\u043e\u0440\u043c\u043e\u0439. Series X: \u043f\u043e\u043b\u043d\u0430\u044f \u0434\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f (\u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u044b \u043e\u0442 12 \u0413\u0411, \u043e\u0442 24 \u0413\u0411 \u041e\u0417\u0423). Series S: \u043c\u0435\u043d\u044c\u0448\u0435 \u043f\u0430\u043c\u044f\u0442\u0438 \u0438 \u0432\u0440\u0435\u043c\u0435\u043d\u0438 GPU (\u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u044b \u043e\u0442 8 \u0413\u0411, \u043e\u0442 16 \u0413\u0411 \u041e\u0417\u0423). Ultra (\u043c\u0430\u043a\u0441\u0438\u043c\u0430\u043b\u044c\u043d\u044b\u0439 \u041f\u041a): Series X \u043d\u0430 \u043c\u0430\u043a\u0441\u0438\u043c\u0443\u043c\u0435 (\u043e\u0442 16 \u0413\u0411 \u0432\u0438\u0434\u0435\u043e\u043f\u0430\u043c\u044f\u0442\u0438, \u043e\u0442 32 \u0413\u0411 \u041e\u0417\u0423). \u0422\u0440\u0430\u0441\u0441\u0438\u0440\u043e\u0432\u043a\u0430 \u043b\u0443\u0447\u0435\u0439 \u043e\u0441\u0442\u0430\u0451\u0442\u0441\u044f \u0432\u043a\u043b\u044e\u0447\u0451\u043d\u043d\u043e\u0439 \u0432\u0435\u0437\u0434\u0435: \u0438\u0433\u0440\u0435 \u043e\u043d\u0430 \u043d\u0443\u0436\u043d\u0430 \u0434\u043b\u044f \u043e\u0441\u0432\u0435\u0449\u0435\u043d\u0438\u044f.\nProfile: X \u043f\u0440\u0438 High end \u0438\u043b\u0438 Ultra, S \u043f\u0440\u0438 Low end. \u041f\u0440\u0438\u043c\u0435\u043d\u044f\u0435\u0442\u0441\u044f \u043f\u0440\u0438 \u0441\u043b\u0435\u0434\u0443\u044e\u0449\u0435\u043c \u0437\u0430\u043f\u0443\u0441\u043a\u0435.
-help.Resolution|\u0420\u0430\u0437\u043c\u0435\u0440, \u0432 \u043a\u043e\u0442\u043e\u0440\u043e\u043c \u0438\u0433\u0440\u0430 \u0440\u0435\u043d\u0434\u0435\u0440\u0438\u0442 \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0443 \u0438 HUD.\nGame: \u0441\u043e\u0431\u0441\u0442\u0432\u0435\u043d\u043d\u044b\u0439 \u0440\u0430\u0437\u043c\u0435\u0440 \u0438\u0433\u0440\u044b (4K \u043d\u0430 Series X). \u041c\u0435\u043d\u044c\u0448\u0435 \u2014 \u0431\u044b\u0441\u0442\u0440\u0435\u0435. Monitor: \u0440\u0430\u0437\u043c\u0435\u0440 \u044d\u0442\u043e\u0433\u043e \u043c\u043e\u043d\u0438\u0442\u043e\u0440\u0430 (1440p \u043d\u0430 \u043c\u043e\u043d\u0438\u0442\u043e\u0440\u0435 1440p, \u043c\u0430\u043a\u0441\u0438\u043c\u0443\u043c 4K). Profile: Monitor \u043f\u0440\u0438 High end, 1080p \u043f\u0440\u0438 Low end.
-help.Upscaler|\u0427\u0442\u043e \u0440\u0430\u0441\u0442\u044f\u0433\u0438\u0432\u0430\u0435\u0442 \u043e\u0442\u0440\u0435\u043d\u0434\u0435\u0440\u0435\u043d\u043d\u0443\u044e \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0443 \u0434\u043e \u0432\u044b\u0445\u043e\u0434\u043d\u043e\u0433\u043e \u0440\u0430\u0437\u043c\u0435\u0440\u0430.\nGame: \u0432\u0441\u0442\u0440\u043e\u0435\u043d\u043d\u044b\u0439 FSR \u0438\u0433\u0440\u044b. FSR: AMD FSR 4 (ML) \u043d\u0430 RX 9000, \u043b\u0438\u0431\u043e FSR 3.1 \u043d\u0430 RX 6000/7000, NVIDIA \u0438 Intel. XeSS: Intel XeSS (\u0441\u0430\u043c\u044b\u0439 \u0447\u0451\u0442\u043a\u0438\u0439 \u043d\u0430 Intel Arc, \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u043d\u0430 \u043b\u044e\u0431\u043e\u0439 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0435). Off: \u043d\u0430\u0442\u0438\u0432\u043d\u044b\u0439 \u0432\u044b\u0432\u043e\u0434 \u0431\u0435\u0437 \u0430\u043f\u0441\u043a\u0435\u0439\u043b\u0430.\n\u0413\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0438 \u043a\u0430\u0434\u0440\u043e\u0432 \u043d\u0443\u0436\u0435\u043d FSR \u0438\u043b\u0438 XeSS.
-help.UpscaleQuality|\u0412\u043d\u0443\u0442\u0440\u0435\u043d\u043d\u0438\u0439 \u043c\u0430\u0441\u0448\u0442\u0430\u0431 \u0440\u0435\u043d\u0434\u0435\u0440\u0430 \u043f\u0435\u0440\u0435\u0434 \u0430\u043f\u0441\u043a\u0435\u0439\u043b\u043e\u043c FSR \u0438\u043b\u0438 XeSS:\n- Native (1.0x): \u043f\u043e\u043b\u043d\u043e\u0435 \u0432\u044b\u0445\u043e\u0434\u043d\u043e\u0435 \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0435 (\u0442\u043e\u043b\u044c\u043a\u043e \u0441\u0433\u043b\u0430\u0436\u0438\u0432\u0430\u043d\u0438\u0435) \u2014 \u0441\u0430\u043c\u0430\u044f \u0447\u0451\u0442\u043a\u0430\u044f \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430, \u043c\u0430\u043a\u0441\u0438\u043c\u0430\u043b\u044c\u043d\u0430\u044f \u043d\u0430\u0433\u0440\u0443\u0437\u043a\u0430 \u043d\u0430 GPU\n- Ultra Quality (0.77x / \u043c\u0430\u0441\u0448\u0442\u0430\u0431 1.3x): \u043f\u043e\u0447\u0442\u0438 \u043d\u0430\u0442\u0438\u0432\u043d\u0430\u044f \u0447\u0451\u0442\u043a\u043e\u0441\u0442\u044c \u0441 \u043d\u0435\u0431\u043e\u043b\u044c\u0448\u0438\u043c \u043f\u0440\u0438\u0440\u043e\u0441\u0442\u043e\u043c FPS\n- Quality (0.67x / \u043c\u0430\u0441\u0448\u0442\u0430\u0431 1.5x): 2/3 \u043f\u043e \u043a\u0430\u0436\u0434\u043e\u0439 \u043e\u0441\u0438 (1440p -> 960p, 4K -> 1440p) \u2014 \u043b\u0443\u0447\u0448\u0438\u0439 \u0431\u0430\u043b\u0430\u043d\u0441\n- Balanced (0.58x / \u043c\u0430\u0441\u0448\u0442\u0430\u0431 1.72x): \u0445\u043e\u0440\u043e\u0448\u0438\u0439 \u043a\u043e\u043c\u043f\u0440\u043e\u043c\u0438\u0441\u0441 \u0434\u043b\u044f \u0442\u044f\u0436\u0451\u043b\u044b\u0445 \u0441\u0446\u0435\u043d\n- Performance (0.50x / \u043c\u0430\u0441\u0448\u0442\u0430\u0431 2.0x): \u043f\u043e\u043b\u043e\u0432\u0438\u043d\u0430 \u043f\u043e \u043a\u0430\u0436\u0434\u043e\u0439 \u043e\u0441\u0438 (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / \u043c\u0430\u0441\u0448\u0442\u0430\u0431 3.0x): \u0442\u0440\u0435\u0442\u044c \u043f\u043e \u043a\u0430\u0436\u0434\u043e\u0439 \u043e\u0441\u0438 \u2014 \u043c\u0430\u043a\u0441\u0438\u043c\u0443\u043c FPS, \u0441\u0430\u043c\u0430\u044f \u043c\u044f\u0433\u043a\u0430\u044f \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430\n\u0420\u0430\u0431\u043e\u0442\u0430\u0435\u0442, \u0442\u043e\u043b\u044c\u043a\u043e \u0435\u0441\u043b\u0438 Upscaler \u2014 FSR \u0438\u043b\u0438 XeSS. \u041f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e \u0432 Profile: Native \u043d\u0430 1080p, Quality \u0432\u044b\u0448\u0435 1080p \u043f\u0440\u0438 High end; Performance \u043f\u0440\u0438 Low end.
-help.FsrVersion|\u0412\u0435\u0440\u0441\u0438\u044f AMD FidelityFX Super Resolution \u0434\u043b\u044f \u0430\u043f\u0441\u043a\u0435\u0439\u043b\u0430 FSR \u0438 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0438 \u043a\u0430\u0434\u0440\u043e\u0432 FSR 2x.\nAuto: FSR 4 \u043d\u0430 RX 9000 \u0438 FSR 3.1 \u043d\u0430 \u0432\u0441\u0435\u0445 \u043e\u0441\u0442\u0430\u043b\u044c\u043d\u044b\u0445 GPU. \u0412\u044b\u0431\u043e\u0440 3.1 \u043d\u0430 RX 9000 \u0432\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u0431\u043e\u043b\u0435\u0435 \u043b\u0451\u0433\u043a\u0438\u0439 \u0430\u043d\u0430\u043b\u0438\u0442\u0438\u0447\u0435\u0441\u043a\u0438\u0439 \u0448\u0435\u0439\u0434\u0435\u0440\u043d\u044b\u0439 \u043f\u0443\u0442\u044c \u2014 \u0434\u043b\u044f \u0431\u043e\u043b\u044c\u0448\u0435\u0433\u043e FPS \u0432\u043c\u0435\u0441\u0442\u043e ML-\u0440\u0435\u043a\u043e\u043d\u0441\u0442\u0440\u0443\u043a\u0446\u0438\u0438.
-help.FrameRate|\u041b\u0438\u043c\u0438\u0442 \u0447\u0430\u0441\u0442\u043e\u0442\u044b \u043a\u0430\u0434\u0440\u043e\u0432. \u0418\u0433\u0440\u0430 \u0438\u0434\u0451\u0442 \u0441 \u043d\u043e\u0440\u043c\u0430\u043b\u044c\u043d\u043e\u0439 \u0441\u043a\u043e\u0440\u043e\u0441\u0442\u044c\u044e \u043f\u0440\u0438 \u043b\u044e\u0431\u043e\u043c FPS (\u0435\u0451 \u0442\u0430\u0439\u043c\u0435\u0440\u044b \u0441\u043b\u0435\u0434\u0443\u044e\u0442 \u0440\u0435\u0430\u043b\u044c\u043d\u043e\u043c\u0443 \u0432\u0440\u0435\u043c\u0435\u043d\u0438).\n60: \u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e. Uncapped: \u043a\u0430\u043a \u043c\u043e\u0436\u043d\u043e \u0431\u044b\u0441\u0442\u0440\u0435\u0435. 30 game, 60 shown: \u0438\u0433\u0440\u0430 \u043d\u0430 30 \u0438 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u044f \u043a\u0430\u0434\u0440\u043e\u0432 FSR \u0434\u043e 60 (\u043f\u043b\u0430\u0432\u043d\u0435\u0435 \u043d\u0430 \u0441\u043b\u0430\u0431\u044b\u0445 \u041f\u041a).\nProfile: 60.
+help.Console|\u041f\u0440\u043e\u0444\u0438\u043b\u044c \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 Series X. \u0415\u0441\u043b\u0438 \u043d\u0435 \u0445\u0432\u0430\u0442\u0430\u0435\u0442 \u0432\u0438\u0434\u0435\u043e\u043f\u0430\u043c\u044f\u0442\u0438, \u043f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 Series S.
+help.Resolution|\u041a\u043b\u0430\u0441\u0441\u0438\u0447\u0435\u0441\u043a\u0438\u0439 \u043f\u0440\u043e\u0444\u0438\u043b\u044c \u043e\u0440\u0438\u0435\u043d\u0442\u0438\u0440\u0443\u0435\u0442\u0441\u044f \u043d\u0430 \u043c\u043e\u043d\u0438\u0442\u043e\u0440. \u041e\u0431\u043d\u043e\u0432\u043b\u0451\u043d\u043d\u044b\u0439 \u0443\u0447\u0438\u0442\u044b\u0432\u0430\u0435\u0442 \u044d\u043a\u0440\u0430\u043d \u0438 \u043f\u0430\u043c\u044f\u0442\u044c, \u043c\u0430\u043a\u0441\u0438\u043c\u0443\u043c 1440p. \u0412\u0430\u0440\u0438\u0430\u043d\u0442 \u00ab\u0418\u0433\u0440\u0430\u00bb \u043e\u0441\u0442\u0430\u0432\u043b\u044f\u0435\u0442 \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0435 \u0441\u0430\u043c\u043e\u0439 \u0438\u0433\u0440\u044b.
+help.Upscaler|\u041f\u0440\u043e\u0444\u0438\u043b\u044c \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 FSR. \u041c\u043e\u0436\u043d\u043e \u0432\u044b\u0431\u0440\u0430\u0442\u044c XeSS, \u0432\u0441\u0442\u0440\u043e\u0435\u043d\u043d\u043e\u0435 \u043c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u0435 \u0438\u0433\u0440\u044b \u0438\u043b\u0438 \u043e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u044c \u043c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u0435. \u0414\u043b\u044f \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0438 \u043a\u0430\u0434\u0440\u043e\u0432 \u043d\u0443\u0436\u0435\u043d FSR \u0438\u043b\u0438 XeSS.
+help.UpscaleQuality|\u0412\u043d\u0443\u0442\u0440\u0435\u043d\u043d\u0438\u0439 \u043c\u0430\u0441\u0448\u0442\u0430\u0431 \u0440\u0435\u043d\u0434\u0435\u0440\u0430 \u043f\u0435\u0440\u0435\u0434 \u0430\u043f\u0441\u043a\u0435\u0439\u043b\u043e\u043c FSR \u0438\u043b\u0438 XeSS:\n- Native (1.0x): \u043f\u043e\u043b\u043d\u043e\u0435 \u0432\u044b\u0445\u043e\u0434\u043d\u043e\u0435 \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0435 (\u0442\u043e\u043b\u044c\u043a\u043e \u0441\u0433\u043b\u0430\u0436\u0438\u0432\u0430\u043d\u0438\u0435) \u2014 \u0441\u0430\u043c\u0430\u044f \u0447\u0451\u0442\u043a\u0430\u044f \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430, \u043c\u0430\u043a\u0441\u0438\u043c\u0430\u043b\u044c\u043d\u0430\u044f \u043d\u0430\u0433\u0440\u0443\u0437\u043a\u0430 \u043d\u0430 GPU\n- Ultra Quality (0.77x / \u043c\u0430\u0441\u0448\u0442\u0430\u0431 1.3x): \u043f\u043e\u0447\u0442\u0438 \u043d\u0430\u0442\u0438\u0432\u043d\u0430\u044f \u0447\u0451\u0442\u043a\u043e\u0441\u0442\u044c \u0441 \u043d\u0435\u0431\u043e\u043b\u044c\u0448\u0438\u043c \u043f\u0440\u0438\u0440\u043e\u0441\u0442\u043e\u043c FPS\n- Quality (0.67x / \u043c\u0430\u0441\u0448\u0442\u0430\u0431 1.5x): 2/3 \u043f\u043e \u043a\u0430\u0436\u0434\u043e\u0439 \u043e\u0441\u0438 (1440p -> 960p, 4K -> 1440p) \u2014 \u043b\u0443\u0447\u0448\u0438\u0439 \u0431\u0430\u043b\u0430\u043d\u0441\n- Balanced (0.58x / \u043c\u0430\u0441\u0448\u0442\u0430\u0431 1.72x): \u0445\u043e\u0440\u043e\u0448\u0438\u0439 \u043a\u043e\u043c\u043f\u0440\u043e\u043c\u0438\u0441\u0441 \u0434\u043b\u044f \u0442\u044f\u0436\u0451\u043b\u044b\u0445 \u0441\u0446\u0435\u043d\n- Performance (0.50x / \u043c\u0430\u0441\u0448\u0442\u0430\u0431 2.0x): \u043f\u043e\u043b\u043e\u0432\u0438\u043d\u0430 \u043f\u043e \u043a\u0430\u0436\u0434\u043e\u0439 \u043e\u0441\u0438 (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / \u043c\u0430\u0441\u0448\u0442\u0430\u0431 3.0x): \u0442\u0440\u0435\u0442\u044c \u043f\u043e \u043a\u0430\u0436\u0434\u043e\u0439 \u043e\u0441\u0438 \u2014 \u043c\u0430\u043a\u0441\u0438\u043c\u0443\u043c FPS, \u0441\u0430\u043c\u0430\u044f \u043c\u044f\u0433\u043a\u0430\u044f \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430\n\u041f\u0440\u0438 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u043d\u0438\u0438 FSR \u0438\u043b\u0438 XeSS \u043f\u0440\u043e\u0444\u0438\u043b\u044c \u043f\u043e\u0434\u0431\u0438\u0440\u0430\u0435\u0442 \u043c\u0430\u0441\u0448\u0442\u0430\u0431 \u043f\u043e\u0434 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0443 \u0438 \u044d\u043a\u0440\u0430\u043d.
+help.FsrVersion|\u0412 \u0440\u0435\u0436\u0438\u043c\u0435 \u00ab\u0410\u0432\u0442\u043e\u00bb \u0437\u0430\u043f\u0440\u0430\u0448\u0438\u0432\u0430\u0435\u0442\u0441\u044f FSR 4.1 \u0434\u043b\u044f \u043c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u044f. \u0414\u043e\u0441\u0442\u0443\u043f\u043d\u0430\u044f \u0432\u0435\u0440\u0441\u0438\u044f \u0437\u0430\u0432\u0438\u0441\u0438\u0442 \u043e\u0442 \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u0430. \u041d\u0430 \u043a\u0430\u0440\u0442\u0430\u0445 \u0432\u043d\u0435 \u0441\u0435\u0440\u0438\u0438 RX 9000 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u044f \u043a\u0430\u0434\u0440\u043e\u0432 FSR 2x \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 \u0432\u0435\u0440\u0441\u0438\u044e 3.1.
+help.FrameRate|\u0412 \u043a\u043b\u0430\u0441\u0441\u0438\u0447\u0435\u0441\u043a\u043e\u043c \u043f\u0440\u043e\u0444\u0438\u043b\u0435 \u043b\u0438\u043c\u0438\u0442 \u0441\u043e\u0441\u0442\u0430\u0432\u043b\u044f\u0435\u0442 60 FPS. \u0412 \u043e\u0431\u043d\u043e\u0432\u043b\u0451\u043d\u043d\u043e\u043c \u043f\u0440\u0438 \u0447\u0438\u0441\u043b\u0435 \u043b\u043e\u0433\u0438\u0447\u0435\u0441\u043a\u0438\u0445 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u043e\u0440\u043e\u0432 \u043c\u0435\u043d\u044c\u0448\u0435 12 \u043b\u0438\u043c\u0438\u0442 \u0440\u0430\u0432\u0435\u043d 40 FPS, \u0432 \u043e\u0441\u0442\u0430\u043b\u044c\u043d\u044b\u0445 \u0441\u043b\u0443\u0447\u0430\u044f\u0445 \u2014 60.
 help.FrameGen|\u0414\u043e\u043f\u043e\u043b\u043d\u0438\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u043a\u0430\u0434\u0440\u044b \u043c\u0435\u0436\u0434\u0443 \u043a\u0430\u0434\u0440\u0430\u043c\u0438 \u0441\u0430\u043c\u043e\u0439 \u0438\u0433\u0440\u044b: \u0434\u0432\u0438\u0436\u0435\u043d\u0438\u0435 \u043f\u043b\u0430\u0432\u043d\u0435\u0435, \u043d\u043e \u0441\u043a\u043e\u0440\u043e\u0441\u0442\u044c \u0438\u0433\u0440\u044b \u0438 \u043e\u0442\u043a\u043b\u0438\u043a \u0432\u0432\u043e\u0434\u0430 \u043d\u0435 \u0440\u0430\u0441\u0442\u0443\u0442. \u0412\u043a\u043b\u044e\u0447\u0430\u0439\u0442\u0435 \u043e\u0442 \u043f\u0440\u0438\u043c\u0435\u0440\u043d\u043e 40 \u0440\u0435\u0430\u043b\u044c\u043d\u044b\u0445 fps; \u043d\u0438\u0436\u0435 \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430 \u0441\u043c\u0430\u0437\u044b\u0432\u0430\u0435\u0442\u0441\u044f.\nFSR 2x / XeSS 2x: \u043b\u044e\u0431\u0430\u044f \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0430. XeSS 3x / 4x: \u0442\u043e\u043b\u044c\u043a\u043e Intel Arc (\u043d\u0430 \u0434\u0440\u0443\u0433\u0438\u0445 \u043a\u0430\u0440\u0442\u0430\u0445 \u0431\u0443\u0434\u0435\u0442 2x). XeSS 3x / 4x (OptiScaler): \u043b\u044e\u0431\u0430\u044f \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0430 \u0447\u0435\u0440\u0435\u0437 OptiFG -> XeFG \u0441 \u043d\u0438\u0437\u043a\u043e\u0439 \u0437\u0430\u0434\u0435\u0440\u0436\u043a\u043e\u0439 XeLL (Home \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u0435\u0442 \u043c\u0435\u043d\u044e). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, \u0441\u043a\u0430\u0447\u0438\u0432\u0430\u0435\u0442\u0441\u044f \u043f\u043e \u0437\u0430\u043f\u0440\u043e\u0441\u0443, \u043b\u044e\u0431\u0430\u044f \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0430.\n\u0412\u043a\u043b\u044e\u0447\u0430\u0435\u0442 FSR, \u0435\u0441\u043b\u0438 \u0430\u043f\u0441\u043a\u0435\u0439\u043b\u0435\u0440 \u2014 Game. \u041e\u0442\u043a\u043b\u044e\u0447\u0430\u0435\u0442 Anti-Lag 2.
 help.AntiLag|AMD Radeon Anti-Lag 2: \u043c\u0435\u043d\u044c\u0448\u0435 \u0437\u0430\u0434\u0435\u0440\u0436\u043a\u0430 \u043c\u0435\u0436\u0434\u0443 \u0432\u0430\u0448\u0438\u043c \u0432\u0432\u043e\u0434\u043e\u043c \u0438 \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u043e\u0439.\n\u0422\u043e\u043b\u044c\u043a\u043e \u043a\u0430\u0440\u0442\u044b AMD \u0441 \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u043e\u043c 2024 \u0433\u043e\u0434\u0430 \u0438\u043b\u0438 \u043d\u043e\u0432\u0435\u0435 (RX 6000 \u0438 \u0432\u044b\u0448\u0435). \u0420\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u043f\u0440\u0438 Frame generation Off \u0438\u043b\u0438 FSR 2x (\u0434\u043b\u044f \u0441\u0442\u0430\u0431\u0438\u043b\u044c\u043d\u044b\u0445 60 \u043d\u0430 \u044d\u043a\u0440\u0430\u043d\u0435: \u0447\u0430\u0441\u0442\u043e\u0442\u0430 '30 game, 60 shown' \u0441 Frame generation FSR 2x); \u043d\u0435 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u0441 XeSS, ANR \u0438 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0435\u0439 \u043a\u0430\u0434\u0440\u043e\u0432 OptiScaler.
 help.CrashFix|\u0418\u0441\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u0435 \u0434\u043b\u044f \u043a\u0430\u0440\u0442 AMD, \u043a\u043e\u0442\u043e\u0440\u044b\u0435 \u0432\u044b\u043b\u0435\u0442\u0430\u044e\u0442 \u0441 'device removed' \u0447\u0435\u0440\u0435\u0437 \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u0441\u0435\u043a\u0443\u043d\u0434 \u043f\u043e\u0441\u043b\u0435 \u0432\u0445\u043e\u0434\u0430 \u0432 \u043c\u0438\u0440 (\u0432 \u043e\u0441\u043d\u043e\u0432\u043d\u043e\u043c RX 6000; \u043f\u043e\u043c\u043e\u0433\u043b\u043e \u0438 RX 9000 \u0432 \u043e\u0440\u0443\u0436\u0435\u0439\u043d\u043e\u043c \u043c\u0430\u0433\u0430\u0437\u0438\u043d\u0435).\nAuto: \u0432\u043a\u043b\u044e\u0447\u0435\u043d\u043e \u0434\u043b\u044f RX 6000. On: \u0434\u043b\u044f \u0432\u0441\u0435\u0445 \u043a\u0430\u0440\u0442 AMD \u2014 \u0432\u044b\u0431\u0438\u0440\u0430\u0439\u0442\u0435, \u0435\u0441\u043b\u0438 \u0438\u0433\u0440\u0430 \u0432\u044b\u043b\u0435\u0442\u0430\u0435\u0442 \u0432 \u043e\u0440\u0443\u0436\u0435\u0439\u043d\u043e\u043c \u043c\u0430\u0433\u0430\u0437\u0438\u043d\u0435, \u043f\u0440\u0438 \u043d\u044b\u0440\u044f\u043d\u0438\u0438 \u0438\u043b\u0438 \u0432 \u0442\u0438\u0440\u0435 (\u043d\u0430 RX 9000 \u043c\u043e\u0436\u0435\u0442 \u0432\u044b\u0437\u044b\u0432\u0430\u0442\u044c \u043c\u0435\u0440\u0446\u0430\u043d\u0438\u0435 \u0442\u0435\u043d\u0435\u0439). \u041f\u0435\u0440\u0432\u044b\u0439 \u0437\u0430\u043f\u0443\u0441\u043a \u043f\u043e\u0441\u043b\u0435 \u0441\u043c\u0435\u043d\u044b \u043f\u0435\u0440\u0435\u0441\u043e\u0431\u0438\u0440\u0430\u0435\u0442 \u0448\u0435\u0439\u0434\u0435\u0440\u044b. Off: \u0442\u043e\u043b\u044c\u043a\u043e \u0435\u0441\u043b\u0438 \u0432\u044b\u0437\u044b\u0432\u0430\u0435\u0442 \u043f\u0440\u043e\u0431\u043b\u0435\u043c\u044b. \u041d\u0435 \u0432\u043b\u0438\u044f\u0435\u0442 \u043d\u0430 NVIDIA \u0438 Intel.
@@ -8728,6 +8866,15 @@ play.detect|Beste Einstellungen f\u00fcr diesen PC erkennen
 play.tune|Auf diese FPS abstimmen (startet das Spiel)
 play.tuneStopped|Die automatische Anpassung wurde wegen zu weniger FPS-Messungen im Spiel gestoppt. Die Launcher-Einstellungen bleiben unver\u00e4ndert. Starte das Spiel normal und lade einen Spielstand, bevor du es erneut versuchst.
 play.tuneNote|Das Abstimmen startet einen Benchmark: Das Spiel startet mehrmals selbst neu (bis zu 25 Min.).
+ui.profLowNote|Weniger Details bei unter 10 GB VRAM, unter 15 GB RAM oder bestimmten mobilen GPUs.
+ui.smallCard|Knapper Grafikspeicher. Series S kann den Verbrauch senken.
+ui.seriesSNoFg|Series S ohne Frame Generation
+ui.profileReset|Die Kartenauswahl setzt Profileinstellungen zur\u00fcck. GPU-Korrekturen richten sich nach deiner Hardware.
+lbl.ProfileRules|Automatische Profile
+opt.Classic|Klassisch
+opt.Updated|Aktualisiert
+help.ProfileRules|Klassisch beh\u00e4lt die bisherigen automatischen Einstellungen. Aktualisiert nutzt die vom Spiel gew\u00e4hlte GPU und passt Details, Aufl\u00f6sung, Skalierung und FPS-Limit an. Manuelle Einstellungen bleiben erhalten.
+ui.confirmDetect|Grafik, Details, FPS-Limit und Frame Generation auf das aktualisierte Profil zur\u00fccksetzen? Unter Grafik > Automatische Profile kannst du wechseln und deine Einstellungen behalten.
 play.prof.High end|High End \u2014 Series X\nVolle Spieldetails und Raytracing, 1080p, FSR 4 in nativer Gr\u00f6\u00dfe (nur Kantengl\u00e4ttung), 60-fps-Limit. F\u00fcr Karten ab 12 GB, ab 24 GB RAM.
 play.prof.Low end|Low End \u2014 Series S\n1080p, FSR Performance (halbe Gr\u00f6\u00dfe), 60 fps, weniger Weltdetails, Schatten und Texturspeicher. F\u00fcr Karten ab 8 GB, ab 16 GB RAM.
 play.prof.Ultra|\u2605 Ultra \u2014 Maximaler PC\nSeries X voll aufgedreht: 1440p, FSR Ultra Quality (0.77x), 60 fps, volles Raytracing und Ultra-Details. Empfohlen ab 16 GB VRAM / 32 GB RAM.
@@ -8809,12 +8956,12 @@ foreach ($DeLn in ($DeData -split "`r?`n")) { if ($DeLn -match '^([^|]+)\|(.*)$'
 # German Part 2: help texts, Tools, Controls guide, Switches reference and changelog.
 $DeP2Data = @'
 help.UiScale|Skaliert die gesamte Launcher-Oberfl\u00e4che (Schriften, Zeilenh\u00f6hen, Seitenleiste, Karten und Buttons) f\u00fcr 1080p-, 1440p- oder 4K-Displays. Auto skaliert gleichm\u00e4\u00dfig mit der Fensterbreite.
-help.Console|Was das Spiel f\u00fcr seine Plattform h\u00e4lt. Series X: volle Details (Karten ab 12 GB, ab 24 GB RAM). Series S: weniger Speicher und GPU-Zeit (Karten ab 8 GB, ab 16 GB RAM). Ultra (Maxed PC): Series X voll ausgereizt (ab 16 GB VRAM, ab 32 GB RAM). Raytracing bleibt \u00fcberall aktiviert: Das Spiel braucht es f\u00fcr seine Beleuchtung.\nProfile: X bei High end oder Ultra, S bei Low end. Gilt ab dem n\u00e4chsten Start.
-help.Resolution|Die Gr\u00f6\u00dfe, in der das Spiel Bild und HUD rendert.\nGame: die eigene (4K auf Series X). Kleinere Gr\u00f6\u00dfen sind schneller. Monitor: die Gr\u00f6\u00dfe dieses Monitors (1440p auf einem 1440p-Monitor, h\u00f6chstens 4K). Profile: Monitor bei High end, 1080p bei Low end.
-help.Upscaler|Was das gerenderte Bild auf die Ausgabegr\u00f6\u00dfe hochskaliert.\nGame: das eingebaute FSR des Spiels. FSR: AMD FSR 4 (ML) auf RX 9000, oder FSR 3.1 auf RX 6000/7000, NVIDIA und Intel. XeSS: Intel XeSS (am sch\u00e4rfsten auf Intel Arc, l\u00e4uft auf jeder Karte). Off: native Ausgabe ohne Upscaling.\nFrame Generation braucht FSR oder XeSS.
-help.UpscaleQuality|Interne Render-Skalierung vor dem FSR- oder XeSS-Upscaling:\n- Native (1.0x): volle Ausgabeaufl\u00f6sung (nur Kantengl\u00e4ttung) \u2014 sch\u00e4rfstes Bild, h\u00f6chste GPU-Last\n- Ultra Quality (0.77x / 1.3x Skalierung): fast native Sch\u00e4rfe mit leichtem FPS-Plus\n- Quality (0.67x / 1.5x Skalierung): 2/3 pro Achse (1440p -> 960p, 4K -> 1440p) \u2014 beste Balance\n- Balanced (0.58x / 1.72x Skalierung): guter Mittelweg f\u00fcr fordernde Szenen\n- Performance (0.50x / 2.0x Skalierung): halbe Aufl\u00f6sung pro Achse (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / 3.0x Skalierung): ein Drittel pro Achse \u2014 maximale FPS, weichstes Bild\nNur aktiv, wenn Upscaler auf FSR oder XeSS steht. Profile-Standard: Native bei 1080p, Quality \u00fcber 1080p bei High end; Performance bei Low end.
-help.FsrVersion|W\u00e4hlt die AMD-FidelityFX-Super-Resolution-Version f\u00fcr FSR-Upscaling und FSR-2x-Frame-Generation.\nAuto: FSR 4 auf RX-9000-GPUs und FSR 3.1 auf allen anderen. Wer auf einer RX 9000 3.1 w\u00e4hlt, erzwingt den leichteren analytischen Shader-Pfad, falls du mehr FPS statt ML-Rekonstruktion willst.
-help.FrameRate|Das Bildraten-Limit. Das Spiel l\u00e4uft bei jeder Bildrate mit normaler Geschwindigkeit (seine Timer folgen der Echtzeit).\n60: Standard. Uncapped: so schnell der PC kann. 30 game, 60 shown: das Spiel mit 30 und FSR Frame Generation auf 60 (fl\u00fcssiger auf schwachen PCs).\nProfile: 60.
+help.Console|Das Profil verwendet Series X. Probiere bei knappem Grafikspeicher Series S aus.
+help.Resolution|Das klassische Profil folgt dem Monitor. Das aktualisierte Profil passt die Aufl\u00f6sung an Bildschirm und Speicher an, bis 1440p. Spiel verwendet die Aufl\u00f6sung des Spiels.
+help.Upscaler|Das Profil nutzt FSR. Du kannst XeSS oder die Skalierung des Spiels w\u00e4hlen oder die Skalierung ausschalten. Frame Generation erfordert FSR oder XeSS.
+help.UpscaleQuality|Interne Render-Skalierung vor dem FSR- oder XeSS-Upscaling:\n- Native (1.0x): volle Ausgabeaufl\u00f6sung (nur Kantengl\u00e4ttung) \u2014 sch\u00e4rfstes Bild, h\u00f6chste GPU-Last\n- Ultra Quality (0.77x / 1.3x Skalierung): fast native Sch\u00e4rfe mit leichtem FPS-Plus\n- Quality (0.67x / 1.5x Skalierung): 2/3 pro Achse (1440p -> 960p, 4K -> 1440p) \u2014 beste Balance\n- Balanced (0.58x / 1.72x Skalierung): guter Mittelweg f\u00fcr fordernde Szenen\n- Performance (0.50x / 2.0x Skalierung): halbe Aufl\u00f6sung pro Achse (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / 3.0x Skalierung): ein Drittel pro Achse \u2014 maximale FPS, weichstes Bild\nBei FSR oder XeSS w\u00e4hlt das Profil die Skalierung je nach Grafikkarte und Bildschirm.
+help.FsrVersion|Auto fordert FSR 4.1 f\u00fcr die Skalierung an. Die verf\u00fcgbare Version h\u00e4ngt vom Treiber ab. Au\u00dferhalb der RX-9000-Serie nutzt FSR 2x f\u00fcr Frame Generation die Version 3.1.
+help.FrameRate|Das klassische Profil begrenzt auf 60 FPS. Das aktualisierte Profil begrenzt bei weniger als 12 logischen Prozessoren auf 40 FPS, sonst auf 60.
 help.FrameGen|Zus\u00e4tzlich erzeugte Bilder zwischen den eigenen des Spiels: fl\u00fcssigere Bewegung, aber weder h\u00f6heres Spieltempo noch weniger Eingabeverz\u00f6gerung. Erst ab etwa 40 echten fps nutzen; darunter verschmiert das Bild.\nFSR 2x / XeSS 2x: jede Karte. XeSS 3x / 4x: nur Intel Arc (andere Karten bekommen 2x). XeSS 3x / 4x (OptiScaler): jede Karte \u00fcber OptiFG -> XeFG mit XeLL-Low-Latency (Einfg \u00f6ffnet das Men\u00fc). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, wird bei Bedarf geladen, jede Karte.\nSchaltet FSR ein, wenn der Upscaler Game ist. Schaltet Anti-Lag 2 aus.
 help.AntiLag|AMD Radeon Anti-Lag 2: weniger Verz\u00f6gerung zwischen deiner Eingabe und dem Bild.\nNur AMD-Karten mit Treiber von 2024 oder neuer (RX 6000 und h\u00f6her). Funktioniert mit Frame Generation Off oder FSR 2x (f\u00fcr stabile 60 angezeigte: Bildrate '30 game, 60 shown' mit Frame Generation FSR 2x); nicht mit XeSS, ANR oder der Frame Generation von OptiScaler.
 help.CrashFix|Fix f\u00fcr AMD-Karten, die wenige Sekunden nach dem Betreten der Welt mit 'device removed' abst\u00fcrzen (meist RX 6000; half auch einer RX 9000 im Waffenladen).\nAuto: an f\u00fcr RX 6000. On: jede AMD-Karte \u2014 w\u00e4hle es, wenn das Spiel im Waffenladen, beim Tauchen oder auf dem Schie\u00dfstand abst\u00fcrzt (auf RX 9000 kann es Schatten flackern lassen). Der erste Start nach einer \u00c4nderung baut die Shader neu. Off: nur, wenn es Probleme macht. Keine Wirkung auf NVIDIA oder Intel.
@@ -9062,6 +9209,15 @@ play.detect|Bu PC i\u00e7in en iyi ayarlar\u0131 alg\u0131la
 play.tune|Bu fps i\u00e7in ayarla (oyunu \u00e7al\u0131\u015ft\u0131r\u0131r)
 play.tuneStopped|Oyun s\u0131ras\u0131nda yeterli FPS \u00f6l\u00e7\u00fcm\u00fc al\u0131namad\u0131\u011f\u0131 i\u00e7in otomatik ayarlama durduruldu. Ba\u015flat\u0131c\u0131 ayarlar\u0131 de\u011fi\u015fmedi. Tekrar denemeden \u00f6nce oyunu normal \u015fekilde ba\u015flat\u0131p bir kay\u0131t y\u00fckleyin.
 play.tuneNote|Ayarlama bir k\u0131yaslama \u00e7al\u0131\u015ft\u0131r\u0131r: oyun kendili\u011finden birka\u00e7 kez yeniden ba\u015flar (en fazla 25 dk).
+ui.profLowNote|10 GB alt\u0131 VRAM, 15 GB alt\u0131 RAM veya baz\u0131 mobil ekran kartlar\u0131nda ayr\u0131nt\u0131 d\u00fczeyi azal\u0131r.
+ui.smallCard|Ekran kart\u0131 belle\u011fi s\u0131n\u0131rl\u0131. Series S bellek kullan\u0131m\u0131n\u0131 azaltabilir.
+ui.seriesSNoFg|Series S, kare \u00fcretimi kapal\u0131
+ui.profileReset|Kart se\u00e7imi profil ayarlar\u0131n\u0131 s\u0131f\u0131rlar. GPU d\u00fczeltmeleri ger\u00e7ek donan\u0131ma g\u00f6re uygulan\u0131r.
+lbl.ProfileRules|Otomatik profiller
+opt.Classic|Klasik
+opt.Updated|G\u00fcncel
+help.ProfileRules|Klasik mod \u00f6nceki otomatik ayarlar\u0131 korur. G\u00fcncel mod motorun se\u00e7ti\u011fi GPU\u2019yu kullan\u0131r ve ayr\u0131nt\u0131, \u00e7\u00f6z\u00fcn\u00fcrl\u00fck, i\u015fleme \u00f6l\u00e7e\u011fi ve FPS s\u0131n\u0131r\u0131n\u0131 ayarlar. Elle yapt\u0131\u011f\u0131n\u0131z se\u00e7imler korunur.
+ui.confirmDetect|Grafik, ayr\u0131nt\u0131, FPS s\u0131n\u0131r\u0131 ve kare \u00fcretimi ayarlar\u0131 g\u00fcncel profile s\u0131f\u0131rlans\u0131n m\u0131? Se\u00e7imlerinizi korumak i\u00e7in Grafik > Otomatik profiller se\u00e7ene\u011fini kullan\u0131n.
 play.prof.High end|\u00dcst Seviye \u2014 Series X\nTam ayr\u0131nt\u0131 ve \u0131\u015f\u0131n izleme, 1080p, yerel FSR 4 (yaln\u0131zca anti-aliasing), 60 fps s\u0131n\u0131r\u0131. 12 GB+ ekran kartlar\u0131 ve 24 GB+ RAM i\u00e7in.
 play.prof.Low end|Alt Seviye \u2014 Series S\n1080p, FSR Performance (yar\u0131 boyut), 60 fps, daha az d\u00fcnya ayr\u0131nt\u0131s\u0131, g\u00f6lge ve doku belle\u011fi. 8 GB+ ekran kartlar\u0131 / 16 GB+ RAM i\u00e7in.
 play.prof.Ultra|\u2605 Ultra \u2014 Maksimum PC\nMaksimuma ayarl\u0131 Series X: 1440p, FSR Ultra Quality (0.77x), 60 fps, tam \u0131\u015f\u0131n izleme ve ultra ayr\u0131nt\u0131. 16 GB+ VRAM / 32 GB+ RAM \u00f6nerilir.
@@ -9132,12 +9288,12 @@ ui.close|Kapat
 ctl.title|Kontroller - klavye, fare ve k\u0131sayollar
 ctl.open|bindings.ini'yi a\u00e7
 help.UiScale|T\u00fcm ba\u015flat\u0131c\u0131 aray\u00fcz\u00fcn\u00fc (yaz\u0131 tipleri, sat\u0131r y\u00fckseklikleri, kenar \u00e7ubu\u011fu, kartlar ve d\u00fc\u011fmeler) 1080p, 1440p veya 4K ekranlara g\u00f6re \u00f6l\u00e7ekler. Auto, pencere geni\u015fli\u011fiyle birlikte d\u00fczg\u00fcnce \u00f6l\u00e7eklenir.
-help.Console|Oyunun hangi cihazda \u00e7al\u0131\u015ft\u0131\u011f\u0131n\u0131 sand\u0131\u011f\u0131. Series X: tam ayr\u0131nt\u0131 (12 GB+ kartlar, 24 GB+ RAM). Series S: daha az bellek ve GPU s\u00fcresi (8 GB+ kartlar, 16 GB+ RAM). Ultra (Maxed PC): sonuna kadar zorlanm\u0131\u015f Series X (16 GB+ VRAM, 32 GB+ RAM). I\u015f\u0131n izleme hepsinde a\u00e7\u0131k kal\u0131r: oyun ayd\u0131nlatmas\u0131 i\u00e7in buna ihtiya\u00e7 duyar.\nProfile: High end veya Ultra ile X, Low end ile S. Bir sonraki ba\u015flatmada ge\u00e7erli olur.
-help.Resolution|Oyunun g\u00f6r\u00fcnt\u00fcy\u00fc ve HUD'u \u00e7izdi\u011fi boyut.\nGame: kendi boyutu (Series X'te 4K). D\u00fc\u015f\u00fck boyutlar daha h\u0131zl\u0131d\u0131r. Monitor: bu monit\u00f6r\u00fcn boyutu (1440p monit\u00f6rde 1440p, en fazla 4K). Profile: High end ile Monitor, Low end ile 1080p.
-help.Upscaler|\u00c7izilen g\u00f6r\u00fcnt\u00fcy\u00fc \u00e7\u0131k\u0131\u015f boyutuna \u00f6l\u00e7ekleyen bile\u015fen.\nGame: oyunun yerle\u015fik FSR'si. FSR: RX 9000 serisinde AMD FSR 4 (ML), RX 6000/7000, NVIDIA ve Intel kartlarda FSR 3.1. XeSS: Intel XeSS (Intel Arc'ta en keskini, her kartta \u00e7al\u0131\u015f\u0131r). Off: \u00f6l\u00e7ekleme olmadan yerel \u00e7\u0131k\u0131\u015f.\nKare \u00fcretimi FSR veya XeSS gerektirir.
-help.UpscaleQuality|FSR veya XeSS \u00f6l\u00e7eklemesinden \u00f6nceki i\u00e7 \u00e7izim \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc \u00f6l\u00e7e\u011fi:\n- Native (1.0x): Tam \u00e7\u0131k\u0131\u015f \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc (yaln\u0131zca anti-aliasing \u2014 en keskin g\u00f6r\u00fcnt\u00fc, en y\u00fcksek GPU maliyeti)\n- Ultra Quality (0.77x / 1.3x \u00f6l\u00e7ek): Yerele yak\u0131n netlik, hafif FPS art\u0131\u015f\u0131\n- Quality (0.67x / 1.5x \u00f6l\u00e7ek): Eksen ba\u015f\u0131na 2/3 (1440p -> 960p, 4K -> 1440p) \u2014 en iyi denge\n- Balanced (0.58x / 1.72x \u00f6l\u00e7ek): Zorlu sahneler i\u00e7in iyi bir orta yol\n- Performance (0.50x / 2.0x \u00f6l\u00e7ek): Eksen ba\u015f\u0131na yar\u0131 \u00e7\u00f6z\u00fcn\u00fcrl\u00fck (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / 3.0x \u00f6l\u00e7ek): Eksen ba\u015f\u0131na \u00fc\u00e7te bir \u2014 maksimum FPS, en yumu\u015fak g\u00f6r\u00fcnt\u00fc\nYaln\u0131zca Upscaler FSR veya XeSS iken etkindir. Profil varsay\u0131lan\u0131: High end'de 1080p'de Native, 1080p \u00fczerinde Quality; Low end'de Performance.
-help.FsrVersion|FSR \u00f6l\u00e7eklemesi ve FSR 2x kare \u00fcretiminin kulland\u0131\u011f\u0131 AMD FidelityFX Super Resolution s\u00fcr\u00fcm\u00fcn\u00fc se\u00e7er.\nAuto: RX 9000 GPU'larda FSR 4, di\u011fer t\u00fcm GPU'larda FSR 3.1 kullan\u0131r. RX 9000'de 3.1 se\u00e7mek, ML yeniden yap\u0131land\u0131rma yerine daha y\u00fcksek FPS istiyorsan daha hafif analitik shader yolunu zorlar.
-help.FrameRate|Kare h\u0131z\u0131 s\u0131n\u0131r\u0131. Oyun her kare h\u0131z\u0131nda normal h\u0131zda \u00e7al\u0131\u015f\u0131r (zamanlay\u0131c\u0131lar\u0131 ger\u00e7ek zaman\u0131 izler).\n60: varsay\u0131lan. Uncapped: bilgisayar\u0131n yapabildi\u011fi kadar h\u0131zl\u0131. 30 game, 60 shown: oyun 30'da \u00e7al\u0131\u015f\u0131r, FSR kare \u00fcretimi 60'a \u00e7\u0131kar\u0131r (zay\u0131f bilgisayarlarda daha ak\u0131c\u0131).\nProfile: 60.
+help.Console|Profil, Series X kullan\u0131r. Ekran kart\u0131 belle\u011fi yetersizse Series S deneyin.
+help.Resolution|Klasik profil monit\u00f6re uyar. G\u00fcncel profil ekran ve belle\u011fe g\u00f6re \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc en fazla 1440p olacak \u015fekilde ayarlar. Oyun se\u00e7ene\u011fi oyunun kendi \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fcn\u00fc kullan\u0131r.
+help.Upscaler|Profil FSR kullan\u0131r. XeSS veya oyunun \u00f6l\u00e7eklemesini se\u00e7ebilir ya da \u00f6l\u00e7eklemeyi kapatabilirsiniz. Kare \u00fcretimi i\u00e7in FSR veya XeSS gerekir.
+help.UpscaleQuality|FSR veya XeSS \u00f6l\u00e7eklemesinden \u00f6nceki i\u00e7 \u00e7izim \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc \u00f6l\u00e7e\u011fi:\n- Native (1.0x): Tam \u00e7\u0131k\u0131\u015f \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc (yaln\u0131zca anti-aliasing \u2014 en keskin g\u00f6r\u00fcnt\u00fc, en y\u00fcksek GPU maliyeti)\n- Ultra Quality (0.77x / 1.3x \u00f6l\u00e7ek): Yerele yak\u0131n netlik, hafif FPS art\u0131\u015f\u0131\n- Quality (0.67x / 1.5x \u00f6l\u00e7ek): Eksen ba\u015f\u0131na 2/3 (1440p -> 960p, 4K -> 1440p) \u2014 en iyi denge\n- Balanced (0.58x / 1.72x \u00f6l\u00e7ek): Zorlu sahneler i\u00e7in iyi bir orta yol\n- Performance (0.50x / 2.0x \u00f6l\u00e7ek): Eksen ba\u015f\u0131na yar\u0131 \u00e7\u00f6z\u00fcn\u00fcrl\u00fck (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / 3.0x \u00f6l\u00e7ek): Eksen ba\u015f\u0131na \u00fc\u00e7te bir \u2014 maksimum FPS, en yumu\u015fak g\u00f6r\u00fcnt\u00fc\nFSR veya XeSS ile profil, \u00f6l\u00e7e\u011fi ekran kart\u0131na ve monit\u00f6re g\u00f6re belirler.
+help.FsrVersion|Otomatik mod \u00f6l\u00e7ekleme i\u00e7in FSR 4.1 ister. Kullan\u0131labilen s\u00fcr\u00fcm s\u00fcr\u00fcc\u00fcye ba\u011fl\u0131d\u0131r. RX 9000 serisi d\u0131\u015f\u0131nda FSR 2x kare \u00fcretimi 3.1 s\u00fcr\u00fcm\u00fcn\u00fc kullan\u0131r.
+help.FrameRate|Klasik profil 60 FPS s\u0131n\u0131r\u0131 uygular. G\u00fcncel profil 12\u2019den az mant\u0131ksal i\u015flemcide 40 FPS, di\u011fer durumlarda 60 FPS s\u0131n\u0131r\u0131 uygular.
 help.FrameGen|Oyunun kendi kareleri aras\u0131na \u00fcretilen ek kareler: daha ak\u0131c\u0131 hareket sa\u011flar, oyun h\u0131z\u0131n\u0131 veya girdiyi h\u0131zland\u0131rmaz. Yaln\u0131zca ~40 ger\u00e7ek fps'ten itibaren kullan; alt\u0131nda g\u00f6r\u00fcnt\u00fc bulan\u0131kla\u015f\u0131r.\nFSR 2x / XeSS 2x: her kart. XeSS 3x / 4x: yaln\u0131zca Intel Arc (di\u011fer kartlar 2x al\u0131r). XeSS 3x / 4x (OptiScaler): XeLL d\u00fc\u015f\u00fck gecikmesiyle OptiFG -> XeFG \u00fczerinden her kart (Home men\u00fcy\u00fc a\u00e7ar). XeSS 5x / 6x (AMD-NR): AMD-NR ile 6x'e kadar \u00c7oklu Kare \u00dcretimi (gerekti\u011finde indirilir). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, her kart.\n\u00d6l\u00e7ekleyici Oyun ise FSR'yi a\u00e7ar. Anti-Lag 2'yi kapat\u0131r.
 help.AntiLag|AMD Radeon Anti-Lag 2: girdin ile g\u00f6r\u00fcnt\u00fc aras\u0131ndaki gecikmeyi azalt\u0131r.\nYaln\u0131zca 2024 veya daha yeni s\u00fcr\u00fcc\u00fcl\u00fc AMD kartlar (RX 6000 ve \u00fczeri). Kare \u00fcretimi Off veya FSR 2x ile \u00e7al\u0131\u015f\u0131r (sabit 60 g\u00f6rmek i\u00e7in: kare h\u0131z\u0131 '30 game, 60 shown' ve kare \u00fcretimi FSR 2x); XeSS, ANR veya OptiScaler kare \u00fcretimiyle \u00e7al\u0131\u015fmaz.
 help.CrashFix|D\u00fcnyaya girdikten birka\u00e7 saniye sonra 'device removed' ile \u00e7\u00f6ken AMD kartlar i\u00e7in d\u00fczeltme (\u00e7o\u011funlukla RX 6000; silah d\u00fckk\u00e2n\u0131nda bir RX 9000'e de yard\u0131mc\u0131 oldu).\nAuto: RX 6000'de a\u00e7\u0131k. On: her AMD kart: oyun silah d\u00fckk\u00e2n\u0131nda, dal\u0131\u015fta veya at\u0131\u015f poligonunda \u00e7\u00f6k\u00fcyorsa bunu se\u00e7 (RX 9000'de g\u00f6lgelerin titremesine yol a\u00e7abilir). De\u011fi\u015fiklikten sonraki ilk a\u00e7\u0131l\u0131\u015f shader'lar\u0131 yeniden derler. Off: yaln\u0131zca sorun \u00e7\u0131kar\u0131rsa. NVIDIA veya Intel'de etkisi yoktur.
@@ -9681,10 +9837,10 @@ page.cancel|\u0130ptal
 page.free|{0}  -  {1:N0} GB bo\u015f
 page.note|40 GB bo\u015f alan, y\u00f6netici izni ve yeniden ba\u015flatma gerekir. Bu i\u015flem t\u00fcm s\u00fcr\u00fcc\u00fclerde otomatik disk belle\u011fi y\u00f6netimini kapat\u0131r ve mevcut dosyalar\u0131 ta\u015f\u0131maz.
 page.title|32 GB disk belle\u011fi dosyas\u0131 ayarla
-play.prof.Other|Di\u011fer ekran kart\u0131\nNVIDIA, Intel ve di\u011fer kartlar: FSR Quality, 60 fps. K\u00fc\u00e7\u00fck kartlarda kendili\u011finden daha hafif ayarlar.
-play.prof.RX 6000|RX 6000\nFSR 4 \u00f6l\u00e7ekleme (kare \u00fcretimi 3.1), Series X ayr\u0131nt\u0131, FSR Quality, 60 fps, RX 6000 \u00e7\u00f6kme, g\u00f6lge ve su rengi d\u00fczeltmeleri. K\u00fc\u00e7\u00fck kartlarda kendili\u011finden daha hafif ayarlar.
-play.prof.RX 7000|RX 7000\nFSR 4 \u00f6l\u00e7ekleme (kare \u00fcretimi 3.1), Series X ayr\u0131nt\u0131, FSR Quality, 60 fps, Anti-Lag 2, RX 7000 \u00e7\u00f6kme ve su rengi d\u00fczeltmeleri. K\u00fc\u00e7\u00fck kartlarda kendili\u011finden daha hafif ayarlar.
-play.prof.RX 9000|RX 9000\nFSR 4, Series X ayr\u0131nt\u0131, FSR Quality, 60 fps, Anti-Lag 2. 12 GB alt\u0131 kartlarda veya 24 GB alt\u0131 RAM'li PC'lerde kendili\u011finden daha hafif ayarlar.
+play.prof.Other|Di\u011fer ekran kart\u0131\nNVIDIA, Intel ve di\u011fer GPU\u2019lar. Ayr\u0131nt\u0131 d\u00fczeyi belle\u011fe g\u00f6re belirlenir.
+play.prof.RX 6000|RX 6000\nRX 6000 i\u00e7in FSR Kalite ve uyumlu g\u00f6lgelendiriciler.
+play.prof.RX 7000|RX 7000\nOtomatik ayarlama, RX 7000 \u00fczerinde FSR 4 ile 3.1\u2019i kar\u015f\u0131la\u015ft\u0131rabilir.
+play.prof.RX 9000|RX 9000\nFSR \u00f6l\u00e7e\u011fi ve ayr\u0131nt\u0131 d\u00fczeyi belle\u011fe g\u00f6re otomatik ayarlan\u0131r.
 sec.AMD-NR multi-frame generation (XeSS 2x-6x / FSR 2x)|AMD-NR \u00e7oklu kare \u00fcretimi (XeSS 2x-6x / FSR 2x)
 sec.Camera and picture|Kamera ve g\u00f6r\u00fcnt\u00fc
 sec.Diagnostics|Tan\u0131lama
@@ -9841,7 +9997,6 @@ ui.pageBtn|Disk belle\u011fini ayarla
 ui.pageDesc|Sabit 32 GB disk belle\u011fi dosyas\u0131 i\u00e7in bir s\u00fcr\u00fcc\u00fc se\u00e7. Y\u00f6netici izni ve yeniden ba\u015flatma gerekir.
 ui.pageTitle|32 GB disk belle\u011fi ayarla (daha az \u00e7\u00f6kme)
 ui.pickGame|Oyun klas\u00f6r\u00fcn\u00fc se\u00e7 (MicrosoftGame.Config dosyas\u0131n\u0131n bulundu\u011fu klas\u00f6r)
-ui.profLowNote|Bu PC daha hafif ayarlar\u0131 al\u0131r (12 GB alt\u0131 ekran kart\u0131 belle\u011fi, 24 GB alt\u0131 RAM veya diz\u00fcst\u00fc bilgisayar).
 ui.profPicked|Profil: {0}
 ui.ready|Oynamaya haz\u0131r
 ui.readyChip|HAZIR
@@ -9989,13 +10144,14 @@ function TL($key, $en) {
 
 # ---- help texts (shown in the help panel while the mouse is over a setting) ----
 $help = @{
-    Console        = "What the game thinks it runs on. Series X: full detail (12 GB+ cards, 24 GB+ RAM). Series S: less memory and GPU time (8 GB+ cards, 16 GB+ RAM). Ultra (Maxed PC): Series X maxed out (16 GB+ VRAM, 32 GB+ RAM). Ray tracing stays on with all: the game needs it for its lighting.`nProfile: X with High end or Ultra, S with Low end. Takes effect at the next start."
-    Resolution     = "The size the game renders its picture and HUD at.`nGame: its own (4K on Series X). Lower sizes are faster. Monitor: this monitor's size (1440p on a 1440p monitor, at most 4K). Profile: Monitor with High end, 1080p with Low end."
-    Upscaler       = "What scales the rendered picture up to the output.`nGame: the game's own built-in FSR. FSR: AMD FSR 4 (ML) on RX 9000 series, or FSR 3.1 on RX 6000/7000, NVIDIA, and Intel cards. XeSS: Intel XeSS (sharpest on Intel Arc, runs on any card). Off: native output with no upscaling.`nFrame generation requires FSR or XeSS."
-    UpscaleQuality = "Internal render resolution scale before FSR or XeSS upscaling:`n- Native (1.0x): Full output resolution (anti-aliasing only $([char]0x2014) sharpest image, highest GPU cost)`n- Ultra Quality (0.77x / 1.3x scale): Near-native clarity with a modest FPS boost`n- Quality (0.67x / 1.5x scale): 2/3 per axis (1440p -> 960p, 4K -> 1440p) $([char]0x2014) best balance`n- Balanced (0.58x / 1.72x scale): Good middle ground for demanding scenes`n- Performance (0.50x / 2.0x scale): Half resolution per axis (1080p -> 540p, 4K -> 1080p)`n- Ultra Performance (0.33x / 3.0x scale): One-third per axis $([char]0x2014) maximum FPS, softest image`nOnly active when Upscaler is set to FSR or XeSS. Profile default: Native at 1080p, Quality above 1080p on High end; Performance on Low end."
-    FsrVersion     = "Selects the AMD FidelityFX Super Resolution version used by FSR upscaling and FSR 2x frame generation.`nAuto: Uses FSR 4 on RX 9000 GPUs and FSR 3.1 on all other GPUs. Picking 3.1 on an RX 9000 forces the lighter analytical shader path if you want higher FPS over ML reconstruction."
+    ProfileRules   = "Classic keeps the previous automatic settings. Updated uses the GPU selected by the engine and adjusts detail, output, render scale and frame cap. Manual picks stay in place. Switch back at any time."
+    Console        = "Profile uses Series X with detail adjusted for your PC. Try Series S if video memory runs short. Restart the game to apply changes."
+    Resolution     = "Classic follows the monitor. Updated fits the display and memory budget, up to 1440p. Monitor allows up to 4K, capped at 1440p below 10 GB VRAM. Game uses the game's own output size."
+    Upscaler       = "Profile uses FSR. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR or XeSS."
+    UpscaleQuality = "Internal render resolution scale before FSR or XeSS upscaling:`n- Native (1.0x): Full output resolution (anti-aliasing only $([char]0x2014) sharpest image, highest GPU cost)`n- Ultra Quality (0.77x / 1.3x scale): Near-native clarity with a modest FPS boost`n- Quality (0.67x / 1.5x scale): 2/3 per axis (1440p -> 960p, 4K -> 1440p) $([char]0x2014) best balance`n- Balanced (0.58x / 1.72x scale): Good middle ground for demanding scenes`n- Performance (0.50x / 2.0x scale): Half resolution per axis (1080p -> 540p, 4K -> 1080p)`n- Ultra Performance (0.33x / 3.0x scale): One-third per axis $([char]0x2014) maximum FPS, softest image`nWith FSR or XeSS, Profile chooses the scale based on your GPU and display."
+    FsrVersion     = "Auto requests FSR 4.1 for upscaling. The available version depends on the driver. FSR 2x frame generation uses 3.1 outside the RX 9000 series. Choosing 3.1 also requests that version on RX 9000."
     Taa            = "The game's built-in temporal anti-aliasing (TAA).`nDefault: the game's own setting (recommended with FSR or XeSS).`nNative TAA (no upscaler): renders at full output resolution using the game's TAA with FSR and XeSS off (unless frame generation is on).`nOn (TAA 1) / On (TAA 2): forces TAA mode 1 or 2 while keeping your chosen upscaler.`nOff: turns TAA off at native resolution (turns FSR/XeSS off while frame generation is off, since FSR/XeSS needs jittered frames)."
-    FrameRate      = "The frame-rate cap. The game runs at normal speed at any frame rate (its timers follow real time).`n60: default. Uncapped: as fast as the PC can. 30 game, 60 shown: the game at 30 and FSR frame generation to 60 (smoother on weak PCs).`nProfile: 60."
+    FrameRate      = "Classic caps the game at 60 FPS. Updated caps it at 40 FPS below 12 logical processors and 60 FPS otherwise. The 30/60 mode uses frame generation to show extra frames."
     FrameGen       = "Extra generated frames between the game's own: smoother motion, not faster game speed or input. Use only from about 40 real fps up; below that it smears.`nFSR 2x / XeSS 2x: any card. XeSS 3x / 4x: Intel Arc only (other cards get 2x). XeSS 3x / 4x (OptiScaler): any card via OptiFG -> XeFG with XeLL low latency (Home opens menu). XeSS 5x / 6x (AMD-NR): up to 6x Multi-Frame Generation via AMD-NR (3zwr1/AMD-NR---OptiScaler; downloaded on demand). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, downloaded on demand, any card. Selecting ANR uses standalone OptiScaler and skips AMD-NR Suite for that launch.`nTurns FSR on if the upscaler is Game. Turns Anti-Lag 2 off."
     AntiLag        = "AMD Radeon Anti-Lag 2: less delay between your input and the picture.`nAMD cards with a 2024 or newer driver only (RX 6000 and up). Works with Frame generation Off or FSR 2x (for a steady 60 shown: frame rate '30 game, 60 shown' with Frame generation FSR 2x); not with XeSS, ANR or OptiScaler frame generation."
     Engine         = "Which jaxe engine runs the game.`nAuto: the newest engine on every card; on RX 6000 it uses the RX 6000 shader set (downloaded once). If your RX 6000 card crashes on it, pick RX 6000 build (the engine of 2026.12.12.2). Newest: the latest engine on any card. RX 6000 build: the older engine on any card. The RX 6000 build has its own shader cache, so the first start after a change prepares shaders again. The ultrawide output needs Newest, and the Benchmark button always runs Newest."
@@ -11905,6 +12061,13 @@ function Set-RebarStatus($result, $system = (Get-RebarSystem), [string]$Failure 
             State='unknown'; Gpu=$hw.Gpu; Upload='unknown'
         }
     }
+    # Refresh the active hardware without rewriting any saved choices.
+    if ($script:ready -and !$script:Rx6700Test -and (Update-ProfileAdapter $script:updatedHardware $result) -and
+        $s.ProfileRules -eq 'Updated') {
+        Update-ProfileHardware
+        Update-NeuralChoices
+        Show-Tier -FromEdit
+    }
     $result = Get-RebarDetails $result $system
     $button = $script:barChip
     $button.Tag = $result
@@ -13255,14 +13418,18 @@ $hwIc.Child = New-Glyph 'E7F4' 15 'AccentBrush'; $hwIc.Child.HorizontalAlignment
 $hwNm = New-Stack; $hwNm.Margin = '12,0,0,0'; $hwNm.VerticalAlignment = 'Center'
 $hwT1 = New-Tb (TL 'ui.thisPc' 'THIS PC') 10.5 'FaintBrush' 'Bold'
 Reg-T $hwT1 'ui.thisPc' 'THIS PC' '' 'Text' { param($v) $v.ToUpper() }
-$hwT2 = New-Tb $(if ($hw.Gpu) { [string]$hw.Gpu } else { TL 'ui.gpuUnknown' 'Graphics card unknown' }) 14.5 'TextBrush' 'SemiBold'; $hwT2.TextTrimming = 'CharacterEllipsis'; $hwT2.MaxWidth = 280
-if (-not $hw.Gpu) { Reg-T $hwT2 'ui.gpuUnknown' 'Graphics card unknown' }
+$hwT2 = New-Tb '' 14.5 'TextBrush' 'SemiBold'; $hwT2.TextTrimming = 'CharacterEllipsis'; $hwT2.MaxWidth = 280
 $hwCpu = New-Tb ([string]$hw.Cpu) 12 'MutedBrush'; $hwCpu.TextTrimming = 'CharacterEllipsis'; $hwCpu.MaxWidth = 280; $hwCpu.Margin = '0,1,0,0'
 [void](Add-Kids $hwNm @($hwT1, $hwT2, $hwCpu)); [void](Add-Kids $hwHead @($hwIc, $hwNm))
 $hwChips = New-Object Windows.Controls.WrapPanel; $hwChips.Margin = '0,14,0,0'
-$vramText = if ($hw.VramGB) { "$($hw.VramGB) GB VRAM" } else { TL 'ui.vramUnknown' 'VRAM unknown' }
-$ramText = if ($hw.RamGB) { "$($hw.RamGB) GB RAM" }
-foreach ($ct in @([string]$hw.Gen, $vramText, $ramText)) { if ($ct) { $hc = New-Chip $ct 'Surface3Brush' 'TextBrush'; $hc.Margin = '0,0,6,6'; $hc.Padding = '8,3'; if (-not $hw.VramGB -and $ct -eq $vramText) { Reg-T $hc.Label 'ui.vramUnknown' 'VRAM unknown' }; [void]$hwChips.Children.Add($hc) } }
+$genChip = New-Chip '' 'Surface3Brush' 'TextBrush'
+$vramChip = New-Chip '' 'Surface3Brush' 'TextBrush'
+$hardwareChips = @($genChip, $vramChip)
+if ($hw.RamGB) { $hardwareChips += New-Chip "$($hw.RamGB) GB RAM" 'Surface3Brush' 'TextBrush' }
+foreach ($hc in $hardwareChips) {
+    $hc.Margin = '0,0,6,6'; $hc.Padding = '8,3'
+    [void]$hwChips.Children.Add($hc)
+}
 $hcThr = New-Chip ((TL 'ui.threads' '{0} threads') -f $hw.Threads) 'Surface3Brush' 'TextBrush'; $hcThr.Margin = '0,0,6,6'; $hcThr.Padding = '8,3'
 Reg-T $hcThr.Label 'ui.threads' '{0} threads' '' 'Text' { param($v) $v -f $hw.Threads }
 [void]$hwChips.Children.Add($hcThr)
@@ -13395,17 +13562,18 @@ function Update-Folder {
 $gt.Add_TextChanged({ Update-Folder })
 
 # Profiles: one card per graphics card series; the one in use is marked. Auto (nothing picked yet) follows the PC.
-$profHead = New-Grid @('*', 'Auto'); $profHead.Margin = '0,0,0,0'
+$profHead = New-Grid @('Auto', '*'); $profHead.Margin = '0,0,0,0'
 $lblProfile = New-Eyebrow 'Profile'; Reg-T $lblProfile 'play.profile' $null '' 'Text' { param($v) $v.ToUpper() }
 [void]$profHead.Children.Add($lblProfile)
+$resetHint = New-Tb '' 12 'MutedBrush' -Wrap; $resetHint.Margin = '14,0,0,0'; $resetHint.HorizontalAlignment = 'Right'
+Reg-T $resetHint 'ui.profileReset' 'Picking a card resets profile settings. GPU fixes follow your hardware.'
+[void]$profHead.Children.Add((Set-Cell $resetHint 1))
 [void]$pPlBody.Children.Add($profHead)
-$mySeries = Get-Series $hw
-$you = ' ' + [string][char]0x2014 + ' your card'
 $profCards = @(
-    @{ K = 'RX 9000'; T = "RX 9000$(if ($mySeries -eq 'RX 9000') { $you })`nFSR 4, Series X detail, FSR Quality, 60 fps, Anti-Lag 2. Lighter settings by itself on cards under 12 GB or PCs under 24 GB RAM." }
-    @{ K = 'RX 7000'; T = "RX 7000$(if ($mySeries -eq 'RX 7000') { $you })`nFSR 4 upscaling (frame generation 3.1), Series X detail, FSR Quality, 60 fps, Anti-Lag 2, RX 7000 crash and water-colour fixes. Lighter settings by itself on small cards." }
-    @{ K = 'RX 6000'; T = "RX 6000$(if ($mySeries -eq 'RX 6000') { $you })`nFSR 4 upscaling (frame generation 3.1), Series X detail, FSR Quality, 60 fps, RX 6000 crash, shadow and water-colour fixes. Lighter settings by itself on small cards." }
-    @{ K = 'Other'; T = "Other graphics card$(if ($mySeries -eq 'Other') { $you })`nNVIDIA, Intel and other cards: FSR Quality, 60 fps. Lighter settings by itself on small cards." }
+    @{ K = 'RX 9000'; T = "RX 9000`nAutomatic FSR scale and detail based on available memory." }
+    @{ K = 'RX 7000'; T = "RX 7000`nAuto Tune can compare FSR 4 and 3.1 on RX 7000." }
+    @{ K = 'RX 6000'; T = "RX 6000`nFSR Quality and compatible shaders on RX 6000." }
+    @{ K = 'Other'; T = "Other graphics card`nNVIDIA, Intel and other GPUs. Detail follows available memory." }
 )
 # Picking a profile card runs its name through the accent colours, like the sidebar tabs.
 function Start-CardNameFx($tx) {
@@ -13426,7 +13594,11 @@ foreach ($pr in $profCards) {
     $top = New-Stack 'Horizontal'; $top.Margin = '0,0,30,0'
     $nm = New-Tb '' 16 'TextBrush' 'SemiBold'; $nm.FontFamily = Sty 'Display'
     [void]$top.Children.Add($nm)
-    if ($mySeries -eq $pr.K) { $yc = New-Chip (TL 'ui.yourCard' 'YOUR CARD') 'AccentSoftBrush' 'AccentBrush'; $yc.Margin = '10,1,0,0'; $yc.VerticalAlignment = 'Center'; Reg-T $yc.Label 'ui.yourCard' 'YOUR CARD' '' 'Text' { param($v) $v.ToUpper() }; [void]$top.Children.Add($yc) }
+    $yc = New-Chip (TL 'ui.yourCard' 'YOUR CARD') 'AccentSoftBrush' 'AccentBrush'
+    $yc.Margin = '10,1,0,0'; $yc.VerticalAlignment = 'Center'
+    Reg-T $yc.Label 'ui.yourCard' 'YOUR CARD' '' 'Text' { param($v) $v.ToUpper() }
+    [void]$top.Children.Add($yc)
+    $rb | Add-Member -NotePropertyName HardwareBadge -NotePropertyValue $yc
     # Three lines at most; the rest is in the tooltip.
     $ds = New-Tb '' 12.5 'MutedBrush' -Wrap; $ds.Margin = '0,8,0,0'; $ds.LineHeight = 18; $ds.MaxHeight = 54; $ds.TextTrimming = 'WordEllipsis'
     Set-TipFromText $ds
@@ -13450,7 +13622,17 @@ foreach ($pr in $profCards) {
     [void]$uiProfGrid.Children.Add($rb)
     $script:uiProfCards += $rb
 }
+function Update-ProfileHardware {
+    $hwT2.Text = if ($hw.Gpu) { $hw.Gpu } else { TL 'ui.gpuUnknown' 'Graphics card unknown' }
+    $genChip.Label.Text = [string]$hw.Gen
+    $vramChip.Label.Text = if ($hw.VramGB -and !$hw.ClassicVramGB) { "$($hw.VramGB) GB VRAM" } else { TL 'ui.vramUnknown' 'VRAM unknown' }
+    $series = Get-Series $hw
+    foreach ($card in $script:uiProfCards) {
+        $card.HardwareBadge.Visibility = if ($card.Tag -eq $series -and $hw.Gpu) { 'Visible' } else { 'Collapsed' }
+    }
+}
 function Update-ProfCardTexts {
+    Update-ProfileHardware
     foreach ($rb in $script:uiProfCards) {
         $parts = ([string]$rb.TextHolder.Text) -split "`n", 2
         $rb.NameTb.Text = ($parts[0] -split [string][char]0x2014)[0].Trim()
@@ -13461,9 +13643,25 @@ Update-ProfCardTexts
 [void]$pPlBody.Children.Add($uiProfGrid)
 $profNote = New-Object Windows.Controls.Border; $profNote.CornerRadius = 7; $profNote.Padding = '14,10'; $profNote.Margin = '0,8,0,0'; $profNote.Visibility = 'Collapsed'
 Res $profNote 'Background' 'WarnSoftBrush'
-$pnS = New-Stack 'Horizontal'; $pnG = New-Glyph 'E946' 13 'WarnBrush'; $pnG.Margin = '0,0,10,0'
+$pnS = New-Grid @('Auto','*','Auto')
+$pnG = New-Glyph 'E946' 13 'WarnBrush'; $pnG.Margin = '0,0,10,0'
 $uiProfNoteText = New-Tb '' 13 'TextBrush' -Wrap
-[void](Add-Kids $pnS @($pnG, $uiProfNoteText)); $profNote.Child = $pnS
+$uiProfNoteText.VerticalAlignment = 'Center'
+$smallCardBtn = New-Btn 'Series S' 'Btn'
+$smallCardBtn.Margin = '10,0,0,0'
+Reg-T $smallCardBtn.Label 'ui.seriesSNoFg' 'Series S without frame generation'
+$smallCardBtn.Add_Click({
+    Read-Form
+    $s.Console = 'Series S'
+    $s.FrameGen = 'Off'
+    $s.AmdNrFgMode = 'Off'
+    if ($s.FrameRate -eq '30 game, 60 shown') { $s.FrameRate = '30' }
+    foreach ($key in 'Console','FrameGen','AmdNrFgMode','FrameRate') { Set-Val $key }
+    Save-Settings $s
+    Show-Tier
+})
+[void](Add-Kids $pnS @($pnG, (Set-Cell $uiProfNoteText 1), (Set-Cell $smallCardBtn 2)))
+$profNote.Child = $pnS
 [void]$pPlBody.Children.Add($profNote)
 $script:uiProfNote = $profNote
 
@@ -13509,19 +13707,22 @@ Reg-T $acDetect.TitleTb 'play.detect'; Reg-T $acDetect.DescTb 'ui.detectDesc' "R
 $autoBtn = New-Btn (TL 'ui.detectBtn' 'Detect now') 'Btn' 'E9D9'
 Reg-T $autoBtn.Label 'ui.detectBtn' 'Detect now'
 $autoBtn.Add_Click({
-    $a = Get-AutoSettings $hw
-    foreach ($k in @($choices.Keys)) { if ($k -like 'D_*') { $s[$k] = 'Profile' } }
-    foreach ($k in $a.Set.Keys) { $s[$k] = $a.Set[$k] }
+    $confirm = TL 'ui.confirmDetect' 'Apply Updated profiles and reset your graphics, detail, frame rate and frame generation settings? To keep your choices, change Automatic profiles under Graphics instead.'
+    if ((Show-Msg $confirm 'YesNo' 'Question') -ne 'Yes') { return }
+    Reset-AutoSettings $s
+    $s.ProfileRules = 'Updated'
     foreach ($k in @($boxes.Keys)) { Set-Val $k }
     Save-Settings $s; Show-Tier
-    Show-Msg ("Set for this PC ($($hw.Gpu), $($hw.VramGB) GB, $($hw.RamGB) GB RAM, $($hw.Threads) threads):`n`n- " + ($a.Why -join "`n- ")) | Out-Null
+    $summary = (Get-Launch $hw $s).Summary
+    if ($uiProfNoteText.Text) { $summary += "`n`n" + $uiProfNoteText.Text }
+    Show-Msg $summary | Out-Null
 })
 $acDetect.Slot.Content = $autoBtn
 $acTune = New-ActionCard 'E916' (T 'play.tune') (T 'play.tuneNote')
 Reg-T $acTune.TitleTb 'play.tune'; Reg-T $acTune.DescTb 'play.tuneNote'
 $tuneRow = New-Stack 'Horizontal'
 $tuneBox = New-Object Windows.Controls.ComboBox; $tuneBox.Width = 92
-foreach ($fp in '30', '40', '45', '50', '60', '75', '90', '120') { [void]$tuneBox.Items.Add($fp) }
+foreach ($fp in $LinkedRate.Keys | Where-Object { $_ -in '30','40','45','60','75','90','120' }) { [void]$tuneBox.Items.Add($fp) }
 $tuneBox.SelectedItem = '60'; $tuneBox.ToolTip = 'fps'
 $tuneBtn = New-Btn (TL 'ui.tuneBtn' 'Run tune') 'Btn' 'E768'; $tuneBtn.Margin = '10,0,0,0'
 Reg-T $tuneBtn.Label 'ui.tuneBtn' 'Run tune'
@@ -13761,13 +13962,18 @@ function Restore-ProfileSlot($num) {
     if (-not $slot) { Show-Msg ((TL 'msg.slotEmpty' 'Slot {0} is empty. Set things up the way you like, then click Save Slot {0} first.') -f $num) | Out-Null; return }
     $script:ready = $false
     try {
+        # Slots from earlier launchers predate the profile selector.
+        if ($slot.Settings.ProfileRules -notin 'Classic','Updated') {
+            $s.ProfileRules = 'Classic'
+            Set-Val 'ProfileRules'
+        }
         foreach ($prop in $slot.Settings.PSObject.Properties) {
             $k = $prop.Name; $v = [string]$prop.Value
             if ($k -eq 'Theme' -or $k -eq 'Language' -or $k -eq 'AutoHideHelp' -or -not $choices.Contains($k)) { continue }
             $ok = ($choices[$k] -contains $v) -or (@($choices[$k] | Where-Object { (Remove-Star $_) -eq (Remove-Star $v) }).Count -gt 0) -or ($k -eq 'StreamBudget' -and $v -match '^\d+(\s*MB)?$')
             if ($ok) { $s[$k] = $v; Set-Val $k }
         }
-        if ([string]$slot.Profile -in $SeriesProfiles) { $s.Profile = [string]$slot.Profile }
+        if ($slot.Profile -eq 'Auto' -or $slot.Profile -in $SeriesProfiles) { $s.Profile = [string]$slot.Profile }
         $xt.Text = Get-UserSwitches $slot.Extra
     } finally { $script:ready = $true }
     Read-Form; Save-Settings $s; Show-Tier
@@ -13778,6 +13984,7 @@ function Restore-ProfileSlot($num) {
 # =============================== Graphics, Detail, System ===============================
 $pGr = New-UiPage 'Graphics' "On top of the profile ('Profile' keeps the profile's choice)." 'E7F4' $true
 $sec = New-UiSection $pGr 'Picture'
+Add-Choice $sec 'Automatic profiles' 'ProfileRules' @('Classic', 'Updated') -Combo
 Add-Choice $sec 'Console profile' 'Console' @('Profile', 'Series X', 'Series S')
 Add-Choice $sec 'Resolution' 'Resolution' @('Profile', 'Monitor', 'Game', '4K', '1440p', '1080p', '936p', '720p')
 Add-Choice $sec 'Ultrawide' 'Ultrawide' @('Off', 'Auto (this monitor)', '2560x1080 (21:9)', '3440x1440 (21:9)', '3840x1600 (21:9)', '5120x2160 (21:9)', '3840x1080 (32:9)', '5120x1440 (32:9)')
@@ -14100,11 +14307,27 @@ function Show-AmdNrDownloadDialog([string]$reason = '') {
 
 $sec = New-UiSection $pNr 'Quick setup'
 # Keep the saved 'On' value for the original AMD-NR route.
-$nrChoices = @('Off', 'On')
-if (($hw.IsAMD -and $hw.Gen -in 'RDNA3','RDNA4') -or $s.AmdNrQuickNr -eq 'Native Mochi') {
-    $nrChoices += 'Native Mochi'
+function Get-NeuralChoices {
+    'Off'
+    'On'
+    if (($hw.IsAMD -and $hw.Gen -in 'RDNA3','RDNA4') -or $s.AmdNrQuickNr -eq 'Native Mochi') { 'Native Mochi' }
 }
-Add-Choice $sec 'Neural rendering' 'AmdNrQuickNr' $nrChoices -Combo
+function Update-NeuralChoices {
+    # The GPU check can finish before or after this page creates its combo.
+    $key = 'AmdNrQuickNr'
+    $choices[$key] = [string[]]@(Get-NeuralChoices)
+    $combo = $boxes[$key]
+    if (!$combo -or $combo.Items.Count -eq $choices[$key].Count) { return }
+    if ($combo.Items.Count -gt $choices[$key].Count) {
+        $combo.Items.RemoveAt($combo.Items.Count - 1)
+    } else {
+        $item = New-Object Windows.Controls.ComboBoxItem
+        $item.Tag = 'Native Mochi'
+        $item.Content = Get-OptDisplay $key $item.Tag
+        [void]$combo.Items.Add($item)
+    }
+}
+Add-Choice $sec 'Neural rendering' 'AmdNrQuickNr' @(Get-NeuralChoices) -Combo
 Add-Choice $sec 'Preset' 'AmdNrQuickPreset' @('Quality', 'Balanced', 'Low latency', 'Custom')
 $nrManagedHint = New-Tb '' 13 'MutedBrush' -Wrap
 $nrManagedHint.Margin = '0,0,0,12'
@@ -14335,12 +14558,7 @@ Add-Tool 'Settings' 'EDE1' 'Export Settings' "Save all launcher settings to a fi
 Add-Tool 'Settings' 'E8E5' 'Import Settings' "Load launcher settings from an exported file. Your game folder, shader cache folder and Advanced switches stay as they are." {
     $d = New-Object Microsoft.Win32.OpenFileDialog -Property @{ Filter = 'jaxe settings (*.jaxe.ini;*.ini)|*.jaxe.ini;*.ini' }
     if (-not (Show-FileDialog $d)) { return }
-    $n = 0
-    foreach ($entry in Get-Content -LiteralPath $d.FileName) {
-        # Only settings with a fixed list of choices, and only values from that list: a shared file can't carry
-        # Advanced switches (some name a DLL or a path to load) or anything else free-form.
-        if ($entry -match '^(\w+)=(.*)$' -and $choices.Contains($Matches[1]) -and $Matches[1] -ne 'CrashReports') { $ik = $Matches[1]; $iv = $Matches[2]; $ip = @($choices[$ik] | Where-Object { $_ -eq $iv -or (Remove-Star $_) -eq (Remove-Star $iv) }) | Select-Object -First 1; if ($null -ne $ip) { $s[$ik] = $ip; $n++ } }
-    }
+    $n = Import-LauncherSettings $s $d.FileName
     if ($n -eq 0) { Show-Msg 'No jaxe settings found in that file.' 'OK' 'Warning' | Out-Null; return }
     $script:ready = $false
     try { foreach ($k in @($choices.Keys)) { Set-Val $k } } finally { $script:ready = $true }
@@ -14368,7 +14586,7 @@ Add-Tool 'Settings' 'E8C8' 'Copy Launch Info' "Copies your detected GPU/VRAM, ac
         [void]$liRows.Add('jaxe launch info (' + (Get-Date -Format 's') + ')')
         [void]$liRows.Add('GPU: ' + [string]$hw.Gpu + ' (' + [string]$hw.Gen + ')')
         [void]$liRows.Add($script:barChip.Label.Text + [Environment]::NewLine + $script:barChip.ToolTip)
-        [void]$liRows.Add('VRAM: ' + [string]$hw.VramGB + ' GB')
+        [void]$liRows.Add('VRAM: ' + $(if ($hw.VramGB -and !$hw.ClassicVramGB) { "$($hw.VramGB) GB" } else { 'unknown' }))
         [void]$liRows.Add('RAM: ' + [string]$hw.RamGB + ' GB, CPU threads: ' + [string]$hw.Threads)
         [void]$liRows.Add('Profile: ' + [string](Get-Profile $hw $s) + ' (setting: ' + [string]$s.Profile + ')')
         [void]$liRows.Add('Resolution: ' + [string]$s.Resolution)
@@ -15123,6 +15341,12 @@ function Set-DockSummary([string]$sum) {
 function Show-Tier([switch]$FromEdit) {
     if (-not $script:ready) { return }
     if (!$FromEdit) { Read-Form }
+    $active = if ($s.ProfileRules -eq 'Classic') { $script:classicHardware } else { $script:updatedHardware }
+    if (![object]::ReferenceEquals($script:hw, $active)) {
+        $script:hw = $active
+        Update-ProfileHardware
+        Update-NeuralChoices
+    }
     if ($script:editTimer.IsEnabled) { $script:editTimer.Stop() }
     if ($script:fixExtra -ne $s.Extra) { Update-FixRows }
     $uiCheckOnPlay.IsChecked = ($s.CheckUpdatesOnPlay -eq 'On')
@@ -15132,7 +15356,14 @@ function Show-Tier([switch]$FromEdit) {
     $prev = $script:uiSetting; $script:uiSetting = $true
     try { foreach ($rb in $script:uiProfCards) { $on = ([string]$rb.Tag -eq [string]$prof); if ($rb.IsChecked -ne $on) { $rb.IsChecked = $on } } } finally { $script:uiSetting = $prev }
     $low = ((Get-Profile $hw $s) -eq 'Low end')
-    $uiProfNoteText.Text = $(if ($low) { TL 'ui.profLowNote' 'This PC gets the lighter settings (under 12 GB card memory, under 24 GB RAM, or a laptop).' } else { '' })
+    $small = $hw.VramGB -gt 0 -and $hw.VramGB -lt 8 -and !$hw.ClassicVramGB
+    $uiProfNoteText.Text = if ($small) {
+        TL 'ui.smallCard' 'Limited video memory. Series S can reduce memory use.'
+    } elseif ($low) {
+        TL 'ui.profLowNote' 'Lighter detail applies below 10 GB VRAM or 15 GB RAM, or on selected mobile GPUs.'
+    } else { '' }
+    $smallCardBtn.Visibility = if ($small -and ($s.Console -ne 'Series S' -or $s.FrameGen -ne 'Off' -or
+        $s.AmdNrFgMode -ne 'Off' -or $s.FrameRate -eq '30 game, 60 shown')) { 'Visible' } else { 'Collapsed' }
     $script:uiProfNote.Visibility = $(if ($low) { 'Visible' } else { 'Collapsed' })
     if ($boxes['UpscaleQuality']) { $boxes['UpscaleQuality'].IsEnabled = $s.Upscaler -notin 'Off','Game' }
     $selectedEngine = Select-PlayEngine $hw $s
