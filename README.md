@@ -166,6 +166,7 @@ Jaxe installations under the same Windows account share saves and in-game settin
 
 - **Tools → Saves → Import Saves from Other Launchers** searches AppData, the game folder and nearby installations. Check the source, date and slots or use **Browse**.
 - For a ZIP or unpacked save, choose **Import Save** or **Import Save Folder** respectively.
+- If a newer copy of a slot has an incomplete manifest or missing files, Jaxe can use the newest complete version of that slot. The import dialog identifies the recovered slot and version. Keep the original folder and check your progress in **Load Game** before saving again. Older builds sharing the same saves may discard earlier versions.
 - **Restore Save Backup** lists snapshots made before imports and restores, plus the three most recent launch backups.
 
 | Location | Contents |
@@ -231,6 +232,18 @@ The **Fixes** page offers targeted changes. The Radeon lighting fix is opt-in an
 1. [Check existing issues](https://github.com/JaxeMaster/Jaxe/issues) or [open a report](https://github.com/JaxeMaster/Jaxe/issues/new). Include your Jaxe version, CPU, RAM, GPU, VRAM, driver and steps to reproduce.
 2. Use **Tools → Copy Launch Info** for the profile, resolution, upscaler and switches. Mention active mods and frame generation. For stutters, attach a **Shift + 2** capture of the full F9 panel.
 3. **Tools → Save Logs** saves a full ZIP to your desktop. For large logs, attach the smaller `jaxe-share-*.zip` if available. Review it for private information first. Enable **System → Crash data** or **Debug mode** only when collecting additional diagnostics.
+
+#### Reading a stutter or late texture report
+
+The game log records the processor, memory speeds reported by firmware, and the drives holding the game and decoded cache. On Windows, `storage device` includes the model, bus, a media hint based on seek penalty, and the current NVMe PCIe link and startup temperature when available. A shared drive is identified once. Some controllers and virtual or spanned drives hide those details.
+
+- **hardware sample** appears about every five seconds during play and near reported frame spikes. Compare Jaxe's CPU share and private memory with system load, available RAM, commit use and limit, and page reads. Private memory uses the private working set where available and falls back to private bytes. Look for changes in CPU performance limits, clocks, temperatures, foreground state and disk read latency or queue length. Each disk includes traffic from all programs on it.
+- **slow storage request** shows one slow worker request of at least 100 ms per reporting interval when available. Compare queue, source read, decode, cache and remaining worker time. Check the source first. A memory copy can also have a read time. File reads include OS and scheduling delays.
+- **storage waits** still measures the interval from submission to status completion. A status may wait for several requests. Its maximum can differ from the sampled request. To compare runs, repeat the same route in focus with settings and caches unchanged.
+
+Missing readings are unknown. CPU temperatures use live HWiNFO or MSI Afterburner shared readings when available. `hwinfo_thermal_limit` summarizes recognized thermal flags across sensors, which can include other adapters. These samples alone cannot confirm undervolting, cooling problems, or a particular app's memory use.
+
+The additional diagnostics omit app lists, drive serial numbers and paths. The compact sharing ZIP keeps up to four recognized hardware lines from the start of a long log. Review the rest of the logs before sharing. To disable the additional lines, set `JAXE_HARDWARE_LOG=0` in the launcher's Advanced variables and restart. Remove it to restore logging.
 
 ## Building from source
 

@@ -154,9 +154,14 @@ function Get-SaveDirectories($Path) {
 
 # Whether a saves folder holds at least one save slot (an empty one is left by a run outside the launcher).
 function Test-HasSaves($saves) {
-    # Hidden slots count too. An incomplete scan cannot establish that the tree is empty.
-    (Test-Path -LiteralPath $saves -PathType Container -ErrorAction Stop) -and
-        @(Get-ChildItem -LiteralPath $saves -Recurse -Directory -Force -ErrorAction Stop | Where-Object Name -match '^(SARC\d+|Player)~').Count -gt 0
+    # Use the same bounded traversal as save discovery: PowerShell 5.1's
+    # -Recurse does not reliably follow directory junctions and symlinks.
+    # Let access errors propagate; an incomplete scan must never look empty.
+    if (-not (Test-Path -LiteralPath $saves -PathType Container -ErrorAction Stop)) { return $false }
+    foreach ($dir in Get-SaveDirectories $saves) {
+        if ($dir.Name -match '^(SARC\d+|Player)~') { return $true }
+    }
+    return $false
 }
 
 # Stage the replacement before changing the active path. Never overwrite another install's progress.
@@ -438,9 +443,12 @@ function Load-Settings {
     # Scripted pad presses are the Tune benchmark's alone: one left in the switches (a Tune ended early) would press
     # A by itself in play.
     if (-not $NoGui) { $s.Extra = Get-UserSwitches $s.Extra }
-    # Ultra is not offered at all (players' crashes and broken pictures came mostly from it): a saved ultra detail goes
-    # to high, the Ultra PC console and profile to the series profile.
-    foreach ($k in @($s.Keys)) { if ($k -like 'D_*' -and [string]$s[$k] -match '^\W*ultra$') { $s[$k] = 'high' } }
+    # Reflections offers Ultra again. Keep migrating the other retired Ultra choices.
+    foreach ($k in @($s.Keys)) {
+        if ($k -like 'D_*' -and [string]$s[$k] -match '^\W*ultra$') {
+            $s[$k] = if ($k -eq 'D_reflection_quality') { 'ultra' } else { 'high' }
+        }
+    }
     if ([string]$s.Console -match 'Ultra') { $s.Console = 'Profile' }
     if ($s.Profile -eq 'Ultra') { $s.Profile = 'Auto' }
     $s.ShowUltraPill = 'Off'
@@ -1334,6 +1342,16 @@ function Get-CpuBalance($hw, $s, $plan) {
     return @{ Enabled = $true }
 }
 
+function Set-ReflectionSettings($game, $s, $low) {
+    # Ultra traces car paint at full size at GI High (larp PR #46, GPL-3.0-or-later).
+    # Only adjust Low end's automatic GI. An explicit GI choice always wins.
+    $full = $game['reflection_quality'] -eq 'ultra'
+    $game['full_size_reflections'] = if ($full) { 'on' } else { 'off' }
+    if ($low -and $s.D_global_illumination_quality -eq 'Profile') {
+        $game['global_illumination_quality'] = if ($full) { 'high' } else { $LowGame.global_illumination_quality }
+    }
+}
+
 function Get-Launch($hw, $s, [switch]$ForGame) {
     $s = Resolve-AmdNrQuick $s $hw
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
@@ -1354,17 +1372,7 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # and less GPU time. The Detail page still sets them.
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $game['directional_shadow_quality'] = 'medium' }
     foreach ($k in @($s.Keys)) { if ($k -like 'D_*' -and $s[$k] -and $s[$k] -ne 'Profile') { $game[$k.Substring(2)] = (Remove-Star $s[$k]) } }
-    # Ultra reflections: also turns on full-size car-paint reflections at GI High (ported from larp PR #46,
-    # GPL-3.0-or-later; glass and water stay half-size). If the profile lowered GI below High (Low end) and the
-    # player left GI on Profile, raise GI to high so Ultra reflections take effect.
-    if ($game['reflection_quality'] -eq 'ultra') {
-        $game['full_size_reflections'] = 'on'
-        if ($s.D_global_illumination_quality -eq 'Profile' -and $game['global_illumination_quality'] -in 'low', 'medium') {
-            $game['global_illumination_quality'] = 'high'
-        }
-    } else {
-        $game['full_size_reflections'] = 'off'
-    }
+    Set-ReflectionSettings $game $s $low
     # Draw distance / crowd / traffic (Detail page, as vodka-amd offers them; 100% = unchanged). Draw distance scales the
     # world detail distance picked above (the title's own 1 where none is); crowd and traffic thin the title's ambient
     # pedestrians and vehicles live (engine hooks, ported from larp-amd). Lower = more fps in busy streets.
@@ -2027,7 +2035,7 @@ function Sync-FromGameNow {
 # Shared with headless launches so a live F10 adjustment survives the next start.
 $FlareChoices = @('Profile', '0.0', '0.05', '0.1', '0.15', '0.2', '0.25', '0.3', '0.35', '0.4', '0.45', '0.5', '0.55', '0.6', '0.65', '0.7', '0.75', '0.8', '0.85', '0.9', '0.95', '1.0')
 function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
-    if ($null -eq $choices) { $choices = @{ D_lens_flare_intensity = $FlareChoices } }
+    if ($null -eq $choices) { $choices = @{ D_lens_flare_intensity = $FlareChoices; D_reflection_quality = @('low','medium','high','ultra') } }
     if (-not $TitleId) { return }
     $dir = Join-Path $SettingsRoot "$TitleId"
     $file = Join-Path $dir 'settings.ini'
@@ -2037,6 +2045,8 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
     $wrote = @{}
     if (Test-Path -LiteralPath $wroteFile) { foreach ($l in [IO.File]::ReadAllLines($wroteFile)) { if ($l -match '^(\w+)=(.*)$') { $wrote[$Matches[1]] = $Matches[2] } } }
     $taken = $false
+    $reflectionChanged = $false
+    $write = [ordered]@{}
     foreach ($k in @($game.Keys)) { $game[$k] = Remove-Star $game[$k] }
     foreach ($k in @($game.Keys)) {
         $pattern = "(?m)^[ \t]*$k[ \t]*=[ \t]*([^\r\n]*?)[ \t]*\r?$"
@@ -2044,6 +2054,9 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
         $inFile = if ($m.Success) { $m.Groups[1].Value } else { $null }
         $d = "D_$k"
         $take = $wrote.ContainsKey($k) -and $inFile -ne $wrote[$k] -and $game[$k] -eq $wrote[$k]
+        if ($k -eq 'reflection_quality' -and $wrote.ContainsKey("pick_$d") -and $s[$d] -ne $wrote["pick_$d"]) {
+            $take = $false
+        }
         if ($k -eq 'lens_flare_intensity') {
             # Keep manual values on first launch. A deliberate reset to Profile wins over F10.
             $same = if ($wrote.ContainsKey("pick_$d")) { $s[$d] -eq $wrote["pick_$d"] }
@@ -2052,10 +2065,19 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
         }
         if (-not $TuneStep -and $null -ne $inFile -and $take -and $s.Contains($d) -and $choices.ContainsKey($d) -and @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile }).Count -gt 0) {
             $s[$d] = @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile })[0]; $game[$k] = $inFile; $taken = $true
+            if ($k -eq 'reflection_quality') { $reflectionChanged = $true }
             if ($boxes -and $boxes.Contains($d)) { Set-Val $d }
             continue
         }
-        if ($m.Success) { $text = [regex]::Replace($text, "(?m)^[ \t]*$k[ \t]*=[^\r\n]*", "$k = $($game[$k])") }
+        $write[$k] = $m.Success
+    }
+    # F10 may have changed both reflection quality and GI. Resolve the pair
+    # before writing either derived value, regardless of key order.
+    if ($reflectionChanged -and $game.Contains('full_size_reflections')) {
+        Set-ReflectionSettings $game $s ((Get-Profile $hw $s) -eq 'Low end')
+    }
+    foreach ($k in $write.Keys) {
+        if ($write[$k]) { $text = [regex]::Replace($text, "(?m)^[ \t]*$k[ \t]*=[^\r\n]*", "$k = $($game[$k])") }
         else { $text = $text.TrimEnd() + "`r`n$k = $($game[$k])`r`n" }
     }
     if ($taken) { Save-Settings $s }
@@ -2067,7 +2089,7 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
             $flareStamp = if ($game.Contains('lens_flare_intensity')) { "pick_D_lens_flare_intensity=$($s.D_lens_flare_intensity)" }
                 else { foreach ($k in 'lens_flare_intensity','pick_D_lens_flare_intensity') { if ($wrote.ContainsKey($k)) { "$k=$($wrote[$k])" } } }
             [IO.File]::WriteAllLines($wroteFile, [string[]](@($flareStamp | Where-Object { $_ }) + @($game.Keys | ForEach-Object { "$_=$($game[$_])" }) +
-                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'Window', 'FrameRate', 'AntiLag' | ForEach-Object { "pick_$_=$($s[$_])" })))
+                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'Window', 'FrameRate', 'AntiLag', 'D_reflection_quality' | ForEach-Object { "pick_$_=$($s[$_])" })))
             break
         } catch { if ($try -eq 5) { throw }; Start-Sleep -Milliseconds 200 }
     }
@@ -4051,7 +4073,7 @@ function Initialize-BenchmarkSave($destination) {
     # Check the committed version and every blob. Old runs must never mask
     # a failed copy, and a different story slot can change the starting point.
     function Assert-BenchmarkSlot($profile) {
-        $stories = @(Get-SaveSlots $profile | Where-Object Name -like 'SARC*')
+        $stories = @(Get-SaveSlots $profile -RequireLatest | Where-Object Name -like 'SARC*')
         if ($stories.Count -ne 1 -or $stories[0].Name -ne 'SARC0015') { throw 'Missing or ambiguous benchmark slot.' }
     }
     Assert-BenchmarkSlot $source
@@ -4456,37 +4478,56 @@ function Get-SaveAccount {
     "0009000000000001\00000000-0000-0000-0000-0000$($TitleId.ToLowerInvariant())"
 }
 
-# XGameSave reads the highest committed v<N>, never a partial v<N>.new.
-# Its manifest contains length-prefixed UTF-8 strings followed by numbered blobs on disk.
-function Get-SaveSlots($profile) {
-    foreach ($slot in Get-ChildItem -LiteralPath $profile -Directory -Force) {
-        if ($slot.Name -notmatch '^(SARC\d+|Player)~') { continue }
-        $name = $Matches[1]
-        $version = Get-ChildItem -LiteralPath $slot.FullName -Directory |
-            Where-Object Name -match '^v\d+$' | Sort-Object { [uint64]$_.Name.Substring(1) } -Descending | Select-Object -First 1
-        if (!$version) { throw "No committed save in $name." }
-        $manifest = Get-Item -LiteralPath "$($version.FullName)\manifest"
+# Match XGameSave's newest complete version. The benchmark requires its
+# precise bundled save and must never fall back to another version.
+function Get-SaveSlots($profile, [switch]$RequireLatest) {
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    function Read-SaveManifest($version, $name) {
+        $manifest = Get-Item -LiteralPath "$($version.FullName)\manifest" -Force -ErrorAction Stop
         $reader = [IO.BinaryReader]::new($manifest.OpenRead())
         try {
             $count = 0
             while ($reader.BaseStream.Position -lt $reader.BaseStream.Length) {
                 $length = $reader.ReadUInt32()
                 if ($length -gt 65536 -or $length -gt ($reader.BaseStream.Length - $reader.BaseStream.Position)) {
-                    throw "Invalid manifest in $name."
+                    throw [IO.InvalidDataException]::new("Invalid manifest in $name.")
                 }
-                $value = [Text.Encoding]::UTF8.GetString($reader.ReadBytes($length))
+                $value = $utf8.GetString($reader.ReadBytes($length))
                 if (!$count -and $value -cne $name) { throw "Wrong container name in $name." }
                 if ($count -ge 2) {
-                    $blob = [IO.FileInfo]::new("$($version.FullName)\$($count - 2)")
-                    if (!$blob.Exists -or ($value -eq 'Save Game Data' -and !$blob.Length)) {
+                    $blob = Get-Item -LiteralPath "$($version.FullName)\$($count - 2)" -Force -ErrorAction Stop
+                    if ($blob.PSIsContainer) { throw [IO.InvalidDataException]::new("Missing save data in $name.") }
+                    if ($value -eq 'Save Game Data' -and !$blob.Length) {
                         throw "Missing save data in $name."
                     }
                 }
                 $count++
             }
-            if ($count -lt 3) { throw "Empty save in $name." }
+            if ($count -lt 2) { throw [IO.InvalidDataException]::new("Invalid manifest in $name.") }
+            if ($count -eq 2) { throw "Empty save in $name." }
         } finally { $reader.Dispose() }
-        [pscustomobject]@{ Name = $name; Date = $manifest.LastWriteTime }
+        $manifest.LastWriteTime
+    }
+    foreach ($slot in Get-ChildItem -LiteralPath $profile -Directory -Force -ErrorAction Stop) {
+        if ($slot.Name -notmatch '^(SARC\d+|Player)~') { continue }
+        $name = $Matches[1]
+        $versions = @(Get-ChildItem -LiteralPath $slot.FullName -Directory -Force -ErrorAction Stop |
+            Where-Object { $_.Name -cmatch '^v[1-9][0-9]*$' -and ($_.Name.Substring(1) -as [uint64]) } |
+            Sort-Object { [uint64]$_.Name.Substring(1) } -Descending)
+        $date = $null
+        foreach ($version in $versions) {
+            try {
+                $date = Read-SaveManifest $version $name
+                break
+            } catch [Management.Automation.ItemNotFoundException], [IO.InvalidDataException], [IO.EndOfStreamException], [Text.DecoderFallbackException] {
+                # Missing or malformed data can be an interrupted copy.
+                # Sharing violations and other I/O failures must stop the import.
+                if ($RequireLatest) { throw }
+            }
+        }
+        if (!$date) { throw "No complete save version in $name." }
+        $recovered = if ($version.Name -ne $versions[0].Name) { $version.Name }
+        [pscustomobject]@{ Name = $name; Date = $date; Recovered = $recovered }
     }
 }
 
@@ -4639,7 +4680,10 @@ function Import-SaveFrom($file, $quiet, [switch]$Restore) {
         } else {
             # Loose slots and presets can have arbitrary wrapper directories.
             if ($stage.StartsWith($src.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Select a specific save folder.' }
-            $dirs = @(Get-ChildItem -LiteralPath $src -Directory -Recurse | Where-Object Name -match '^(SARC\d+|Player)~')
+            # Find slots through the bounded link-aware walker. A broken or
+            # inaccessible branch raises a useful import error instead of
+            # silently producing a partial save set.
+            $dirs = @(Get-SaveDirectories $src | Where-Object Name -match '^(SARC\d+|Player)~')
             if ($dirs.FullName -like '*blyatware*') { throw 'This launcher is excluded from save imports.' }
             if (!$dirs.Count) { throw 'No save slots found. Select a folder containing SARC or Player folders.' }
             if (@($dirs | ForEach-Object { $_.Parent.FullName } | Select-Object -Unique).Count -gt 1) { throw 'Multiple profiles found. Select a single save folder.' }
@@ -4662,6 +4706,12 @@ function Import-SaveFrom($file, $quiet, [switch]$Restore) {
         $backup = Install-SaveSet $stage -ClearStorage:$clearStorage
         if (!$quiet) {
             $message = if ($Restore) { 'Save restored.' } else { 'Save imported.' }
+            foreach ($slot in $slots) {
+                if ($slot.Recovered) {
+                    $note = TL 'msg.saveRecovered' 'Recovered {0} from {1}. A newer version was incomplete.'
+                    $message += [Environment]::NewLine + ($note -f $slot.Name, $slot.Recovered)
+                }
+            }
             if ($backup) { $message += [Environment]::NewLine + "Previous save backed up in $backup" }
             Show-Msg $message | Out-Null
         }
@@ -5091,7 +5141,7 @@ function Protect-ReportSecrets([string]$text) {
 # The newest logs and settings in one zip on the desktop, for a bug report (the user name is taken out of paths).
 # Decode in blocks so BOMs and multi-byte characters survive, even in a single huge line.
 # Keep one extra block for redaction across the eventual cut.
-function Read-ReportTail([string]$path, [int]$limit) {
+function Read-ReportTail([string]$path, [int]$limit, [switch]$KeepHardware) {
     $reader = [IO.StreamReader]::new([IO.File]::Open($path, 'Open', 'Read', 'ReadWrite'))
     try {
         # Leave room for an entire Windows environment assignment before the cut.
@@ -5125,7 +5175,35 @@ function Read-ReportTail([string]$path, [int]$limit) {
         $cut = [Math]::Max([int]($text.Length - $limit), 0)
         if ($partial) { $cut = [Math]::Max($cut, [Math]::Min($partial, $text.Length)) }
         if ($cut -lt $text.Length -and [char]::IsLowSurrogate($text[$cut])) { $cut++ }
-        if ($skipped + $cut -gt 0) { return "[... earlier text left out ...]`r`n" + $text.Substring($cut) }
+        if ($skipped + $cut -gt 0) {
+            $header = ''
+            # For manual compact exports only, preserve up to four known startup
+            # records. Bound both the extra read and the space taken from the tail.
+            if ($KeepHardware -and $limit -ge 8192) {
+                $reader.DiscardBufferedData()
+                [void]$reader.BaseStream.Seek(0, [IO.SeekOrigin]::Begin)
+                $n = $reader.ReadBlock($buffer, 0, [Math]::Min(262144, $buffer.Length))
+                $head = [string]::new($buffer, 0, $n) -replace '\x1b\[[0-9;]*m', ''
+                $head = $head.TrimStart([char]0xfeff)
+                $fields = @(
+                    'jaxe::advisor: memory configuration dimms=\d+ configured_min_mts=(?:Some\(\d+\)|None) firmware_max_at_min_mts=(?:Some\(\d+\)|None)'
+                    'jaxe_gpu::overlay::threads: host processor cpu="[A-Za-z0-9 .()+_@/-]{1,64}" logical_threads=(?:Some\(\d+\)|None)'
+                    'jaxe_gpu::overlay::drives: storage device role="(?:game|decoded_cache)" (?:same_disk_as_game=true|info=bus=\w+ media_hint=\w+ model="[^"\\:\r\n]{1,80}"(?: pcie_current=Gen\d+x\d+)?(?: temperature_c=-?\d+)?)'
+                ) -join '|'
+                $pattern = '(?m)^[0-9T:.-]+Z +INFO (?:' + $fields + ')(?=\r?\n)'
+                $count = 0
+                $tail = $text.Substring($cut) -replace '\x1b\[[0-9;]*m', ''
+                foreach ($match in [regex]::Matches($head, $pattern)) {
+                    $line = Protect-ReportText $match.Value
+                    if ($header.Length + $line.Length + 2 -gt 1024) { break }
+                    if (!$tail.Contains($line)) { $header += $line + "`r`n" }
+                    if (++$count -ge 4) { break }
+                }
+                $cut = [Math]::Max($cut, $text.Length - $limit + $header.Length)
+                if ($cut -lt $text.Length -and [char]::IsLowSurrogate($text[$cut])) { $cut++ }
+            }
+            return $header + "[... earlier text left out ...]`r`n" + $text.Substring($cut)
+        }
         return $text
     } finally { $reader.Dispose() }
 }
@@ -5267,20 +5345,29 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact, $Session) {
             $run
             Get-Item -LiteralPath "$logs\run-$stamp.log", "$logs\settings-$stamp.txt", "$logs\launcher\launcher-$stamp.jaxe.ini" -ErrorAction SilentlyContinue
         })
+    } elseif ($TailChars -gt 0) {
+        $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -cmatch $relayName } | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 6)
     } else {
-        $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Where-Object {
-            if ($TailChars -gt 0) { $_.Name -cmatch $relayName }
-            else { $_.Name -notmatch '^(cull-.*\.(bin|inputs)|journal-.*\.bin)$' }
-        } | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 6)
+        # Keep the six recent files and complete the newest run from the
+        # same listing. A small desktop report has no separate sharing ZIP.
+        $recent = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch '^(cull-.*\.(bin|inputs)|journal-.*\.bin)$' } | Sort-Object LastWriteTimeUtc, Name -Descending)
+        $files = @($recent | Select-Object -First 6)
+        $run = $recent | Where-Object { $_.Name -match '^run-\d{8}-\d{6}\.log\.err$' } | Select-Object -First 1
+        if ($run) {
+            $stamp = $run.Name.Split('.')[0].Substring(4)
+            $paired = $run.Name, "run-$stamp.log", "settings-$stamp.txt"
+            $files += @($recent | Select-Object -Skip $files.Count | Where-Object { $_.Name -in $paired })
+        } else {
+            # Older captures can use a nonstandard stamp.
+            $run = $recent | Where-Object { $_.Name -like 'run-*.log.err' } | Select-Object -First 1
+        }
     }
     # Include GPU captures byte-for-byte in a local export for the newest run.
     # The remote text report has a separate size and redaction policy.
     $captures = @()
     if ($TailChars -eq 0) {
-        # Restored logs can share a timestamp. The run stamp in the name breaks the tie.
-        if (!$Session) {
-            $run = Get-ChildItem -LiteralPath $logs -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 1
-        }
         if ($run -and $run.Name -match '^run-(.+)\.log\.err$') {
             $stamp = $Matches[1]
             $captures = @(Get-Item -LiteralPath "$logs\cull-$stamp.bin", "$logs\cull-$stamp.inputs", "$logs\journal-$stamp.bin" -ErrorAction SilentlyContinue)
@@ -5345,7 +5432,8 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact, $Session) {
                 $stream = $entry.Open()
                 try {
                     if ($TailChars -gt 0) {
-                        $text = Read-ReportTail $f.FullName $TailChars
+                        $keepHardware = $Compact -and $f.Name -match '^run-\d{8}-\d{6}\.log\.err$'
+                        $text = Read-ReportTail $f.FullName $TailChars -KeepHardware:$keepHardware
                         if ($Compact) { $text = $text -replace '\x1b\[[0-9;]*m', '' }
                         $bytes = [Text.Encoding]::UTF8.GetBytes([string]$text)
                         $stream.Write($bytes, 0, $bytes.Length)
@@ -5574,9 +5662,15 @@ function Invoke-ReportUpload($kind, $message, $withLogs, $session, $exitSummary,
         elseif ($body -and $body.error) { $out.Error = [string]$body.error }
         else { $out.Error = "http $([int]$resp.StatusCode)" }
     } catch {
-        $cause = $_.Exception.GetBaseException()
-        if ($cause -is [OperationCanceledException] -or $cause -is [TimeoutException]) { $out.Error = 'timeout' }
-        Write-Verbose "Report failed ($($out.Error)) $($cause.GetType().Name)"
+        # On newer .NET a timed-out request can wrap a socket error. The
+        # relay may have received the report before the response timed out.
+        for ($cause = $_.Exception; $cause; $cause = $cause.InnerException) {
+            if ($cause -is [OperationCanceledException] -or $cause -is [TimeoutException]) {
+                $out.Error = 'timeout'
+                break
+            }
+        }
+        Write-Verbose "Report failed ($($out.Error)) $($_.Exception.GetBaseException().GetType().Name)"
     } finally {
         if ($resp) { $resp.Dispose() }
         if ($req) { $req.Dispose() }
@@ -5994,6 +6088,7 @@ msg.shaderReset|Cach\u00e9 de shaders trasladada a {0}. El juego la reconstruir\
 tool.Shader Cache Folder|Carpeta de cach\u00e9
 tooldesc.Shader Cache Folder|D\u00f3nde se guardan los shaders compilados (varios GB). Predeterminado: %LOCALAPPDATA%\\jaxe\\cache en C:. Elige una carpeta en otra unidad para mover all\u00ed la cach\u00e9; se mueve, no se compila nada de nuevo.
 tool.Import Save Folder|Importar carpeta de partida
+msg.saveRecovered|Se recuper\u00f3 {0} de {1}. Una versi\u00f3n m\u00e1s reciente estaba incompleta.
 tooldesc.Import Save Folder|Elige una carpeta (sin comprimir) con tu partida: las carpetas SARC0000~... o una carpeta superior (sirve la carpeta de datos de una instalaci\u00f3n antigua completa). Antes se hace una copia de seguridad de tu partida actual.
 tool.Import Save|Importar partida
 tooldesc.Import Save|Elige un zip con tu partida (las carpetas SARC0000~..., a cualquier profundidad), o el jaxe.exe de otra instalaci\u00f3n para copiar su partida. Antes se hace una copia de seguridad de tu partida actual.
@@ -6317,6 +6412,7 @@ msg.shaderReset|Cache de shaders d\u00e9plac\u00e9 vers {0}. Le jeu le reconstru
 tool.Shader Cache Folder|Dossier du cache
 tooldesc.Shader Cache Folder|O\u00f9 sont conserv\u00e9s les shaders compil\u00e9s (plusieurs Go). Par d\u00e9faut : %LOCALAPPDATA%\\jaxe\\cache sur C:. Choisissez un dossier sur un autre disque pour y d\u00e9placer le cache ; il est d\u00e9plac\u00e9, rien n'est recompil\u00e9.
 tool.Import Save Folder|Importer un dossier de sauvegarde
+msg.saveRecovered|{0} a \u00e9t\u00e9 r\u00e9cup\u00e9r\u00e9 \u00e0 partir de {1}. Une version plus r\u00e9cente \u00e9tait incompl\u00e8te.
 tooldesc.Import Save Folder|Choisissez un dossier (non compress\u00e9) contenant votre sauvegarde : les dossiers SARC0000~... ou un dossier au-dessus (le dossier data d'une ancienne installation enti\u00e8re convient). Votre sauvegarde actuelle est d'abord sauvegard\u00e9e.
 tool.Import Save|Importer une sauvegarde
 tooldesc.Import Save|Choisissez un zip contenant votre sauvegarde (les dossiers SARC0000~..., \u00e0 n'importe quelle profondeur), ou le jaxe.exe d'une autre installation pour copier sa sauvegarde. Votre sauvegarde actuelle est d'abord sauvegard\u00e9e.
@@ -6639,6 +6735,7 @@ msg.shaderReset|Cache de shaders movido para {0}. O jogo vai recri\u00e1-lo conf
 tool.Shader Cache Folder|Pasta do cache
 tooldesc.Shader Cache Folder|Onde os shaders compilados ficam guardados (v\u00e1rios GB). Padr\u00e3o: %LOCALAPPDATA%\\jaxe\\cache no C:. Escolha uma pasta em outra unidade para mover o cache para l\u00e1; ele \u00e9 movido, nada \u00e9 compilado de novo.
 tool.Import Save Folder|Importar pasta de save
+msg.saveRecovered|{0} foi recuperado da vers\u00e3o {1}. Uma vers\u00e3o mais recente estava incompleta.
 tooldesc.Import Save Folder|Escolha uma pasta (sem compactar) com o seu save: as pastas SARC0000~... ou uma pasta acima delas (serve a pasta de dados de uma instala\u00e7\u00e3o antiga inteira). Antes \u00e9 feito um backup do seu save atual.
 tool.Import Save|Importar save
 tooldesc.Import Save|Escolha um zip com o seu save (as pastas SARC0000~..., em qualquer profundidade), ou o jaxe.exe de outra instala\u00e7\u00e3o para copiar o save dela. Antes \u00e9 feito um backup do seu save atual.
@@ -6975,6 +7072,7 @@ msg.shaderReset|\u7740\u8272\u5668\u7f13\u5b58\u5df2\u79fb\u81f3 {0}\u3002\u6e38
 tool.Shader Cache Folder|\u7740\u8272\u5668\u7f13\u5b58\u6587\u4ef6\u5939
 tooldesc.Shader Cache Folder|\u5df2\u7f16\u8bd1\u7740\u8272\u5668\u7684\u5b58\u653e\u4f4d\u7f6e\uff08\u6570 GB\uff09\u3002\u9ed8\u8ba4\uff1aC \u76d8\u7684 %LOCALAPPDATA%\\jaxe\\cache\u3002\u9009\u62e9\u53e6\u4e00\u4e2a\u9a71\u52a8\u5668\u4e0a\u7684\u6587\u4ef6\u5939\u5373\u53ef\u628a\u7f13\u5b58\u79fb\u8fc7\u53bb\uff1b\u662f\u79fb\u52a8\uff0c\u4e0d\u4f1a\u91cd\u65b0\u7f16\u8bd1\u3002
 tool.Import Save Folder|\u5bfc\u5165\u5b58\u6863\u6587\u4ef6\u5939
+msg.saveRecovered|\u5df2\u4ece {1} \u6062\u590d {0}\u3002\u8f83\u65b0\u7684\u7248\u672c\u4e0d\u5b8c\u6574\u3002
 tooldesc.Import Save Folder|\u9009\u62e9\u4e00\u4e2a\u5305\u542b\u4f60\u5b58\u6863\u7684\u6587\u4ef6\u5939\uff08\u672a\u538b\u7f29\uff09\uff1aSARC0000~... \u6587\u4ef6\u5939\uff0c\u6216\u5176\u4e0a\u5c42\u6587\u4ef6\u5939\uff08\u6574\u4e2a\u65e7\u5b89\u88c5\u7684 data \u6587\u4ef6\u5939\u4e5f\u53ef\u4ee5\uff09\u3002\u5f53\u524d\u5b58\u6863\u4f1a\u5148\u5907\u4efd\u3002
 tool.Import Save|\u5bfc\u5165\u5b58\u6863
 tooldesc.Import Save|\u9009\u62e9\u4e00\u4e2a\u5305\u542b\u4f60\u5b58\u6863\u7684 zip\uff08SARC0000~... \u6587\u4ef6\u5939\uff0c\u4efb\u610f\u5c42\u7ea7\uff09\uff0c\u6216\u53e6\u4e00\u4e2a\u5b89\u88c5\u7684 jaxe.exe \u4ee5\u590d\u5236\u5176\u5b58\u6863\u3002\u5f53\u524d\u5b58\u6863\u4f1a\u5148\u5907\u4efd\u3002
@@ -7300,6 +7398,7 @@ msg.shaderReset|\u8457\u8272\u5668\u5feb\u53d6\u5df2\u79fb\u81f3 {0}\u3002\u904a
 tool.Shader Cache Folder|\u8457\u8272\u5668\u5feb\u53d6\u8cc7\u6599\u593e
 tooldesc.Shader Cache Folder|\u5df2\u7de8\u8b6f\u8457\u8272\u5668\u7684\u5b58\u653e\u4f4d\u7f6e\uff08\u6578 GB\uff09\u3002\u9810\u8a2d\uff1aC \u69fd\u7684 %LOCALAPPDATA%\\jaxe\\cache\u3002\u9078\u64c7\u53e6\u4e00\u500b\u78c1\u789f\u6a5f\u4e0a\u7684\u8cc7\u6599\u593e\u5373\u53ef\u628a\u5feb\u53d6\u79fb\u904e\u53bb\uff1b\u662f\u79fb\u52d5\uff0c\u4e0d\u6703\u91cd\u65b0\u7de8\u8b6f\u3002
 tool.Import Save Folder|\u532f\u5165\u5b58\u6a94\u8cc7\u6599\u593e
+msg.saveRecovered|\u5df2\u5f9e {1} \u5fa9\u539f {0}\u3002\u8f03\u65b0\u7684\u7248\u672c\u4e0d\u5b8c\u6574\u3002
 tooldesc.Import Save Folder|\u9078\u64c7\u4e00\u500b\u5305\u542b\u4f60\u5b58\u6a94\u7684\u8cc7\u6599\u593e\uff08\u672a\u58d3\u7e2e\uff09\uff1aSARC0000~... \u8cc7\u6599\u593e\uff0c\u6216\u5176\u4e0a\u5c64\u8cc7\u6599\u593e\uff08\u6574\u500b\u820a\u5b89\u88dd\u7684 data \u8cc7\u6599\u593e\u4e5f\u53ef\u4ee5\uff09\u3002\u76ee\u524d\u5b58\u6a94\u6703\u5148\u5099\u4efd\u3002
 tool.Import Save|\u532f\u5165\u5b58\u6a94
 tooldesc.Import Save|\u9078\u64c7\u4e00\u500b\u5305\u542b\u4f60\u5b58\u6a94\u7684 zip\uff08SARC0000~... \u8cc7\u6599\u593e\uff0c\u4efb\u610f\u5c64\u7d1a\uff09\uff0c\u6216\u53e6\u4e00\u500b\u5b89\u88dd\u7684 jaxe.exe \u4ee5\u8907\u88fd\u5176\u5b58\u6a94\u3002\u76ee\u524d\u5b58\u6a94\u6703\u5148\u5099\u4efd\u3002
@@ -7626,6 +7725,7 @@ msg.shaderReset|\uc170\uc774\ub354 \uce90\uc2dc\ub97c {0}(\uc73c)\ub85c \uc62e\u
 tool.Shader Cache Folder|\uc170\uc774\ub354 \uce90\uc2dc \ud3f4\ub354
 tooldesc.Shader Cache Folder|\ucef4\ud30c\uc77c\ub41c \uc170\uc774\ub354\uac00 \uc800\uc7a5\ub418\ub294 \uc704\uce58\uc785\ub2c8\ub2e4(\uc218 GB). \uae30\ubcf8\uac12: C:\uc758 %LOCALAPPDATA%\\jaxe\\cache. \ub2e4\ub978 \ub4dc\ub77c\uc774\ube0c\uc758 \ud3f4\ub354\ub97c \uace0\ub974\uba74 \uce90\uc2dc\uac00 \uadf8\ucabd\uc73c\ub85c \uc774\ub3d9\ud569\ub2c8\ub2e4. \uc774\ub3d9\ub9cc \ud558\uba70 \ub2e4\uc2dc \ucef4\ud30c\uc77c\ud558\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4.
 tool.Import Save Folder|\uc138\uc774\ube0c \ud3f4\ub354 \uac00\uc838\uc624\uae30
+msg.saveRecovered|{1}\uc5d0\uc11c {0}\uc744(\ub97c) \ubcf5\uad6c\ud588\uc2b5\ub2c8\ub2e4. \ucd5c\uc2e0 \ubc84\uc804\uc774 \ubd88\uc644\uc804\ud588\uc2b5\ub2c8\ub2e4.
 tooldesc.Import Save Folder|\uc138\uc774\ube0c\uac00 \ub4e4\uc5b4 \uc788\ub294 \ud3f4\ub354(\uc555\ucd95\ud558\uc9c0 \uc54a\uc740 \uac83)\ub97c \uace0\ub985\ub2c8\ub2e4. SARC0000~... \ud3f4\ub354\uc774\uac70\ub098 \uadf8 \uc0c1\uc704 \ud3f4\ub354\uba74 \ub429\ub2c8\ub2e4(\uc608\uc804 \uc124\uce58\ubcf8\uc758 data \ud3f4\ub354 \uc804\uccb4\ub3c4 \uac00\ub2a5). \ud604\uc7ac \uc138\uc774\ube0c\ub294 \uba3c\uc800 \ubc31\uc5c5\ub429\ub2c8\ub2e4.
 tool.Import Save|\uc138\uc774\ube0c \uac00\uc838\uc624\uae30
 tooldesc.Import Save|\uc138\uc774\ube0c\uac00 \ub4e4\uc5b4 \uc788\ub294 zip(SARC0000~... \ud3f4\ub354\uac00 \uc5b4\ub290 \uae4a\uc774\uc5d0 \uc788\uc5b4\ub3c4 \ub428) \ub610\ub294 \ub2e4\ub978 \uc124\uce58\ubcf8\uc758 jaxe.exe\ub97c \uace8\ub77c \uadf8 \uc138\uc774\ube0c\ub97c \ubcf5\uc0ac\ud569\ub2c8\ub2e4. \ud604\uc7ac \uc138\uc774\ube0c\ub294 \uba3c\uc800 \ubc31\uc5c5\ub429\ub2c8\ub2e4.
@@ -7951,6 +8051,7 @@ msg.shaderReset|\u30b7\u30a7\u30fc\u30c0\u30fc\u30ad\u30e3\u30c3\u30b7\u30e5\u30
 tool.Shader Cache Folder|\u30ad\u30e3\u30c3\u30b7\u30e5\u306e\u4fdd\u5b58\u5148
 tooldesc.Shader Cache Folder|\u30b3\u30f3\u30d1\u30a4\u30eb\u6e08\u307f\u30b7\u30a7\u30fc\u30c0\u30fc\u306e\u4fdd\u5b58\u5834\u6240\u3067\u3059\uff08\u6570 GB\uff09\u3002\u65e2\u5b9a: C: \u306e %LOCALAPPDATA%\\jaxe\\cache\u3002\u5225\u306e\u30c9\u30e9\u30a4\u30d6\u306e\u30d5\u30a9\u30eb\u30c0\u3092\u9078\u3076\u3068\u30ad\u30e3\u30c3\u30b7\u30e5\u304c\u305d\u3053\u3078\u79fb\u52d5\u3057\u307e\u3059\u3002\u79fb\u52d5\u3059\u308b\u3060\u3051\u3067\u3001\u518d\u30b3\u30f3\u30d1\u30a4\u30eb\u306f\u3057\u307e\u305b\u3093\u3002
 tool.Import Save Folder|\u30bb\u30fc\u30d6\u30d5\u30a9\u30eb\u30c0\u3092\u53d6\u8fbc
+msg.saveRecovered|{1} \u304b\u3089 {0} \u3092\u5fa9\u5143\u3057\u307e\u3057\u305f\u3002\u65b0\u3057\u3044\u30d0\u30fc\u30b8\u30e7\u30f3\u304c\u4e0d\u5b8c\u5168\u3067\u3057\u305f\u3002
 tooldesc.Import Save Folder|\u30bb\u30fc\u30d6\u304c\u5165\u3063\u3066\u3044\u308b\u30d5\u30a9\u30eb\u30c0\uff08zip \u3067\u306f\u306a\u3044\u3082\u306e\uff09\u3092\u9078\u3073\u307e\u3059\u3002SARC0000~... \u30d5\u30a9\u30eb\u30c0\u3001\u307e\u305f\u306f\u305d\u306e\u4e0a\u4f4d\u306e\u30d5\u30a9\u30eb\u30c0\u3067\u304b\u307e\u3044\u307e\u305b\u3093\uff08\u53e4\u3044\u30a4\u30f3\u30b9\u30c8\u30fc\u30eb\u306e data \u30d5\u30a9\u30eb\u30c0\u5168\u4f53\u3067\u3082\u53ef\uff09\u3002\u73fe\u5728\u306e\u30bb\u30fc\u30d6\u306f\u5148\u306b\u30d0\u30c3\u30af\u30a2\u30c3\u30d7\u3055\u308c\u307e\u3059\u3002
 tool.Import Save|\u30bb\u30fc\u30d6\u3092\u53d6\u308a\u8fbc\u3080
 tooldesc.Import Save|\u30bb\u30fc\u30d6\u304c\u5165\u3063\u3066\u3044\u308b zip\uff08SARC0000~... \u30d5\u30a9\u30eb\u30c0\u306f\u3069\u306e\u968e\u5c64\u3067\u3082\u53ef\uff09\u3001\u307e\u305f\u306f\u5225\u306e\u30a4\u30f3\u30b9\u30c8\u30fc\u30eb\u306e jaxe.exe \u3092\u9078\u3093\u3067\u3001\u305d\u306e\u30bb\u30fc\u30d6\u3092\u30b3\u30d4\u30fc\u3057\u307e\u3059\u3002\u73fe\u5728\u306e\u30bb\u30fc\u30d6\u306f\u5148\u306b\u30d0\u30c3\u30af\u30a2\u30c3\u30d7\u3055\u308c\u307e\u3059\u3002
@@ -8277,6 +8378,7 @@ msg.shaderReset|\u041a\u044d\u0448 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0
 tool.Shader Cache Folder|\u041f\u0430\u043f\u043a\u0430 \u043a\u044d\u0448\u0430 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432
 tooldesc.Shader Cache Folder|\u0413\u0434\u0435 \u0445\u0440\u0430\u043d\u044f\u0442\u0441\u044f \u0441\u043a\u043e\u043c\u043f\u0438\u043b\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u044b\u0435 \u0448\u0435\u0439\u0434\u0435\u0440\u044b (\u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u0413\u0411). \u041f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e: %LOCALAPPDATA%\\jaxe\\cache \u043d\u0430 \u0434\u0438\u0441\u043a\u0435 C:. \u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043f\u0430\u043f\u043a\u0443 \u043d\u0430 \u0434\u0440\u0443\u0433\u043e\u043c \u0434\u0438\u0441\u043a\u0435, \u0447\u0442\u043e\u0431\u044b \u043f\u0435\u0440\u0435\u043d\u0435\u0441\u0442\u0438 \u043a\u044d\u0448 \u0442\u0443\u0434\u0430; \u043e\u043d \u043f\u0435\u0440\u0435\u043d\u043e\u0441\u0438\u0442\u0441\u044f, \u043d\u0438\u0447\u0435\u0433\u043e \u043d\u0435 \u043a\u043e\u043c\u043f\u0438\u043b\u0438\u0440\u0443\u0435\u0442\u0441\u044f \u0437\u0430\u043d\u043e\u0432\u043e.
 tool.Import Save Folder|\u0418\u043c\u043f\u043e\u0440\u0442 \u043f\u0430\u043f\u043a\u0438 \u0441\u0435\u0439\u0432\u043e\u0432
+msg.saveRecovered|\u0421\u043b\u043e\u0442 {0} \u0432\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d \u0438\u0437 {1}. \u0411\u043e\u043b\u0435\u0435 \u043d\u043e\u0432\u0430\u044f \u0432\u0435\u0440\u0441\u0438\u044f \u0431\u044b\u043b\u0430 \u043d\u0435\u043f\u043e\u043b\u043d\u043e\u0439.
 tooldesc.Import Save Folder|\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043f\u0430\u043f\u043a\u0443 (\u043d\u0435 \u0430\u0440\u0445\u0438\u0432) \u0441 \u0432\u0430\u0448\u0438\u043c \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435\u043c: \u043f\u0430\u043f\u043a\u0438 SARC0000~... \u0438\u043b\u0438 \u043f\u0430\u043f\u043a\u0443 \u0432\u044b\u0448\u0435 \u043d\u0438\u0445 (\u043f\u043e\u0434\u043e\u0439\u0434\u0451\u0442 \u043f\u0430\u043f\u043a\u0430 data \u0446\u0435\u043b\u043e\u0439 \u0441\u0442\u0430\u0440\u043e\u0439 \u0443\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0438). \u0422\u0435\u043a\u0443\u0449\u0435\u0435 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u0441\u043d\u0430\u0447\u0430\u043b\u0430 \u043a\u043e\u043f\u0438\u0440\u0443\u0435\u0442\u0441\u044f \u0432 \u0440\u0435\u0437\u0435\u0440\u0432.
 tool.Import Save|\u0418\u043c\u043f\u043e\u0440\u0442 \u0441\u0435\u0439\u0432\u0430
 tooldesc.Import Save|\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 zip \u0441 \u0432\u0430\u0448\u0438\u043c \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435\u043c (\u043f\u0430\u043f\u043a\u0438 SARC0000~... \u043d\u0430 \u043b\u044e\u0431\u043e\u0439 \u0433\u043b\u0443\u0431\u0438\u043d\u0435) \u0438\u043b\u0438 jaxe.exe \u0434\u0440\u0443\u0433\u043e\u0439 \u0443\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0438, \u0447\u0442\u043e\u0431\u044b \u0441\u043a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u0442\u044c \u0435\u0451 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435. \u0422\u0435\u043a\u0443\u0449\u0435\u0435 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u0441\u043d\u0430\u0447\u0430\u043b\u0430 \u043a\u043e\u043f\u0438\u0440\u0443\u0435\u0442\u0441\u044f \u0432 \u0440\u0435\u0437\u0435\u0440\u0432.
@@ -8602,6 +8704,7 @@ msg.shaderReset|Shader-Cache nach {0} verschoben. Das Spiel baut ihn bei Bedarf 
 tool.Shader Cache Folder|Shader-Cache-Ordner
 tooldesc.Shader Cache Folder|Wo die kompilierten Shader liegen (mehrere GB). Standard: %LOCALAPPDATA%\\jaxe\\cache auf C:. W\u00e4hle einen Ordner auf einem anderen Laufwerk, um den Cache dorthin zu verschieben; er wird verschoben, nichts wird neu kompiliert.
 tool.Import Save Folder|Save-Ordner-Import
+msg.saveRecovered|{0} wurde aus {1} wiederhergestellt. Eine neuere Version war unvollst\u00e4ndig.
 tooldesc.Import Save Folder|W\u00e4hle einen Ordner (nicht gezippt) mit deinem Save: die SARC0000~...-Ordner oder einen Ordner dar\u00fcber (der Datenordner einer ganzen alten Installation geht auch). Dein jetziger Save wird vorher gesichert.
 tool.Import Save|Save importieren
 tooldesc.Import Save|W\u00e4hle eine zip mit deinem Save (die SARC0000~...-Ordner, in beliebiger Tiefe) oder die jaxe.exe einer anderen Installation, um deren Save zu kopieren. Dein aktueller Save wird vorher gesichert.
@@ -8917,6 +9020,7 @@ msg.shaderReset|Shader \u00f6nbelle\u011fi {0} konumuna ta\u015f\u0131nd\u0131. 
 tool.Shader Cache Folder|Shader \u00d6nbelle\u011fi
 tooldesc.Shader Cache Folder|Derlenmi\u015f shader'lar\u0131n sakland\u0131\u011f\u0131 yer (birka\u00e7 GB). Varsay\u0131lan: C: \u00fczerinde %LOCALAPPDATA%\\jaxe\\cache. \u00d6nbelle\u011fi ta\u015f\u0131mak i\u00e7in ba\u015fka bir s\u00fcr\u00fcc\u00fcde klas\u00f6r se\u00e7; ta\u015f\u0131n\u0131r, hi\u00e7bir \u015fey yeniden derlenmez.
 tool.Import Save Folder|Kay\u0131t Klas\u00f6r\u00fc Al
+msg.saveRecovered|{0}, {1} s\u00fcr\u00fcm\u00fcnden kurtar\u0131ld\u0131. Daha yeni bir s\u00fcr\u00fcm eksikti.
 tooldesc.Import Save Folder|Kayd\u0131n\u0131 i\u00e7eren bir klas\u00f6r se\u00e7 (zip de\u011fil): SARC0000~... klas\u00f6rleri ya da bunlar\u0131n \u00fcst\u00fcndeki bir klas\u00f6r (eski bir kurulumun t\u00fcm veri klas\u00f6r\u00fc de olur). \u015eu anki kayd\u0131n \u00f6nce yedeklenir.
 tool.Import Save|Kay\u0131t \u0130\u00e7e Aktar
 tooldesc.Import Save|Kayd\u0131n\u0131 i\u00e7eren bir zip (SARC0000~... klas\u00f6rleri, herhangi bir derinlikte) ya da kayd\u0131n\u0131 kopyalamak i\u00e7in ba\u015fka bir kurulumun jaxe.exe dosyas\u0131n\u0131 se\u00e7. Mevcut kayd\u0131n \u00f6nce yedeklenir.

@@ -8,6 +8,31 @@ $functions = 'New-LogBundle','Optimize-ReportZip','Protect-ReportSecrets','Prote
     'Write-LauncherSettings','Export-LogFiles','Save-Logs','Invoke-Background'
 $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true) |
     ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
+
+# Exercise the real await and error handling without contacting a relay.
+& {
+    $upload = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-ReportUpload'}, $true)
+    $send = '$client.SendAsync($req)'
+    if (!$upload.Extent.Text.Contains($send)) { throw 'Report transport changed' }
+    . ([scriptblock]::Create($upload.Extent.Text.Replace($send, '$failedTask')))
+    $ReportUrl = 'local-test'
+    $s = @{}
+    $socket = [IO.IOException]::new('Connection closed')
+    $timeout = [TimeoutException]::new('Response deadline exceeded', $socket)
+    $nested = [Threading.Tasks.TaskCanceledException]::new('Request canceled', $timeout)
+    foreach ($case in @(
+        @{Failure=$nested; Expected='timeout'}
+        @{Failure=$timeout; Expected='timeout'}
+        @{Failure=[OperationCanceledException]::new(); Expected='timeout'}
+        @{Failure=$socket; Expected='offline'}
+    )) {
+        $failedTask = [Threading.Tasks.Task]::FromException($case.Failure)
+        $result = Invoke-ReportUpload 'feedback' '' $false $null '' $false
+        if ($result.Ok -or $result.Error -ne $case.Expected) { throw "Expected $($case.Expected), got $($result.Error)" }
+    }
+    'PASS report timeout and ordinary connection failure'
+}
+
 $Root = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 $oldTemp = $env:TEMP
 $oldName = $env:USERNAME
@@ -123,7 +148,15 @@ try {
     $s = @{Profile='RX 6000';CrashReports='Always';TesterKey='secret'}
     $run = "$Root\logs\run-$stamp.log.err"
     $end = "jaxe: host GPU failure: device removed ExampleTester 192.0.2.1 $env:COMPUTERNAME"
-    [IO.File]::WriteAllText($run,('a' * 2MB) + "`n$end")
+    $startup = @(
+        '2026-12-19T15:00:00.001Z  INFO jaxe::advisor: memory configuration dimms=2 configured_min_mts=Some(3200) firmware_max_at_min_mts=Some(3600)'
+        '2026-12-19T15:00:00.002Z  INFO jaxe_gpu::overlay::drives: storage device role="game" info=bus=SATA media_hint=SSD model="Example SSD"'
+        '2026-12-19T15:00:00.003Z  INFO jaxe_gpu::overlay::drives: storage device role="decoded_cache" same_disk_as_game=true'
+        '2026-12-19T15:00:00.004Z  INFO jaxe_gpu::overlay::threads: host processor cpu="Example CPU" logical_threads=Some(12)'
+    )
+    $sample = 'hardware sample process_cpu_pct=45 process_private_mib=7500 game_disk_ms_per_read=0.45'
+    $head = ($startup -join "`n") + "`nPrivate startup note`n"
+    [IO.File]::WriteAllText($run, $head + ('a' * 2MB) + "`n$sample`n$end")
     $older = "$Root\logs\run-20261218-154200.log.err"
     [IO.File]::WriteAllText($older,'previous run')
     [IO.File]::SetLastWriteTimeUtc($older,[IO.File]::GetLastWriteTimeUtc($run))
@@ -140,6 +173,26 @@ try {
         finally { $reader.Dispose() }
     } finally { $archive.Dispose() }
     Write-LauncherSettings $s "$Root\logs\launcher\launcher-$stamp.jaxe.ini"
+    # A small desktop export has no sharing ZIP to fall back on. Six newer
+    # files must not crowd the last run or its matching settings out of it.
+    [IO.File]::WriteAllText("$Root\logs\run-$stamp.log", 'game output')
+    $noise = @(foreach ($n in 1..6) {
+        $extra = "$Root\logs\perf-$n.log"
+        [IO.File]::WriteAllText($extra, 'performance data')
+        [IO.File]::SetLastWriteTimeUtc($extra, [DateTime]::UtcNow.AddMinutes(1))
+        $extra
+    })
+    $crowded = Export-LogFiles $desktop
+    if ($crowded.Share) { throw 'Unexpected sharing ZIP for small report' }
+    $archive = [IO.Compression.ZipFile]::OpenRead($crowded.Full)
+    try {
+        $expected = "run-$stamp.log.err","run-$stamp.log","settings-$stamp.txt","launcher-$stamp.jaxe.ini"
+        foreach ($name in $expected + (Get-Item -LiteralPath $noise).Name) {
+            if (@($archive.Entries | Where-Object FullName -eq $name).Count -ne 1) { throw "Expected one copy of $name in crowded report" }
+        }
+        if ($archive.GetEntry('current.jaxe.ini')) { throw 'Current settings replaced the session snapshot' }
+    } finally { $archive.Dispose() }
+    Remove-Item -LiteralPath $noise
     $capture = [byte[]]::new(9MB)
     [Random]::new(7).NextBytes($capture)
     [IO.File]::WriteAllBytes("$Root\logs\journal-$stamp.bin",$capture)
@@ -147,6 +200,9 @@ try {
     if ($large.FullBytes -le 8MB -or !$large.Share -or $large.ShareBytes -gt 8MB) { throw 'Missing compact ZIP' }
     $archive = [IO.Compression.ZipFile]::OpenRead($large.Full)
     try {
+        foreach ($name in $expected) {
+            if (@($archive.Entries | Where-Object FullName -eq $name).Count -ne 1) { throw "Expected one copy of $name in full report" }
+        }
         $stream = $archive.GetEntry("journal-$stamp.bin").Open()
         $hash = [Security.Cryptography.SHA256]::Create()
         try {
@@ -168,6 +224,10 @@ try {
             if ($text.Length -gt 1MB + 64 -or $text -notlike '*earlier text left out*device removed user <ip> pc') {
                 throw 'Missing or unredacted crash detail'
             }
+            foreach ($line in ($startup + $sample)) {
+                if (!$text.Contains($line)) { throw "Compact ZIP lost $line" }
+            }
+            if ($text.Contains('Private startup note')) { throw 'Unrelated startup text in compact ZIP' }
         } finally { $reader.Dispose() }
     } finally { $archive.Dispose() }
     $relay = New-LogBundle 400000
@@ -175,7 +235,7 @@ try {
     try {
         if ($archive.Entries.Name -match 'launcher-|crash-prompt|\.bin$|\.json$') { throw 'Desktop-only files in relay' }
     } finally { $archive.Dispose() }
-    foreach ($zip in $simple.Full,$large.Full,$large.Share,$relay) {
+    foreach ($zip in $simple.Full,$crowded.Full,$large.Full,$large.Share,$relay) {
         $archive = [IO.Compression.ZipFile]::OpenRead($zip)
         try {
             $reader = [IO.StreamReader]::new($archive.GetEntry("settings-$stamp.txt").Open())

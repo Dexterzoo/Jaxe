@@ -6,7 +6,7 @@ $ast = [Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path -LiteralPath $Launcher).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 $functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Set-StreamPolicy','Select-PlayEngine','Start-Game','Start-Benchmark','Confirm-Rx6000Bench','Initialize-BenchmarkSave','Get-SaveSlots','Get-SaveAccount','Sync-FromGame','Sync-FromGameNow','Read-Form','Save-Settings',
-    'Set-GameSettings','Get-Launch','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-Series',
+    'Set-GameSettings','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-Series',
     'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
     'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets'
@@ -237,6 +237,9 @@ try {
     } finally { $writer.Dispose() }
     Assert-BenchmarkStopped 'missing data'
     [IO.File]::WriteAllText("$profile\$slot\0", 'bundled')
+    $partial = Join-Path (Split-Path "$profile\$slot") 'v30'
+    [void][IO.Directory]::CreateDirectory($partial)
+    try { Assert-BenchmarkStopped 'incomplete newer version' } finally { [IO.Directory]::Delete($partial) }
     $locked = [IO.File]::Open("$profile\$slot\0", 'Open', 'Read', 'None')
     try { Assert-BenchmarkStopped 'failed copy' } finally { $locked.Dispose() }
     $id = $TitleId
