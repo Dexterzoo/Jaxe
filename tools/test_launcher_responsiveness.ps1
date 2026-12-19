@@ -99,11 +99,28 @@ try {
     Start-SettingsWarmup
     Wait-Ui { !$script:rowTimer.IsEnabled -and !$script:uiReads.Count }
     Assert-Ui ($boxes.Count -eq $choices.Count) 'Idle settings preparation'
-    Assert-Ui ($script:uiRows.ModMenu.Label.Text -eq (T 'lbl.ModMenu')) 'Language on later rows'
+    Assert-Ui ($script:uiRows.ModMenu.Label.Text -eq (T 'lbl.ModMenu').Replace('F5','Insert')) 'Language on later rows'
     Assert-Ui ($script:uiRows.ModMenu.Border.ToolTip) 'Hidden help on later rows'
-    Assert-Ui ($help.ModMenu -match 'F5' -and $help.ModMenu -notmatch 'Insert|F4') 'Translated VISE default'
+    Assert-Ui ($help.ModMenu -match 'Insert' -and $help.ModMenu -notmatch 'F5|F4') 'Translated VISE default'
+    Assert-Ui ($help.Mods -match 'F5.*F6') 'Translated story hotkeys'
+    $savedLanguage = $s.Language
+    foreach ($lang in $LangShow.Keys) {
+        $s.Language = $lang
+        Update-ViseMenuLabel
+        Assert-Ui ($labels.ModMenu -match 'VISE, Insert' -and $help.ModMenu -match 'Insert' -and (T 'help.Mods') -match 'F5.*F6') "Hotkeys in $lang"
+    }
+    $s.Language = $savedLanguage
     [void][IO.Directory]::CreateDirectory("$Bin\plugins")
     $menuFile = "$Bin\plugins\vise-menu-settings.json"
+    [IO.File]::WriteAllText($menuFile, '{"ui":{"toggle_vk":116}}')
+    Update-ViseMenuLabel
+    Assert-Ui ($script:uiRows.ModMenu.Label.Text -match 'Insert') 'Launcher default shows its new key before Play'
+    [IO.File]::WriteAllText($menuFile, '{"ui":{"toggle_vk":117,"theme":1}}')
+    Update-ViseMenuLabel
+    Assert-Ui ($script:uiRows.ModMenu.Label.Text -match 'F6' -and $help.ModMenu -match 'F6') 'Custom F6 remains visible'
+    [IO.File]::WriteAllText($menuFile, '{"ui":{"toggle_vk":222}}')
+    Update-ViseMenuLabel
+    Assert-Ui ($script:uiRows.ModMenu.Label.Text -match 'VK 222') 'Unknown key must not display Insert'
     [IO.File]::WriteAllText($menuFile, '{"ui":{"toggle_vk":119}}')
     Update-ViseMenuLabel
     Assert-Ui ($script:uiRows.ModMenu.Label.Text -match 'F8' -and $help.ModMenu -match 'F8') 'Saved VISE key on the Mods row and in help'

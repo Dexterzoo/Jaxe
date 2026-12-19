@@ -81,16 +81,3 @@ index e84a7fc..53b5260 100644
 
      const float safe_width = std::isfinite(settings.width) ? settings.width : 0.225f;
      const float safe_pos_x = std::isfinite(settings.pos_x) ? settings.pos_x : 0.024f;
-diff --git a/plugins/vise-menu/src/menu_ui.hpp b/plugins/vise-menu/src/menu_ui.hpp
-index 8570415..675698d 100644
---- a/plugins/vise-menu/src/menu_ui.hpp
-+++ b/plugins/vise-menu/src/menu_ui.hpp
-@@ -152,7 +152,7 @@ struct MenuSettings {
-     float ui_scale = 1.0f; // Global UI & HUD scale multiplier (0.85x..1.50x)
-     float font_scale = 1.0f; // Menu text size multiplier on top of ui_scale (0.85x..1.30x)
-     float menu_opacity = kMenuOpacityDefault; // Panel background opacity (0.80..1.00, default 0.95)
--    int toggle_vk = 0x2D; // VK_INSERT (fresh default; avoids F4 conflict with Kerosene)
-+    int toggle_vk = 0x74; // Jaxe defaults to F5. Preserve explicit user bindings.
-     bool show_telemetry_hud = false; // Compact corner Telemetry HUD bar (default OFF)
-     bool show_perf_hud = false;      // Compact corner FPS + Tick-ms profiler readout (default OFF)
-     bool gamepad_enabled = true;     // Dynamic XInput & SDL3 PlayStation/Xbox gamepad navigation
