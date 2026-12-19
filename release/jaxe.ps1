@@ -5585,13 +5585,47 @@ function Get-CrashHeadline($Session) {
     # Queue depths and submission counts change on every run. Compare device
     # removals within a build and card, retaining the reason and first stopped
     # pipeline context before shortening the human-readable summary.
-    if ($line -match 'host GPU device removed after \d+ submissions') {
+    if ($line -match 'host GPU device removed after (?:\d+ submissions|a submission)\b') {
+        # A failed breadcrumb query can precede the removal reason by hundreds
+        # of characters. Never use its HRESULT as the driver error.
+        $prefix = ($line -split ';', 2)[0]
+        $noBreadcrumbs = $line -match 'no breadcrumbs'
         $reason = [regex]::Match($line, '(?i)device removed:[^;]*?(0x887a[0-9a-f]{4})').Groups[1].Value
-        if (!$reason) { $reason = [regex]::Match($line, '(?i)0x887a[0-9a-f]{4}').Value }
-        $op = [regex]::Match($line, 'stopped at command \d+ of \d+ \(op (\d+)\)').Groups[1].Value
-        $pipeline = [regex]::Match($line, '(?i)its pipelines \{"\[((?:compute|mesh|vertex|pixel) [a-f0-9]{16})\b').Groups[1].Value
+        if (!$reason) { $reason = [regex]::Match($prefix, '(?i)0x887a[0-9a-f]{4}').Value }
+        $op = $pipeline = ''
+        $stops = [regex]::Matches($line, 'stopped at command (\d+) of \d+ \(op (\d+)\)')
+        if ($stops.Count) {
+            # DRED can list several queued lists before a partially completed
+            # one. Match both the command and op within that one list only.
+            $index = 0
+            for ($i = 0; $i -lt $stops.Count; $i++) {
+                if ($stops[$i].Groups[1].Value -ne '0') { $index = $i; break }
+            }
+            $stop = $stops[$index]
+            $command = $stop.Groups[1].Value
+            $op = $stop.Groups[2].Value
+            $end = if ($index + 1 -lt $stops.Count) { $stops[$index + 1].Index } else { $line.Length }
+            $context = $line.Substring($stop.Index, $end - $stop.Index)
+            $stage = '(?:compute|mesh|vertex|pixel) [a-fA-F0-9]{16}'
+            $program = "\[($stage(?:, $stage)*)\]"
+            if ($command -ne '0') {
+                $pipeline = [regex]::Match($context, "; command $command \(op $op\): [^;\[]*?$program").Groups[1].Value
+            } elseif ($stops.Count -eq 1) {
+                # Only a single queued list with one pipeline is unambiguous.
+                $pipeline = [regex]::Match($context, ('its pipelines \{"' + $program + '"\}')).Groups[1].Value
+            }
+        }
         $fault = $line -match 'page fault'
         $key = "gpu removed|$Version|$($hw.Gpu)|$reason|$op|$pipeline|$fault"
+        $line = $prefix
+        if ($reason -and !$prefix.Contains($reason)) { $line += "; device removed: $reason" }
+        if ($fault) { $line += '; page fault' }
+        if ($op) { $line += '; ' + $stop.Value }
+        if ($pipeline) {
+            if ($command -eq '0') { $line += ' queued' }
+            $line += " [$pipeline]"
+        }
+        if ($noBreadcrumbs -and !$op) { $line += '; no breadcrumbs' }
     } else {
         $key = ($line -replace '\s*\(.*$', '') -replace '0x[0-9a-fA-F]{9,}', '0x#'
     }
