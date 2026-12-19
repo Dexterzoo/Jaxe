@@ -44,4 +44,25 @@ Use sentence case and describe the symptom and condition, as in **Textures load 
 
 For an update include only useful new sections. Do not copy private messages, raw artifacts, signed links or personal paths. Keep original identifiers in the private handoff. A workaround or merged PR alone cannot establish resolution.
 
-Before a requested write, recheck the last comments and duplicates, target, identity and final text. Prefer `--body-file` with a reviewed UTF-8 draft. Read back the URL, state and body or comment ID. If the outcome is uncertain, reconcile history before retrying. Changing labels, closing, reopening and messaging people are separate actions. Report verified links, skipped duplicates and remaining uncertainties.
+## Classify new Jaxe reports
+
+Use the [bug or feature form](../../../.github/ISSUE_TEMPLATE) on GitHub. For a CLI draft, including a report from chat, put exactly one of these hidden markers on the **first line** of the Markdown body. Keep the title focused on the symptom or request.
+
+| First line | Use for | Label |
+|---|---|---|
+| `<!-- jaxe:bug -->` | Broken or unexpected behavior, including a reported regression | `bug` |
+| `<!-- jaxe:enhancement -->` | A new capability or improvement | `enhancement` |
+
+If you reviewed relevant logs privately, summarize the findings and add `<!-- jaxe:logs-reviewed -->` on its own line in the report or an issue author follow-up. Never add it just because logs were mentioned. Keep private evidence off GitHub.
+
+The [issue workflow](../../../.github/workflows/issue-labels.yml) applies the category on creation. It checks open bugs for GitHub log attachments or the review marker in the body and reporter's replies. It adds `needs-logs` when neither is present and removes it when evidence arrives. An attachment match alone cannot verify a diagnosis.
+
+## Publish only when requested
+
+Recheck the last comments and duplicates, target, identity and final text. For an authorized new issue, set `$title` and `$bodyFile` to the reviewed title and UTF-8 draft. The workflow handles labels even for contributors with read access.
+
+```powershell
+gh issue create -R JaxeMaster/Jaxe --title $title --body-file $bodyFile
+```
+
+Use the returned URL as `$url` and check `gh issue view $url --json url,title,body,state,labels` after the workflow runs. Verify comment IDs for updates. Report pending or missing labels if automation is unavailable. Reconcile ambiguous writes before retrying. Preserve existing labels unless a change was requested. Closing, reopening and messaging people remain separate actions. Report verified links, skipped duplicates and remaining uncertainties.

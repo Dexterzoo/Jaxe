@@ -4,21 +4,18 @@ import argparse
 import re
 from pathlib import Path
 
+KINDS = r"fix|perf|feat|test|docs|refactor|build|chore"
+SLUG = r"[a-z0-9]+(?:-[a-z0-9]+)*"
+
 
 def check(branch, title, body, performance):
-    if not re.fullmatch(r"(fix|perf|feat|test|docs|refactor|build|chore)/[a-z0-9]+(?:-[a-z0-9]+)*", branch):
+    if not re.fullmatch(rf"(?:{KINDS})/{SLUG}", branch):
         yield "Use type/lowercase-hyphenated-topic for new branches."
-    if (
-        len(title.split()) < 2
-        or not title[0].isupper()
-        or title.endswith(".")
-        or "\n" in title
-        or title != title.strip()
-        or title.lower().startswith(("wip ", "todo "))
-    ):
-        yield "Give a sentence-case action and effect without a trailing period."
+    pattern = rf"(?:{KINDS})\({SLUG}\): (?!wip |todo )[a-z][a-z-]*(?: \S+)+"
+    if not re.fullmatch(pattern, title) or title.endswith("."):
+        yield "Use type(scope): action and effect, e.g. fix(launcher): restore the saved frame cap"
     required = ["Problem", "Change", "Verification", "Risks and rollback"]
-    if performance or branch.startswith("perf/"):
+    if performance or branch.startswith("perf/") or title.startswith("perf("):
         required.insert(3, "Performance")
     # Examples in comments or fenced snippets do not fill out a draft.
     visible = re.sub(r"<!--.*?(?:-->|\Z)", "", body, flags=re.DOTALL)

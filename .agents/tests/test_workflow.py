@@ -41,7 +41,7 @@ class WorkflowTests(unittest.TestCase):
         self,
         body=DRAFT,
         branch="fix/restore-frame-cap",
-        title="Restore the saved frame cap",
+        title="fix(launcher): restore the saved frame cap",
         expected=0,
         extra=(),
     ):
@@ -65,11 +65,39 @@ class WorkflowTests(unittest.TestCase):
             body=DRAFT.replace("Switching profiles loses the frame cap.", "<!-- details -->"), expected=1
         )
 
+    def test_scoped_titles_accept_an_action_and_reject_missing_or_invalid_parts(self):
+        self.draft(title="fix(launcher): keep Ultra reflections after restarting the launcher")
+        self.draft(title="feat(frame-gen): add an F9 counter", branch="feat/f9-counter")
+        for title in (
+            "Keep Ultra reflections after restarting the launcher",
+            "fix: restore the frame cap",
+            "fix(): restore the frame cap",
+            "unknown(gpu): restore the frame cap",
+            "fix(Bad scope): restore the frame cap",
+            "fix(gpu):restore the frame cap",
+            "fix(gpu): WIP changes",
+            "fix(gpu): todo later",
+            "fix(gpu): #123",
+            "fix(gpu): restore",
+            "fix(gpu): restore the frame cap.",
+            "fix(gpu): restore the\nframe cap",
+        ):
+            with self.subTest(title=title):
+                self.draft(title=title, expected=1)
+
     def test_performance_required_by_kind_or_flag(self):
         self.draft(branch="perf/save-memory", expected=1)
+        title = "perf(gpu): reuse the upload buffer"
+        self.draft(title=title, expected=1)
         self.draft(extra=("--performance",), expected=1)
         draft = DRAFT.replace("## Risks", "## Performance\nGPU unavailable. Timing unverified.\n## Risks")
-        self.draft(draft, branch="perf/save-memory")
+        self.draft(draft, branch="perf/save-memory", title=title)
+
+    def test_unfilled_github_template_cannot_pass_as_evidence(self):
+        template = SKILLS.parents[1] / ".github/pull_request_template.md"
+        output = self.draft(body=template.read_text(encoding="utf-8"), extra=("--performance",), expected=1)
+        for heading in ("Problem", "Change", "Verification", "Performance", "Risks and rollback"):
+            self.assertIn(f"Fill in ## {heading}", output)
 
     def test_leaks_are_flagged_without_echo(self):
         for private in [r"C:\Users\tester\private.log", "https://example.org/report?sig=private"]:

@@ -27,7 +27,8 @@ Set `$branch` to the intended head branch and `$base` to the verified base ref o
 ## Name new work
 
 - Choose `fix/`, `perf/`, `feat/`, `test/`, `docs/`, `refactor/`, `build/` or `chore/` and a short lowercase hyphenated description such as `fix/restore-saved-frame-cap`. Reserve `perf/` for an optimization hypothesis with a measurement plan. Preserve existing published branch names.
-- Use sentence case, imperative verb, object and effect for commit subjects and PR titles, as in **Restore the saved frame cap after switching profiles**. Aim for 72 characters or fewer. Omit a trailing period, marketing claims, agent names, issue-only titles and invented release numbers. Put issue links in the body.
+- Give new commit subjects and PR titles the form `type(scope): action and effect`. Use a type from the branch list, the affected subsystem in lowercase with hyphens if needed, and a lowercase imperative verb. For example, `fix(launcher): keep Ultra reflections after restarting the launcher` or `perf(gpu): reuse the upload buffer across frames`. Use `feat` for new behavior and `fix` for restoring expected behavior.
+- Aim for 72 characters or fewer. Omit a trailing period, marketing claims, agent names, issue-only titles and invented release numbers. Put issue links in the body. Preserve existing authors' subjects when importing commits.
 - One coherent purpose per commit and PR. Include necessary regression coverage, docs, config and translations. Preserve authors, trailers, license notices and upstream attribution. Never manufacture approval, authorship, model names or test results.
 
 ## Verify the exact change
@@ -43,7 +44,7 @@ For a new Jaxe draft, fill these headings in order. Use the target template wher
 - **## Risks and rollback** — affected hardware, fallback, cache effects, opt-out or revert and how to verify recovery.
 - Credit implementation and review separately when disclosing assistance. Follow the target's disclosure policy. Give only reported identities and distinguish drafting from implementation.
 
-Check the draft locally from the repo root. Set `$bodyFile` to the reviewed Markdown path and `$title` to the proposed title. Add `--performance` for performance-sensitive work including on non-perf branches.
+Check the draft locally from the repo root. Set `$bodyFile` to the reviewed Markdown path and `$title` to the proposed title. A `perf/` branch or `perf(…)` title requires the Performance section. Add `--performance` for other performance-sensitive work.
 
 ```powershell
 python -B .agents/skills/jaxe-pr/scripts/check.py --branch $branch --title $title --body $bodyFile

@@ -1,0 +1,47 @@
+name: Bug report
+description: Report a crash, visual glitch, performance problem or other unexpected behavior.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Check existing reports](https://github.com/JaxeMaster/Jaxe/issues) first.
+        Give the title a symptom and a trigger, for example **Reflections reset to High after restarting the launcher**.
+  - type: input
+    id: version
+    attributes:
+      label: Jaxe version
+      description: Include the engine build and last working version if known.
+    validations:
+      required: true
+  - type: textarea
+    id: symptom
+    attributes:
+      label: What happened and what did you expect?
+      description: Include the exact error message if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: List the steps and frequency. If it only happened once, describe what you were doing.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Hardware and settings
+      description: |
+        Include Windows version, GPU, VRAM, driver, CPU and RAM. Use **Tools → Copy Launch Info**
+        for the profile, resolution, upscaler and other settings. Mention mods and frame generation.
+        Check for personal details before pasting.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and screenshots
+      description: |
+        Click **Tools → Save Logs** after reproducing the problem. Review the desktop ZIP and remove
+        private information before attaching it here or in a reply. Prefer `jaxe-share-*.zip` if available.
+        Never upload saves, dumps or game files. If you cannot share logs, explain why.
+        For stutters, include a **Shift + 2** capture of the full F9 panel.
