@@ -1,0 +1,701 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index cbd6183..c2d1209 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -22,5 +22,9 @@ set_target_properties(quicksave PROPERTIES
+ )
+
+ enable_testing()
++add_executable(quicksave_hotkeys tests/Hotkeys.cpp)
++add_test(NAME hotkeys COMMAND quicksave_hotkeys)
+ add_executable(quicksave_smoke tests/Smoke.cpp)
+ add_test(NAME smoke COMMAND quicksave_smoke $<TARGET_FILE:quicksave>)
++add_test(NAME disabled COMMAND quicksave_smoke $<TARGET_FILE:quicksave> --disabled)
++set_tests_properties(smoke disabled PROPERTIES RUN_SERIAL TRUE)
+diff --git a/README.md b/README.md
+index b467696..e10fe0e 100644
+--- a/README.md
++++ b/README.md
+@@ -1,12 +1,24 @@
+ # Quicksave: F5 quick save, F6 quick load
+
++## Jaxe story mode build, modified 20 December 2026
++
++This build adapts [SavageCore v0.2.0](https://github.com/SavageCore/larp-quicksave/releases/tag/v0.2.0) for Jaxe on Windows. The Jaxe launcher sets `JAXE_QUICKSAVE=1` for eligible story sessions. Other launches leave the mod inactive. The hotkeys require the game process to be in the foreground. Switching back with a key held, a press completed in another app, and pressing both keys together do not trigger either action. Release the key and press again. A save or load already in progress can finish while you switch windows.
++
++The launcher loads mods before it finishes loading the title. This build waits for startup and retries the build check if a temporary copy of the game file is still present. An unsupported build remains disabled.
++
++The script save request uses the game's own autosave slot on the tested build. Later autosaves can replace it. F6 loads the active story slot, including its normal spawn point. Allow at least 10 seconds between actions. The launcher defaults VISE to Insert.
++
++In gameplay, an early press shows the remaining cooldown in seconds. A retry never extends that cooldown. Release the key and press again when ready. Both keys are blocked during startup, pause menus, loading screens, scene transitions, fades, cutscenes, and pending saves or loads. Presses are never queued. Once gameplay resumes, leave both keys up for one second before pressing again. A brief prompt reminds you if you press too soon. Menus and loading screens stay silent. These checks use the 1.0.2.1 loading and save flags documented by [rotating-quicksave](https://github.com/JiggsNephron/rotating-quicksave/blob/fc5e6e210595ee80c2c5a348d03647ae1af26caf/data/1.0.2.1/public.tsv) and the [VISE native profile](https://github.com/letilav0/VISE/blob/e0eb4dba662a5d6edc66d332abfcd12f684a977e/profiles/natives.1.0.2.1.json).
++
++## Upstream overview
++
+ `quicksave.dll` gives the title quick save and quick load keys. F5 saves the
+ current game into the current slot and F6 loads it back, both without opening
+ the pause menu. It is a standalone native mod: copy it into the runner's
+ `mods` folder. Messages appear as the title's own HUD toasts, and everything is
+ written to `quicksave.log`.
+
+-- F5 steers the title's own save. It flips the autosave-dirty flag, so the
++- F5 first requests a script save. If declined, it sets the autosave flag so the
+   engine performs its fully staged save on its own thread the same way it does
+   for its own autosaves. The mod writes no save data itself.
+ - F6 replays the pause-menu load action for the current slot. It shows the
+@@ -17,9 +29,8 @@ written to `quicksave.log`.
+
+ ## Install
+
+-1. Copy `quicksave.dll` and `quicksave.ini` into the `mods` folder next to the
+-   runner executable (`<runner>\mods\`, for example beside `vodka.exe`).
+-2. Start the game through the runner as usual.
++1. Copy `quicksave.dll` into the Jaxe launcher's `mods` folder.
++2. Launch through Jaxe with Mods enabled and Multiplayer disabled.
+ 3. Save and load outcomes appear as native HUD toasts; `mods\quicksave.log`
+    has the full details.
+
+@@ -44,8 +55,7 @@ defaults:
+ ## Log
+
+ `quicksave.log` is written next to the DLL (in `mods\`). It records the version,
+-the game image base, the hook install, save/load waits and the reason for any
+-refusal. Toast text is logged there too, so the log is the full story.
++hook installation, accepted presses, save/load progress and toast messages.
+
+ ## My other mods
+
+diff --git a/src/Common.cpp b/src/Common.cpp
+index 2faa8bb..8a8ae48 100644
+--- a/src/Common.cpp
++++ b/src/Common.cpp
+@@ -111,10 +111,10 @@ void log_info(const char* text)
+ }
+
+ // Toast through the title's own HUD message path; always log.
+-void toast(const char* text)
++void toast(const char* text, float seconds)
+ {
+     log_info(text);
+-    native_toast::show(text);
++    native_toast::show(text, seconds);
+ }
+
+ void close_log()
+@@ -156,19 +156,52 @@ uint8_t read_u8(uint64_t at) { return *reinterpret_cast<volatile uint8_t*>(at);
+ uint32_t read_u32(uint64_t at) { return *reinterpret_cast<volatile uint32_t*>(at); }
+ uint64_t read_u64(uint64_t at) { return *reinterpret_cast<volatile uint64_t*>(at); }
+
+-// True while the player is in gameplay (no frontend, pause, map, or missing
+-// local player). Same four flags the layer checks before quicksaving.
+-bool in_play(uint64_t base)
++namespace {
++
++// Read-only, zero-argument script queries from VISE's 1.0.2.1 profile.
++// The return slot is prefilled so an unanswered query also blocks input.
++constexpr uint64_t kLoadingScreen = 0x03CCE040;
++constexpr uint64_t kScreenFadedIn = 0x03CD48C0;
++constexpr uint64_t kCutscenePlaying = 0x04BF56C0;
++
++bool matches_flag(uint64_t handler, bool expected)
+ {
+-    if (read_u8(base + kUiFrontendActiveRva) != 0)
+-        return false;
+-    if (read_u8(base + kUserPauseRva) != 0)
+-        return false;
+-    if (read_u8(base + kMenuPauseRva) != 0)
+-        return false;
+-    if (read_u8(base + kSysPauseRva) != 0)
+-        return false;
+-    return read_u64(base + kLocalPlayerRva) != 0;
++    struct Context {
++        uint64_t* args;
++        uint64_t* results;
++        int arg_count;
++        int result_count;
++    };
++    uint64_t args[1]{};
++    uint64_t results[4]{~0ull};
++    Context context{args, results, 0, 1};
++    reinterpret_cast<void (*)(Context*)>(handler)(&context);
++    return static_cast<uint32_t>(results[0]) == static_cast<uint32_t>(expected);
++}
++
++} // namespace
++
++const char* gameplay_block(uint64_t base)
++{
++    __try {
++        if (read_u8(base + kUiFrontendActiveRva) || read_u8(base + kUserPauseRva) ||
++            read_u8(base + kMenuPauseRva) || read_u8(base + kSysPauseRva))
++            return "menu or pause";
++        if (!read_u64(base + kLocalPlayerRva))
++            return "no local player";
++        if (read_u8(base + kLoadPendingRva) || read_u32(base + kSavegameStateRva) ||
++            read_u32(base + kLoadStateRva) || read_u8(base + kSceneLoadingRva))
++            return "load or save operation";
++        if (!matches_flag(base + kLoadingScreen, false))
++            return "loading screen";
++        if (!matches_flag(base + kScreenFadedIn, true))
++            return "screen fade";
++        if (!matches_flag(base + kCutscenePlaying, false))
++            return "cutscene";
++        return nullptr;
++    } __except (EXCEPTION_EXECUTE_HANDLER) {
++        return "gameplay state unavailable";
++    }
+ }
+
+ void load_config()
+diff --git a/src/Common.hpp b/src/Common.hpp
+index 9cadf4e..1cd7c94 100644
+--- a/src/Common.hpp
++++ b/src/Common.hpp
+@@ -55,6 +55,10 @@ inline constexpr uint64_t kLocalPlayerRva = 0x0ab56e38;
+ inline constexpr uint64_t kLoadStartRva = 0x28BBF90;
+ inline constexpr uint64_t kLoadPendingRva = 0x9DF77C0;
+ inline constexpr uint64_t kSavegameStateRva = 0x9DF77C4;
++// 1.0.2.1 gameplay flags from rotating-quicksave's public.tsv and VISE's
++// cam-hud-streaming profile. The pending flag only covers the save read.
++inline constexpr uint64_t kLoadStateRva = 0x78CB670;
++inline constexpr uint64_t kSceneLoadingRva = 0x9DD7D4D;
+ // The rest of the pause-menu load action (handler 0x427DE38B): show the
+ // loading page 0xB16658E1, run its pre-load step, then start the load.
+ // 0x44EC8B50 returns the UI context the page is shown on.
+@@ -104,7 +108,7 @@ extern std::atomic<DWORD> g_last_poke; // GetTickCount wrap-safe: only differenc
+
+ // Logging and native HUD toasts.
+ void log_info(const char* text);
+-void toast(const char* text);
++void toast(const char* text, float seconds = 5.0f);
+ // Closes the log file (used before unloading the module in the smoke test).
+ void close_log();
+
+@@ -117,9 +121,11 @@ uint8_t read_u8(uint64_t at);
+ uint32_t read_u32(uint64_t at);
+ uint64_t read_u64(uint64_t at);
+
+-// True while the player is in gameplay (no frontend, pause, map, or
+-// missing local player).
+-bool in_play(uint64_t base);
++// Sampled only on the game's script tick.
++const char* gameplay_block(uint64_t base);
++bool save_in_progress();
++bool load_in_progress();
++bool save_busy(uint64_t base);
+
+ // F5 save path: steer the title's own save and watch it land.
+ void save_press(uint64_t base);
+diff --git a/src/Hotkeys.hpp b/src/Hotkeys.hpp
+new file mode 100644
+index 0000000..96bbf8c
+--- /dev/null
++++ b/src/Hotkeys.hpp
+@@ -0,0 +1,70 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#pragma once
++
++#include <cstdint>
++
++namespace quicksave {
++
++enum class Action { None, Save, Load };
++
++// The save manager can briefly look idle before the world is playable.
++// Require continuous gameplay with BOTH keys up after a transition.
++// A stalled script thread cannot count a loading screen as idle gameplay.
++class Hotkeys {
++    static constexpr uint32_t kNeutralMs = 1000;
++    static constexpr uint32_t kMaxTickGapMs = 500;
++    uint32_t last_sample_ = 0;
++    uint32_t released_at_ = 0;
++    bool released_ = false;
++    bool armed_ = false;
++    Action pressed_ = Action::None;
++
++public:
++    // Keep sampling edges so we can explain a refusal without ever queuing it.
++    Action pressed() const { return pressed_; }
++
++    void block(uint32_t now)
++    {
++        armed_ = false;
++        released_at_ = now;
++    }
++
++    Action poll(bool enabled, short save, short load, uint32_t now)
++    {
++        pressed_ = Action::None;
++        if (!enabled || now - last_sample_ > kMaxTickGapMs) {
++            released_ = false;
++            block(now);
++        }
++        last_sample_ = now;
++        if (!enabled)
++            return Action::None;
++        // Ignore the async latch left by a completed or background press.
++        const bool saving = (save & 0x8000) != 0;
++        const bool loading = (load & 0x8000) != 0;
++        if (!saving && !loading) {
++            if (!released_) {
++                released_at_ = now;
++                released_ = true;
++            }
++            if (now - released_at_ >= kNeutralMs)
++                armed_ = true;
++            return Action::None;
++        }
++        if (released_ && saving != loading)
++            pressed_ = saving ? Action::Save : Action::Load;
++        released_ = false;
++        // A cooldown denial must not restart the one-second transition guard.
++        return armed_ ? pressed_ : Action::None;
++    }
++};
++
++inline uint32_t cooldown_seconds(uint32_t now, uint32_t last, uint32_t quiet_ms)
++{
++    const uint32_t elapsed = now - last;
++    if (!last || elapsed >= quiet_ms)
++        return 0;
++    return 1 + (quiet_ms - elapsed - 1) / 1000;
++}
++
++} // namespace quicksave
+diff --git a/src/Load.cpp b/src/Load.cpp
+index e181d74..769957a 100644
+--- a/src/Load.cpp
++++ b/src/Load.cpp
+@@ -122,12 +122,10 @@ bool run_load_action(uint64_t base, uint32_t slot)
+
+ } // namespace
+
++bool load_in_progress() { return g_load_kicked; }
++
+ void load_press(uint64_t base)
+ {
+-    if (!in_play(base)) {
+-        toast("Quick load needs gameplay");
+-        return;
+-    }
+     // The slot file name (SARC00NN) is the most reliable identity; the
+     // pause-menu selection (cb760) and 0x78CCE28 are fallbacks.
+     uint32_t slot = slot_from_name(base);
+@@ -146,18 +144,7 @@ void load_press(uint64_t base)
+         toast("Quick load: no current slot");
+         return;
+     }
+-    // Never start a load on top of a pending one.
+-    if (!readable64(base + kLoadPendingRva, 8) || read_u8(base + kLoadPendingRva) != 0 ||
+-        read_u32(base + kSavegameStateRva) != 0) {
+-        toast("A load is already running");
+-        return;
+-    }
+     const DWORD now = GetTickCount();
+-    const DWORD last = g_last_poke.load(std::memory_order_relaxed);
+-    if (last != 0 && now - last < g_config.quiet_ms) {
+-        toast("Cooling down - try again shortly");
+-        return;
+-    }
+     if (!run_load_action(base, slot)) {
+         toast("Quick load failed");
+         return;
+diff --git a/src/Main.cpp b/src/Main.cpp
+index 3d6ff2d..8127ea4 100644
+--- a/src/Main.cpp
++++ b/src/Main.cpp
+@@ -11,6 +11,7 @@
+
+ #include "Common.hpp"
+ #include "Hook.hpp"
++#include "Hotkeys.hpp"
+
+ #include <atomic>
+ #include <cstdio>
+@@ -132,14 +133,65 @@ bool wait_or_stop(DWORD ms)
+     return g_stop.load(std::memory_order_relaxed);
+ }
+
+-// Rising-edge key detection: the async latch (& 1) OR a key-down edge.
+-bool key_pressed(int vk, bool& was_down)
++Action read_hotkeys(Hotkeys& keys, DWORD now)
+ {
+-    const SHORT keys = GetAsyncKeyState(vk);
+-    const bool down = (keys & 0x8000) != 0;
+-    const bool pressed = ((keys & 1) != 0) || (down && !was_down);
+-    was_down = down;
+-    return pressed;
++    const HWND window = GetForegroundWindow();
++    DWORD pid = 0;
++    if (!window || !GetWindowThreadProcessId(window, &pid) ||
++        pid != GetCurrentProcessId() || IsIconic(window))
++        return keys.poll(false, 0, 0, now);
++
++    const auto save = GetAsyncKeyState(g_config.save_vk);
++    const auto load = GetAsyncKeyState(g_config.load_vk);
++    return keys.poll(GetForegroundWindow() == window, save, load, now);
++}
++
++void handle_hotkeys(uint64_t base)
++{
++    static Hotkeys keys;
++    const DWORD now = GetTickCount();
++    const char* blocked = load_in_progress() ? "loading" : gameplay_block(base);
++    if (blocked)
++        keys.block(now);
++    const Action action = read_hotkeys(keys, now);
++    if (keys.pressed() == Action::None)
++        return;
++
++    const char* key = keys.pressed() == Action::Save ? "F5" : "F6";
++    if (blocked) {
++        // The HUD may not exist during a load. Never post or defer a toast here.
++        char line[96];
++        snprintf(line, sizeof(line), "%s blocked: %s", key, blocked);
++        log_info(line);
++        return;
++    }
++
++    const DWORD last = g_last_poke.load(std::memory_order_relaxed);
++    const auto remaining = cooldown_seconds(now, last, g_config.quiet_ms);
++    char message[96]{};
++    if (remaining) {
++        snprintf(message, sizeof(message), "Cooling down - %u s left", remaining);
++    } else if (action == Action::None) {
++        snprintf(message, sizeof(message), "Release F5 and F6 for 1 second, then try again");
++    } else if (save_in_progress() || read_u32(base + kSaveMgrStateRva) || save_busy(base)) {
++        snprintf(message, sizeof(message), "Save in progress - try again shortly");
++    }
++    if (message[0]) {
++        // Throttle only the warning. A new press at expiry must work immediately.
++        static DWORD last_notice = 0;
++        if (!last_notice || now - last_notice >= 1000) {
++            last_notice = now;
++            toast(message, 1.0f);
++        }
++        return;
++    }
++    if (action == Action::Save) {
++        log_info("F5 pressed");
++        save_press(base);
++    } else {
++        log_info("F6 pressed");
++        load_press(base);
++    }
+ }
+
+ void tick_body()
+@@ -154,24 +206,22 @@ void tick_body()
+         snprintf(hb, sizeof(hb), "tick alive #%d", s_ticks);
+         log_info(hb);
+     }
+-    static bool s_f5_down = false;
+-    static bool s_f6_down = false;
+-    if (key_pressed(g_config.save_vk, s_f5_down)) {
+-        log_info("F5 pressed");
+-        save_press(base);
+-    }
+-    if (key_pressed(g_config.load_vk, s_f6_down)) {
+-        log_info("F6 pressed");
+-        load_press(base);
+-    }
++    handle_hotkeys(base);
++    // Keep progressing requests even when their input is blocked.
+     save_tick(base);
+     load_tick(base);
+ }
+
+ DWORD WINAPI worker(void*)
+ {
+-    // Let DllMain return and the loader lock clear before doing real work.
+-    if (wait_or_stop(500))
++    // The launcher opts in only for normal story sessions with free hotkeys.
++    wchar_t enabled[2]{};
++    if (GetEnvironmentVariableW(L"JAXE_QUICKSAVE", enabled, 2) != 1 || enabled[0] != L'1')
++        return 0;
++
++    // Jaxe starts mods before it reads the title. Give it time to finish
++    // mapping the image and release the temporary input file buffers.
++    if (wait_or_stop(2000))
+         return 0;
+     g_instance_mutex = CreateMutexW(nullptr, FALSE, L"Local\\quicksave-mod");
+     if (g_instance_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+@@ -182,6 +232,7 @@ DWORD WINAPI worker(void*)
+     load_config();
+
+     bool wait_logged = false;
++    unsigned incomplete = 0;
+     while (!g_stop.load(std::memory_order_relaxed)) {
+         uint64_t base = g_game_base.load(std::memory_order_acquire);
+         if (!base) {
+@@ -195,21 +246,23 @@ DWORD WINAPI worker(void*)
+                 continue;
+             }
+             base = reinterpret_cast<uint64_t>(game);
+-            g_game_base.store(base, std::memory_order_release);
+-            char buf[96];
+-            snprintf(buf, sizeof(buf), "game image at 0x%llX",
+-                     static_cast<unsigned long long>(base));
+-            log_info(buf);
+         }
+-        if (!readable64(base + kAutosaveTickRva, sizeof(kTickSig))) {
+-            wait_or_stop(1000);
+-            continue;
+-        }
+-        if (std::memcmp(reinterpret_cast<const void*>(base + kAutosaveTickRva), kTickSig,
++        if (!readable64(base + kAutosaveTickRva, sizeof(kTickSig)) ||
++            std::memcmp(reinterpret_cast<const void*>(base + kAutosaveTickRva), kTickSig,
+                         sizeof(kTickSig)) != 0) {
++            // Temporary input buffers have the same header. Discard the
++            // candidate and repeat the full build check on slow launches.
++            if (++incomplete <= 5) {
++                log_info("title not ready, retrying build check");
++                if (wait_or_stop(1000))
++                    return 0;
++                continue;
++            }
+             log_info("unsupported game build, standing down (1.0.2.1 only)");
+             break;
+         }
++        g_game_base.store(base, std::memory_order_release);
++        log_info("supported game build ready");
+         if (install_hooks(base))
+             break;
+         wait_or_stop(5000);
+diff --git a/src/NativeToast.cpp b/src/NativeToast.cpp
+index eb50aac..a6ae8bb 100644
+--- a/src/NativeToast.cpp
++++ b/src/NativeToast.cpp
+@@ -32,7 +32,6 @@ constexpr size_t kSoundB = 0x40;
+ constexpr size_t kType = 0x48;
+ constexpr size_t kSeconds = 0x4C;
+ constexpr size_t kText = 0x60;
+-constexpr float kToastSeconds = 5.0f;
+
+ void put32(uint8_t* at, uint32_t value) { std::memcpy(at, &value, sizeof(value)); }
+ void put_float(uint8_t* at, float value) { std::memcpy(at, &value, sizeof(value)); }
+@@ -41,7 +40,7 @@ bool g_failure_logged = false;
+
+ } // namespace
+
+-bool show(const char* text)
++bool show(const char* text, float seconds)
+ {
+     const uint64_t base = g_game_base.load(std::memory_order_acquire);
+     if (base == 0 || text == nullptr || text[0] == 0)
+@@ -69,7 +68,7 @@ bool show(const char* text)
+                 put32(record + kSoundA, 0);
+                 put32(record + kSoundB, 0);
+                 put32(record + kType, kToastType);
+-                put_float(record + kSeconds, kToastSeconds);
++                put_float(record + kSeconds, seconds);
+                 reinterpret_cast<set_string_fn>(base + kHudSetStringRva)(record + kText, clipped);
+                 shown = reinterpret_cast<post_fn>(base + kHudPostRva)(manager, kToastType, record) != 0;
+             }
+diff --git a/src/NativeToast.hpp b/src/NativeToast.hpp
+index 8c18433..7c00f35 100644
+--- a/src/NativeToast.hpp
++++ b/src/NativeToast.hpp
+@@ -8,6 +8,6 @@ namespace quicksave::native_toast {
+
+ // Shows a toast with the title's HUD message type 11 (toast). Returns true
+ // when the title accepted the message.
+-bool show(const char* text);
++bool show(const char* text, float seconds);
+
+ } // namespace quicksave::native_toast
+diff --git a/src/Save.cpp b/src/Save.cpp
+index 13645a8..a3782e4 100644
+--- a/src/Save.cpp
++++ b/src/Save.cpp
+@@ -50,6 +50,10 @@ bool request_script_save(uint64_t base)
+     return ok;
+ }
+
++} // namespace
++
++bool save_in_progress() { return g_waiting != Wait::None; }
++
+ bool save_busy(uint64_t base)
+ {
+     const auto acquire = reinterpret_cast<lock_fn>(base + kLockAcquireRva);
+@@ -63,6 +67,8 @@ bool save_busy(uint64_t base)
+     return busy;
+ }
+
++namespace {
++
+ // Fallback: steer the engine's next autosave poll down the slow path.
+ void poke_autosave_flag(uint64_t base, DWORD now)
+ {
+@@ -86,11 +92,6 @@ void poke_autosave_flag(uint64_t base, DWORD now)
+
+ void save_press(uint64_t base)
+ {
+-    if (!in_play(base)) {
+-        log_info("refused: not in gameplay (pause, map, or no player)");
+-        toast("Quick save needs gameplay");
+-        return;
+-    }
+     // Ops live in 16 slots of 0x7F0 bytes; the current slot is global
+     // 0x78CCE28. State <= 1 is idle (the dispatcher's own begin guard);
+     // anything else is busy - never stack a save on top of one.
+@@ -103,15 +104,6 @@ void save_press(uint64_t base)
+         }
+     }
+     const DWORD now = GetTickCount();
+-    const DWORD last = g_last_poke.load(std::memory_order_relaxed);
+-    if (last != 0 && now - last < g_config.quiet_ms) {
+-        toast("Cooling down - try again shortly");
+-        return;
+-    }
+-    if (save_busy(base)) {
+-        toast("A save is already running");
+-        return;
+-    }
+
+     if (request_script_save(base)) {
+         g_last_poke.store(now, std::memory_order_relaxed);
+diff --git a/tests/Hotkeys.cpp b/tests/Hotkeys.cpp
+new file mode 100644
+index 0000000..f6ecd4b
+--- /dev/null
++++ b/tests/Hotkeys.cpp
+@@ -0,0 +1,104 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++#include "../src/Hotkeys.hpp"
++#include <cstdio>
++#include <cstdint>
++
++int main()
++{
++    using quicksave::Action;
++    quicksave::Hotkeys keys;
++    int failures = 0;
++    uint32_t now = 0;
++    auto check = [&](bool enabled, short save, short load, Action expected, const char* name) {
++        now += 50;
++        if (keys.poll(enabled, save, load, now) != expected) {
++            std::fprintf(stderr, "FAIL %s\n", name);
++            ++failures;
++        }
++    };
++    constexpr short down = -32768;
++    constexpr auto none = Action::None;
++    auto settle = [&] {
++        for (int i = 0; i < 24; ++i)
++            check(true, 0, 0, none, "idle gameplay");
++    };
++    check(true, down, 0, none, "already held at startup");
++    check(true, 0, 0, none, "release");
++    check(false, down, 0, none, "background save");
++    check(false, 0, down, none, "background load");
++    check(true, 1, down, none, "held across focus change");
++    check(true, 1, 1, none, "stale key latches");
++    settle();
++    check(true, down, 0, Action::Save, "fresh save");
++    check(true, down, 0, none, "held save");
++    // A cooldown denial consumes the edge, never the next fresh press.
++    // In particular a retry just before 10s must not swallow one just after.
++    check(true, 0, 0, none, "release after a denied action");
++    check(true, 0, down, Action::Load, "fresh load retry after 100ms");
++    check(true, 0, down, none, "no repeat on held retry");
++    check(true, 0, 0, none, "release retry");
++    check(true, 0, down, Action::Load, "retry at cooldown expiry");
++    check(false, 0, 0, none, "focus loss");
++    check(true, down, 0, none, "held save on return");
++    check(true, 0, 0, none, "release after focus change");
++    settle();
++    check(true, 0, down, Action::Load, "fresh load");
++    check(true, 0, down, none, "held load");
++    check(true, 0, 0, none, "release both");
++    check(true, down, down, none, "ambiguous chord");
++    check(true, 0, down, none, "release one key");
++
++    // The title clears pending before the loading screen disappears.
++    // Replay both keys through busy ticks and brief false-ready windows.
++    settle();
++    check(true, 0, down, Action::Load, "initial quickload");
++    for (int i = 0; i < 120; ++i)
++        check(false, i % 4 == 0 ? down : 0, i % 4 == 2 ? down : 0, none, "busy");
++    for (int i = 0; i < 360; ++i)
++        check(true, i % 12 == 3 ? down : 0, i % 12 == 9 ? down : 0, none, "mashing through reload");
++    for (int i = 0; i < 50; ++i)
++        check(true, 0, down, none, "held at end of load");
++    check(true, 0, 0, none, "release after load");
++    check(true, down, 0, none, "no immediate cross-key action");
++    settle();
++    check(true, down, 0, Action::Save, "first fresh save after load");
++    check(false, 0, 0, none, "saving");
++    check(false, 0, down, none, "load during save");
++    settle();
++    check(false, 0, 0, none, "pause");
++    for (int i = 0; i < 8; ++i)
++        check(true, 0, 0, none, "brief ready window");
++    check(true, 0, down, none, "pause transition");
++    settle();
++    now += 4000;
++    check(true, 0, down, none, "suspended script tick");
++    now = UINT32_MAX - 500;
++    settle();
++    check(true, 0, down, Action::Load, "fresh load across clock wrap");
++    for (int i = 0; i < 250; ++i) {
++        keys.block(now + 50);
++        check(true, 0, i % 4 == 2 ? down : 0, none, "loading screen outlasts cooldown");
++    }
++    check(true, 0, 0, none, "released during transition");
++    check(true, 0, down, none, "release prompt without dispatch");
++    if (keys.pressed() != Action::Load) {
++        std::puts("FAIL missing release feedback");
++        ++failures;
++    }
++    check(true, 0, down, none, "held release prompt");
++    if (keys.pressed() != none)
++        ++failures;
++    settle();
++    check(true, 0, down, Action::Load, "fresh retry after release prompt");
++    using quicksave::cooldown_seconds;
++    if (cooldown_seconds(500, 0, 10000) || cooldown_seconds(500, 500, 10000) != 10 ||
++        cooldown_seconds(1500, 500, 10000) != 9 || cooldown_seconds(10499, 500, 10000) != 1 ||
++        cooldown_seconds(10500, 500, 10000) || cooldown_seconds(300, UINT32_MAX - 299, 900) != 1 ||
++        cooldown_seconds(600, UINT32_MAX - 299, 900) || cooldown_seconds(500, 500, 0)) {
++        std::puts("FAIL remaining cooldown seconds");
++        ++failures;
++    }
++    if (!failures)
++        std::puts("PASS focus, latches, chords, busy, spam, release prompt, held keys, tick gaps, cooldown and clock wrap");
++    return failures != 0;
++}
+diff --git a/tests/Smoke.cpp b/tests/Smoke.cpp
+index 810a5ad..93c6a33 100644
+--- a/tests/Smoke.cpp
++++ b/tests/Smoke.cpp
+@@ -27,12 +27,15 @@ int main(int argc, char** argv)
+     std::snprintf(log_path + used, sizeof(log_path) - used, ".log");
+     DeleteFileA(log_path);
+
++    const bool disabled = argc > 2 && std::strcmp(argv[2], "--disabled") == 0;
++    SetEnvironmentVariableW(L"JAXE_QUICKSAVE", disabled ? nullptr : L"1");
+     HMODULE module = LoadLibraryA(argv[1]);
+     if (!module) {
+         std::printf("load failed: %lu\n", GetLastError());
+         return 1;
+     }
+-    Sleep(1500);
++    // The Jaxe build waits two seconds for title mapping before scanning.
++    Sleep(3000);
+
+     using stop_fn = int(__cdecl*)();
+     const auto stop = reinterpret_cast<stop_fn>(
+@@ -46,6 +49,12 @@ int main(int argc, char** argv)
+         FreeLibrary(module);
+     Sleep(100);
+
++    if (disabled) {
++        const bool ok = can_unload && GetFileAttributesA(log_path) == INVALID_FILE_ATTRIBUTES;
++        std::printf("disabled without a story launch: %s\n", ok ? "ok" : "failed");
++        return ok ? 0 : 1;
++    }
++
+     FILE* log = nullptr;
+     fopen_s(&log, log_path, "r");
+     if (!log) {

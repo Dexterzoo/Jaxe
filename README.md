@@ -59,7 +59,9 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 | <kbd>V</kbd> | Cycle through near, far and first-person cameras. |
 | <kbd>F11</kbd> | Toggle mouse capture. |
 | <kbd>Alt</kbd> + <kbd>Enter</kbd> | Switch between windowed and fullscreen. |
-| <kbd>F5</kbd> | Open VISE in single-player. [Existing bindings](#mods-and-multiplayer) take priority. |
+| <kbd>Insert</kbd> | Open VISE in single-player. [Custom bindings](#mods-and-multiplayer) take priority. |
+| <kbd>F5</kbd> | Request a story autosave with [Quicksave](#mods-and-multiplayer). |
+| <kbd>F6</kbd> | Reload the active story slot. Unsaved progress is lost. |
 | <kbd>F7</kbd> | Open the FasterMP server browser in free roam. |
 | <kbd>F12</kbd> | Open Kerosene when enabled. |
 | <kbd>Home</kbd> | Open the AMD-NR or OptiScaler menu when active. |
@@ -129,7 +131,10 @@ Both use **System → [Shader build threads](docs/shader-workers.md)**. Leave it
 
 ## Mods and multiplayer
 
-- **[VISE](https://github.com/letilav0/VISE)** is on by default for single-player and downloads on demand. Jaxe defaults to <kbd>F5</kbd> and preserves saved keys, including <kbd>Insert</kbd>. Check **Mods → Mod menu** for your key.
+- **[VISE](https://github.com/letilav0/VISE)** is on by default for single-player and downloads on demand. New profiles and the exact old launcher default move to <kbd>Insert</kbd>. Jaxe keeps customized profiles. Check **Mods → Mod menu** for your key.
+- **[Story Quicksave](tools/quicksave/README.md)** requires a package with the mod, game version 1.0.2.1, **Mods** on and **Multiplayer** off. Free up both <kbd>F5</kbd> and <kbd>F6</kbd> in VISE to use it. Set `JAXE_QUICKSAVE=0` in Advanced to disable it.
+- **F5 uses the game's autosave slot.** A later autosave can replace it. F6 loads the active slot and can discard progress. Wait for the save confirmation and allow 10 seconds between actions. An early press shows the time left in gameplay.
+- Presses during loading, pauses, cutscenes and transitions are discarded. After returning to gameplay or switching back to the game, release both keys for one second and press again.
 - **Tools → Open VISE Scripts Folder** opens `bin\scripts\` for Luau scripts. **Get Custom Radio** adds a station for your own music and requires VISE.
 - **Mods → Mods (mods folder)** loads `.dll` and `.asi` files from `mods\` at startup. Only install mods you trust.
 - **Kerosene** and **FasterMP** require **Mods (mods folder)**. Multiplayer disables both VISE and Kerosene unless the patched VISE core is installed.
@@ -265,6 +270,8 @@ cargo test --locked -p jaxe-core -p jaxe-gpu --lib
 
 The build produces the engine and CLI at `target\release\jaxe.exe`. For the complete playable package with the [PowerShell launcher](release/jaxe.ps1), use the [release ZIP](https://github.com/JaxeMaster/Jaxe/releases/latest).
 
+For story hotkeys, [build the Quicksave mod](tools/quicksave/README.md) separately and include both the DLL and its corresponding source in the package.
+
 Before publishing a release, check the final ZIP against its tag. For example, run
 `python -B tools/check_release_zip.py jaxe-v2026.12.18.17.zip --tag v2026.12.18.17`.
 The check compares the tag, ZIP name and extracted `version.txt`, then verifies the
@@ -274,6 +281,8 @@ packaging differences between platforms.
 [CPU and storage](docs/cpu.md) · [RDNA 4 rendering](docs/rdna4-rendering.md) · [Replacement shaders](shaders/replace/README.md) · [GPU captures](tools/gpu-capture.md) · [Launcher executable](tools/launcher-exe/README.md)
 
 ## Credits and licensing
+
+[SavageCore's Quicksave](https://github.com/SavageCore/larp-quicksave/tree/206a8778272f4009e3b634ab2e6b232111833f04) and the Jaxe adaptation use GPL-3.0-or-later. Packages with the mod include its license, source and build instructions under `licenses/quicksave`.
 
 Jaxe is a modified version of GPL-3.0 code distributed under the [GNU GPL v3.0 or later](LICENSE). Third-party components retain their own licences, including Intel XeSS, AMD FidelityFX, OptiScaler and the mod menus.
 

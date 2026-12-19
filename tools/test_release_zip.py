@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZipInfo
 
-from check_release_zip import check_release
+from check_release_zip import QUICKSAVE_FILES, check_release
 
 
 class ReleaseZip(unittest.TestCase):
@@ -42,6 +42,14 @@ class ReleaseZip(unittest.TestCase):
 
     def test_slashes_extract_nested_files(self):
         self.assertEqual(self.check_layout("bin/jaxe.exe", "docs/café.txt"), 6)
+
+    def test_quicksave_dll_requires_its_source_and_license(self):
+        entries = ["bin/jaxe.exe", "mods/quicksave.dll"]
+        source = ["licenses/quicksave/" + name for name in QUICKSAVE_FILES]
+        self.assertEqual(self.check_layout(*entries, *source), 6 + len(source))
+        for missing in ("source/LICENSE", "source/src/Main.cpp", "build.ps1"):
+            with self.assertRaisesRegex(ValueError, "quicksave"):
+                self.check_layout(*entries, *(name for name in source if not name.endswith(missing)))
 
     def test_windows_separator_in_engine_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "backslashes"):
