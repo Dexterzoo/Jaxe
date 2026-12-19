@@ -73,7 +73,7 @@ pub fn stage_name(stage: HwStage) -> Option<&'static str> {
 }
 
 /// A resource bound by register, as `PSV0` lists it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Binding {
     /// PSV resource type: 1 sampler, 2 CBV, 3 to 5 SRV (typed, raw,
     /// structured), 6 to 9 UAV (the same, and structured with a counter).
@@ -417,6 +417,74 @@ fn rx6000_soft_bloom_requires_matching_native_variant() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+// BLAKE3 prefixes of the original DXIL in RX 6000 package 3, distinct from
+// console program IDs. Leave custom replacements and later packs alone.
+fn rx6000_shader_update(dir: &Path, file: &File) -> Option<File> {
+    if dir.file_name()? != "shader-replace-rx6000" || file.path.parent()? != dir {
+        return None;
+    }
+    let name = file.path.file_name()?;
+    const SHADOW: &str = "07c93bfb77fecebb.compute.dxil";
+    let expected = match name.to_str()? {
+        SHADOW => "8e6719f791fe636e",
+        "306e8053bb5c7b83.compute.dxil" => "b5318b7c45b68319",
+        "3592426e3e9142d8.compute.dxil" => "2cf46ca1407b8af9",
+        "36f04a4ed0ad1d9b.compute.dxil" => "5b6fe596f2d6e89f",
+        "3adb6fc86da11a5b.compute.dxil" => "3e6688f6a63452c6",
+        "3d121c93c7f9a057.compute.dxil" => "8356460d9713bba4",
+        "9ac4b1d124bf5473.compute.dxil" => "fb28e27cb8006715",
+        "a1b20bc47e3c9597.compute.dxil" => "f03b22dee333ead1",
+        "a74a0746279f960d.compute.dxil" => "f64b501a92bb1cb4",
+        "aeb93e0888250bd3.compute.dxil" => "9929b23247928e27",
+        "b58eb3ca6ee46427.compute.dxil" => "0cd8f4f568f8506d",
+        "be59cd593738e557.compute.dxil" => "1a4d773bf1492c28",
+        "f22a76fcb967ee59.compute.dxil" => "079e06490ac0ecc3",
+        _ => return None,
+    };
+    if &blake3::hash(&file.bytes).to_hex()[..16] != expected {
+        return None;
+    }
+    let main = dir.with_file_name("shader-replace").join(name);
+    // The RX pack still supplies the declarations. Full shadows also
+    // have an explicit interface. Require the same bindings and sidecars.
+    for extension in ["views", "interface"] {
+        if extension == "interface" && name != SHADOW {
+            continue;
+        }
+        if std::fs::read(file.path.with_extension(extension)).ok()?
+            != std::fs::read(main.with_extension(extension)).ok()?
+        {
+            return None;
+        }
+    }
+    let (_, updated) = load(&main).ok()?;
+    (updated.bindings == file.bindings && updated.bytes != file.bytes).then_some(updated)
+}
+
+#[test]
+#[ignore = "requires JAXE_TEST_SHADER_PACK with sibling standard and original RX 6000 package 3 folders"]
+fn rx6000_package_3_uses_only_the_ray_and_shadow_fixes_from_the_main_pack() {
+    let root = PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_PACK").unwrap());
+    let rx = root.join("shader-replace-rx6000");
+    let main = root.join("shader-replace");
+    let files = read(&rx).unwrap();
+    assert_eq!(files.len(), 86);
+    let mut borrowed = 0;
+    for ((hash, stage), file) in &files {
+        let name = format!("{hash}.{stage}.dxil");
+        if file.path == main.join(&name) {
+            assert!(file.bytes != load(&rx.join(&name)).unwrap().1.bytes, "{name}");
+            let mut custom = load(&rx.join(&name)).unwrap().1;
+            custom.bytes[0] ^= 1;
+            assert!(rx6000_shader_update(&rx, &custom).is_none());
+            borrowed += 1;
+        } else {
+            assert_eq!(file.path, rx.join(name));
+        }
+    }
+    assert_eq!(borrowed, 13);
+}
+
 fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
@@ -535,6 +603,12 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         }
         match load(&path) {
             Ok((key, file)) => {
+                let file = if let Some(updated) = rx6000_shader_update(dir, &file) {
+                    tracing::info!(hash = %key.0, "RX 6000 package 3: using the updated shader");
+                    updated
+                } else {
+                    file
+                };
                 files.insert(key, file);
             }
             Err(why) => {
