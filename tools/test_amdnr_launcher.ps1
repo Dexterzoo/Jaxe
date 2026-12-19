@@ -9,7 +9,7 @@ foreach ($node in $ast.EndBlock.Statements) {
         $node.Name -in 'Test-AmdNr','Test-AmdNrFile','Test-AmdNrAlternative','Test-AmdNrMochi','Test-AmdNrWeights',
         'Get-AmdNrModels','Copy-AmdNrModels','Import-AmdNrWeights','Find-AmdNrInput','New-AmdNrModels',
         'Test-NativeModel','Import-NativeModel','Test-NativeRuntime','Get-NativeRuntime',
-        'Initialize-AmdNrRuntime','Set-AmdNr','Sync-NeuralFiles','Resolve-AmdNrQuick','Get-Sha256','Update-OptiFile') {
+        'Initialize-AmdNrRuntime','Set-AmdNr','Save-Settings','Sync-NeuralFiles','Resolve-AmdNrQuick','Get-Sha256','Update-OptiFile') {
         . ([scriptblock]::Create($node.Extent.Text))
     }
 }
@@ -37,6 +37,7 @@ function Write-NativeFixture($path) {
 }
 function Show-AmdNrSetup($runtime, $models, $hasInput, $needPackage) {
     $script:questions++
+    if ($saveDuringSetup) { Save-Settings $saveDuringSetup }
     $script:prompt = "$runtime/$models/$hasInput/$needPackage"
     $answer
 }
@@ -96,6 +97,21 @@ try {
     Assert-Equal $toasts 1 'Existing OptiScaler uses a nonblocking notice'
     Assert-Equal (Get-Content -LiteralPath "$Bin\OptiScaler.ini") 'manual' 'Manual settings untouched'
     Remove-Item -LiteralPath "$Bin\OptiScaler.ini"
+
+    # A UI event can save the launcher profile while Set-AmdNr has its own local $ini.
+    $Ini = Join-Path $root 'jaxe.ini'
+    Save-Settings @{ AmdNrPasses = '1' }
+    $saveDuringSetup = @{ AmdNrPasses = '2' }
+    $answer = 'Cancel'
+    try { [void](Set-AmdNr $nr $map); throw 'Expected setup cancellation' }
+    catch [OperationCanceledException] { }
+    Assert-Equal (Test-Path -LiteralPath "$Bin\OptiScaler.ini") $false 'Cancel leaves no unmarked OptiScaler configuration'
+    Assert-Equal (Test-Path -LiteralPath "$Bin\OptiScaler.jaxe") $false 'Cancel leaves no ownership marker'
+    Assert-Equal (Get-Content -LiteralPath $Ini) 'AmdNrPasses=2' 'Profile saved during cancellation'
+
+    $saveDuringSetup = @{ AmdNrPasses = '3' }
+    $answer = 'Skip'
+    $questions = 0
     Write-Fixture "$modelsDir\CC_SMALL_FP8_OPTIMIZED\vit\weights.bin"
     Write-Fixture "$modelsDir\CC_SMALL_FP8_OPTIMIZED\CC_SMALL_FP8_OPTIMIZED.bin.sha256"
     Write-Fixture "$modelsDir\CC_SMALL_FP8.bin" ''
@@ -103,8 +119,11 @@ try {
     Assert-Equal (Set-AmdNr $nr $map) $true 'Play without neural rendering'
     Assert-Equal $prompt 'Auto/False/False/True' 'Missing model and package'
     Assert-Equal $map.JAXE_NR_SHOWN 'RTGI' 'Only active effects on F9'
-    $ini = Get-Content -LiteralPath "$Bin\OptiScaler.ini" -Raw
-    if ($ini -notmatch '\[FrameGen\]\s+Enabled = true' -or $ini -notmatch '\[DlssNr\]\s+Enabled = false') { throw $ini }
+    Assert-Equal (Get-Content -LiteralPath $Ini) 'AmdNrPasses=3' 'Profile saved during deployment'
+    Assert-Equal (Test-Path -LiteralPath "$Bin\OptiScaler.jaxe") $true 'Completed setup marks the managed file'
+    $saveDuringSetup = $null
+    $optiText = Get-Content -LiteralPath "$Bin\OptiScaler.ini" -Raw
+    if ($optiText -notmatch '\[FrameGen\]\s+Enabled = true' -or $optiText -notmatch '\[DlssNr\]\s+Enabled = false') { throw $optiText }
     Assert-Equal (Initialize-AmdNrRuntime 'Auto') 'Skip' 'Repeat launch'
     Assert-Equal $questions 1 'One prompt per session'
 

@@ -426,9 +426,11 @@ function Initialize-Cache {
 function Get-UserSwitches([string]$value) {
     (@(($value -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';')
 }
+# Setup dialogs can run a settings callback under a caller with its own $ini.
+# Pin profile reads and writes to the launcher's script scope.
 function Load-Settings {
     $s = [ordered]@{}; foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
-    if (Test-Path -LiteralPath $Ini) { Get-Content -LiteralPath $Ini | Where-Object { $_ -match '^(\w+)=(.*)$' } | ForEach-Object { if ($s.Contains($Matches[1])) { $s[$Matches[1]] = $Matches[2] } } }
+    if (Test-Path -LiteralPath $script:Ini) { Get-Content -LiteralPath $script:Ini | Where-Object { $_ -match '^(\w+)=(.*)$' } | ForEach-Object { if ($s.Contains($Matches[1])) { $s[$Matches[1]] = $Matches[2] } } }
     if ($s.Contains('Language')) { $s['Language'] = ([string]$s['Language'] -replace '\s*\([^)]+\)$', '') }
     if (-not $s.GameDir) {
         foreach ($d in @((Split-Path $Root), $Root)) { if (Read-TitleInfo $d) { $s.GameDir = $d; break } }
@@ -462,7 +464,7 @@ function Load-Settings {
     if ([int]$s.SmoothOnce -lt 4) {
         $s.FrameGen = 'Off'; $s.Upscaler = 'Profile'; $s.UpscaleQuality = 'Profile'; $s.Resolution = 'Profile'
         $s.SmoothOnce = '4'
-        if ($NoGui -and (Test-Path -LiteralPath $Ini)) { Save-Settings $s }
+        if ($NoGui -and (Test-Path -LiteralPath $script:Ini)) { Save-Settings $s }
     }
     # 2026.12.11: every profile at the monitor's size, FSR 4.1 Native, no frame generation, Anti-Lag 2, HDR when
     # Windows has it on.
@@ -470,13 +472,13 @@ function Load-Settings {
         $s.FrameGen = 'Off'; $s.AntiLag = 'On'; $s.Hdr = 'Auto'; $s.Console = 'Profile'; $s.Vignette = 'Off'; $s.DepthOfField = 'Off'
         $s.Resolution = 'Profile'; $s.D_motion_blur = 'Profile'; $s.Upscaler = 'Profile'; $s.UpscaleQuality = 'Profile'; $s.FsrVersion = 'Auto'
         $s.SmoothOnce = '5'
-        if ($NoGui -and (Test-Path -LiteralPath $Ini)) { Save-Settings $s }
+        if ($NoGui -and (Test-Path -LiteralPath $script:Ini)) { Save-Settings $s }
     }
     # Step 6 requests DRED on the first AMD game launch, without changing
     # the player's Crash data setting or enabling binary GPU captures.
     if ([int]$s.SmoothOnce -lt 6) {
         $s.SmoothOnce = '6'
-        if ($NoGui -and (Test-Path -LiteralPath $Ini)) { Save-Settings $s }
+        if ($NoGui -and (Test-Path -LiteralPath $script:Ini)) { Save-Settings $s }
     }
     $s
 }
@@ -486,9 +488,9 @@ function Save-Settings($s) {
     # An editor may have changed Extra while the launcher was open. A pending
     # edit in Advanced switches wins. Never import switches into a trial copy.
     $form = $null -ne $script:savedExtra -and [object]::ReferenceEquals($s, $script:s)
-    if ($form -and $s.Extra -ceq $script:savedExtra -and $script:xt.Text.Trim() -ceq $script:savedExtra -and [IO.File]::Exists($Ini)) {
+    if ($form -and $s.Extra -ceq $script:savedExtra -and $script:xt.Text.Trim() -ceq $script:savedExtra -and [IO.File]::Exists($script:Ini)) {
         $disk = $null
-        foreach ($line in [IO.File]::ReadLines($Ini)) {
+        foreach ($line in [IO.File]::ReadLines($script:Ini)) {
             if ($line -match '^Extra=(.*)$') { $disk = $Matches[1] }
         }
         if ($null -ne $disk -and $disk -cne $script:savedExtra) {
@@ -496,7 +498,7 @@ function Save-Settings($s) {
             $script:xt.Text = $s.Extra
         }
     }
-    $s.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $Ini -Encoding UTF8
+    $s.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $script:Ini -Encoding UTF8
     if ($form) { $script:savedExtra = $s.Extra }
 }
 
