@@ -4164,8 +4164,9 @@ function Set-IrradianceLimitProfile($launch, [switch]$Bundled) {
 }
 
 function Test-DualSense {
-    # USB ids read VID_054C&PID_0CE6, Bluetooth ones VID&0002054C_PID&0CE6.
-    $pattern = 'VID[_&](0002)?054C[_&]PID[_&](0CE6|0DF2)'
+    # Windows can keep BTHENUM services present for a paired, powered-off
+    # pad. Only the USB device or its HID child should displace SDL.
+    $pattern = '^(?:USB|HID)\\[^\\]*VID[_&](?:0002)?054C[_&]PID[_&](?:0CE6|0DF2)(?![0-9A-F])'
     try {
         $pads = Get-CimInstance Win32_PnPEntity -Filter "Present = TRUE AND PNPDeviceID LIKE '%054C%'" -Property PNPDeviceID -ErrorAction Stop
         return [bool]($pads.PNPDeviceID -match $pattern)
