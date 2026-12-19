@@ -94,6 +94,10 @@ if ($Wpf) {
             'PASS upgrade, late probe, Detect cancellation, reversible opt-in, saved setups and imports'
             return
         }
+        if ($s.ProfileRules -ne 'Classic') { throw 'New setups must start on Classic' }
+        Select-Page $pGr.Index
+        $boxes.ProfileRules.SelectedIndex = 1
+        if ($s.ProfileRules -ne 'Updated') { throw 'Fresh setup could not opt into Updated' }
         foreach ($fps in $tuneBox.Items) {
             $s.FrameRate = "$fps"; Set-Val FrameRate; Read-Form
             if ($s.FrameRate -ne "$fps" -or !$LinkedRate.Contains("$fps")) { throw "Tune target $fps became $($s.FrameRate)" }
@@ -218,6 +222,8 @@ try {
         . $start
         if (![IO.File]::Exists($Ini)) { throw "First start failed for $gpu" }
         $s = Load-Settings
+        Assert-Pick ($s.ProfileRules -eq 'Classic') "$gpu fresh setup keeps Classic"
+        $s.ProfileRules = 'Updated'
         $original = Get-Launch $hw $s
         $s.D_lod_scale = '1.5'
         $s.Taa = 'Native TAA (no upscaler)'

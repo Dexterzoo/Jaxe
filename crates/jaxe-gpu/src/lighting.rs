@@ -137,7 +137,8 @@ pub(crate) fn startup(rdna2: bool) {
         chain_samples = crate::lighting_probe::chain_enabled(),
         gather_sync = gather_sync(),
         reflection_sync = reflection_sync(),
-        reflection_rules = std::env::var("JAXE_REFLECTION_RULES").as_deref() == Ok("1"),
+        reflection_rules = jaxe_shader::native::full_size_reflections_enabled()
+            || std::env::var("JAXE_REFLECTION_RULES").as_deref() == Ok("1"),
         reflection_probes = reflection_probes(),
         probes = crate::lighting_probe::enabled(),
         keep_readback = protect_readback(),

@@ -7,6 +7,16 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
 
+QUICKSAVE_FILES = (
+    "build.ps1", "quicksave.patch", "README.md", "source/LICENSE", "source/README.md",
+    "source/CMakeLists.txt", "source/quicksave.ini", "source/tests/Hotkeys.cpp",
+    "source/tests/Smoke.cpp", "source/src/Common.cpp", "source/src/Common.hpp",
+    "source/src/Hook.cpp", "source/src/Hook.hpp", "source/src/Hotkeys.hpp",
+    "source/src/Load.cpp", "source/src/Main.cpp", "source/src/NativeToast.cpp",
+    "source/src/NativeToast.hpp", "source/src/Save.cpp",
+)
+
+
 def check_release(path, *, tag=None):
     path = Path(path)
     asset = re.fullmatch(r"jaxe-v([0-9]+(?:\.[0-9]+){1,3})\.zip", path.name)
@@ -35,6 +45,11 @@ def check_release(path, *, tag=None):
                 raise ValueError(f"missing extracted file {required}")
         if not any((root / "bin/shader-replace").glob("*.dxil")):
             raise ValueError("missing extracted bin/shader-replace shaders")
+        if any(name.lower() == "mods/quicksave.dll" for name in names):
+            for file in QUICKSAVE_FILES:
+                required = "licenses/quicksave/" + file
+                if required not in names or not (root / required).is_file() or not (root / required).stat().st_size:
+                    raise ValueError(f"missing or empty quicksave package file {required}")
         if asset:
             stamp = root / "version.txt"
             if "version.txt" not in names or not stamp.is_file():

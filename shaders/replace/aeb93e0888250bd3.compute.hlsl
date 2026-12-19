@@ -108,6 +108,8 @@
 //   +56, with the hit kind and barycentrics [I: the hit's material and point for the gather].
 // - Site 3: whether a triangle was committed, its t and the front-face t the body kept.
 
+#include "gather_triangle.hlsli"
+
 static uint _564;
 
 ByteAddressBuffer table_lists : register(t252, space1);
@@ -939,24 +941,16 @@ void comp_main()
                         uint _1168;
                         if (_1116)
                         {
-                            uint _1146 = _1085.CommittedStatus();
-                            float _1148 = _1085.CommittedRayT();
-                            bool _1149 = _1085.CommittedTriangleFrontFace();
-                            float2 _1151 = _1085.CommittedTriangleBarycentrics();
-                            float2 _1153 = _1085.CommittedTriangleBarycentrics();
-                            uint _1155 = _1085.CommittedInstanceContributionToHitGroupIndex();
-                            uint _1156 = _1085.CommittedInstanceIndex();
-                            uint _1157 = _1085.CommittedGeometryIndex();
-                            uint _1159 = _1085.CommittedPrimitiveIndex();
-                            _1160 = _1146 == 1u;
-                            _1161 = _1148;
-                            _1162 = _1149;
-                            _1163 = _1151.x;
-                            _1164 = _1153.y;
-                            _1165 = _1155;
-                            _1166 = _1156;
-                            _1167 = _1157 << 8u;
-                            _1168 = _1159;
+                            GatherTriangle triangleHit = ReadGatherTriangle(_1085);
+                            _1160 = triangleHit.hit;
+                            _1161 = triangleHit.rayT;
+                            _1162 = triangleHit.frontFace;
+                            _1163 = triangleHit.barycentrics.x;
+                            _1164 = triangleHit.barycentrics.y;
+                            _1165 = triangleHit.instanceContribution;
+                            _1166 = triangleHit.instanceIndex;
+                            _1167 = triangleHit.geometryIndex << 8u;
+                            _1168 = triangleHit.primitiveIndex;
                         }
                         else
                         {
@@ -1890,24 +1884,16 @@ void comp_main()
                                 uint _1776;
                                 if (_1727)
                                 {
-                                    uint _1755 = _1696.CommittedStatus();
-                                    float _1757 = _1696.CommittedRayT();
-                                    bool _1758 = _1696.CommittedTriangleFrontFace();
-                                    float2 _1759 = _1696.CommittedTriangleBarycentrics();
-                                    float2 _1761 = _1696.CommittedTriangleBarycentrics();
-                                    uint _1763 = _1696.CommittedInstanceContributionToHitGroupIndex();
-                                    uint _1764 = _1696.CommittedInstanceIndex();
-                                    uint _1765 = _1696.CommittedGeometryIndex();
-                                    uint _1767 = _1696.CommittedPrimitiveIndex();
-                                    _1768 = _1755 == 1u;
-                                    _1769 = _1757;
-                                    _1770 = _1758;
-                                    _1771 = _1759.x;
-                                    _1772 = _1761.y;
-                                    _1773 = _1763;
-                                    _1774 = _1764;
-                                    _1775 = _1765 << 8u;
-                                    _1776 = _1767;
+                                    GatherTriangle triangleHit = ReadGatherTriangle(_1696);
+                                    _1768 = triangleHit.hit;
+                                    _1769 = triangleHit.rayT;
+                                    _1770 = triangleHit.frontFace;
+                                    _1771 = triangleHit.barycentrics.x;
+                                    _1772 = triangleHit.barycentrics.y;
+                                    _1773 = triangleHit.instanceContribution;
+                                    _1774 = triangleHit.instanceIndex;
+                                    _1775 = triangleHit.geometryIndex << 8u;
+                                    _1776 = triangleHit.primitiveIndex;
                                 }
                                 else
                                 {

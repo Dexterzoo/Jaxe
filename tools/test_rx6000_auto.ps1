@@ -74,6 +74,14 @@ try {
     $legacy = (Get-Launch $hw $Defaults).Env
     if ($legacy.JAXE_MESH_WAVE32 -or $legacy.JAXE_GUARD_MESH_INDIRECT -ne 0) { throw 'Legacy defaults changed' }
     $Defaults.Engine = 'Auto'
+    $hw.Gpu = 'AMD Radeon RX 7900 XT'
+    $hw.Gen = 'RDNA3'
+    $hw.VramGB = 20
+    foreach ($value in '', '1', '0', '') {
+        $Defaults.Extra = if ($value) { "JAXE_CABLE_BARRIER=$value" } else { '' }
+        $actual = (Get-Launch $hw $Defaults).Env.JAXE_CABLE_BARRIER
+        if ([string]$actual -ne $value) { throw "Cable barrier override expected '$value', got '$actual'" }
+    }
     $hw.Gpu = 'AMD Radeon RX 9070 XT'
     if (Test-MeshGuardGpu $hw) { throw 'Wrong guard model' }
     $hw.Gen = 'RDNA4'

@@ -75,6 +75,10 @@ pub enum Target {
     /// High (`jaxe_hle::reflections`, ported from larp PR #46, GPL-3.0-or-later):
     /// 0 the title's half size, 1 full size for car paint.
     FullSizeReflections,
+    /// Trace glass at full size with FullSizeReflections and High GI.
+    FullSizeGlass,
+    /// Trace water at full size with FullSizeReflections and High GI.
+    FullSizeWater,
     /// Live override of the launcher free-roam rain fix (ported from
     /// `skuza-oss/vodka`, GPL-3.0-or-later): default follows `JAXE_RAIN_FIX`.
     RainFix,
@@ -116,7 +120,9 @@ impl Target {
             Target::Language => Some("English"),
             Target::FirstPerson => Some("off"),
             Target::DualSense => Some("on"),
-            Target::FullSizeReflections => Some("off"),
+            Target::FullSizeReflections | Target::FullSizeGlass | Target::FullSizeWater => {
+                Some("off")
+            }
             Target::RainFix => Some("as the launcher started it"),
         }
     }
@@ -144,6 +150,8 @@ impl Target {
             | Target::FirstPerson
             | Target::DualSense
             | Target::FullSizeReflections
+            | Target::FullSizeGlass
+            | Target::FullSizeWater
             | Target::RainFix
             | Target::Language => false,
         }
@@ -590,10 +598,30 @@ pub const SETTINGS: &[Setting] = &[
         key: "full_size_reflections",
         page: Page::Picture,
         label: "Full-size reflections",
-        about: "At global illumination quality High: car paint's reflections traced at the full render size instead of half, without the title's upscale; glass and water stay as they are. Costs some frame rate. Game build 1.0.2.1 only.",
+        about: "At High GI, trace car paint at full render size. Glass and water have separate switches. May lower FPS. Build 1.0.2.1 only.",
         target: Target::FullSizeReflections,
         choices: SWITCH,
-        when: When::Start("the reflection preset and its hooks are set once, before the title starts"),
+        when: When::Start("reflection settings are applied at startup"),
+        env: None,
+    },
+    Setting {
+        key: "full_size_glass",
+        page: Page::Picture,
+        label: "Full-size glass reflections",
+        about: "Needs full-size reflections and High GI. Glass loses reflected shadows and may look blocky. May lower FPS. Build 1.0.2.1 only.",
+        target: Target::FullSizeGlass,
+        choices: SWITCH,
+        when: When::Start("reflection settings are applied at startup"),
+        env: None,
+    },
+    Setting {
+        key: "full_size_water",
+        page: Page::Picture,
+        label: "Full-size water reflections",
+        about: "With full-size reflections and High GI, trace water at full render size. May lower FPS. Build 1.0.2.1 only.",
+        target: Target::FullSizeWater,
+        choices: SWITCH,
+        when: When::Start("reflection settings are applied at startup"),
         env: None,
     },
     Setting {
@@ -1691,6 +1719,25 @@ mod full_size_reflections_tests {
         assert!(matches!(s.when, When::Start(_)));
         assert!(!s.target.in_block());
         assert_eq!(s.target.layer_default(), Some("off"));
+    }
+
+    #[test]
+    fn glass_and_water_are_independent_startup_switches_off_by_default() {
+        for (key, target) in [
+            ("full_size_glass", Target::FullSizeGlass),
+            ("full_size_water", Target::FullSizeWater),
+        ] {
+            let option = SETTINGS
+                .iter()
+                .find(|s| s.key == key)
+                .unwrap_or_else(|| panic!("missing {key}"));
+            assert_eq!((option.target, option.env), (target, None));
+            assert!(matches!(option.page, super::Page::Picture));
+            assert_eq!(option.target.layer_default(), Some("off"));
+            assert!(!option.target.in_block());
+            assert!(matches!(option.when, When::Start(_)));
+            assert_eq!(option.choices, super::SWITCH);
+        }
     }
 
     #[test]

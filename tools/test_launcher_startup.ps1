@@ -47,8 +47,12 @@ if ($Wpf) {
         }
         $s.CheckUpdatesOnPlay = 'Off'
         $uiCheckOnPlay.IsChecked = $false
+        Select-Page $pSy.Index
+        if ($labels.Intro -ne 'Startup screens' -or (Get-Val $boxes.Intro) -ne 'Skip') {
+            throw 'Startup screens lost the existing Intro default'
+        }
         $picks = @{ Upscaler='FSR'; UpscaleQuality='Quality'; FsrVersion='3.1 (FSR 3)'; Resolution='1080p'
-                    AntiLag='Off'; FrameGen='Off'; DepthOfField='On' }
+                    AntiLag='Off'; FrameGen='Off'; DepthOfField='On'; Intro='Play' }
         foreach ($key in $picks.Keys) { $s[$key] = $picks[$key]; Set-Val $key }
         $xt.Text = 'JAXE_TEST_SWITCH=initial'
         Invoke-TestPlay 'JAXE_TEST_SWITCH=initial'
@@ -67,6 +71,7 @@ if ($Wpf) {
         Invoke-TestPlay 'JAXE_TEST_SWITCH=launcher'
         Add-Content -LiteralPath $Ini -Value 'Extra='
         Invoke-TestPlay ''
+        'PASS Startup screens keeps Intro=Play on reload'
         'PASS Play honors external switch edits, UI conflict priority, Tune input filtering and clearing'
     } finally {
         $env:LOCALAPPDATA = $originalLocal
@@ -94,7 +99,7 @@ foreach ($node in $ast.FindAll({param($n)
     $fixture = Join-Path $env:TEMP ('jx-path-' + [guid]::NewGuid().ToString('N'))
     try {
         $Root = Join-Path $fixture 'Jaxe [12]'
-        $Ini = Join-Path $Root 'jaxe.ini'
+        $script:Ini = Join-Path $Root 'jaxe.ini'
         [void][IO.Directory]::CreateDirectory($Root)
         [IO.File]::WriteAllText("$Root\version.txt", '2026.12.18.17')
         Save-Settings ([ordered]@{ FrameRate='40' })

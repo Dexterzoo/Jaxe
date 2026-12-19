@@ -4,3 +4,6 @@ crates/jaxe-shader/src/**/*.rs text eol=lf
 crates/jaxe-gpu/src/shader_cache.rs text eol=lf
 # Frozen upstream translator sources for the shader cache key (crates/jaxe-shader/src/key_sources.rs): bytes as they are.
 crates/jaxe-shader/key-sources/** -text
+# Keep blank lines in both native mod patches readable by git apply on Windows.
+release/vise-patched/vise-menu.patch text eol=lf
+tools/quicksave/quicksave.patch text eol=lf

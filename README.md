@@ -59,7 +59,9 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 | <kbd>V</kbd> | Cycle through near, far and first-person cameras. |
 | <kbd>F11</kbd> | Toggle mouse capture. |
 | <kbd>Alt</kbd> + <kbd>Enter</kbd> | Switch between windowed and fullscreen. |
-| <kbd>F5</kbd> | Open VISE in single-player. [Existing bindings](#mods-and-multiplayer) take priority. |
+| <kbd>Insert</kbd> | Open VISE in single-player. [Custom bindings](#mods-and-multiplayer) take priority. |
+| <kbd>F5</kbd> | Request a story autosave with [Quicksave](#mods-and-multiplayer). |
+| <kbd>F6</kbd> | Reload the active story slot. Unsaved progress is lost. |
 | <kbd>F7</kbd> | Open the FasterMP server browser in free roam. |
 | <kbd>F12</kbd> | Open Kerosene when enabled. |
 | <kbd>Home</kbd> | Open the AMD-NR or OptiScaler menu when active. |
@@ -76,11 +78,15 @@ Under **Controls**, choose **Auto** to mix mouse, keyboard and controller, or se
 | **Frame generation** | FSR 2×, XeSS 2×–4×, ANR via OptiScaler and AMD-NR up to 6×, depending on hardware. Adjust pacing, target FPS and AMD Anti-Lag 2. |
 | **Neural Rendering** | Set up [AMD-NR](#neural-rendering), choose a preset and manage its optional components. |
 | **Frame warp** | Update camera turns just before display while keeping the HUD still. Enable **With frame generation** to combine the two. |
-| **System** | Change language, theme, UI scale, window mode, F9 startup and position, shader workers and diagnostics. |
+| **System** | Change language, theme, UI scale, window mode, startup screens, F9 startup and position, shader workers and diagnostics. |
 
-**Upgrading?** Your current setup keeps the **Classic** rules, even for choices marked **Profile** or **Monitor**. To try the new rules, choose **Graphics → Automatic profiles → Updated**. Switch back to **Classic** at any time. Either choice keeps your manual settings. A fresh setup starts on **Updated**.
+**Upgrading?** Your current setup keeps the **Classic** rules, even for choices marked **Profile** or **Monitor**. To try the new rules, choose **Graphics → Automatic profiles → Updated**. Switch back to **Classic** at any time. Either choice keeps your manual settings. New setups also start on **Classic**.
 
 Saved setups and exported settings remember this choice. Older saved setups and complete exports load with **Classic**. Picking a card under **Play** resets settings that offer **Profile**. Hardware fixes still follow the detected GPU. Keep a copy under **Play → Saved setups** or use **Tools → Export Settings** and **Import Settings**.
+
+**System → Startup screens** keeps your existing **Intro videos** choice. Choose **Skip** to bypass the movies and, on a fresh profile, the setup menu, photosensitivity warning, privacy notices and terms. You still select your account. Choose **Play** for the game's normal startup.
+
+With the current engine, **Skip** reads missing `Player` and `SettingsProfileSettings` data from `bench\save` in the full release. These read-only defaults work without story progress. Your own profile files take precedence, and the game writes changes to your save folder. If the defaults are missing, the game handles first-time setup normally.
 
 <details>
 <summary><strong>Detect, tune or benchmark?</strong></summary>
@@ -108,6 +114,7 @@ On Ryzen PCs with 8–16 logical processors, the current engine starts with CPU 
 
 - Leave **Graphics → Memory and stability → Memory management** on **Auto** to manage texture streaming against the Windows GPU budget on 8, 10 and 12 GB cards. Support for 6 GB is experimental. The 4 GB cards use the older streaming policy. Below 8 GB, **Play → Series S without frame generation** offers a lower-memory option. Profile keeps Series X until you choose otherwise.
 - On **RX 6000**, leave **Engine** and **Streaming memory** on **Auto** to use the current engine with the matching replacement shaders when available. **RX 6000 build** selects the older engine.
+- On game build **1.0.2.1**, go to **Detail → Lighting and shadows**. Set **Reflections** to **Ultra** for full-resolution car paint. Enable **Full-size glass reflections** and **Full-size water reflections** independently if desired. Both default to off. Restart after changing these settings. The launcher and F10 show **High** global illumination while Ultra controls it. To change it, leave Ultra and restart. Your saved GI choice returns automatically. Full size follows the internal render resolution. Glass can still lose reflected shadows. Full-size reflections may lower FPS.
 - Under **Detail → Lighting & effects → Lens effects**, choose **Native**, **Soft** or **Custom** and restart the game. Adjust **F10 → Picture → Lens flare intensity** while playing. **Native** and **100%** restore the original look.
 
 Read the [memory guide](release/MemoryManagement.md), [RX 6000 notes](release/RX6000.md), [ReBAR guide](docs/rebar.md) or [lighting guide](release/AMD-lighting.md).
@@ -134,7 +141,10 @@ Both use **System → [Shader build threads](docs/shader-workers.md)**. Leave it
 
 ## Mods and multiplayer
 
-- **[VISE](https://github.com/letilav0/VISE)** is on by default for single-player and downloads on demand. Jaxe defaults to <kbd>F5</kbd> and preserves saved keys, including <kbd>Insert</kbd>. Check **Mods → Mod menu** for your key.
+- **[VISE](https://github.com/letilav0/VISE)** is on by default for single-player and downloads on demand. New profiles and the exact old launcher default move to <kbd>Insert</kbd>. Jaxe keeps customized profiles. Check **Mods → Mod menu** for your key.
+- **[Story Quicksave](tools/quicksave/README.md)** requires a package with the mod, game version 1.0.2.1, **Mods** on and **Multiplayer** off. Free up both <kbd>F5</kbd> and <kbd>F6</kbd> in VISE to use it. Set `JAXE_QUICKSAVE=0` in Advanced to disable it.
+- **F5 uses the game's autosave slot.** A later autosave can replace it. F6 loads the active slot and can discard progress. Wait for the save confirmation and allow 10 seconds between actions. An early press shows the time left in gameplay.
+- Presses during loading, pauses, cutscenes and transitions are discarded. After returning to gameplay or switching back to the game, release both keys for one second and press again.
 - **Tools → Open VISE Scripts Folder** opens `bin\scripts\` for Luau scripts. **Get Custom Radio** adds a station for your own music and requires VISE.
 - **Mods → Mods (mods folder)** loads `.dll` and `.asi` files from `mods\` at startup. Only install mods you trust.
 - **Kerosene** and **FasterMP** require **Mods (mods folder)**. Multiplayer disables both VISE and Kerosene unless the patched VISE core is installed.
@@ -152,7 +162,13 @@ Press **F9** once for compact stats and twice for the full panel. Hide individua
 | **CPU and GPU** | Check the busiest CPU threads, clock speeds and GPU load. CPU clock is an estimate. GPU busy time per game frame comes from queue activity and excludes generated frames. |
 | **Memory** | Compare VRAM usage with its budget and check free RAM. The full panel breaks down VRAM by pool. |
 
-**Missing CPU temperature?** Check **F10 → HUD → CPU temperature**. Run HWiNFO with shared memory enabled or MSI Afterburner with CPU temperature monitoring. Jaxe starts neither app and hides stale readings.
+**Missing CPU temperature?** Check **F10 → HUD → CPU temperature**. Both F9 views show °C on the **CPU** row when one of these sources provides a reading, in order of preference.
+
+1. **HWiNFO** with shared memory enabled.
+2. **MSI Afterburner** with CPU temperature monitoring enabled.
+3. **[AMD Software: Adrenalin Edition](https://www.amd.com/en/resources/support-articles/faqs/DH3-038.html)** with CPU Temperature tracked under **Performance → Metrics**. Select **Start Logging** (default **Ctrl+Shift+L**). Keep the default log folder (`%LOCALAPPDATA%\AMD\CN`). Jaxe checks for new rows in the latest `Hardware.*.CSV` file. Allow a few samples for the reading to appear. Use the same hotkey to stop logging.
+
+Jaxe never starts or installs a monitor. If none reports a valid CPU temperature, Jaxe leaves it out. A zero in Adrenalin counts as unavailable. A stopped log's last reading expires within 15 seconds of the last observed update.
 
 <details>
 <summary><strong>Find a hitch in the logs, even with F9 hidden</strong></summary>
@@ -249,7 +265,7 @@ The game log records the processor, memory speeds reported by firmware, and the 
 - **slow storage request** shows one slow worker request of at least 100 ms per reporting interval when available. Compare queue, source read, decode, cache and remaining worker time. Check the source first. A memory copy can also have a read time. File reads include OS and scheduling delays.
 - **storage waits** still measures the interval from submission to status completion. A status may wait for several requests. Its maximum can differ from the sampled request. To compare runs, repeat the same route in focus with settings and caches unchanged.
 
-Missing readings are unknown. CPU temperatures use live HWiNFO or MSI Afterburner shared readings when available. `hwinfo_thermal_limit` summarizes recognized thermal flags across sensors, which can include other adapters. These samples alone cannot confirm undervolting, cooling problems, or a particular app's memory use.
+Missing readings are unknown. Look for `cpu_c=` in **hardware sample** lines even when F9 is hidden. `hwinfo_thermal_limit` summarizes recognized thermal flags across sensors, which can include other adapters. These samples alone cannot confirm undervolting, cooling problems, or a particular app's memory use.
 
 The additional diagnostics omit app lists, drive serial numbers and paths. The compact sharing ZIP keeps up to four recognized hardware lines from the start of a long log. Review the rest of the logs before sharing. To disable the additional lines, set `JAXE_HARDWARE_LOG=0` in the launcher's Advanced variables and restart. Remove it to restore logging.
 
@@ -264,6 +280,8 @@ cargo test --locked -p jaxe-core -p jaxe-gpu --lib
 
 The build produces the engine and CLI at `target\release\jaxe.exe`. For the complete playable package with the [PowerShell launcher](release/jaxe.ps1), use the [release ZIP](https://github.com/JaxeMaster/Jaxe/releases/latest).
 
+For story hotkeys, [build the Quicksave mod](tools/quicksave/README.md) separately and include both the DLL and its corresponding source in the package.
+
 Before publishing a release, check the final ZIP against its tag. For example, run
 `python -B tools/check_release_zip.py jaxe-v2026.12.18.17.zip --tag v2026.12.18.17`.
 The check compares the tag, ZIP name and extracted `version.txt`, then verifies the
@@ -273,6 +291,8 @@ packaging differences between platforms.
 [CPU and storage](docs/cpu.md) · [RDNA 4 rendering](docs/rdna4-rendering.md) · [Replacement shaders](shaders/replace/README.md) · [GPU captures](tools/gpu-capture.md) · [Launcher executable](tools/launcher-exe/README.md)
 
 ## Credits and licensing
+
+[SavageCore's Quicksave](https://github.com/SavageCore/larp-quicksave/tree/206a8778272f4009e3b634ab2e6b232111833f04) and the Jaxe adaptation use GPL-3.0-or-later. Packages with the mod include its license, source and build instructions under `licenses/quicksave`.
 
 Jaxe is a modified version of GPL-3.0 code distributed under the [GNU GPL v3.0 or later](LICENSE). Third-party components retain their own licences, including Intel XeSS, AMD FidelityFX, OptiScaler and the mod menus.
 

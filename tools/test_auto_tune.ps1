@@ -10,7 +10,7 @@ $functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-
     'Set-GameSettings','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-ProfileDisplay','Get-Series',
     'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
-    'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets'
+    'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets','Set-StoryQuicksave','Read-ViseMenuProfile'
 foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true)) {
     . ([scriptblock]::Create($fn.Extent.Text))
 }
@@ -47,9 +47,12 @@ function Measure-RunFps($log) {
     if (!$log -or !(Test-Path -LiteralPath $log -PathType Leaf)) { throw 'Tune lost its run log' }
     $readings.Dequeue()
 }
-function Start-Process($FilePath,$RedirectStandardError) {
+function Start-Process($FilePath,$RedirectStandardError,$ArgumentList) {
     if ($FilePath -eq 'powershell') { $script:watchers++; return }
+    $script:lastArguments = $ArgumentList
+    $script:lastStartupProfile = $env:JAXE_STARTUP_PROFILE
     if ($env:JAXE_INPUT_SCRIPT -and $env:JAXE_DATA_DIR -ne $DataRoot) { throw 'Tune used the benchmark data folder' }
+    if (($env:JAXE_INPUT_SCRIPT -or $env:JAXE_DRIVE_BENCH) -and $env:JAXE_QUICKSAVE) { throw 'Automated run enabled story hotkeys' }
     if ($script:failStart) { throw 'Simulated launch failure' }
     Set-Content -LiteralPath $RedirectStandardError -Value ''
     $log = $RedirectStandardError -replace 'run-([\d-]+)\.log\.err$', 'settings-$1.txt'
@@ -89,6 +92,8 @@ $runs = [Collections.Generic.List[object]]::new()
 New-Item -ItemType Directory -Path $dir | Out-Null
 try {
     $env:TEMP = $Root
+    [void][IO.Directory]::CreateDirectory("$Root\mods")
+    [IO.File]::WriteAllText("$Root\mods\quicksave.dll", 'fixture')
     Read-Form
     $s.SmoothOnce = '6'
     $marker = Join-Path $Root 'logs\dred-once'
@@ -174,7 +179,18 @@ try {
     Start-Game $s $hw | Out-Null
     if ('JAXE_D3D12_DRED=1' -notin $runs[-1] -or !(Test-Path -LiteralPath $marker) -or
         $env:JAXE_CULL_TRACE -or $env:JAXE_UPLOAD_JOURNAL) { throw 'First AMD game must use DRED alone' }
+    if ($env:JAXE_QUICKSAVE -ne '1') { throw 'Normal Play did not enable story hotkeys' }
     if ($env:JAXE_INPUT_SCRIPT -or 'game: frame_rate = 75' -notin $runs[-1]) { throw 'Play did not sync normally' }
+    if ($script:lastStartupProfile -ne "$Root\bench\save" -or $script:lastArguments[-1] -ne '-skipToIIS') {
+        throw 'Skip did not request both startup movies and the read-only profile'
+    }
+    $boxes.Intro = 'Play'
+    Read-Form
+    Start-Game $s $hw | Out-Null
+    if ($script:lastStartupProfile -or '-skipToIIS' -in $script:lastArguments) { throw 'Play inherited Skip' }
+    $boxes.Intro = 'Skip'
+    Read-Form
+    'PASS Startup screens keeps Intro=Skip and clears both options on Play'
 
     # Reuse the launcher process. Each Play must pass both opt-outs to the child.
     $s.MemoryManagement = 'Off'
@@ -279,6 +295,7 @@ try {
     $bench = [ordered]@{_Bench=1}
     foreach ($k in $s.Keys) { $bench[$k] = $s[$k] }
     Start-Game $bench $hw | Out-Null
+    if ($script:lastStartupProfile) { throw 'Benchmark inherited the normal startup profile' }
     if ($env:JAXE_DATA_DIR -eq $firstData) { throw 'Benchmark reused an earlier save' }
     if ($env:JAXE_D3D12_DRED -or $env:JAXE_CULL_TRACE -or $env:JAXE_UPLOAD_JOURNAL -or
         $bench.CrashData -ne 'Next game' -or 'CrashData=Next game' -notin (Get-Content -LiteralPath $Ini)) { throw 'Benchmark spent one-time capture' }
@@ -321,6 +338,7 @@ try {
         $mp.ModMenu = $menu
         $script:messages = @()
         $p = Start-Game $mp $hw
+        if ($env:JAXE_QUICKSAVE) { throw 'Multiplayer inherited story hotkeys' }
         $warned = [bool]($script:messages -match 'VISE.*[Mm]ultiplayer')
         if ($warned -ne ($menu -eq 'On')) { throw "Missing or unexpected VISE warning for $menu" }
         if ($mp.ModMenu -ne $menu -or $mp.Multiplayer -ne 'On') { throw 'Saved multiplayer choices changed' }

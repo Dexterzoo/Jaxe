@@ -4,7 +4,7 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $PSScriptRoot '..\release\jaxe.ps1'), [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$functions = 'Set-Vise','Update-ViseNow','Get-Sha256','Read-ViseMenuProfile','Initialize-ViseMenuKey'
+$functions = 'Set-Vise','Update-ViseNow','Get-Sha256','Read-ViseMenuProfile','Initialize-ViseMenuKey','Set-StoryQuicksave'
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
@@ -37,25 +37,48 @@ try {
         $expected = if ($version -eq '0.6.0') { 'patched' } else { 'upstream' }
         Assert-Vise ([IO.File]::ReadAllText("$Bin\plugins\vise-menu.asi") -eq $expected) "Correct plugin for $version"
         Assert-Vise ([IO.File]::ReadAllBytes($path)[0] -eq 123) 'No BOM before opening brace'
-        Assert-Vise ((ConvertFrom-Json ([IO.File]::ReadAllText($path))).ui.toggle_vk -eq 116) "Default F5 for $version"
+        Assert-Vise ((ConvertFrom-Json ([IO.File]::ReadAllText($path))).ui.toggle_vk -eq 45) "Default Insert for $version"
         $lastWrite = [IO.File]::GetLastWriteTimeUtc($path)
         Initialize-ViseMenuKey
         Assert-Vise ([IO.File]::GetLastWriteTimeUtc($path) -eq $lastWrite) 'Second launch must not rewrite a saved binding'
     }
-    foreach ($saved in 36,45,115,116,119,120,222) {
+    [IO.File]::WriteAllText($path, '{"ui":{"toggle_vk":116}}')
+    Initialize-ViseMenuKey
+    Assert-Vise ((Read-ViseMenuProfile $path).Toggle.Value -eq 45) 'Move the former launcher default from F5 to Insert'
+    $settings = @{Mods='On'; Multiplayer='Off'}
+    $vars = @{}
+    Set-StoryQuicksave $vars $settings $true
+    Assert-Vise (!$vars.JAXE_QUICKSAVE) 'No mod in this package'
+    [void][IO.Directory]::CreateDirectory("$Root\mods")
+    [IO.File]::WriteAllText("$Root\mods\quicksave.dll", 'fixture')
+    foreach ($saved in 36,45,115,116,117,119,120,222) {
         $json = '{"ui":{"toggle_vk":' + $saved + ',"theme":3},"other":[1,2]}'
         [IO.File]::WriteAllText($path, $json)
         Initialize-ViseMenuKey
         Assert-Vise ([IO.File]::ReadAllText($path) -ceq $json) "Keep saved key $saved"
+        $vars = @{JAXE_QUICKSAVE='1'}
+        Set-StoryQuicksave $vars $settings $true
+        Assert-Vise (($vars.JAXE_QUICKSAVE -eq '1') -eq ($saved -notin 116,117)) "VISE collision handling for $saved"
+    }
+    foreach ($off in 'Mods','Multiplayer','_Bench') {
+        $blocked = $settings.Clone()
+        $blocked[$off] = if ($off -eq 'Mods') { 'Off' } else { 'On' }
+        $vars = @{JAXE_QUICKSAVE='1'}
+        Set-StoryQuicksave $vars $blocked $false
+        Assert-Vise (!$vars.JAXE_QUICKSAVE) "No story actions with $off"
+    }
+    foreach ($vars in @(@{JAXE_QUICKSAVE='0'},@{JAXE_INPUT_SCRIPT='tune'},@{JAXE_NO_MODS='1'})) {
+        Set-StoryQuicksave $vars $settings $false
+        Assert-Vise ($vars.JAXE_QUICKSAVE -ne '1') 'Respect opt-out, scripted runs and disabled mods'
     }
     $json = '{"ui":{"theme":4},"bookmarks":[{"name":"Lookout"}],"future":1234567890123456789}'
     [IO.File]::WriteAllText($path, $json)
     Initialize-ViseMenuKey
-    Assert-Vise ([IO.File]::ReadAllText($path) -ceq $json.Replace('"theme"', '"toggle_vk":116,"theme"')) 'Only add the missing field'
+    Assert-Vise ([IO.File]::ReadAllText($path) -ceq $json.Replace('"theme"', '"toggle_vk":45,"theme"')) 'Only add the missing field'
     foreach ($json in '{"ui": { }}','{"theme":3}','{}') {
         [IO.File]::WriteAllText($path, $json)
         Initialize-ViseMenuKey
-        Assert-Vise ((Read-ViseMenuProfile $path).Toggle.Value -eq 116) "Partial settings $json"
+        Assert-Vise ((Read-ViseMenuProfile $path).Toggle.Value -eq 45) "Partial settings $json"
     }
     foreach ($json in '{"toggle_vk":45,"theme":2}', '{"ui":', '{"ui":null}', '{"ui":"bad"}', '[]', '', ('x' * 524289)) {
         [IO.File]::WriteAllText($path, $json)
@@ -64,7 +87,14 @@ try {
     }
     [IO.File]::WriteAllText($path, '{"ui":{"toggle_vk":45}}')
     $locked = [IO.File]::Open($path, 'Open', 'Read', 'None')
-    try { Assert-Vise ((Set-Vise $true) -eq $true) 'Locked menu profile must not prevent Play' }
+    try {
+        Assert-Vise ((Set-Vise $true) -eq $true) 'Locked menu profile must not prevent Play'
+        $vars = @{}
+        Set-StoryQuicksave $vars $settings $true
+        Assert-Vise (!$vars.JAXE_QUICKSAVE) 'Unknown menu key must not also trigger a quickload'
+        Set-StoryQuicksave $vars $settings $false
+        Assert-Vise ($vars.JAXE_QUICKSAVE -eq '1') 'A disabled menu cannot conflict'
+    }
     finally { $locked.Dispose() }
     [void](Set-Vise $false)
     [IO.File]::WriteAllText("$ViseDir\vise-bundle.json", '{"version":"1.2.4"}')

@@ -83,6 +83,8 @@
 // - What the record's bits (0x1000, 0x800, 0x3c000, 0x20000, bit 9) and the outputs mean to the code after X.
 // - Which scenes the three views are: the views file places them; what the title builds there is not read here.
 
+#include "gather_triangle.hlsli"
+
 static uint _595;
 static bool _20371;
 
@@ -854,14 +856,15 @@ void comp_main()
                                             float2 _q1_bary = 0.0f.xx;
                                             if (_q1_traced)
                                             {
-                                                _q1_hit = _q1.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-                                                _q1_t = _q1.CommittedRayT();
-                                                _q1_front = _q1.CommittedTriangleFrontFace();
-                                                _q1_bary = _q1.CommittedTriangleBarycentrics();
-                                                _q1_contribution = _q1_hit ? _q1.CommittedInstanceContributionToHitGroupIndex() : 0u;
-                                                _q1_instance_index = _q1_hit ? _q1.CommittedInstanceIndex() : 0u;
-                                                _q1_geometry = _q1_hit ? (_q1.CommittedGeometryIndex() << 8u) : 0u;
-                                                _q1_primitive = _q1_hit ? _q1.CommittedPrimitiveIndex() : 0u;
+                                                GatherTriangle triangleHit = ReadGatherTriangle(_q1);
+                                                _q1_hit = triangleHit.hit;
+                                                _q1_t = triangleHit.rayT;
+                                                _q1_front = triangleHit.frontFace;
+                                                _q1_bary = triangleHit.barycentrics;
+                                                _q1_contribution = triangleHit.instanceContribution;
+                                                _q1_instance_index = triangleHit.instanceIndex;
+                                                _q1_geometry = triangleHit.geometryIndex << 8u;
+                                                _q1_primitive = triangleHit.primitiveIndex;
                                             }
                                             _4296 = _q1_hit ? (_q1_front ? 254u : 255u) : 0u;
                                             _4297 = _q1_count;
@@ -1586,14 +1589,15 @@ void comp_main()
                                                 float2 _q2_bary = 0.0f.xx;
                                                 if (_q2_traced)
                                                 {
-                                                    _q2_hit = _q2.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-                                                    _q2_t = _q2.CommittedRayT();
-                                                    _q2_front = _q2.CommittedTriangleFrontFace();
-                                                    _q2_bary = _q2.CommittedTriangleBarycentrics();
-                                                    _p23_contribution = _q2_hit ? _q2.CommittedInstanceContributionToHitGroupIndex() : 0u;
-                                                    _p23_instance_index = _q2_hit ? _q2.CommittedInstanceIndex() : 0u;
-                                                    _p23_geometry = _q2_hit ? (_q2.CommittedGeometryIndex() << 8u) : 0u;
-                                                    _p23_primitive = _q2_hit ? _q2.CommittedPrimitiveIndex() : 0u;
+                                                    GatherTriangle triangleHit = ReadGatherTriangle(_q2);
+                                                    _q2_hit = triangleHit.hit;
+                                                    _q2_t = triangleHit.rayT;
+                                                    _q2_front = triangleHit.frontFace;
+                                                    _q2_bary = triangleHit.barycentrics;
+                                                    _p23_contribution = triangleHit.instanceContribution;
+                                                    _p23_instance_index = triangleHit.instanceIndex;
+                                                    _p23_geometry = triangleHit.geometryIndex << 8u;
+                                                    _p23_primitive = triangleHit.primitiveIndex;
                                                 }
                                                 _8187 = _q2_count;
                                                 _8188 = _4937;
@@ -1834,14 +1838,15 @@ void comp_main()
                                                             float2 _q3_bary = 0.0f.xx;
                                                             if (_q3_traced)
                                                             {
-                                                                _q3_hit = _q3.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-                                                                _q3_t = _q3.CommittedRayT();
-                                                                _q3_front = _q3.CommittedTriangleFrontFace();
-                                                                _q3_bary = _q3.CommittedTriangleBarycentrics();
-                                                                _p23_contribution = _q3_hit ? _q3.CommittedInstanceContributionToHitGroupIndex() : 0u;
-                                                                _p23_instance_index = _q3_hit ? _q3.CommittedInstanceIndex() : 0u;
-                                                                _p23_geometry = _q3_hit ? (_q3.CommittedGeometryIndex() << 8u) : 0u;
-                                                                _p23_primitive = _q3_hit ? _q3.CommittedPrimitiveIndex() : 0u;
+                                                                GatherTriangle triangleHit = ReadGatherTriangle(_q3);
+                                                                _q3_hit = triangleHit.hit;
+                                                                _q3_t = triangleHit.rayT;
+                                                                _q3_front = triangleHit.frontFace;
+                                                                _q3_bary = triangleHit.barycentrics;
+                                                                _p23_contribution = triangleHit.instanceContribution;
+                                                                _p23_instance_index = triangleHit.instanceIndex;
+                                                                _p23_geometry = triangleHit.geometryIndex << 8u;
+                                                                _p23_primitive = triangleHit.primitiveIndex;
                                                             }
                                                             _21064 = _q3_count;
                                                             _21067 = _8316;

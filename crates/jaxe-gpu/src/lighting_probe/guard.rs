@@ -54,15 +54,32 @@ pub(super) fn zeros() -> Option<&'static ID3D12Resource> {
 }
 
 fn copy(list: &HostList, src: &ID3D12Resource, at: u64, dest: u64, bytes: u64) {
+    use crate::barriers;
+
     let Some(dst) = stats::buffer() else { return };
-    crate::barriers::wait(list, crate::barriers::Wait::CopyBefore);
+    // Keep the global waits for the indirect source. The counter buffer
+    // also switches between guard writes and measurement reads on the same
+    // list. Name it explicitly so a copy does not inherit the opposite access.
+    barriers::wait(list, barriers::Wait::CopyBefore);
+    barriers::buffer_wait(
+        list,
+        dst,
+        [barriers::SYNC_ALL, barriers::SYNC_COPY],
+        [barriers::ACCESS_COMMON, barriers::ACCESS_COPY_DEST],
+    );
     // SAFETY: the ExecuteIndirect source is retained by its list. Zero and
     // counter allocations live until shutdown. Both ranges are bounded.
     unsafe {
         list.list
             .CopyBufferRegion(dst, ARG_OFFSET + dest, src, at, bytes)
     };
-    crate::barriers::wait(list, crate::barriers::Wait::CopyAfter);
+    barriers::buffer_wait(
+        list,
+        dst,
+        [barriers::SYNC_COPY, barriers::SYNC_ALL],
+        [barriers::ACCESS_COPY_DEST, barriers::ACCESS_COMMON],
+    );
+    barriers::wait(list, barriers::Wait::CopyAfter);
 }
 
 pub(crate) fn clear(list: &HostList) {
@@ -147,6 +164,85 @@ pub(super) fn report() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Run alone with JAXE_D3D12_DEBUG=1 JAXE_IRRADIANCE_GUARD=1 JAXE_ASYNC_COMPUTE=0.
+    #[test]
+    #[ignore = "requires a Radeon adapter and the D3D12 debug layer"]
+    fn counters_support_copies_in_both_directions() {
+        use crate::hostmem::Pool;
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+        use windows::core::Interface;
+
+        assert!(enabled() && std::env::var_os("JAXE_D3D12_DEBUG").is_some());
+        let host = crate::host::host().expect("D3D12 host");
+        let _debug = host.device.cast::<ID3D12InfoQueue>().expect("debug layer");
+        jaxe_shader::emit::set_view_heap_limit(999_999);
+        jaxe_shader::emit::set_view_title_limit(606_782);
+        let counters = stats::buffer().expect("private Radeon counters");
+        let size = 2 * RECORD;
+        let (source, dst) = host.upload_buffer(Pool::Upload, size).unwrap();
+        let readback = host.read_back_buffer(Pool::Diagnostics, 3 * size).unwrap();
+        // SAFETY: the upload is mapped for both records and the CPU owns it.
+        unsafe {
+            std::ptr::write_bytes(dst, 0x5a, size as usize);
+            source.Unmap(0, None);
+        }
+        assert_eq!(host.log_messages(), None);
+        for read_first in [true, false] {
+            let list = host.new_list().unwrap();
+            let sample = |offset| {
+                crate::barriers::wait(&list, crate::barriers::Wait::CopyBefore);
+                // SAFETY: the three samples fit and the buffers live through the fence.
+                unsafe {
+                    list.list
+                        .CopyBufferRegion(&readback, offset, counters, ARG_OFFSET, size);
+                }
+                crate::barriers::wait(&list, crate::barriers::Wait::CopyAfter);
+            };
+            // A measurement may run before the first guard copy on a new list.
+            if read_first {
+                sample(2 * size);
+            }
+            clear(&list);
+            copy(&list, &source, 0, 0, RECORD);
+            copy(&list, &source, RECORD, RECORD, RECORD);
+            sample(0);
+            clear(&list);
+            sample(size);
+            assert_eq!(host.log_messages(), None, "recording");
+            list.close();
+            assert_eq!(host.log_messages(), None, "closing");
+            // SAFETY: this test owns the queue. All objects outlive completion.
+            unsafe {
+                let queue: ID3D12CommandQueue = host
+                    .device
+                    .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                        Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                let fence: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+                queue.ExecuteCommandLists(&[Some(list.list.cast().unwrap())]);
+                queue.Signal(&fence, 1).unwrap();
+                let event = CreateEventW(None, false, false, None).unwrap();
+                fence.SetEventOnCompletion(1, event).unwrap();
+                let result = WaitForSingleObject(event, 10_000);
+                CloseHandle(event).unwrap();
+                assert_eq!(result, WAIT_OBJECT_0);
+                assert_eq!(fence.GetCompletedValue(), 1);
+                host.device.GetDeviceRemovedReason().unwrap();
+                assert_eq!(host.log_messages(), None, "submission");
+                let mut data = std::ptr::null_mut();
+                readback.Map(0, None, Some(&mut data)).unwrap();
+                let bytes = std::slice::from_raw_parts(data.cast::<u8>(), (size * 2) as usize);
+                assert!(bytes[..size as usize].iter().all(|&b| b == 0x5a));
+                assert!(bytes[size as usize..].iter().all(|&b| b == 0));
+                readback.Unmap(0, None);
+            }
+        }
+    }
+
     #[test]
     fn only_a_complete_matching_pair_can_arm() {
         let mut pair = Pair::default();

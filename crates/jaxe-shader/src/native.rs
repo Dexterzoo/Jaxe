@@ -166,6 +166,20 @@ pub struct NativeProgram {
     pub code: Vec<u8>,
 }
 
+// Fixed once per run before the first translation or pipeline cache lookup. A live
+// menu change must never switch the key between lookup and translation.
+static FULL_SIZE_REFLECTIONS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Select the full-size reflection programs for this process at startup.
+pub fn enable_full_size_reflections() {
+    FULL_SIZE_REFLECTIONS.store(true, std::sync::atomic::Ordering::Release);
+}
+
+pub fn full_size_reflections_enabled() -> bool {
+    FULL_SIZE_REFLECTIONS.load(std::sync::atomic::Ordering::Acquire)
+}
+
 impl NativeProgram {
     /// The code with each render target's export patched for its full
     /// 32-bit format, so exports carry the shader's values unconverted (as
