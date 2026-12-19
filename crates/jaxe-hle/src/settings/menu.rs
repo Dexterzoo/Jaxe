@@ -2170,6 +2170,69 @@ mod profile_tests {
 }
 
 #[cfg(test)]
+mod reflection_tests {
+    use super::*;
+    use crate::settings::{Opt, ours, ours_status, parse};
+
+    #[test]
+    fn picture_saves_each_reflection_layer_for_the_next_start() {
+        let path =
+            std::env::temp_dir().join(format!("jaxe-reflections-{}.ini", std::process::id()));
+        let mut s = State {
+            path,
+            file: file::File::parse("[picture]\nfull_size_reflections = off\n"),
+            menu: Menu::default(),
+            opts: jaxe_game::settings::SETTINGS
+                .iter()
+                .filter(|d| matches!(d.target, Target::FullSizeGlass | Target::FullSizeWater))
+                .map(|def| Opt {
+                    def,
+                    wanted: None,
+                    running: None,
+                    queued: None,
+                    title: None,
+                    env: None,
+                })
+                .collect(),
+            manager: None,
+            live: true,
+            applied: false,
+            ultrawide_output: None,
+        };
+        assert_eq!(on_page(&s, TAB_PICTURE).len(), 2);
+        // Select on for glass, then off for water. Neither takes effect mid-frame.
+        for key in [CONFIRM, LEFT, CONFIRM, DOWN, CONFIRM, RIGHT, CONFIRM] {
+            act_on(&mut s, key);
+        }
+        assert!(
+            s.opts
+                .iter()
+                .all(|o| o.running.is_none() && o.queued.is_none())
+        );
+        let text = std::fs::read_to_string(&s.path).unwrap();
+        std::fs::remove_file(&s.path).unwrap();
+        assert!(text.contains("full_size_reflections = off"));
+        assert!(text.contains("full_size_glass = on"));
+        assert!(text.contains("full_size_water = off"));
+
+        // Reload the saved picks. Only the enabled layer should ask for the master switch.
+        let saved = file::File::parse(&text);
+        for opt in &mut s.opts {
+            let entry = saved.entries().find(|e| e.key == opt.def.key).unwrap();
+            opt.running = parse(opt.def, entry.value).unwrap();
+            ours(opt.def.target, opt.written());
+        }
+        assert_eq!(
+            ours_status(Target::FullSizeGlass),
+            jaxe_core::i18n::text("status.reflections_required")
+        );
+        assert!(ours_status(Target::FullSizeWater).is_empty());
+        ours(Target::FullSizeGlass, None);
+        ours(Target::FullSizeWater, None);
+    }
+}
+
+#[cfg(test)]
 mod flare_tests {
     use super::*;
 

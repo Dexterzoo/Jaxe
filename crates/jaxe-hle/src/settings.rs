@@ -355,7 +355,11 @@ fn env(s: &Setting) -> Option<(String, f64, bool)> {
             .map(|c| c.value),
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
-        Target::TextureDetail | Target::FirstPerson | Target::FullSizeReflections => match text.trim() {
+        Target::TextureDetail
+        | Target::FirstPerson
+        | Target::FullSizeReflections
+        | Target::FullSizeGlass
+        | Target::FullSizeWater => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
@@ -447,6 +451,8 @@ fn ours(target: Target, value: Option<f64>) {
         Target::TextureDetail => jaxe_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::FullSizeReflections => crate::reflections::set(value.map(|v| v >= 0.5)),
+        Target::FullSizeGlass => crate::reflections::set_glass(value == Some(1.0)),
+        Target::FullSizeWater => crate::reflections::set_water(value == Some(1.0)),
         Target::RainFix => {
             RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed)
         }
@@ -560,6 +566,7 @@ fn ours_status(target: Target) -> String {
         },
         Target::TextureDetail => jaxe_gpu::cardmem::texture_drop_status(),
         Target::FullSizeReflections => crate::reflections::status(),
+        Target::FullSizeGlass | Target::FullSizeWater => crate::reflections::layer_status(target),
         Target::RainFix if !RAIN_HOOK.load(Ordering::Relaxed) => {
             jaxe_core::i18n::text("status.rain_fix_unavailable").to_owned()
         }
@@ -973,6 +980,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FirstPerson
             | Target::DualSense
             | Target::FullSizeReflections
+            | Target::FullSizeGlass
+            | Target::FullSizeWater
             | Target::RainFix
             | Target::Language => None,
         }
@@ -1023,6 +1032,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FirstPerson
             | Target::DualSense
             | Target::FullSizeReflections
+            | Target::FullSizeGlass
+            | Target::FullSizeWater
             | Target::RainFix
             | Target::Language => {}
         }

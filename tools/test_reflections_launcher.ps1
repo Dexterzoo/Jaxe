@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Launcher).Path, [ref]$null, [ref]$null)
 $functions = 'Get-Launch','Set-ReflectionSettings','Get-UserSwitches','Load-Settings','Save-Settings','Set-GameSettings',
-    'Get-LinkedFrameGen','Set-UploadPolicy','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile',
+    'Sync-FromGameNow','Get-LinkedFrameGen','Set-UploadPolicy','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile',
     'Get-Series','Get-SeriesProfile','Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality',
     'Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-StreamPolicy','Set-LensEffects',
     'Test-FlareEngine','Get-LensEffectsIssue','Test-MeshGuardGpu','Test-RadeonLightingFiles'
@@ -29,11 +29,13 @@ $Ini = Join-Path $Root 'jaxe.ini'
 $file = Join-Path $DataRoot "$TitleId\settings.ini"
 $stamp = Join-Path $DataRoot "$TitleId\launcher-wrote.ini"
 $hw = @{Gpu='RX 7800 XT'; Gen='RDNA3'; IsAMD=$true; VramGB=16; RamGB=32; Threads=16}
-$choices = @{D_reflection_quality=@('Profile','low','medium','high','ultra'); D_global_illumination_quality=@('Profile','low','medium','high')}
-function Assert-Reflection($quality, $full, $gi, [switch]$TuneStep) {
+$choices = @{D_reflection_quality=@('Profile','low','medium','high','ultra'); D_global_illumination_quality=@('Profile','low','medium','high');
+    D_full_size_glass=@('Profile','off','on'); D_full_size_water=@('Profile','off','on')}
+function Assert-Reflection($quality, $full, $gi, [switch]$TuneStep, $Glass = 'off', $Water = 'off') {
     $game = (Get-Launch $hw $s).Game
     Set-GameSettings $game -TuneStep:$TuneStep
-    $expected = @{reflection_quality=$quality; full_size_reflections=$full; global_illumination_quality=$gi}
+    $expected = @{reflection_quality=$quality; full_size_reflections=$full; global_illumination_quality=$gi;
+        full_size_glass=$Glass; full_size_water=$Water}
     foreach ($key in $expected.Keys) {
         $value = $expected[$key]
         if ($game[$key] -ne $value -or "$key = $value" -notin [IO.File]::ReadAllLines($file) -or
@@ -117,6 +119,52 @@ try {
     $s = Load-Settings
     Assert-Reflection ultra on low
     'PASS a simultaneous F10 GI choice survives the Ultra change and reload'
+
+    $s.D_global_illumination_quality = 'high'
+    $s.D_full_size_glass = 'on'
+    Save-Settings $s
+    $s = Load-Settings
+    Assert-Reflection ultra on high -Glass on
+    $s.D_full_size_water = 'on'
+    Assert-Reflection ultra on high -Glass on -Water on
+    $s.D_full_size_glass = 'off'
+    Assert-Reflection ultra on high -Water on
+    $s.D_reflection_quality = 'high'
+    Assert-Reflection high off high -Water on
+    $s.D_reflection_quality = 'ultra'
+    Assert-Reflection ultra on high -Water on
+    'PASS independent opt-ins and saved layer choices while the master switch is off'
+
+    $text = [IO.File]::ReadAllText($file).Replace('full_size_glass = off','full_size_glass = on').Replace('full_size_water = on','full_size_water = default')
+    [IO.File]::WriteAllText($file, $text)
+    Assert-Reflection ultra on high -Glass on
+    $s = Load-Settings
+    Assert-Reflection ultra on high -Glass on
+    $choices = $null
+    $text = [IO.File]::ReadAllText($file).Replace('full_size_glass = on','full_size_glass = off').Replace('full_size_water = off','full_size_water = on')
+    [IO.File]::WriteAllText($file, $text)
+    Assert-Reflection ultra on high -Water on
+    $s = Load-Settings
+    Assert-Reflection ultra on high -Water on
+    $s.D_full_size_water = 'Profile'
+    Assert-Reflection ultra on high
+    'PASS F10 changes, default reset, headless launch and reload'
+
+    $choices = $guiChoices
+    $text = [IO.File]::ReadAllText($file).Replace('full_size_glass = off','full_size_glass = on').Replace('full_size_water = off','full_size_water = on')
+    [IO.File]::WriteAllText($file, $text)
+    $s.D_full_size_water = 'off'
+    if (!(Sync-FromGameNow) -or $s.D_full_size_glass -ne 'on' -or $s.D_full_size_water -ne 'off') {
+        throw 'F10 sync missed glass or replaced a pending water choice'
+    }
+    Assert-Reflection ultra on high -Glass on
+    $text = [IO.File]::ReadAllText($file).Replace('full_size_glass = on','full_size_glass = default').Replace('full_size_water = off','full_size_water = invalid')
+    [IO.File]::WriteAllText($file, $text)
+    if (!(Sync-FromGameNow) -or $s.D_full_size_glass -ne 'Profile' -or $s.D_full_size_water -ne 'off') {
+        throw 'F10 sync lost the default reset or accepted invalid water'
+    }
+    Assert-Reflection ultra on high
+    'PASS sync keeps explicit launcher choices, accepts F10 resets and rejects invalid layers'
 } finally {
     if ((Split-Path $Root) -eq $env:TEMP -and (Split-Path $Root -Leaf) -match '^jaxe-reflections-[a-f0-9]{32}$') {
         Remove-Item -LiteralPath $Root -Recurse -Force

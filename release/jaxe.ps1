@@ -359,6 +359,7 @@ $Defaults = [ordered]@{
     LensBloom = 'Native'; LensPrecision = 'Default'; LensExposure = 'Default'
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
+    D_full_size_glass = 'Profile'; D_full_size_water = 'Profile'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
     CrashReports = 'Ask'; Anisotropy = 'Game'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; CheckUpdatesOnPlay = 'Off'; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; HeatHaze = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
@@ -1383,6 +1384,9 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # The title's own motion blur (its Series X value) and FSR's own sharpening at 0.4: the
     # picture of the reference build, which measured 5-7% more detail at 0.4 and no frames lost.
     # 2026-12-16: victory-bogdy V2.4's picks: motion blur off, FSR sharpening 1.0 (Ultra keeps 0.4).
+    # Optional layers stay saved independently. The engine gates both on full_size_reflections and GI High.
+    $game['full_size_glass'] = 'off'
+    $game['full_size_water'] = 'off'
     $game['lens_flare_intensity'] = '1.0'
     $game['motion_blur'] = 'off'
     $game['upscaler_sharpening'] = if ($ultra) { '0.4' } else { '1' }
@@ -1996,14 +2000,17 @@ function Sync-FromGameNow {
     $file = Join-Path $dir 'settings.ini'; $wroteFile = Join-Path $dir 'launcher-wrote.ini'
     if (-not (Test-Path -LiteralPath $file) -or -not (Test-Path -LiteralPath $wroteFile)) { return $false }
     $inFile = @{}; $wrote = @{}
-    foreach ($line in [IO.File]::ReadAllLines($file)) { if ($line -match '^[ \t]*(upscaler_mode|fsr_version|frame_gen|resolution|ultrawide|display_mode|frame_rate|anti_lag|lens_flare_intensity)[ \t]*=[ \t]*(.*?)[ \t]*$') { $inFile[$Matches[1]] = $Matches[2] } }
+    foreach ($line in [IO.File]::ReadAllLines($file)) { if ($line -match '^[ \t]*(upscaler_mode|fsr_version|frame_gen|resolution|ultrawide|display_mode|frame_rate|anti_lag|lens_flare_intensity|full_size_glass|full_size_water)[ \t]*=[ \t]*(.*?)[ \t]*$') { $inFile[$Matches[1]] = $Matches[2] } }
     foreach ($line in [IO.File]::ReadAllLines($wroteFile)) { if ($line -match '^(\w+)=(.*)$') { $wrote[$Matches[1]] = $Matches[2] } }
     # The launcher's picks as its window shows them (a pick changed there and not yet played counts as changed).
     if ($boxes) { try { Read-Form } catch { } }
     $now = (Get-Launch $hw $s).Game
     $flareMap = @{}
     foreach ($v in $FlareChoices) { if ($v -ne 'Profile') { $flareMap[$v] = $v } }
+    $layerMap = @{ Profile = 'default'; off = 'off'; on = 'on' }
     $links = @(
+        @{ Key = 'full_size_glass'; Pick = 'D_full_size_glass'; Map = $layerMap },
+        @{ Key = 'full_size_water'; Pick = 'D_full_size_water'; Map = $layerMap },
         @{ Key = 'lens_flare_intensity'; Pick = 'D_lens_flare_intensity'; Map = $flareMap },
         @{ Key = 'upscaler_mode'; Pick = 'UpscaleQuality'; Map = $LinkedQuality },
         @{ Key = 'fsr_version'; Pick = 'FsrVersion'; Map = $LinkedFsr },
@@ -2053,7 +2060,10 @@ function Sync-FromGameNow {
 # Shared with headless launches so a live F10 adjustment survives the next start.
 $FlareChoices = @('Profile', '0.0', '0.05', '0.1', '0.15', '0.2', '0.25', '0.3', '0.35', '0.4', '0.45', '0.5', '0.55', '0.6', '0.65', '0.7', '0.75', '0.8', '0.85', '0.9', '0.95', '1.0')
 function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
-    if ($null -eq $choices) { $choices = @{ D_lens_flare_intensity = $FlareChoices; D_reflection_quality = @('low','medium','high','ultra') } }
+    if ($null -eq $choices) {
+        $choices = @{ D_lens_flare_intensity = $FlareChoices; D_reflection_quality = @('low','medium','high','ultra')
+            D_full_size_glass = @('off','on'); D_full_size_water = @('off','on') }
+    }
     if (-not $TitleId) { return }
     $dir = Join-Path $SettingsRoot "$TitleId"
     $file = Join-Path $dir 'settings.ini'
@@ -2072,8 +2082,17 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
         $inFile = if ($m.Success) { $m.Groups[1].Value } else { $null }
         $d = "D_$k"
         $take = $wrote.ContainsKey($k) -and $inFile -ne $wrote[$k] -and $game[$k] -eq $wrote[$k]
-        if ($k -eq 'reflection_quality' -and $wrote.ContainsKey("pick_$d") -and $s[$d] -ne $wrote["pick_$d"]) {
+        $layer = $k -in 'full_size_glass','full_size_water'
+        if (($layer -or $k -eq 'reflection_quality') -and $wrote.ContainsKey("pick_$d") -and $s[$d] -ne $wrote["pick_$d"]) {
             $take = $false
+        }
+        if ($layer) {
+            # An F10 reset means off. Write the resolved value back just as a Profile reset does.
+            if ($inFile -eq 'default' -and $take -and !$TuneStep) {
+                $s[$d] = 'Profile'; $game[$k] = 'off'; $taken = $true
+                if ($boxes -and $boxes.Contains($d)) { Set-Val $d }
+            }
+            if ($inFile -notin 'on','off') { $take = $false }
         }
         if ($k -eq 'lens_flare_intensity') {
             # Keep manual values on first launch. A deliberate reset to Profile wins over F10.
@@ -2107,7 +2126,7 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
             $flareStamp = if ($game.Contains('lens_flare_intensity')) { "pick_D_lens_flare_intensity=$($s.D_lens_flare_intensity)" }
                 else { foreach ($k in 'lens_flare_intensity','pick_D_lens_flare_intensity') { if ($wrote.ContainsKey($k)) { "$k=$($wrote[$k])" } } }
             [IO.File]::WriteAllLines($wroteFile, [string[]](@($flareStamp | Where-Object { $_ }) + @($game.Keys | ForEach-Object { "$_=$($game[$_])" }) +
-                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'Window', 'FrameRate', 'AntiLag', 'D_reflection_quality' | ForEach-Object { "pick_$_=$($s[$_])" })))
+                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'Window', 'FrameRate', 'AntiLag', 'D_reflection_quality', 'D_full_size_glass', 'D_full_size_water' | ForEach-Object { "pick_$_=$($s[$_])" })))
             break
         } catch { if ($try -eq 5) { throw }; Start-Sleep -Milliseconds 200 }
     }
@@ -4041,6 +4060,7 @@ $BenchPreset = [ordered]@{
     Profile = 'High end'; Console = 'Series X'; Resolution = '1080p'; Upscaler = 'FSR'; UpscaleQuality = 'Native'; FsrVersion = '4.1 (FSR 4)'; Taa = 'Default'
     FrameRate = '60'; FrameGen = 'Off'; AntiLag = 'Off'; Hdr = 'Off'; Ultrawide = 'Off'; Window = 'Borderless'; RayTracing = 'Profile'
     MemoryManagement = 'Auto'; StreamBudget = 'Auto'; Vignette = 'Off'; DepthOfField = 'Off'; HeatHaze = 'Off'; ModMenu = 'Off'; Kerosene = 'Off'; Multiplayer = 'Off'; Overlay = 'Off'
+    D_full_size_glass = 'Profile'; D_full_size_water = 'Profile'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'
     D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'
     D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'
@@ -6005,6 +6025,8 @@ lbl.D_grass_lod|Detalle de hierba
 lbl.D_small_cull_threshold|Objetos peque\u00f1os
 lbl.D_directional_shadow_quality|Sombras
 lbl.D_reflection_quality|Reflejos
+lbl.D_full_size_glass|Reflejos en cristal a resoluci\u00f3n completa
+lbl.D_full_size_water|Reflejos en agua a resoluci\u00f3n completa
 lbl.D_global_illumination_quality|Iluminaci\u00f3n global
 lbl.D_volumetrics_quality|Niebla y nubes
 lbl.D_particle_quality|Part\u00edculas
@@ -6067,7 +6089,9 @@ help.D_lod_scale|A qu\u00e9 distancia los edificios y objetos conservan todo su 
 help.D_grass_lod|A qu\u00e9 distancia se dibujan la hierba y las plantas. Menos es m\u00e1s r\u00e1pido.
 help.D_small_cull_threshold|Con n\u00fameros m\u00e1s altos, los objetos peque\u00f1os y lejanos se omiten antes (m\u00e1s r\u00e1pido, m\u00e1s pop-in). 0: se dibujan todos.
 help.D_directional_shadow_quality|Detalle de las sombras del sol. Gran coste de GPU en ultra.
-help.D_reflection_quality|Detalle de los reflejos (agua, cristal, coches).
+help.D_reflection_quality|Con reflejos en Ultra e iluminaci\u00f3n global en Alta, la pintura del coche refleja a resoluci\u00f3n completa. El cristal y el agua se ajustan por separado.
+help.D_full_size_glass|Faltan sombras en los reflejos del cristal y pueden verse bloques. Requiere reflejos en Ultra e iluminaci\u00f3n global en Alta. El perfil lo desactiva. Puede reducir los FPS. Reinicia el juego. Solo para 1.0.2.1.
+help.D_full_size_water|Requiere reflejos en Ultra e iluminaci\u00f3n global en Alta. El perfil lo desactiva. Puede reducir los FPS. Reinicia el juego. Solo para 1.0.2.1.
 help.D_global_illumination_quality|Calidad de la luz rebotada. Low es m\u00e1s r\u00e1pido pero parpadea; medium (el propio de Low end) no. Ultra no se ofrece: llena los reflejos de puntos de colores.
 help.D_volumetrics_quality|Niebla, nubes y haces de luz. Gran coste de GPU en high y ultra.
 help.D_particle_quality|Humo, chispas y explosiones.
@@ -6330,6 +6354,8 @@ lbl.D_grass_lod|D\u00e9tail de l'herbe
 lbl.D_small_cull_threshold|Petits objets
 lbl.D_directional_shadow_quality|Ombres
 lbl.D_reflection_quality|Reflets
+lbl.D_full_size_glass|Reflets sur verre en pleine r\u00e9solution
+lbl.D_full_size_water|Reflets sur l\u2019eau en pleine r\u00e9solution
 lbl.D_global_illumination_quality|\u00c9clairage global
 lbl.D_volumetrics_quality|Brume et nuages
 lbl.D_particle_quality|Particules
@@ -6392,7 +6418,9 @@ help.D_lod_scale|\u00c0 quelle distance les b\u00e2timents et objets gardent leu
 help.D_grass_lod|\u00c0 quelle distance l'herbe et les plantes sont dessin\u00e9es. Moins est plus rapide.
 help.D_small_cull_threshold|Avec des nombres plus \u00e9lev\u00e9s, les petits objets lointains sont omis plus t\u00f4t (plus rapide, plus d'apparitions tardives). 0 : tous dessin\u00e9s.
 help.D_directional_shadow_quality|D\u00e9tail des ombres du soleil. Gros co\u00fbt GPU en ultra.
-help.D_reflection_quality|D\u00e9tail des reflets (eau, verre, voitures).
+help.D_reflection_quality|Avec les reflets en Ultra et l\u2019\u00e9clairage global \u00e9lev\u00e9, la carrosserie refl\u00e8te en pleine r\u00e9solution. Le verre et l\u2019eau se r\u00e8glent s\u00e9par\u00e9ment.
+help.D_full_size_glass|Les ombres manquent dans les reflets du verre et des blocs peuvent appara\u00eetre. Requiert les reflets en Ultra et un \u00e9clairage global \u00e9lev\u00e9. D\u00e9sactiv\u00e9 par d\u00e9faut. Peut r\u00e9duire les FPS. Red\u00e9marrez le jeu. Version 1.0.2.1 uniquement.
+help.D_full_size_water|Requiert les reflets en Ultra et un \u00e9clairage global \u00e9lev\u00e9. D\u00e9sactiv\u00e9 par d\u00e9faut. Peut r\u00e9duire les FPS. Red\u00e9marrez le jeu. Version 1.0.2.1 uniquement.
 help.D_global_illumination_quality|Qualit\u00e9 de la lumi\u00e8re rebondie. Low est plus rapide mais scintille ; medium (celui du Low end) non. Ultra n'est pas propos\u00e9 : il pars\u00e8me les reflets de points color\u00e9s.
 help.D_volumetrics_quality|Brume, nuages et rayons de lumi\u00e8re. Gros co\u00fbt GPU en high et ultra.
 help.D_particle_quality|Fum\u00e9e, \u00e9tincelles et explosions.
@@ -6654,6 +6682,8 @@ lbl.D_grass_lod|Detalhe da grama
 lbl.D_small_cull_threshold|Objetos pequenos
 lbl.D_directional_shadow_quality|Sombras
 lbl.D_reflection_quality|Reflexos
+lbl.D_full_size_glass|Reflexos no vidro em resolu\u00e7\u00e3o total
+lbl.D_full_size_water|Reflexos na \u00e1gua em resolu\u00e7\u00e3o total
 lbl.D_global_illumination_quality|Ilumina\u00e7\u00e3o global
 lbl.D_volumetrics_quality|N\u00e9voa e nuvens
 lbl.D_particle_quality|Part\u00edculas
@@ -6716,7 +6746,9 @@ help.D_lod_scale|A que dist\u00e2ncia pr\u00e9dios e objetos mant\u00eam o detal
 help.D_grass_lod|A que dist\u00e2ncia grama e plantas s\u00e3o desenhadas. Menos \u00e9 mais r\u00e1pido.
 help.D_small_cull_threshold|Com n\u00fameros maiores, objetos pequenos e distantes s\u00e3o omitidos mais cedo (mais r\u00e1pido, mais pop-in). 0: todos desenhados.
 help.D_directional_shadow_quality|Detalhe das sombras do sol. Grande custo de GPU no ultra.
-help.D_reflection_quality|Detalhe dos reflexos (\u00e1gua, vidro, carros).
+help.D_reflection_quality|Com reflexos em Ultra e ilumina\u00e7\u00e3o global alta, a pintura dos carros reflete em resolu\u00e7\u00e3o total. Vidro e \u00e1gua t\u00eam ajustes separados.
+help.D_full_size_glass|Os reflexos no vidro perdem as sombras e podem apresentar blocos. Requer reflexos em Ultra e ilumina\u00e7\u00e3o global alta. Desativado por padr\u00e3o. Pode reduzir o FPS. Reinicie o jogo. Apenas na vers\u00e3o 1.0.2.1.
+help.D_full_size_water|Requer reflexos em Ultra e ilumina\u00e7\u00e3o global alta. Desativado por padr\u00e3o. Pode reduzir o FPS. Reinicie o jogo. Apenas na vers\u00e3o 1.0.2.1.
 help.D_global_illumination_quality|Qualidade da luz rebatida. Low \u00e9 mais r\u00e1pido, mas pisca; medium (o do pr\u00f3prio Low end) n\u00e3o. Ultra n\u00e3o \u00e9 oferecido: enche os reflexos de pontos coloridos.
 help.D_volumetrics_quality|N\u00e9voa, nuvens e feixes de luz. Grande custo de GPU em high e ultra.
 help.D_particle_quality|Fuma\u00e7a, fa\u00edscas e explos\u00f5es.
@@ -6978,6 +7010,8 @@ lbl.D_grass_lod|\u8349\u5730\u7ec6\u8282
 lbl.D_small_cull_threshold|\u5c0f\u578b\u7269\u4f53
 lbl.D_directional_shadow_quality|\u9634\u5f71
 lbl.D_reflection_quality|\u53cd\u5c04
+lbl.D_full_size_glass|\u5168\u5206\u8fa8\u7387\u73bb\u7483\u53cd\u5c04
+lbl.D_full_size_water|\u5168\u5206\u8fa8\u7387\u6c34\u9762\u53cd\u5c04
 lbl.D_global_illumination_quality|\u5168\u5c40\u5149\u7167
 lbl.D_volumetrics_quality|\u4f53\u79ef\u96fe\u4e0e\u4e91
 lbl.D_particle_quality|\u7c92\u5b50
@@ -7054,7 +7088,9 @@ help.D_lod_scale|\u5efa\u7b51\u548c\u7269\u4f53\u5728\u591a\u8fdc\u5904\u4fdd\u6
 help.D_grass_lod|\u8349\u548c\u690d\u7269\u7684\u7ed8\u5236\u8ddd\u79bb\u3002\u8d8a\u4f4e\u8d8a\u5feb\u3002
 help.D_small_cull_threshold|\u6570\u503c\u8d8a\u9ad8\uff0c\u8fdc\u5904\u7684\u5c0f\u7269\u4f53\u8d8a\u65e9\u88ab\u8df3\u8fc7\uff08\u66f4\u5feb\uff0c\u4f46\u4f1a\u66f4\u660e\u663e\u5730\u7a81\u7136\u51fa\u73b0\uff09\u30020\uff1a\u5168\u90e8\u7ed8\u5236\u3002
 help.D_directional_shadow_quality|\u592a\u9633\u9634\u5f71\u7684\u7ec6\u8282\u3002Ultra \u65f6 GPU \u5f00\u9500\u5f88\u5927\u3002
-help.D_reflection_quality|\u53cd\u5c04\u7ec6\u8282\uff08\u6c34\u9762\u3001\u73bb\u7483\u3001\u8f66\u8f86\uff09\u3002
+help.D_reflection_quality|\u53cd\u5c04\u8bbe\u4e3a\u6781\u9ad8\u4e14\u5168\u5c40\u5149\u7167\u8bbe\u4e3a\u9ad8\u65f6\uff0c\u8f66\u6f06\u53cd\u5c04\u4f7f\u7528\u5b8c\u6574\u6e32\u67d3\u5206\u8fa8\u7387\u3002\u73bb\u7483\u548c\u6c34\u9762\u53ef\u5206\u522b\u8bbe\u7f6e\u3002
+help.D_full_size_glass|\u73bb\u7483\u53cd\u5c04\u4f1a\u7f3a\u5c11\u9634\u5f71\uff0c\u53ef\u80fd\u51fa\u73b0\u65b9\u5757\u3002 \u9700\u8981\u6781\u9ad8\u53cd\u5c04\u548c\u9ad8\u5168\u5c40\u5149\u7167\u3002\u9ed8\u8ba4\u5173\u95ed\u3002\u53ef\u80fd\u964d\u4f4e\u5e27\u7387\u3002\u91cd\u542f\u6e38\u620f\u540e\u751f\u6548\u3002\u4ec5\u9650 1.0.2.1\u3002
+help.D_full_size_water|\u9700\u8981\u6781\u9ad8\u53cd\u5c04\u548c\u9ad8\u5168\u5c40\u5149\u7167\u3002\u9ed8\u8ba4\u5173\u95ed\u3002\u53ef\u80fd\u964d\u4f4e\u5e27\u7387\u3002\u91cd\u542f\u6e38\u620f\u540e\u751f\u6548\u3002\u4ec5\u9650 1.0.2.1\u3002
 help.D_global_illumination_quality|\u95f4\u63a5\u5149\u7167\u8d28\u91cf\u3002Low \u66f4\u5feb\u4f46\u4f1a\u95ea\u70c1\uff1bmedium\uff08Low end \u81ea\u5e26\uff09\u5219\u4e0d\u4f1a\u3002\u4e0d\u63d0\u4f9b Ultra\uff1a\u5b83\u4f1a\u8ba9\u53cd\u5c04\u51fa\u73b0\u5f69\u8272\u6591\u70b9\u3002
 help.D_volumetrics_quality|\u96fe\u3001\u4e91\u548c\u5149\u67f1\u3002high \u548c ultra \u65f6 GPU \u5f00\u9500\u5f88\u5927\u3002
 help.D_particle_quality|\u70df\u96fe\u3001\u706b\u82b1\u548c\u7206\u70b8\u3002
@@ -7305,6 +7341,8 @@ lbl.D_grass_lod|\u8349\u5730\u7d30\u7bc0
 lbl.D_small_cull_threshold|\u5c0f\u578b\u7269\u4ef6
 lbl.D_directional_shadow_quality|\u9670\u5f71
 lbl.D_reflection_quality|\u53cd\u5c04
+lbl.D_full_size_glass|\u5168\u89e3\u6790\u5ea6\u73bb\u7483\u53cd\u5c04
+lbl.D_full_size_water|\u5168\u89e3\u6790\u5ea6\u6c34\u9762\u53cd\u5c04
 lbl.D_global_illumination_quality|\u5168\u57df\u5149\u7167
 lbl.D_volumetrics_quality|\u9ad4\u7a4d\u9727\u8207\u96f2
 lbl.D_particle_quality|\u7c92\u5b50
@@ -7381,7 +7419,9 @@ help.D_lod_scale|\u5efa\u7bc9\u548c\u7269\u4ef6\u5728\u591a\u9060\u8655\u4fdd\u6
 help.D_grass_lod|\u8349\u548c\u690d\u7269\u7684\u7e6a\u88fd\u8ddd\u96e2\u3002\u8d8a\u4f4e\u8d8a\u5feb\u3002
 help.D_small_cull_threshold|\u6578\u503c\u8d8a\u9ad8\uff0c\u9060\u8655\u7684\u5c0f\u7269\u4ef6\u8d8a\u65e9\u88ab\u8df3\u904e\uff08\u66f4\u5feb\uff0c\u4f46\u6703\u66f4\u660e\u986f\u5730\u7a81\u7136\u51fa\u73fe\uff09\u30020\uff1a\u5168\u90e8\u7e6a\u88fd\u3002
 help.D_directional_shadow_quality|\u592a\u967d\u9670\u5f71\u7684\u7d30\u7bc0\u3002Ultra \u6642 GPU \u958b\u92b7\u5f88\u5927\u3002
-help.D_reflection_quality|\u53cd\u5c04\u7d30\u7bc0\uff08\u6c34\u9762\u3001\u73bb\u7483\u3001\u8eca\u8f1b\uff09\u3002
+help.D_reflection_quality|\u53cd\u5c04\u8a2d\u70ba\u6975\u9ad8\u4e14\u5168\u57df\u5149\u7167\u8a2d\u70ba\u9ad8\u6642\uff0c\u8eca\u6f06\u53cd\u5c04\u4f7f\u7528\u5b8c\u6574\u7b97\u7e6a\u89e3\u6790\u5ea6\u3002\u73bb\u7483\u548c\u6c34\u9762\u53ef\u5206\u5225\u8a2d\u5b9a\u3002
+help.D_full_size_glass|\u73bb\u7483\u53cd\u5c04\u6703\u7f3a\u5c11\u9670\u5f71\uff0c\u53ef\u80fd\u51fa\u73fe\u65b9\u584a\u3002 \u9700\u8981\u6975\u9ad8\u53cd\u5c04\u548c\u9ad8\u5168\u57df\u5149\u7167\u3002\u9810\u8a2d\u95dc\u9589\u3002\u53ef\u80fd\u964d\u4f4e\u5f71\u683c\u7387\u3002\u91cd\u65b0\u555f\u52d5\u904a\u6232\u5f8c\u751f\u6548\u3002\u50c5\u9650 1.0.2.1\u3002
+help.D_full_size_water|\u9700\u8981\u6975\u9ad8\u53cd\u5c04\u548c\u9ad8\u5168\u57df\u5149\u7167\u3002\u9810\u8a2d\u95dc\u9589\u3002\u53ef\u80fd\u964d\u4f4e\u5f71\u683c\u7387\u3002\u91cd\u65b0\u555f\u52d5\u904a\u6232\u5f8c\u751f\u6548\u3002\u50c5\u9650 1.0.2.1\u3002
 help.D_global_illumination_quality|\u9593\u63a5\u5149\u7167\u54c1\u8cea\u3002Low \u66f4\u5feb\u4f46\u6703\u9583\u720d\uff1bmedium\uff08Low end \u81ea\u5e36\uff09\u5247\u4e0d\u6703\u3002\u4e0d\u63d0\u4f9b Ultra\uff1a\u5b83\u6703\u8b93\u53cd\u5c04\u51fa\u73fe\u5f69\u8272\u6591\u9ede\u3002
 help.D_volumetrics_quality|\u9727\u3001\u96f2\u548c\u5149\u67f1\u3002high \u548c ultra \u6642 GPU \u958b\u92b7\u5f88\u5927\u3002
 help.D_particle_quality|\u7159\u9727\u3001\u706b\u82b1\u548c\u7206\u70b8\u3002
@@ -7633,6 +7673,8 @@ lbl.D_grass_lod|\ud480 \ub514\ud14c\uc77c
 lbl.D_small_cull_threshold|\uc18c\ud615 \uc624\ube0c\uc81d\ud2b8
 lbl.D_directional_shadow_quality|\uadf8\ub9bc\uc790
 lbl.D_reflection_quality|\ubc18\uc0ac
+lbl.D_full_size_glass|\uc720\ub9ac \ubc18\uc0ac \uc804\uccb4 \ud574\uc0c1\ub3c4
+lbl.D_full_size_water|\uc218\uba74 \ubc18\uc0ac \uc804\uccb4 \ud574\uc0c1\ub3c4
 lbl.D_global_illumination_quality|\uae00\ub85c\ubc8c \uc77c\ub8e8\ubbf8\ub124\uc774\uc158
 lbl.D_volumetrics_quality|\ubcfc\ub958\uba54\ud2b8\ub9ad (\uc548\uac1c\u00b7\uad6c\ub984)
 lbl.D_particle_quality|\ud30c\ud2f0\ud074
@@ -7709,7 +7751,9 @@ help.D_lod_scale|\uac74\ubb3c\uacfc \uc624\ube0c\uc81d\ud2b8\uac00 \uc5b4\ub290 
 help.D_grass_lod|\ud480\uacfc \uc2dd\ubb3c\uc774 \uadf8\ub824\uc9c0\ub294 \uac70\ub9ac\uc785\ub2c8\ub2e4. \ub0ae\uc744\uc218\ub85d \ube60\ub985\ub2c8\ub2e4.
 help.D_small_cull_threshold|\uac12\uc774 \ub192\uc744\uc218\ub85d \uba40\ub9ac \uc788\ub294 \uc791\uc740 \uc624\ube0c\uc81d\ud2b8\ub97c \ub354 \uc77c\ucc0d \uc0dd\ub7b5\ud569\ub2c8\ub2e4(\ub354 \ube60\ub974\uc9c0\ub9cc \ud31d\uc778\uc774 \ub298\uc5b4\ub0a8). 0: \uc804\ubd80 \uadf8\ub9bc.
 help.D_directional_shadow_quality|\ud0dc\uc591 \uadf8\ub9bc\uc790\uc758 \ub514\ud14c\uc77c\uc785\ub2c8\ub2e4. \uc6b8\ud2b8\ub77c\uc5d0\uc11c\ub294 GPU \ubd80\ub2f4\uc774 \ud07d\ub2c8\ub2e4.
-help.D_reflection_quality|\ubc18\uc0ac \ub514\ud14c\uc77c\uc785\ub2c8\ub2e4(\ubb3c, \uc720\ub9ac, \uc790\ub3d9\ucc28).
+help.D_reflection_quality|\ubc18\uc0ac \uc6b8\ud2b8\ub77c\uc640 \uc804\uc5ed \uc870\uba85 \ub192\uc74c\uc5d0\uc11c \uc790\ub3d9\ucc28 \ub3c4\uc7a5 \ubc18\uc0ac\ub97c \uc804\uccb4 \ub80c\ub354\ub9c1 \ud574\uc0c1\ub3c4\ub85c \ucc98\ub9ac\ud569\ub2c8\ub2e4. \uc720\ub9ac\uc640 \uc218\uba74\uc740 \ub530\ub85c \uc124\uc815\ud569\ub2c8\ub2e4.
+help.D_full_size_glass|\uc720\ub9ac \ubc18\uc0ac\uc5d0 \uadf8\ub9bc\uc790\uac00 \uc5c6\uace0 \ube14\ub85d\uc774 \ubcf4\uc77c \uc218 \uc788\uc2b5\ub2c8\ub2e4. \ubc18\uc0ac \uc6b8\ud2b8\ub77c\uc640 \uc804\uc5ed \uc870\uba85 \ub192\uc74c\uc774 \ud544\uc694\ud569\ub2c8\ub2e4. \uae30\ubcf8\uac12\uc740 \uaebc\uc9d0\uc785\ub2c8\ub2e4. FPS\uac00 \ub0ae\uc544\uc9c8 \uc218 \uc788\uc2b5\ub2c8\ub2e4. \uac8c\uc784\uc744 \ub2e4\uc2dc \uc2dc\uc791\ud558\uc138\uc694. 1.0.2.1 \uc804\uc6a9\uc785\ub2c8\ub2e4.
+help.D_full_size_water|\ubc18\uc0ac \uc6b8\ud2b8\ub77c\uc640 \uc804\uc5ed \uc870\uba85 \ub192\uc74c\uc774 \ud544\uc694\ud569\ub2c8\ub2e4. \uae30\ubcf8\uac12\uc740 \uaebc\uc9d0\uc785\ub2c8\ub2e4. FPS\uac00 \ub0ae\uc544\uc9c8 \uc218 \uc788\uc2b5\ub2c8\ub2e4. \uac8c\uc784\uc744 \ub2e4\uc2dc \uc2dc\uc791\ud558\uc138\uc694. 1.0.2.1 \uc804\uc6a9\uc785\ub2c8\ub2e4.
 help.D_global_illumination_quality|\uac04\uc811\uad11 \ud488\uc9c8\uc785\ub2c8\ub2e4. Low\ub294 \ub354 \ube60\ub974\uc9c0\ub9cc \uae5c\ube61\uc785\ub2c8\ub2e4. medium(\ub85c\uc6b0\uc5d4\ub4dc \uae30\ubcf8\uac12)\uc740 \uae5c\ube61\uc774\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4. Ultra\ub294 \ubc18\uc0ac\uc5d0 \uc0c9\uc0c9\uc758 \uc810\uc774 \uc0dd\uaca8\uc11c \uc81c\uacf5\ud558\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4.
 help.D_volumetrics_quality|\uc548\uac1c, \uad6c\ub984, \ube5b\uc904\uae30\uc785\ub2c8\ub2e4. high\uc640 ultra\uc5d0\uc11c\ub294 GPU \ubd80\ub2f4\uc774 \ud07d\ub2c8\ub2e4.
 help.D_particle_quality|\uc5f0\uae30, \ubd88\uaf43, \ud3ed\ubc1c\uc785\ub2c8\ub2e4.
@@ -7960,6 +8004,8 @@ lbl.D_grass_lod|\u8349\u306e\u8a73\u7d30
 lbl.D_small_cull_threshold|\u5c0f\u30aa\u30d6\u30b8\u30a7\u30af\u30c8
 lbl.D_directional_shadow_quality|\u5f71
 lbl.D_reflection_quality|\u53cd\u5c04
+lbl.D_full_size_glass|\u30ac\u30e9\u30b9\u306e\u53cd\u5c04\u3092\u30d5\u30eb\u89e3\u50cf\u5ea6\u306b\u3059\u308b
+lbl.D_full_size_water|\u6c34\u9762\u306e\u53cd\u5c04\u3092\u30d5\u30eb\u89e3\u50cf\u5ea6\u306b\u3059\u308b
 lbl.D_global_illumination_quality|\u30b0\u30ed\u30fc\u30d0\u30eb\u30a4\u30eb\u30df\u30cd\u30fc\u30b7\u30e7\u30f3
 lbl.D_volumetrics_quality|\u30dc\u30ea\u30e5\u30e1\u30c8\u30ea\u30c3\u30af\uff08\u9727\u30fb\u96f2\uff09
 lbl.D_particle_quality|\u30d1\u30fc\u30c6\u30a3\u30af\u30eb
@@ -8036,7 +8082,9 @@ help.D_lod_scale|\u5efa\u7269\u3084\u30aa\u30d6\u30b8\u30a7\u30af\u30c8\u304c\u3
 help.D_grass_lod|\u8349\u3084\u690d\u7269\u3092\u63cf\u753b\u3059\u308b\u8ddd\u96e2\u3067\u3059\u3002\u4f4e\u3044\u307b\u3069\u9ad8\u901f\u3067\u3059\u3002
 help.D_small_cull_threshold|\u6570\u5024\u304c\u5927\u304d\u3044\u307b\u3069\u3001\u9060\u304f\u306e\u5c0f\u3055\u306a\u30aa\u30d6\u30b8\u30a7\u30af\u30c8\u3092\u65e9\u304f\u7701\u7565\u3057\u307e\u3059\uff08\u9ad8\u901f\u306b\u306a\u308b\u304c\u3001\u30dd\u30c3\u30d7\u30a4\u30f3\u304c\u5897\u3048\u308b\uff09\u30020: \u3059\u3079\u3066\u63cf\u753b\u3002
 help.D_directional_shadow_quality|\u592a\u967d\u306e\u5f71\u306e\u30c7\u30a3\u30c6\u30fc\u30eb\u3067\u3059\u3002\u30a6\u30eb\u30c8\u30e9\u3067\u306fGPU\u8ca0\u8377\u304c\u5927\u304d\u304f\u306a\u308a\u307e\u3059\u3002
-help.D_reflection_quality|\u53cd\u5c04\u306e\u30c7\u30a3\u30c6\u30fc\u30eb\u3067\u3059\uff08\u6c34\u9762\u3001\u30ac\u30e9\u30b9\u3001\u8eca\uff09\u3002
+help.D_reflection_quality|\u53cd\u5c04\u304c\u30a6\u30eb\u30c8\u30e9\u3067\u30b0\u30ed\u30fc\u30d0\u30eb\u30a4\u30eb\u30df\u30cd\u30fc\u30b7\u30e7\u30f3\u304c\u9ad8\u306e\u5834\u5408\u3001\u8eca\u4f53\u306e\u53cd\u5c04\u3092\u30d5\u30eb\u89e3\u50cf\u5ea6\u3067\u63cf\u753b\u3057\u307e\u3059\u3002\u30ac\u30e9\u30b9\u3068\u6c34\u9762\u306f\u500b\u5225\u306b\u8a2d\u5b9a\u3067\u304d\u307e\u3059\u3002
+help.D_full_size_glass|\u30ac\u30e9\u30b9\u306e\u53cd\u5c04\u3067\u306f\u5f71\u304c\u6d88\u3048\u3001\u30d6\u30ed\u30c3\u30af\u72b6\u306b\u898b\u3048\u308b\u3053\u3068\u304c\u3042\u308a\u307e\u3059\u3002 \u53cd\u5c04\u306f\u30a6\u30eb\u30c8\u30e9\u3001\u30b0\u30ed\u30fc\u30d0\u30eb\u30a4\u30eb\u30df\u30cd\u30fc\u30b7\u30e7\u30f3\u306f\u9ad8\u306b\u8a2d\u5b9a\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u521d\u671f\u8a2d\u5b9a\u306f\u30aa\u30d5\u3002FPS \u304c\u4e0b\u304c\u308b\u3053\u3068\u304c\u3042\u308a\u307e\u3059\u3002\u30b2\u30fc\u30e0\u306e\u518d\u8d77\u52d5\u304c\u5fc5\u8981\u3067\u3059\u30021.0.2.1 \u306e\u307f\u3002
+help.D_full_size_water|\u53cd\u5c04\u306f\u30a6\u30eb\u30c8\u30e9\u3001\u30b0\u30ed\u30fc\u30d0\u30eb\u30a4\u30eb\u30df\u30cd\u30fc\u30b7\u30e7\u30f3\u306f\u9ad8\u306b\u8a2d\u5b9a\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u521d\u671f\u8a2d\u5b9a\u306f\u30aa\u30d5\u3002FPS \u304c\u4e0b\u304c\u308b\u3053\u3068\u304c\u3042\u308a\u307e\u3059\u3002\u30b2\u30fc\u30e0\u306e\u518d\u8d77\u52d5\u304c\u5fc5\u8981\u3067\u3059\u30021.0.2.1 \u306e\u307f\u3002
 help.D_global_illumination_quality|\u9593\u63a5\u5149\u306e\u54c1\u8cea\u3067\u3059\u3002Low \u306f\u9ad8\u901f\u3067\u3059\u304c\u3061\u3089\u3064\u304d\u307e\u3059\u3002medium\uff08\u30ed\u30fc\u30a8\u30f3\u30c9\u6a19\u6e96\uff09\u3067\u306f\u3061\u3089\u3064\u304d\u307e\u305b\u3093\u3002Ultra \u306f\u53cd\u5c04\u306b\u8272\u4ed8\u304d\u306e\u6591\u70b9\u304c\u51fa\u308b\u305f\u3081\u63d0\u4f9b\u3057\u3066\u3044\u307e\u305b\u3093\u3002
 help.D_volumetrics_quality|\u9727\u3001\u96f2\u3001\u5149\u306e\u7b4b\u3067\u3059\u3002high \u3068 ultra \u3067\u306fGPU\u8ca0\u8377\u304c\u5927\u304d\u304f\u306a\u308a\u307e\u3059\u3002
 help.D_particle_quality|\u7159\u3001\u706b\u82b1\u3001\u7206\u767a\u3067\u3059\u3002
@@ -8288,6 +8336,8 @@ lbl.D_grass_lod|\u0422\u0440\u0430\u0432\u0430
 lbl.D_small_cull_threshold|\u041c\u0435\u043b\u043a\u0438\u0435 \u043e\u0431\u044a\u0435\u043a\u0442\u044b
 lbl.D_directional_shadow_quality|\u0422\u0435\u043d\u0438
 lbl.D_reflection_quality|\u041e\u0442\u0440\u0430\u0436\u0435\u043d\u0438\u044f
+lbl.D_full_size_glass|\u0421\u0442\u0451\u043a\u043b\u0430 \u0432 \u043f\u043e\u043b\u043d\u043e\u043c \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0438
+lbl.D_full_size_water|\u0412\u043e\u0434\u0430 \u0432 \u043f\u043e\u043b\u043d\u043e\u043c \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0438
 lbl.D_global_illumination_quality|\u0413\u043b\u043e\u0431\u0430\u043b\u044c\u043d\u043e\u0435 \u043e\u0441\u0432\u0435\u0449\u0435\u043d\u0438\u0435
 lbl.D_volumetrics_quality|\u0422\u0443\u043c\u0430\u043d \u0438 \u043e\u0431\u043b\u0430\u043a\u0430
 lbl.D_particle_quality|\u0427\u0430\u0441\u0442\u0438\u0446\u044b
@@ -8364,7 +8414,9 @@ help.D_lod_scale|\u041d\u0430 \u043a\u0430\u043a\u043e\u043c \u0440\u0430\u0441\
 help.D_grass_lod|\u041d\u0430 \u043a\u0430\u043a\u043e\u043c \u0440\u0430\u0441\u0441\u0442\u043e\u044f\u043d\u0438\u0438 \u0440\u0438\u0441\u0443\u044e\u0442\u0441\u044f \u0442\u0440\u0430\u0432\u0430 \u0438 \u0440\u0430\u0441\u0442\u0435\u043d\u0438\u044f. \u041d\u0438\u0436\u0435 \u2014 \u0431\u044b\u0441\u0442\u0440\u0435\u0435.
 help.D_small_cull_threshold|\u0427\u0435\u043c \u0431\u043e\u043b\u044c\u0448\u0435 \u0447\u0438\u0441\u043b\u043e, \u0442\u0435\u043c \u0440\u0430\u043d\u044c\u0448\u0435 \u043f\u0440\u043e\u043f\u0430\u0434\u0430\u044e\u0442 \u043c\u0435\u043b\u043a\u0438\u0435 \u0434\u0430\u043b\u0451\u043a\u0438\u0435 \u043e\u0431\u044a\u0435\u043a\u0442\u044b (\u0431\u044b\u0441\u0442\u0440\u0435\u0435, \u043d\u043e \u0437\u0430\u043c\u0435\u0442\u043d\u0435\u0435 pop-in). 0: \u0440\u0438\u0441\u0443\u044e\u0442\u0441\u044f \u0432\u0441\u0435.
 help.D_directional_shadow_quality|\u0414\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f \u0442\u0435\u043d\u0435\u0439 \u043e\u0442 \u0441\u043e\u043b\u043d\u0446\u0430. \u041d\u0430 ultra \u0441\u0438\u043b\u044c\u043d\u043e \u043d\u0430\u0433\u0440\u0443\u0436\u0430\u0435\u0442 GPU.
-help.D_reflection_quality|\u0414\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f \u043e\u0442\u0440\u0430\u0436\u0435\u043d\u0438\u0439 (\u0432\u043e\u0434\u0430, \u0441\u0442\u0435\u043a\u043b\u043e, \u043c\u0430\u0448\u0438\u043d\u044b).
+help.D_reflection_quality|\u041f\u0440\u0438 \u043e\u0442\u0440\u0430\u0436\u0435\u043d\u0438\u044f\u0445 \u00ab\u0423\u043b\u044c\u0442\u0440\u0430\u00bb \u0438 \u0432\u044b\u0441\u043e\u043a\u043e\u043c \u0433\u043b\u043e\u0431\u0430\u043b\u044c\u043d\u043e\u043c \u043e\u0441\u0432\u0435\u0449\u0435\u043d\u0438\u0438 \u043e\u0442\u0440\u0430\u0436\u0435\u043d\u0438\u044f \u043d\u0430 \u043a\u0443\u0437\u043e\u0432\u0435 \u0441\u0442\u0440\u043e\u044f\u0442\u0441\u044f \u0432 \u043f\u043e\u043b\u043d\u043e\u043c \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0438. \u0421\u0442\u0451\u043a\u043b\u0430 \u0438 \u0432\u043e\u0434\u0430 \u043d\u0430\u0441\u0442\u0440\u0430\u0438\u0432\u0430\u044e\u0442\u0441\u044f \u043e\u0442\u0434\u0435\u043b\u044c\u043d\u043e.
+help.D_full_size_glass|\u0412 \u043e\u0442\u0440\u0430\u0436\u0435\u043d\u0438\u044f\u0445 \u043d\u0430 \u0441\u0442\u0451\u043a\u043b\u0430\u0445 \u043f\u0440\u043e\u043f\u0430\u0434\u0430\u044e\u0442 \u0442\u0435\u043d\u0438 \u0438 \u043c\u043e\u0433\u0443\u0442 \u043f\u043e\u044f\u0432\u043b\u044f\u0442\u044c\u0441\u044f \u043a\u0432\u0430\u0434\u0440\u0430\u0442\u044b. \u041d\u0443\u0436\u043d\u044b \u043e\u0442\u0440\u0430\u0436\u0435\u043d\u0438\u044f \u00ab\u0423\u043b\u044c\u0442\u0440\u0430\u00bb \u0438 \u0432\u044b\u0441\u043e\u043a\u043e\u0435 \u0433\u043b\u043e\u0431\u0430\u043b\u044c\u043d\u043e\u0435 \u043e\u0441\u0432\u0435\u0449\u0435\u043d\u0438\u0435. \u041f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e \u0432\u044b\u043a\u043b\u044e\u0447\u0435\u043d\u043e. \u041c\u043e\u0436\u0435\u0442 \u0441\u043d\u0438\u0437\u0438\u0442\u044c FPS. \u041f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0438\u0433\u0440\u0443. \u0422\u043e\u043b\u044c\u043a\u043e \u0434\u043b\u044f \u0432\u0435\u0440\u0441\u0438\u0438 1.0.2.1.
+help.D_full_size_water|\u041d\u0443\u0436\u043d\u044b \u043e\u0442\u0440\u0430\u0436\u0435\u043d\u0438\u044f \u00ab\u0423\u043b\u044c\u0442\u0440\u0430\u00bb \u0438 \u0432\u044b\u0441\u043e\u043a\u043e\u0435 \u0433\u043b\u043e\u0431\u0430\u043b\u044c\u043d\u043e\u0435 \u043e\u0441\u0432\u0435\u0449\u0435\u043d\u0438\u0435. \u041f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e \u0432\u044b\u043a\u043b\u044e\u0447\u0435\u043d\u043e. \u041c\u043e\u0436\u0435\u0442 \u0441\u043d\u0438\u0437\u0438\u0442\u044c FPS. \u041f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0438\u0433\u0440\u0443. \u0422\u043e\u043b\u044c\u043a\u043e \u0434\u043b\u044f \u0432\u0435\u0440\u0441\u0438\u0438 1.0.2.1.
 help.D_global_illumination_quality|\u041a\u0430\u0447\u0435\u0441\u0442\u0432\u043e \u043e\u0442\u0440\u0430\u0436\u0451\u043d\u043d\u043e\u0433\u043e \u0441\u0432\u0435\u0442\u0430. Low \u0431\u044b\u0441\u0442\u0440\u0435\u0435, \u043d\u043e \u043c\u0435\u0440\u0446\u0430\u0435\u0442; medium (\u0441\u043e\u0431\u0441\u0442\u0432\u0435\u043d\u043d\u044b\u0439 \u0443 Low end) \u2014 \u043d\u0435\u0442. Ultra \u043d\u0435 \u043f\u0440\u0435\u0434\u043b\u0430\u0433\u0430\u0435\u0442\u0441\u044f: \u043e\u043d \u043f\u043e\u043a\u0440\u044b\u0432\u0430\u0435\u0442 \u043e\u0442\u0440\u0430\u0436\u0435\u043d\u0438\u044f \u0446\u0432\u0435\u0442\u043d\u044b\u043c\u0438 \u0442\u043e\u0447\u043a\u0430\u043c\u0438.
 help.D_volumetrics_quality|\u0422\u0443\u043c\u0430\u043d, \u043e\u0431\u043b\u0430\u043a\u0430 \u0438 \u043b\u0443\u0447\u0438 \u0441\u0432\u0435\u0442\u0430. \u0421\u0438\u043b\u044c\u043d\u0430\u044f \u043d\u0430\u0433\u0440\u0443\u0437\u043a\u0430 \u043d\u0430 GPU \u043d\u0430 high \u0438 ultra.
 help.D_particle_quality|\u0414\u044b\u043c, \u0438\u0441\u043a\u0440\u044b \u0438 \u0432\u0437\u0440\u044b\u0432\u044b.
@@ -8615,6 +8667,8 @@ lbl.D_grass_lod|Grasdetails
 lbl.D_small_cull_threshold|Kleine Objekte
 lbl.D_directional_shadow_quality|Schatten
 lbl.D_reflection_quality|Reflexionen
+lbl.D_full_size_glass|Glas in voller Aufl\u00f6sung
+lbl.D_full_size_water|Wasser in voller Aufl\u00f6sung
 lbl.D_global_illumination_quality|Globale Beleuchtung
 lbl.D_volumetrics_quality|Nebel und Wolken
 lbl.D_particle_quality|Partikel
@@ -8691,7 +8745,9 @@ help.D_lod_scale|Wie weit entfernt Geb\u00e4ude und Objekte ihre vollen Details 
 help.D_grass_lod|Wie weit Gras und Pflanzen gezeichnet werden. Niedriger ist schneller.
 help.D_small_cull_threshold|Bei h\u00f6heren Zahlen verschwinden kleine ferne Objekte fr\u00fcher (schneller, mehr Pop-in). 0: alles wird gezeichnet.
 help.D_directional_shadow_quality|Detail der Sonnenschatten. Hohe GPU-Last bei ultra.
-help.D_reflection_quality|Detail der Reflexionen (Wasser, Glas, Autos).
+help.D_reflection_quality|Mit Reflexionen auf Ultra und globaler Beleuchtung auf Hoch spiegelt Autolack in voller Aufl\u00f6sung. Glas und Wasser sind getrennt einstellbar.
+help.D_full_size_glass|In Glasreflexionen fehlen Schatten und es k\u00f6nnen Bl\u00f6cke auftreten. Erfordert Reflexionen auf Ultra und globale Beleuchtung auf Hoch. Standardm\u00e4\u00dfig aus. Kann die FPS senken. Spiel neu starten. Nur f\u00fcr 1.0.2.1.
+help.D_full_size_water|Erfordert Reflexionen auf Ultra und globale Beleuchtung auf Hoch. Standardm\u00e4\u00dfig aus. Kann die FPS senken. Spiel neu starten. Nur f\u00fcr 1.0.2.1.
 help.D_global_illumination_quality|Qualit\u00e4t des Streulichts. Low ist schneller, flackert aber; medium (das von Low end) nicht. Ultra wird nicht angeboten: Es sprenkelt Reflexionen mit bunten Punkten.
 help.D_volumetrics_quality|Nebel, Wolken und Lichtstrahlen. Hohe GPU-Last bei high und ultra.
 help.D_particle_quality|Rauch, Funken und Explosionen.
@@ -8943,6 +8999,8 @@ lbl.D_grass_lod|\u00c7imen ayr\u0131nt\u0131s\u0131
 lbl.D_small_cull_threshold|K\u00fc\u00e7\u00fck nesneler
 lbl.D_directional_shadow_quality|G\u00f6lgeler
 lbl.D_reflection_quality|Yans\u0131malar
+lbl.D_full_size_glass|Tam \u00e7\u00f6z\u00fcn\u00fcrl\u00fckte cam yans\u0131malar\u0131
+lbl.D_full_size_water|Tam \u00e7\u00f6z\u00fcn\u00fcrl\u00fckte su yans\u0131malar\u0131
 lbl.D_global_illumination_quality|Global ayd\u0131nlatma
 lbl.D_volumetrics_quality|Sis ve bulutlar
 lbl.D_particle_quality|Par\u00e7ac\u0131klar
@@ -9008,7 +9066,9 @@ help.D_lod_scale|Binalar\u0131n ve nesnelerin ne kadar uza\u011fa kadar tam ayr\
 help.D_grass_lod|\u00c7imen ve bitkilerin ne kadar uza\u011fa \u00e7izildi\u011fi. D\u00fc\u015f\u00fcrmek daha h\u0131zl\u0131d\u0131r.
 help.D_small_cull_threshold|Y\u00fcksek de\u011ferlerde k\u00fc\u00e7\u00fck uzak nesneler daha erken atlan\u0131r (daha h\u0131zl\u0131, daha \u00e7ok ani belirme). 0: hepsi \u00e7izilir.
 help.D_directional_shadow_quality|G\u00fcne\u015f g\u00f6lgesi ayr\u0131nt\u0131s\u0131. Ultra'da b\u00fcy\u00fck GPU maliyeti.
-help.D_reflection_quality|Yans\u0131ma ayr\u0131nt\u0131s\u0131 (su, cam, arabalar). Ultra ayr\u0131ca GI Y\u00fcksek iken araba boyas\u0131 yans\u0131malar\u0131n\u0131 tam \u00e7izim boyutunda izler (cam ve su, bloklu cam\u0131 \u00f6nlemek i\u00e7in yar\u0131 boyutta kal\u0131r). Bir miktar kare h\u0131z\u0131na mal olur; yaln\u0131zca 1.0.2.1 s\u00fcr\u00fcm\u00fc.
+help.D_reflection_quality|Yans\u0131malar Ultra ve genel ayd\u0131nlatma Y\u00fcksek iken ara\u00e7 boyas\u0131 tam \u00e7\u00f6z\u00fcn\u00fcrl\u00fckte yans\u0131t\u0131r. Cam ve su ayr\u0131 ayarlan\u0131r.
+help.D_full_size_glass|Cam yans\u0131malar\u0131nda g\u00f6lgeler kaybolur ve kareler g\u00f6r\u00fclebilir. Yans\u0131malar Ultra ve genel ayd\u0131nlatma Y\u00fcksek olmal\u0131d\u0131r. Varsay\u0131lan olarak kapal\u0131d\u0131r. FPS d\u00fc\u015febilir. Oyunu yeniden ba\u015flat\u0131n. Yaln\u0131zca 1.0.2.1.
+help.D_full_size_water|Yans\u0131malar Ultra ve genel ayd\u0131nlatma Y\u00fcksek olmal\u0131d\u0131r. Varsay\u0131lan olarak kapal\u0131d\u0131r. FPS d\u00fc\u015febilir. Oyunu yeniden ba\u015flat\u0131n. Yaln\u0131zca 1.0.2.1.
 help.D_global_illumination_quality|Sekmeli \u0131\u015f\u0131k kalitesi. Low daha h\u0131zl\u0131d\u0131r ama titrer; medium (Low end'in kendi ayar\u0131) titremez. Ultra sunulmuyor: yans\u0131malarda renkli noktalar olu\u015fturuyor.
 help.D_volumetrics_quality|Sis, bulutlar ve \u0131\u015f\u0131k h\u00fczmeleri. High ve ultra'da b\u00fcy\u00fck GPU maliyeti.
 help.D_particle_quality|Duman, k\u0131v\u0131lc\u0131m ve patlamalar.
@@ -9865,7 +9925,9 @@ $help = @{
     D_grass_lod = "How far grass and plants are drawn. Lower is faster."
     D_small_cull_threshold = "Small far objects skipped sooner with higher numbers (faster, more pop-in). 0: all drawn."
     D_directional_shadow_quality = "Sun shadow detail. Big GPU cost at ultra."
-    D_reflection_quality = "Reflection detail (water, glass, cars). Ultra also traces car-paint reflections at full render size at GI High (glass and water stay half-size to avoid blocky glass). Costs some frame rate; game build 1.0.2.1 only."
+    D_reflection_quality = "Ultra with High global illumination traces car paint at full render size. Glass and water have separate switches. May lower FPS. Game build 1.0.2.1 only."
+    D_full_size_glass = "Requires Ultra reflections and High global illumination. Traces glass at full render size. Reflected shadows are missing and glass can look blocky. May lower FPS. Profile is off. Restart required. Game build 1.0.2.1 only."
+    D_full_size_water = "Requires Ultra reflections and High global illumination. Traces water at full render size. May lower FPS. Profile is off. Restart required. Game build 1.0.2.1 only."
     D_global_illumination_quality = "Bounce lighting quality. Low is faster but flickers; medium (Low end's own) does not. Ultra is not offered: it speckles reflections with coloured dots."
     D_volumetrics_quality = "Fog, clouds and light shafts. A big GPU cost at high and ultra."
     D_particle_quality = "Smoke, sparks and explosions."
@@ -13629,6 +13691,8 @@ $sec = New-UiSection $pDe 'Lighting and shadows'
 Add-Choice $sec 'Shadows' 'D_directional_shadow_quality' @('Profile', 'low', 'medium', 'high')
 Add-Choice $sec 'Reflections' 'D_reflection_quality' @('Profile', 'low', 'medium', 'high', 'ultra')
 Add-Choice $sec 'Global illumination' 'D_global_illumination_quality' @('Profile', 'low', 'medium', ($Star + 'high'))
+Add-Choice $sec 'Full-size glass reflections' 'D_full_size_glass' @('Profile', 'off', 'on')
+Add-Choice $sec 'Full-size water reflections' 'D_full_size_water' @('Profile', 'off', 'on')
 Add-Choice $sec 'RT sun shadows' 'D_rt_directional_shadows' @('Profile', 'low', 'medium', 'high')
 Add-Choice $sec 'RT moving shadows' 'D_rt_dynamic_shadows' @('Profile', 'off', ($Star + 'on'))
 $sec = New-UiSection $pDe 'Effects'

@@ -4,13 +4,15 @@
 //!
 //! Ported from `sousanamain/larp` PR #46 (`full_size_reflections`, by `joeytho`,
 //! GPL-3.0-or-later; teardown slot guard & upscale switch concept also from
-//! `larp-more-better`).
+//! `larp-more-better`). Optional glass and water layers adapted from
+//! wearefreess/Sauce 1.4.3 (9153e0602539910e66f1be9f89601209995d7ca7,
+//! GPL-3.0-or-later), crediting Thanos 6.2.0 and sov87's larp-rt-ultra 2.0.0.
 //!
 //! The title traces reflections in three layers: 0 opaque (car paint), 1
 //! alpha (glass), 2 water. At global illumination quality High it traces each
 //! at half the render size and upscales it; Ultra traces all three at full
-//! size. On: High traces layer 0, car paint, at the full render size; glass
-//! and water stay at half size.
+//! size. With full-size reflections on, High traces car paint at full size.
+//! Glass and water stay half size unless individually enabled.
 //!
 //! The presets are rows of 0x100 bytes from `+0x6b4d760`, one per quality (low,
 //! medium, high, ultra). Their reflection shifts are three u32 log2 shrink
@@ -29,7 +31,8 @@
 //! black and coloured patches. Layers 1 and 2 at half size on the full-size
 //! path look as they do on the upscale (tested).
 //!
-//! Glass stays at half size because at full size it looks blocky, at High and
+//! Glass defaults to half size. At full size it loses reflected shadows
+//! (reported by Sauce) and can look blocky, at High and
 //! at Ultra alike: the full-size path smooths it less than the upscale does.
 //! Running layer 0's reconstruction for glass does not help either (tested).
 //!
@@ -40,6 +43,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::Relaxed};
 
+use jaxe_game::settings::Target;
 use jaxe_loader::callhook::{self, Regs};
 
 /// The retail build these offsets are for (1.0.2.1, the BLAKE3 of the exe).
@@ -55,8 +59,6 @@ const PRESET_SHIFTS: usize = 0x20;
 const PRESET_COUNTS: usize = 0x2C;
 /// In a preset: four f32 (start, end) pairs the setup copies on.
 const PRESET_RANGES: usize = 0x60;
-/// High's shifts when on: layer 0 (car paint) full size, glass and water half.
-const HIGH_SHIFTS_ON: [u32; 3] = [0, 1, 1];
 /// High's row as the image has it, checked before anything changes.
 const HIGH_STOCK_SHIFTS: [u32; 3] = [1, 1, 1];
 const HIGH_STOCK_COUNTS: [u32; 2] = [2, 2];
@@ -87,6 +89,8 @@ const PLACED_DIFFERS: u8 = 3;
 
 /// The option as the run starts ([`set`]).
 static ON: AtomicBool = AtomicBool::new(false);
+static GLASS: AtomicBool = AtomicBool::new(false);
+static WATER: AtomicBool = AtomicBool::new(false);
 /// One of the `PLACED_*`, from [`install`].
 static PLACED: AtomicU8 = AtomicU8::new(PLACED_NOT_ASKED);
 /// The title image, for the hooks.
@@ -105,6 +109,29 @@ pub fn on() -> bool {
     ON.load(Relaxed)
 }
 
+pub(crate) fn set_glass(on: bool) {
+    GLASS.store(on, Relaxed);
+}
+
+pub(crate) fn set_water(on: bool) {
+    WATER.store(on, Relaxed);
+}
+
+pub(crate) fn layer_status(target: Target) -> String {
+    let enabled = match target {
+        Target::FullSizeGlass => GLASS.load(Relaxed),
+        Target::FullSizeWater => WATER.load(Relaxed),
+        _ => return String::new(),
+    };
+    if !enabled {
+        String::new()
+    } else if !on() {
+        jaxe_core::i18n::text("status.reflections_required").to_owned()
+    } else {
+        status()
+    }
+}
+
 /// The option's line in the menu.
 pub fn status() -> String {
     status_of(PLACED.load(Relaxed), on()).to_owned()
@@ -121,7 +148,12 @@ fn status_of(placed: u8, on: bool) -> &'static str {
     }
 }
 
-/// Makes High's reflection buffers full size and hooks the reflection setup
+/// Used only with the main switch on. A shift of one halves both dimensions.
+fn high_shifts_for(glass: bool, water: bool) -> [u32; 3] {
+    [0, u32::from(!glass), u32::from(!water)]
+}
+
+/// Makes the requested High reflection buffers full size and hooks the reflection setup
 /// and teardown, in the image (BLAKE3 `blake3_hex`) at `base`, when the
 /// option is on and the image is the retail build with every checked byte as
 /// expected; else nothing. One line in the log either way.
@@ -191,11 +223,16 @@ unsafe fn place(wanted: bool, blake3_hex: &str, base: usize) -> u8 {
         );
         return PLACED_DIFFERS;
     }
+    let glass = GLASS.load(Relaxed);
+    let water = WATER.load(Relaxed);
+    let shifts = high_shifts_for(glass, water);
     // SAFETY: as the reads above; `.data` is writable before the title runs.
-    unsafe { *((high + PRESET_SHIFTS) as *mut [u32; 3]) = HIGH_SHIFTS_ON };
+    unsafe { *((high + PRESET_SHIFTS) as *mut [u32; 3]) = shifts };
     tracing::info!(
-        "full-size reflections: on (global illumination High: car paint's reflections at the full render size, \
-         without the title's upscale; glass and water at half size)"
+        glass,
+        water,
+        ?shifts,
+        "full-size reflections: on (GI High, car paint full size, glass and water as selected)"
     );
     PLACED_YES
 }
@@ -292,13 +329,25 @@ mod tests {
     }
 
     #[test]
+    fn high_traces_only_requested_layers_at_full_size_without_upscaling() {
+        for (glass, water, expected) in [
+            (false, false, [0, 1, 1]),
+            (true, false, [0, 0, 1]),
+            (false, true, [0, 1, 0]),
+            (true, true, [0, 0, 0]),
+        ] {
+            let shifts = high_shifts_for(glass, water);
+            assert_eq!(shifts, expected);
+            assert!(upscale_off_for(shifts));
+        }
+    }
+
+    #[test]
     fn the_upscale_is_off_whenever_car_paint_is_full_size() {
-        assert!(upscale_off_for(HIGH_SHIFTS_ON)); // High, on
         assert!(upscale_off_for([0, 0, 0])); // Ultra
         assert!(!upscale_off_for(HIGH_STOCK_SHIFTS)); // low to high as shipped
         // Only layer 0 decides: glass or water alone at full size keep the upscale.
         assert!(!upscale_off_for([1, 0, 0]));
-        assert_eq!(HIGH_SHIFTS_ON[1..], [1, 1]);
     }
 
     #[test]
