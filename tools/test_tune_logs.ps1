@@ -15,6 +15,8 @@ $hw = @{Gen='RDNA2'}
 $TuneSteps = @(@{N='baseline'},@{N='lower';D_lod_scale='0.75'})
 $Tune = 60
 $start = [datetime]::new(2026,12,19,12,0,0)
+function Get-ProfileDisplay { @{Quality='Quality'} }
+function Get-Launch($hw,$run) { @{Game=@{lod_scale=$run.D_lod_scale}} }
 function Test-Ready { $true }
 function Get-Process {}
 function Initialize-Cache {}
@@ -110,6 +112,15 @@ try {
         if (!(Measure-RunFps $path -Started) -or (Measure-RunFps $path) -ne 62.5) { throw 'Missed shared log' }
     } finally { $writer.Dispose() }
     'PASS locked and shared logs'
+    foreach ($case in @(@(6,5,20),@(5,4,20),@(4,4,30),@(4,5,40))) {
+        $slow,$fast,$expected = $case
+        [IO.File]::Delete($path)
+        Write-Samples $path $start 20 1500 (40 + $slow)
+        Write-Samples $path $start.AddSeconds(40 + $slow) 40 1500 $fast
+        $actual = Measure-RunFps $path
+        if ($actual -ne $expected) { throw "$slow slow and $fast fast readings scored $actual instead of $expected" }
+    }
+    'PASS odd and even FPS medians'
 } finally {
     $env:TEMP = $oldTemp
     if ((Split-Path $Root -Parent) -eq $oldTemp.TrimEnd('\') -and (Split-Path $Root -Leaf) -match '^jaxe \[tune\] [a-f0-9]{32}$') {

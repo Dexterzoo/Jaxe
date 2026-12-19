@@ -1,5 +1,6 @@
 # Run Get-Launch without starting the WPF launcher or installing any DLLs.
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
 $Root = Join-Path $PSScriptRoot '..\release'
 $Bin = Join-Path $Root 'bin'
 $errors = $null
@@ -12,7 +13,7 @@ foreach ($node in $ast.EndBlock.Statements) {
         continue
     }
     if (($node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-         $node.Name -in 'Get-LinkedFrameGen','Set-UploadPolicy','Get-Launch','Set-ReflectionSettings','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
+         $node.Name -in 'Get-LinkedFrameGen','Set-UploadPolicy','Get-Launch','Set-ReflectionSettings','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
             'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
             'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-UploadPolicy','Set-LensEffects') -or
         ($node -is [System.Management.Automation.Language.AssignmentStatementAst] -and

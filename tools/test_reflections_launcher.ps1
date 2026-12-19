@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Launcher).Path, [ref]$null, [ref]$null)
 $functions = 'Get-Launch','Set-ReflectionSettings','Get-UserSwitches','Load-Settings','Save-Settings','Set-GameSettings',
-    'Get-LinkedFrameGen','Set-UploadPolicy','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile',
+    'Get-LinkedFrameGen','Set-UploadPolicy','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay',
     'Get-Series','Get-SeriesProfile','Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality',
     'Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-StreamPolicy','Set-LensEffects',
     'Test-FlareEngine','Get-LensEffectsIssue','Test-MeshGuardGpu','Test-RadeonLightingFiles'

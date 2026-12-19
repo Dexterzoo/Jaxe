@@ -1,0 +1,335 @@
+# Run the actual first-start block, Detect button and launch resolver against synthetic hardware.
+param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [switch]$Wpf, [switch]$Upgrade)
+$ErrorActionPreference = 'Stop'
+$source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Launcher))
+$source = $source.Replace('[System.Windows.Forms.Screen]::PrimaryScreen.Bounds', '$script:screen')
+# Run in a fresh STA process. Exercise real controls in a disposable, offline launcher.
+if ($Wpf) {
+    $fixture = Join-Path $env:TEMP ('jaxe-profile-ui-' + [guid]::NewGuid().ToString('N'))
+    $oldLocal = $env:LOCALAPPDATA
+    try {
+        $env:LOCALAPPDATA = $fixture
+        foreach ($sub in 'logs','mods','bin\scripts','jaxe\cache') { [void][IO.Directory]::CreateDirectory("$fixture\$sub") }
+        if ($Upgrade) {
+            [IO.File]::WriteAllLines("$fixture\jaxe.ini", [string[]]@('SmoothOnce=6','Profile=RX 9000','Resolution=Profile',
+                'FrameRate=Profile','UpscaleQuality=Profile','D_lod_scale=0.5','Console=Series S','FrameGen=FSR 2x','DiscordPresence=Off'))
+        }
+        Add-Type -TypeDefinition 'namespace jaxeLauncher { public static class DiscordPresence {} }'
+        $screen = @{Width=3840;Height=2160}
+        $source = $source.Substring(0,$source.IndexOf('$script:uiWin.Show()'))
+        $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
+        $source = $source.Remove($handler,$source.IndexOf('$script:ready = $true',$handler) - $handler)
+        $source = $source -replace '(?m)^if \(-not \$NoGui\) \{ \[void\]\[jaxeLauncher.Con\]::ShowWindow.*', ''
+        $source = $source.Replace('New-DesktopShortcut $s','').Replace('try { Update-GameRunning } catch { }','')
+        $source = $source.Replace('$hw = Get-Hardware', '$hw = @{Gpu="AMD Radeon RX 9070 XT"; Gen="RDNA4"; IsAMD=$true; VramGB=16; RamGB=16; Threads=12; VideoControllers=@(@{Name="GPU A"},@{Name="GPU B"})}')
+        $source += [Environment]::NewLine + '} catch { throw }'
+        [IO.File]::WriteAllText("$fixture\launcher.ps1",$source,[Text.UTF8Encoding]::new($true))
+        . "$fixture\launcher.ps1"
+        $script:gameTimer.Stop()
+        $script:padTimer.Stop()
+        $answer = 'Yes'
+        function Show-Msg($text,$buttons) {
+            if ($buttons -eq 'YesNo') { return $answer }
+            $script:lastMessage = $text
+        }
+        $click = [Windows.Controls.Primitives.ButtonBase]::ClickEvent
+        if ($Upgrade) {
+            $before = [IO.File]::ReadAllText($Ini)
+            $record = ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t1002:7480`t8192`tyes`tAMD Radeon RX 7600")
+            Set-RebarStatus $record @{Build=26100; Windows='Windows'; Boot='UEFI'}
+            $launch = Get-Launch $hw $s
+            if ($hw.Gen -ne 'RDNA4' -or $launch.Game.resolution -ne 'default' -or $launch.Game.upscaler_mode -ne 'default' -or
+                $s.FrameGen -ne 'FSR 2x' -or $s.Console -ne 'Series S' -or $s.D_lod_scale -ne '0.5') {
+                throw 'An upgrade or background GPU probe changed a saved setup'
+            }
+            $answer = 'No'
+            $autoBtn.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+            if ([IO.File]::ReadAllText($Ini) -cne $before -or $s.ProfileRules -ne 'Classic' -or $s.FrameGen -ne 'FSR 2x') {
+                throw 'Declining Detect changed settings'
+            }
+            Select-Page $pGr.Index
+            $rules = $boxes.ProfileRules
+            if ($rules.SelectedItem.Tag -ne 'Classic') { throw 'Upgrade did not show Classic' }
+            $rules.SelectedIndex = 1
+            $launch = Get-Launch $hw $s
+            if ($hw.Gen -ne 'RDNA3' -or $launch.Game.resolution -ne '1920x1080' -or $launch.Game.upscaler_mode -ne 'performance' -or
+                $s.FrameGen -ne 'FSR 2x' -or $s.Console -ne 'Series S' -or $s.D_lod_scale -ne '0.5') {
+                throw 'Opting in lost overrides or missed the cached GPU result'
+            }
+            Save-Settings $s
+            if ((Load-Settings).ProfileRules -ne 'Updated') { throw 'Opt-in lost on restart' }
+            $s.Profile = 'Auto'
+            Save-ProfileSlot 1
+            $rules.SelectedIndex = 0
+            if ($hw.Gen -ne 'RDNA4' -or (Get-Launch $hw $s).Game.resolution -ne 'default') { throw 'Classic failed to restore the prior output' }
+            $s.Profile = 'RX 9000'
+            Restore-ProfileSlot 1
+            if ($s.Profile -ne 'Auto' -or $s.ProfileRules -ne 'Updated' -or $hw.Gen -ne 'RDNA3') { throw 'Lost updated slot' }
+            $oldSlot = '{"Slot1":{"Profile":"RX 9000","Settings":{"Resolution":"Profile","FrameRate":"Profile"}}}'
+            [IO.File]::WriteAllText($ProfFile,$oldSlot)
+            Restore-ProfileSlot 1
+            if ((Load-Settings).ProfileRules -ne 'Classic' -or $hw.Gen -ne 'RDNA4' -or
+                [IO.File]::ReadAllText($ProfFile) -cne $oldSlot) { throw 'Old slot was reinterpreted or rewritten' }
+            $answer = 'Yes'
+            $autoBtn.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+            if ($s.ProfileRules -ne 'Updated' -or $hw.Gen -ne 'RDNA3' -or $s.FrameGen -ne 'Off' -or $s.Profile -ne 'Auto') {
+                throw 'Confirmed Detect failed to apply the updated profile'
+            }
+            $export = Join-Path $fixture 'export.jaxe.ini'
+            Write-LauncherSettings $s $export
+            $lines = [IO.File]::ReadAllLines($export)
+            if ('ProfileRules=Updated' -notin $lines) { throw 'Export lost profile rules' }
+            $import = [ordered]@{ ProfileRules='Updated'; Extra='keep' }
+            [IO.File]::WriteAllLines($export,[string[]]($lines | Where-Object { $_ -notlike 'ProfileRules=*' }))
+            [void](Import-LauncherSettings $import $export)
+            if ($import.ProfileRules -ne 'Classic') { throw 'Old export did not select Classic' }
+            [IO.File]::WriteAllLines($export,$lines)
+            [void](Import-LauncherSettings $import $export)
+            if ($import.ProfileRules -ne 'Updated') { throw 'New export lost opt-in' }
+            [IO.File]::WriteAllLines($export,[string[]]@('Resolution=invalid','UpscaleQuality=Native','FrameRate=45','Extra=replace'))
+            [void](Import-LauncherSettings $import $export)
+            if ($import.ProfileRules -ne 'Updated' -or $import.FrameRate -ne '45' -or $import.Extra -ne 'keep') {
+                throw 'Partial import changed profile rules or bypassed the choice list'
+            }
+            'PASS upgrade, late probe, Detect cancellation, reversible opt-in, saved setups and imports'
+            return
+        }
+        foreach ($fps in $tuneBox.Items) {
+            $s.FrameRate = "$fps"; Set-Val FrameRate; Read-Form
+            if ($s.FrameRate -ne "$fps" -or !$LinkedRate.Contains("$fps")) { throw "Tune target $fps became $($s.FrameRate)" }
+        }
+        'PASS all offered targets round trip'
+        $s.FrameRate='45'; Set-Val FrameRate
+        foreach ($lang in $LangShow.Keys) {
+            if ($lang -eq 'English') { continue }
+            foreach ($key in 'ui.profLowNote','ui.smallCard','ui.seriesSNoFg','ui.profileReset','lbl.ProfileRules','help.ProfileRules','opt.Classic','opt.Updated','ui.confirmDetect') {
+                if (!$script:i18n[$lang][$key]) { throw "Missing $key in $lang" }
+            }
+        }
+        Select-Page $pNr.Index
+        if ($boxes.AmdNrQuickNr.Items.Count -ne 3) { throw 'RX 9000 option missing on startup' }
+        $before = [IO.File]::ReadAllText($Ini)
+        $record = ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t1002:1234`t6144`tno`tAMD Radeon RX 6000")
+        Set-RebarStatus $record @{Build=26100; Windows='Windows'; Boot='UEFI'}
+        $badge = @($uiProfCards | Where-Object {$_.HardwareBadge.Visibility -eq 'Visible'})
+        if ($boxes.AmdNrQuickNr.Items.Count -ne 2 -or $s.FrameRate -ne '45' -or
+            $hw.VramGB -ne 6 -or $hw.Gen -ne 'RDNA2' -or $hwT2.Text -ne $hw.Gpu -or
+            $badge.Count -ne 1 -or $badge[0].Tag -ne 'RX 6000' -or $smallCardBtn.Visibility -ne 'Visible' -or
+            (Get-Launch $hw $s).Game.resolution -ne '1920x1080' -or [IO.File]::ReadAllText($Ini) -cne $before) {
+            throw 'DXGI update did not refresh the active GPU safely'
+        }
+        $s.FrameRate='30 game, 60 shown'; Set-Val FrameRate
+        $smallCardBtn.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        $saved = Load-Settings
+        $launch = Get-Launch $hw $saved
+        if ('series-s' -notin $launch.Cmd -or $launch.Game.frame_gen -ne 'off' -or $launch.Game.frame_rate -ne '30') {
+            throw 'Small-card choice lost after restart'
+        }
+        $autoBtn.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        $saved = Load-Settings
+        $launch = Get-Launch $hw $saved
+        if ($launch.Game.resolution -ne '1920x1080' -or $launch.Game.upscaler_mode -ne 'quality' -or
+            $lastMessage -notlike '*1080p*' -or $lastMessage -notlike '*FSR Quality*') { throw 'Detect output disagrees with Play' }
+        $s.Resolution='936p'; Set-Val Resolution
+        $s.UpscaleQuality='Balanced'; Set-Val UpscaleQuality
+        $record = ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t1002:7480`t8192`tyes`tAMD Radeon RX 7600")
+        Set-RebarStatus $record @{Build=26100; Windows='Windows'; Boot='UEFI'}
+        $launch = Get-Launch $hw $s
+        if ($boxes.AmdNrQuickNr.Items.Count -ne 3 -or $smallCardBtn.Visibility -ne 'Collapsed' -or
+            $launch.Game.resolution -ne '1664x936' -or $launch.Game.upscaler_mode -ne 'balanced') {
+            throw 'GPU correction changed manual choices or left stale controls'
+        }
+        'PASS GPU correction, Series S shortcut, Detect and saved launch'
+    } finally {
+        $env:LOCALAPPDATA = $oldLocal
+        if ((Split-Path $fixture -Parent) -eq $env:TEMP.TrimEnd('\') -and (Split-Path $fixture -Leaf) -match '^jaxe-profile-ui-[a-f0-9]{32}$') {
+            Remove-Item -LiteralPath $fixture -Recurse -Force
+        }
+    }
+    return
+}
+
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$errors)
+if ($errors) { throw $errors[0] }
+foreach ($node in $ast.EndBlock.Statements) {
+    if (($node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -in 'Get-Profile','Get-Series','Get-SeriesProfile','Get-ProfileDisplay','Reset-AutoSettings',
+            'Get-Launch','Get-LinkedFrameGen','Set-UploadPolicy','Get-GameResolution','Get-GameUltrawide',
+            'Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey','Set-StreamPolicy',
+            'Set-LensEffects','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-ThemeHex','Remove-Star',
+            'Get-UserSwitches','Load-Settings','Save-Settings','Get-Hardware','Get-GpuGeneration',
+            'ConvertFrom-GpuProbe','Update-ProfileAdapter','Sync-FromGameNow','Initialize-ProfileHardware') -or
+        ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles)$')) {
+        . ([scriptblock]::Create($node.Extent.Text))
+    }
+}
+$first = $ast.Find({param($n) $n -is [Management.Automation.Language.IfStatementAst] -and
+    $n.Extent.Text.StartsWith('if ($firstEver -and')}, $true)
+$click = $ast.Find({param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and
+    $n.Extent.Text.StartsWith('$autoBtn.Add_Click(')}, $true)
+$start = [scriptblock]::Create($first.Extent.Text)
+$detect = $click.Arguments[0].ScriptBlock.GetScriptBlock()
+function Test-WindowsHdr { $false }
+function Test-Rx6000Package { $false }
+function Test-OldEngine { $false }
+function Get-UltrawideSize {}
+function Read-TitleInfo {}
+function Set-Title { $false }
+function Set-Val {}
+function Show-Tier {}
+function Show-Msg($text,$buttons) { if ($buttons -eq 'YesNo') { return 'Yes' }; $script:message = $text }
+function TL($key,$fallback) { $fallback }
+function Get-CpuLayout {}
+$choices = @{D_lod_scale=@('Profile','1.5')}
+$boxes = @{}
+$firstEver = $true
+$Root = Join-Path $env:TEMP ('jaxe-profile-' + [guid]::NewGuid().ToString('N'))
+$Bin = $Root
+$Ini = Join-Path $Root 'jaxe.ini'
+$failures = @()
+function Assert-Pick($ok,$label) {
+    if (!$ok) { $script:failures += $label; "FAIL $label" } else { "PASS $label" }
+}
+[void][IO.Directory]::CreateDirectory($Root)
+try {
+    foreach ($case in @(
+        @('RX 6600','RDNA2',8,16,3840,2160,'1920x1080','quality'),
+        @('RX 6700','RDNA2',10,16,3840,2160,'1920x1080','quality'),
+        @('RX 7600','RDNA3',8,16,1366,768,'1280x720','quality'),
+        @('RX 7600','RDNA3',8,16,3440,1440,'1920x1080','default'),
+        @('RX 7600','RDNA3',8,16,1920,1080,'1920x1080','quality'),
+        @('RX 7600','RDNA3',8,16,3840,2160,'1920x1080','performance'),
+        @('RX 7600','RDNA3',8,16,2560,1440,'1920x1080','quality'),
+        @('RX 7700 XT','RDNA3',12,14,1920,1080,'1920x1080','quality'),
+        @('RX 7700 XT','RDNA3',12,15,1920,1080,'1920x1080','quality'),
+        @('RX 9060 XT','RDNA4',8,16,1920,1080,'1920x1080','quality'),
+        @('RX 9070 XT','RDNA4',16,32,3840,2160,'2560x1440','default'),
+        @('RX 6600','RDNA2',8,16,1280,720,'1280x720','quality'),
+        @('RX 6500 XT','RDNA2',4,16,1600,900,'1280x720','quality'),
+        @('RX 6000','RDNA2',6,16,1664,936,'1664x936','quality')
+    )) {
+        $gpu,$gen,$gb,$ram,$w,$h,$expected,$quality = $case
+        $hw = @{Gpu=$gpu;Gen=$gen;VramGB=$gb;RamGB=$ram;Threads=12;IsAMD=$true}
+        $script:screen = @{Width=$w;Height=$h}
+        [IO.File]::Delete($Ini)
+        $s = Load-Settings
+        . $start
+        if (![IO.File]::Exists($Ini)) { throw "First start failed for $gpu" }
+        $s = Load-Settings
+        $original = Get-Launch $hw $s
+        $s.D_lod_scale = '1.5'
+        $s.Taa = 'Native TAA (no upscaler)'
+        $script:message = ''
+        . $detect
+        $s = Load-Settings
+        $again = Get-Launch $hw $s
+        $id = "$gpu $gb GB / $ram GB RAM / $h"
+        Assert-Pick ($original.Game.resolution -eq $expected -and $again.Game.resolution -eq $expected -and
+            $original.Game.upscaler_mode -eq $quality -and $again.Game.upscaler_mode -eq $quality) "$id output and FSR $expected $quality"
+        Assert-Pick ($message -and $again.Env.JAXE_UPSCALER -eq 'fsr' -and $again.Game.frame_gen -eq 'off' -and
+            $again.Game.lod_scale -eq $original.Game.lod_scale) "$id clean detection"
+        $s.Resolution = 'Profile'; $s.UpscaleQuality = 'Profile'
+        $reset = Get-Launch $hw $s
+        Assert-Pick ($reset.Game.resolution -eq $expected -and $reset.Game.upscaler_mode -eq $quality) "$id profile reset"
+    }
+    $hw = @{Gpu='RX 9070 XT'; Gen='RDNA4'; IsAMD=$true; VramGB=16; RamGB=32; Threads=16}
+    $script:screen = @{Width=3840;Height=2160}
+    . $detect
+    $s = Load-Settings
+    $hw = @{Gpu='RX 7600'; Gen='RDNA3'; IsAMD=$true; VramGB=8; RamGB=16; Threads=8}
+    $changed = Get-Launch $hw $s
+    Assert-Pick ($changed.Game.resolution -eq '1920x1080' -and $changed.Game.frame_rate -eq '40' -and
+        (Get-SeriesProfile $hw $s) -eq 'RX 7000') 'automatic settings follow a changed GPU on restart'
+    $s.Resolution = 'Monitor'
+    Assert-Pick ((Get-Launch $hw $s).Game.resolution -eq '2560x1440') 'manual Monitor still caps 4K below 10 GB'
+    $s.Console = 'Series S'; $s.Resolution = '4K'; $s.UpscaleQuality = 'Balanced'; $s.FrameRate = '45'
+    Save-Settings $s
+    $s = Load-Settings
+    $manual = Get-Launch $hw $s
+    Assert-Pick ($manual.Game.resolution -eq '3840x2160' -and $manual.Game.upscaler_mode -eq 'balanced' -and
+        $manual.Game.frame_rate -eq '45' -and 'series-s' -in $manual.Cmd) 'explicit choices survive restart'
+    $hw.Gpu='AMD Radeon RX 6800M'; $hw.VramGB=12; $hw.RamGB=32; $hw.Threads=8
+    Assert-Pick ((Get-Profile $hw $s) -eq 'Low end' -and (Get-ProfileDisplay $hw).Cap -eq '40') 'mobile GPU and low thread count'
+    $s.FrameRate = 'Profile'
+    Assert-Pick ((Get-Launch $hw $s).Game.frame_rate -eq '40') 'profile reset respects the low-thread cap'
+    $hw.Gpu='NVIDIA GeForce RTX 4080 Laptop GPU'
+    Assert-Pick ((Get-Profile $hw $s) -eq 'Low end') 'mobile model with dedicated memory'
+    $hw.Gpu='AMD Radeon RX 6700 XT'; $hw.Gen='RDNA2'
+    $hw.VideoControllers=@([pscustomobject]@{Name='AMD Radeon RX 7600';PNPDeviceID='PCI\VEN_1002&DEV_7480&SUBSYS_1';DriverVersion='test'})
+    $dx = ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t1002:7480`t8176`tyes`tAMD Radeon RX 7600")
+    [void](Update-ProfileAdapter $hw $dx)
+    Assert-Pick ($hw.Gen -eq 'RDNA3' -and $hw.VramGB -eq 8 -and $hw.DriverVersion -eq 'test') 'trust the engine adapter and dedicated capacity'
+    Assert-Pick (!(Update-ProfileAdapter $hw $dx)) 'same adapter is stable'
+    foreach ($kind in 'remote','software','unknown') {
+        $other = ConvertFrom-GpuProbe ("JAXE_DXGI`t$kind`t1234:5678`t1024`tno`tOther")
+        Assert-Pick (!(Update-ProfileAdapter $hw $other) -and $hw.Gen -eq 'RDNA3') "$kind probe cannot replace hardware"
+    }
+    $missing = ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t1002:7480`t0`tyes`tAMD Radeon RX 7600")
+    Assert-Pick (!(Update-ProfileAdapter $hw $missing) -and $hw.VramGB -eq 8) 'missing capacity does not erase a valid reading'
+    $shared = ConvertFrom-GpuProbe ("JAXE_DXGI`tuma`t1002:0001`t16384`tno`tAMD Radeon 890M")
+    Assert-Pick ((Update-ProfileAdapter $hw $shared) -and !$hw.VramGB -and (Get-Profile $hw) -eq 'Low end') 'UMA never counts shared RAM as VRAM'
+    # Simulate the legacy 32-bit WMI ceiling without a 64-bit registry value.
+    function Get-CimInstance($className) {
+        if ($className -eq 'Win32_VideoController') { @{Name='AMD Radeon RX 9070 XT';AdapterRAM=$legacy} }
+        if ($className -eq 'Win32_ComputerSystem') { @{TotalPhysicalMemory=32GB} }
+    }
+    function Get-ChildItem {}
+    $legacy = [uint32]::MaxValue
+    $unknown = Get-Hardware
+    Assert-Pick (!$unknown.VramGB -and (Get-Profile $unknown) -eq 'Low end') 'saturated WMI reading stays unknown'
+    $legacy = 2GB
+    Assert-Pick ((Get-Hardware).VramGB -eq 2) 'unsaturated WMI reading retained'
+    # Upgrades must preserve effective settings, including the old meaning of Profile.
+    $script:screen = @{Width=3840;Height=2160}
+    $hw = @{Gpu='RX 7600'; Gen='RDNA3'; IsAMD=$true; VramGB=8; RamGB=16; Threads=8}
+    $old = @('SmoothOnce=6','Profile=RX 7000','Resolution=Profile','FrameRate=Profile','UpscaleQuality=Profile')
+    foreach ($noWindow in $false,$true) {
+        $NoGui = $noWindow
+        [IO.File]::WriteAllLines($Ini,[string[]]$old)
+        $s = Load-Settings
+        Save-Settings $s
+        $s = Load-Settings
+        $launch = Get-Launch $hw $s
+        Assert-Pick ($s.ProfileRules -eq 'Classic' -and $launch.Game.resolution -eq '2560x1440' -and
+            $launch.Game.upscaler_mode -eq 'default' -and $launch.Game.frame_rate -eq '60') "legacy Profile survives upgrade and restart with NoGui=$noWindow"
+    }
+    $NoGui = $false
+    $hw.Gpu='NVIDIA GeForce RTX 4080 Laptop GPU'; $hw.VramGB=12
+    Assert-Pick ((Get-Profile $hw $s) -eq 'High end') 'existing mobile setup retains original detail'
+    $legacy = [uint32]::MaxValue
+    $hw = Get-Hardware
+    Initialize-ProfileHardware
+    Assert-Pick ($hw.VramGB -eq 4) 'existing streaming policy keeps the prior Windows fallback'
+    [IO.File]::WriteAllLines($Ini,[string[]]@('Resolution=936p','UpscaleQuality=Balanced','FrameGen=XeSS 2x',
+        'AntiLag=Off','Console=Series S','Hdr=Off','Compile=Complete','FsrVersion=3.1 (FSR 3)'))
+    $s = Load-Settings
+    Assert-Pick ($s.Resolution -eq '936p' -and $s.UpscaleQuality -eq 'Balanced' -and $s.FrameGen -eq 'XeSS 2x' -and
+        $s.AntiLag -eq 'Off' -and $s.Console -eq 'Series S' -and $s.Hdr -eq 'Off' -and $s.Compile -eq 'Complete' -and
+        $s.FsrVersion -eq '3.1 (FSR 3)') 'missing step marker never wipes manual choices'
+    $TitleId = 'game'
+    $DataRoot = $Root
+    [void][IO.Directory]::CreateDirectory("$Root\game")
+    try {
+        [IO.File]::WriteAllLines($Ini,[string[]]$old)
+        $s = Load-Settings
+        [IO.File]::WriteAllLines("$Root\game\launcher-wrote.ini",[string[]]@('resolution=2560x1440','pick_Resolution=Profile',
+            'upscaler_mode=default','pick_UpscaleQuality=Profile','frame_rate=60','pick_FrameRate=Profile'))
+        [IO.File]::WriteAllLines("$Root\game\settings.ini",[string[]]@('resolution = 1664x936','upscaler_mode = balanced','frame_rate = 45'))
+        $synced = Sync-FromGameNow
+        $s = Load-Settings
+        $s.ProfileRules = 'Updated'
+        $launch = Get-Launch $hw $s
+        Assert-Pick ($synced -and $launch.Game.resolution -eq '1664x936' -and $launch.Game.frame_rate -eq '45' -and
+            $launch.Game.upscaler_mode -eq 'balanced') 'pending F10 changes survive restart and opt-in'
+    } finally {
+        [IO.File]::Delete("$Root\game\settings.ini")
+        [IO.File]::Delete("$Root\game\launcher-wrote.ini")
+        [IO.Directory]::Delete("$Root\game")
+    }
+    if ($failures.Count) { throw "$($failures.Count) profile checks failed" }
+} finally {
+    [IO.File]::Delete($Ini)
+    [IO.Directory]::Delete($Root)
+}

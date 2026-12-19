@@ -78,16 +78,22 @@ Under **Controls**, choose **Auto** to mix mouse, keyboard and controller, or se
 | **Frame warp** | Update camera turns just before display while keeping the HUD still. Enable **With frame generation** to combine the two. |
 | **System** | Change language, theme, UI scale, window mode, F9 startup and position, shader workers and diagnostics. |
 
-Switching profiles can reset overrides. Keep a copy under **Play → Saved setups** or use **Tools → Export Settings** and **Import Settings**. Values marked **Profile** follow the selected preset.
+**Upgrading?** Your current setup keeps the **Classic** rules, even for choices marked **Profile** or **Monitor**. To try the new rules, choose **Graphics → Automatic profiles → Updated**. Switch back to **Classic** at any time. Either choice keeps your manual settings. A fresh setup starts on **Updated**.
+
+Saved setups and exported settings remember this choice. Older saved setups and complete exports load with **Classic**. Picking a card under **Play** resets settings that offer **Profile**. Hardware fixes still follow the detected GPU. Keep a copy under **Play → Saved setups** or use **Tools → Export Settings** and **Import Settings**.
 
 <details>
 <summary><strong>Detect, tune or benchmark?</strong></summary>
 
 | Under Play → Quick setup | What happens |
 | --- | --- |
-| **Detect now** | Picks a profile, resolution, upscaler and frame cap from your hardware without starting the game. |
-| **Run tune** | Repeatedly starts the game, loads your save and tests detail settings against a target FPS at 1080p. Leave the controls alone until the result appears. If a step has too few gameplay readings, Tune stops and keeps your launcher settings. Load your save once in normal Play before retrying. The result names the report in `logs/tune-*.txt` and the game log for each step. |
+| **Detect now** | Asks for confirmation before applying **Updated** and resetting graphics and detail overrides, including the frame cap, TAA, upscaling and frame generation. Cancel to leave your setup alone. |
+| **Run tune** | Loads your save at 1080p with FSR and frame generation off. Tune starts at your selected render scale and compares median gameplay FPS with the target. It skips duplicate settings and keeps the first result that reaches the target, or the fastest one if none do. Your frame generation choice is restored. Leave the controls alone until the result appears. If a step has too few gameplay readings, Tune stops and keeps your launcher settings. Load your save once in normal Play before retrying. The result names the report in `logs/tune-*.txt` and the game log for each step. |
 | **Run benchmark** | Runs one automated lap with fixed settings and an isolated copy of the bundled SARC0015 save, closes the game and writes `logs\bench-<timestamp>\result.txt`. Your normal settings stay in place. |
+
+**How does Updated choose?** It uses lighter detail below 10 GB of video memory or 15 GB of system RAM, on selected mobile GPUs, and when memory is unknown. Output is normally 1080p. It drops to 936p or 720p on smaller screens and goes up to 1440p with at least 16 GB of VRAM on the higher detail tier. The frame cap is 40 FPS below 12 logical processors and 60 otherwise.
+
+At 1080p on a 1080p desktop, an 8 GB RX 7600 and a 12 GB RX 7700 XT both use FSR Quality. A wider desktop can lower the scale on the lighter tier. Choose a specific **Resolution** or **Upscale quality** under **Graphics** to override it. New automatic selections follow the hardware on restart. Manual settings and changes made in F10 stay in place. If an earlier launcher saved a fixed resolution, set **Resolution → Profile** to let the launcher choose that value again.
 
 If the benchmark cannot prepare SARC0015, extract the complete ZIP including `bench\save` to a writable folder and check your game folder. The benchmark stops before starting the game. Each run uses a fresh folder under `bench-data`. You can remove those copies with Jaxe closed.
 
@@ -100,7 +106,7 @@ On Ryzen PCs with 8–16 logical processors, the current engine starts with CPU 
 <details>
 <summary><strong>VRAM, Radeon profiles and lighting</strong></summary>
 
-- Leave **Graphics → Memory and stability → Memory management** on **Auto** to manage texture streaming against the Windows GPU budget on 8, 10 and 12 GB cards. Support for 6 GB is experimental. Try **Series S** with frame generation off if memory runs short.
+- Leave **Graphics → Memory and stability → Memory management** on **Auto** to manage texture streaming against the Windows GPU budget on 8, 10 and 12 GB cards. Support for 6 GB is experimental. The 4 GB cards use the older streaming policy. Below 8 GB, **Play → Series S without frame generation** offers a lower-memory option. Profile keeps Series X until you choose otherwise.
 - On **RX 6000**, leave **Engine** and **Streaming memory** on **Auto** to use the current engine with the matching replacement shaders when available. **RX 6000 build** selects the older engine.
 - Under **Detail → Lighting & effects → Lens effects**, choose **Native**, **Soft** or **Custom** and restart the game. Adjust **F10 → Picture → Lens flare intensity** while playing. **Native** and **100%** restore the original look.
 

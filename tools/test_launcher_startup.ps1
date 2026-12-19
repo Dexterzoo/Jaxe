@@ -82,7 +82,7 @@ $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path -Literal
 if ($errors) { throw $errors[0] }
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-    $n.Name -in 'Read-TitleInfo','Set-Title','Get-Hardware','Get-CpuLayout','Get-SeriesProfile','Get-Series','Save-Settings'
+    $n.Name -in 'Read-TitleInfo','Set-Title','Get-Hardware','Get-GpuGeneration','Get-CpuLayout','Get-SeriesProfile','Get-Series','Save-Settings'
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
 
 # A wildcard match can either miss the file or silently use a sibling install.

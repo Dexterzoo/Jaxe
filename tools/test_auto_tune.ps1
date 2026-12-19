@@ -1,12 +1,13 @@
 # Exercise Tune through the launcher's settings log, without a window or a game.
 param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1")
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path -LiteralPath $Launcher).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 $functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Set-StreamPolicy','Select-PlayEngine','Start-Game','Start-Benchmark','Confirm-Rx6000Bench','Initialize-BenchmarkSave','Get-SaveSlots','Get-SaveAccount','Sync-FromGame','Sync-FromGameNow','Read-Form','Save-Settings',
-    'Set-GameSettings','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-Series',
+    'Set-GameSettings','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-ProfileDisplay','Get-Series',
     'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
     'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets'
@@ -76,6 +77,7 @@ $GameExeName = 'game.exe'
 $dir = Join-Path $Root "data\$TitleId"
 $hw = @{ Gen='RDNA3'; Gpu='RX 7800 XT'; VramGB=16; RamGB=32; Threads=16; IsAMD=$true }
 $s = $Defaults
+$s.UpscaleQuality = 'Quality'
 $s.GameDir = $Root
 $s.ModMenu = 'Off'
 $s.Extra = 'JAXE_DS_TRIGGERS=0;JAXE_RADEON_LIGHTING=0'  # no lighting shaders in the test folder (#122 default on 16 GB RDNA3)
@@ -132,6 +134,25 @@ try {
     if ($s.FrameRate -ne '60' -or $s.FrameGen -ne 'FSR 2x' -or $s.D_lod_scale -ne '0.75') { throw 'Wrong result' }
     if ($env:JAXE_INPUT_SCRIPT -or (Test-Path -LiteralPath $inputPath) -or (Select-String -LiteralPath $Ini -SimpleMatch JAXE_INPUT_SCRIPT)) { throw 'Leaked Tune script' }
 
+    $runs.Clear()
+    $s.UpscaleQuality='Native'
+    $boxes.FsrVersion='4.1 (FSR 4)'
+    $readings = [Collections.Queue]::new(@(45,65))
+    Invoke-Tune 60 | Out-Null
+    if ($runs.Count -ne 2 -or 'game: upscaler_mode = native' -notin $runs[0] -or
+        'game: upscaler_mode = quality' -notin $runs[1] -or 'game: lod_scale = default' -notin $runs[1] -or
+        $s.UpscaleQuality -ne 'Quality') { throw 'Tune cut detail before trying Quality' }
+    $s.UpscaleQuality='Profile'
+    # Low detail already has 0.75 LOD, half grass and medium shadows/reflections.
+    $runs.Clear()
+    $hw.Gen='RDNA2'; $hw.VramGB=8
+    $boxes.FsrVersion='Auto'
+    $readings = [Collections.Queue]::new(@(25,27,29,25,24,22))
+    Invoke-Tune 60 | Out-Null
+    if ($runs.Count -ne 3 -or 'game: upscaler_mode = quality' -notin $runs[0] -or
+        'game: small_cull_threshold = 2' -notin $runs[1] -or 'game: small_cull_threshold = 4' -notin $runs[2] -or
+        $s.UpscaleQuality -ne 'Quality' -or $s.D_small_cull_threshold -ne '4') { throw "Low tier tested $($runs.Count) steps or lost the best quality" }
+    $hw.Gen='RDNA3'; $hw.VramGB=16
     $before = Get-Content -LiteralPath $Ini -Raw
     $TuneSteps = @($TuneSteps[0])
     $readings = [Collections.Queue]::new(@(0))

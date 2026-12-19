@@ -13,7 +13,7 @@ The target is a soft limit. Required resources can exceed it. The managed pool s
 
 ### 6 GiB cards
 
-Start with Series S and frame generation off if the game struggles to stay within budget. Auto leaves both choices to the player. The streaming cap is one third of the smaller of dedicated capacity and the Windows budget, bounded between 1,536 and 2,048 MiB. A smaller requested pool still wins. For example, a 5,226 MiB Windows budget gives a 1,742 MiB cap.
+If the game struggles to stay within budget, choose **Play → Series S without frame generation**. This saves both choices. You can change them individually under **Graphics** and **Frame generation**. Automatic memory management leaves both choices to the player. The streaming cap is one third of the smaller of dedicated capacity and the Windows budget, bounded between 1,536 and 2,048 MiB. A smaller requested pool still wins. For example, a 5,226 MiB Windows budget gives a 1,742 MiB cap.
 
 The Low end preset already requests one level less texture detail. The 6 GiB profile can request a second level at mid-distance under Critical pressure and nearby under Emergency pressure. It restores the requested detail as pressure subsides. This cannot guarantee that a game scene fits in memory.
 

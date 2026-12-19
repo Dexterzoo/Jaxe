@@ -1,7 +1,7 @@
 # Run in a fresh Windows PowerShell or pwsh STA process. No game or visible window.
 param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [string]$Build = "$PSScriptRoot\..\target")
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
 $Root = Split-Path (Resolve-Path $Launcher).Path
 $Bin = (Resolve-Path $Build).Path
 $ExeMain = Join-Path $Bin 'release\jaxe.exe'
