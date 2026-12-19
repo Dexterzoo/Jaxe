@@ -1,8 +1,8 @@
-//! CPU temperature for F9 and the run log. Open monitor mappings read-only for
-//! a single poll so closing a monitor removes its readings too.
+//! Optional temperature feeds from running monitors. Read only on the sampler thread.
 
-use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
+
+mod adrenalin;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq)]
 pub(super) struct Thermal {
@@ -17,66 +17,19 @@ pub(super) fn sample() -> Option<Thermal> {
     let result = snapshot(r"Global\HWiNFO_SENS_SM2")
         .and_then(|data| hwinfo(&data, now))
         .unwrap_or_default();
-    Some(resolve(result, ryzen, || {
-        snapshot("MAHMSharedMemory").and_then(|data| afterburner(&data, now))
-    }))
-}
-
-// tools/ryzen-temp.cpp publishes only a sample timestamp and a temperature.
-// The game opens the per-process mapping read-only and never loads AMD's SDK.
-pub(super) fn ryzen() -> Option<f32> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Memory::{
-        FILE_MAP_READ, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
-    };
-    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
-
-    static NAME: OnceLock<Option<Vec<u16>>> = OnceLock::new();
-    let name = NAME
-        .get_or_init(|| {
-            (std::env::var("JAXE_RYZEN_TEMP").as_deref() == Ok("1")).then(|| {
-                format!(r"Local\JaxeRyzenTemp1-{}", std::process::id())
-                    .encode_utf16()
-                    .chain([0])
-                    .collect()
-            })
-        })
-        .as_ref()?;
-    // SAFETY: the name is terminated. A successful view is page-aligned and
-    // covers the entire 64-bit word written by InterlockedExchange64.
-    unsafe {
-        let handle = OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr());
-        if handle.is_null() {
-            return None;
-        }
-        let view = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, size_of::<u64>());
-        CloseHandle(handle);
-        if view.Value.is_null() {
-            return None;
-        }
-        let value = (*view.Value.cast::<AtomicU64>()).load(Ordering::Relaxed);
-        UnmapViewOfFile(view);
-        ryzen_temperature(value, GetTickCount64())
-    }
-}
-
-fn ryzen_temperature(value: u64, now_ms: u64) -> Option<f32> {
-    let age_ms = now_ms.checked_sub(value >> 16)?;
-    let hundredths = value as u16;
-    (age_ms < 3000 && (1..=12500).contains(&hundredths)).then_some(f32::from(hundredths) / 100.0)
+    Some(resolve(
+        result,
+        || snapshot("MAHMSharedMemory").and_then(|data| afterburner(&data, now)),
+        adrenalin::sample,
+    ))
 }
 
 fn resolve(
     mut result: Thermal,
-    ryzen: impl FnOnce() -> Option<f32>,
     afterburner: impl FnOnce() -> Option<f32>,
+    adrenalin: impl FnOnce() -> Option<f32>,
 ) -> Thermal {
-    // Keep HWiNFO's independent thermal flags even when AMD supplies the temperature.
-    result.cpu = ryzen()
-        .and_then(|t| celsius(t, b"C"))
-        .or(result.cpu)
-        .or_else(afterburner);
+    result.cpu = result.cpu.or_else(afterburner).or_else(adrenalin);
     result
 }
 
@@ -223,45 +176,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ryzen_without_a_monitor_supplies_the_cpu_temperature() {
-        let t = resolve(
-            Thermal::default(),
-            || ryzen_temperature(5000 << 16 | 6850, 5050),
-            || None,
-        );
-        assert_eq!(t.cpu, Some(68.5));
-        assert_eq!(t.limited, None);
-    }
-
-    #[test]
-    fn ryzen_rejects_stale_future_failed_and_out_of_range_readings() {
-        let word = 5000 << 16 | 7101;
-        assert_eq!(ryzen_temperature(word, 7999), Some(71.01));
-        assert_eq!(ryzen_temperature(word, 8000), None);
-        assert_eq!(ryzen_temperature(word, 4999), None);
-        assert_eq!(ryzen_temperature(0, 0), None);
-        assert_eq!(ryzen_temperature(5000 << 16, 5000), None);
-        assert_eq!(ryzen_temperature(5000 << 16 | 12501, 5000), None);
-    }
-
-    #[test]
-    fn ryzen_keeps_thermal_flags_and_invalid_samples_fall_back_in_order() {
-        let monitor = Thermal {
-            cpu: Some(67.0),
+    fn adrenalin_only_fills_a_missing_temperature_and_preserves_thermal_flags() {
+        let mut t = Thermal {
+            cpu: Some(62.0),
             limited: Some(true),
         };
-        let t = resolve(monitor, || Some(70.0), || unreachable!());
-        assert_eq!(t.cpu, Some(70.0));
-        assert_eq!(t.limited, Some(true));
-        for bad in [None, Some(f32::NAN), Some(0.0), Some(-1.0), Some(126.0)] {
-            assert_eq!(resolve(monitor, || bad, || unreachable!()), monitor);
-            let t = resolve(Thermal::default(), || bad, || Some(63.0));
-            assert_eq!(t.cpu, Some(63.0));
-            assert_eq!(
-                resolve(Thermal::default(), || bad, || None),
-                Thermal::default()
-            );
-        }
+        assert_eq!(resolve(t, || unreachable!(), || unreachable!()), t);
+        t.cpu = None;
+        assert_eq!(resolve(t, || Some(61.0), || unreachable!()).cpu, Some(61.0));
+        assert_eq!(resolve(t, || None, || None), t);
+        let amd = resolve(t, || None, || Some(68.5));
+        assert_eq!(amd.cpu, Some(68.5));
+        assert_eq!(amd.limited, Some(true));
     }
 
     #[test]

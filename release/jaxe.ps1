@@ -4173,22 +4173,6 @@ function Test-DualSense {
         return [bool](Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match $pattern } | Select-Object -First 1)
     }
 }
-function Start-RyzenTemperature($hw, [int]$GameId) {
-    if ($hw.CpuVendor -ne 'AuthenticAMD' -or $hw.Cpu -notmatch '\bRyzen\b') { return }
-    $helper = Join-Path $Bin 'ryzen-temp\jaxe-ryzen-temp.exe'
-    $sdk = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'AMD\RyzenMasterMonitoringSDK\bin'
-    if (![IO.File]::Exists($helper)) { Write-Warning 'This build lacks the Ryzen temperature helper.'; return }
-    foreach ($dll in 'Platform.dll','Device.dll') {
-        $path = Join-Path $sdk $dll
-        if (![IO.File]::Exists($path) -or [Diagnostics.FileVersionInfo]::GetVersionInfo($path).FileVersion -ne '3.1.1.5478') {
-            Write-Warning 'Ryzen temperature requires AMD Ryzen Master Monitoring SDK 3.1.1.5478.'
-            return
-        }
-    }
-    # Only the sensor needs access to the driver. It exits when this game exits.
-    Start-Process -FilePath $helper -ArgumentList "$GameId" -Verb RunAs -WindowStyle Hidden -WorkingDirectory ([Environment]::SystemDirectory) -ErrorAction Stop
-}
-
 function Start-Game($s, $hw, [string]$TuneInput) {
     # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
     if ($script:bgBusy) { return }
@@ -4431,10 +4415,6 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     # Windows PowerShell 5.1 can lose ExitCode if the handle is first requested after exit.
     try { [void]$gameProcess.Handle } catch { Write-Verbose $_ }
     $gameProcess | Add-Member -NotePropertyName JaxeRunLog -NotePropertyValue "$log.err"
-    if ($l.Env.JAXE_RYZEN_TEMP -eq '1' -and $Exe -eq $ExeMain -and !$TuneInput -and !$s.Contains('_Bench')) {
-        try { Start-RyzenTemperature $hw $gameProcess.Id }
-        catch { Write-Warning 'Ryzen temperature helper skipped. Other temperature sources remain available.' }
-    }
     # Keep tracking the child even if writing a marker or updating the UI fails.
     if ($l.FirstDred -and $env:JAXE_D3D12_DRED) {
         try { [IO.File]::WriteAllText((Join-Path $Root 'logs\dred-once'), $stamp) }
@@ -6253,7 +6233,6 @@ sw.JAXE_CONTROLS|Entrada: auto, mnk (rat\u00f3n y teclado) o pad (mando).
 sw.JAXE_MNK|0 desactiva el rat\u00f3n y teclado nativos (solo mando).
 sw.JAXE_PROMPTS|Iconos de botones: keys, playstation o xbox.
 sw.JAXE_FIRST_PERSON|Empieza en vista en primera persona (la c\u00e1mara a los ojos del personaje). V (c\u00e1mara: cerca, lejos, primera persona) o el men\u00fa F10 la cambian en el juego.
-sw.JAXE_RYZEN_TEMP|Muestra la temperatura de la CPU en F9 y en los registros. Requiere AMD Ryzen Master Monitoring SDK 3.1.1.5478. Al jugar, Windows pide permisos de administrador para el auxiliar de Jaxe. Desactivado de forma predeterminada.
 sw.JAXE_HDR|Salida HDR10. Necesita HDR de Windows activado para el monitor; si no, la imagen sigue en SDR.
 sw.JAXE_HDR_PAPER_WHITE|Brillo de los men\u00fas y el HUD SDR en nits mientras HDR est\u00e1 activado.
 sw.JAXE_STREAM_AUTO|El juego gestiona el fondo de memoria de streaming seg\u00fan la memoria de la tarjeta, bajando hasta JAXE_STREAM_FLOOR_MB solo mientras la tarjeta se llena.
@@ -6579,7 +6558,6 @@ sw.JAXE_CONTROLS|Entr\u00e9e : auto, mnk (souris et clavier) ou pad (manette).
 sw.JAXE_MNK|0 d\u00e9sactive la souris et le clavier natifs (manette seule).
 sw.JAXE_PROMPTS|Ic\u00f4nes de boutons : keys, playstation ou xbox.
 sw.JAXE_FIRST_PERSON|D\u00e9marre en vue \u00e0 la premi\u00e8re personne (la cam\u00e9ra aux yeux du personnage). V (cam\u00e9ra : proche, \u00e9loign\u00e9e, premi\u00e8re personne) ou le menu F10 la changent en jeu.
-sw.JAXE_RYZEN_TEMP|Affiche la temp\u00e9rature du processeur dans F9 et les journaux. N\u00e9cessite AMD Ryzen Master Monitoring SDK 3.1.1.5478. Au lancement du jeu, Windows demande les droits administrateur pour l\u2019utilitaire de mesure de Jaxe. D\u00e9sactiv\u00e9 par d\u00e9faut.
 sw.JAXE_HDR|Sortie HDR10. Exige le HDR de Windows activ\u00e9 pour l'\u00e9cran ; sinon l'image reste SDR.
 sw.JAXE_HDR_PAPER_WHITE|Luminosit\u00e9 des menus et du HUD SDR en nits quand le HDR est activ\u00e9.
 sw.JAXE_STREAM_AUTO|Le jeu g\u00e8re le pool de m\u00e9moire de streaming selon la m\u00e9moire de la carte, en descendant jusqu'\u00e0 JAXE_STREAM_FLOOR_MB seulement quand la carte se remplit.
@@ -6904,7 +6882,6 @@ sw.JAXE_CONTROLS|Entrada: auto, mnk (mouse e teclado) ou pad (controle).
 sw.JAXE_MNK|0 desliga o mouse e teclado nativos (s\u00f3 controle).
 sw.JAXE_PROMPTS|\u00cdcones de bot\u00e3o: keys, playstation ou xbox.
 sw.JAXE_FIRST_PERSON|Come\u00e7a em vis\u00e3o em primeira pessoa (a c\u00e2mera nos olhos do personagem). V (c\u00e2mera: perto, longe, primeira pessoa) ou o menu F10 trocam no jogo.
-sw.JAXE_RYZEN_TEMP|Mostra a temperatura da CPU no F9 e nos registros. Requer o AMD Ryzen Master Monitoring SDK 3.1.1.5478. Ao jogar, o Windows pede permiss\u00e3o de administrador para o auxiliar de sensores do Jaxe. Desativado por padr\u00e3o.
 sw.JAXE_HDR|Sa\u00edda HDR10. Exige o HDR do Windows ligado para o monitor; sen\u00e3o a imagem continua SDR.
 sw.JAXE_HDR_PAPER_WHITE|Brilho dos menus e da HUD SDR em nits enquanto o HDR est\u00e1 ligado.
 sw.JAXE_STREAM_AUTO|O jogo gerencia o pool de mem\u00f3ria de streaming conforme a mem\u00f3ria da placa, baixando at\u00e9 JAXE_STREAM_FLOOR_MB s\u00f3 enquanto a placa enche.
@@ -7214,7 +7191,6 @@ sw.JAXE_CONTROLS|\u8f93\u5165\uff1aauto\u3001mnk\uff08\u9f20\u6807\u952e\u76d8\u
 sw.JAXE_MNK|0 \u5173\u95ed\u539f\u751f\u9f20\u6807\u952e\u76d8\uff08\u4ec5\u624b\u67c4\uff09\u3002
 sw.JAXE_PROMPTS|\u6309\u952e\u56fe\u6807\uff1akeys\u3001playstation \u6216 xbox\u3002
 sw.JAXE_FIRST_PERSON|\u4ee5\u7b2c\u4e00\u4eba\u79f0\u89c6\u89d2\u5f00\u59cb\uff08\u955c\u5934\u4f4d\u4e8e\u89d2\u8272\u7684\u773c\u775b\u5904\uff09\u3002\u6e38\u620f\u4e2d\u53ef\u6309 V\uff08\u955c\u5934\uff1a\u8fd1\u3001\u8fdc\u3001\u7b2c\u4e00\u4eba\u79f0\uff09\u6216\u7528 F10 \u83dc\u5355\u5207\u6362\u3002
-sw.JAXE_RYZEN_TEMP|\u5728 F9 \u548c\u65e5\u5fd7\u4e2d\u663e\u793a CPU \u6e29\u5ea6\u3002\u9700\u8981 AMD Ryzen Master Monitoring SDK 3.1.1.5478\u3002\u542f\u52a8\u6e38\u620f\u65f6\uff0cWindows \u4f1a\u8bf7\u6c42\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u8fd0\u884c Jaxe \u4f20\u611f\u5668\u52a9\u624b\u3002\u9ed8\u8ba4\u5173\u95ed\u3002
 sw.JAXE_HDR|HDR10 \u8f93\u51fa\u3002\u9700\u8981\u5728 Windows \u4e2d\u4e3a\u8be5\u663e\u793a\u5668\u5f00\u542f HDR\uff0c\u5426\u5219\u753b\u9762\u4ecd\u4e3a SDR\u3002
 sw.JAXE_HDR_PAPER_WHITE|HDR \u5f00\u542f\u65f6\uff0cSDR \u83dc\u5355\u548c HUD \u7684\u4eae\u5ea6\uff08\u5355\u4f4d nits\uff09\u3002
 sw.JAXE_STREAM_AUTO|\u6e38\u620f\u6839\u636e\u663e\u5361\u5185\u5b58\u7ba1\u7406\u6d41\u9001\u5185\u5b58\u6c60\uff0c\u4ec5\u5728\u663e\u5b58\u88ab\u5360\u6ee1\u65f6\u624d\u964d\u5230 JAXE_STREAM_FLOOR_MB\u3002
@@ -7542,7 +7518,6 @@ sw.JAXE_CONTROLS|\u8f38\u5165\uff1aauto\u3001mnk\uff08\u6ed1\u9f20\u9375\u76e4\u
 sw.JAXE_MNK|0 \u95dc\u9589\u539f\u751f\u6ed1\u9f20\u9375\u76e4\uff08\u50c5\u63a7\u5236\u5668\uff09\u3002
 sw.JAXE_PROMPTS|\u6309\u9375\u5716\u793a\uff1akeys\u3001playstation \u6216 xbox\u3002
 sw.JAXE_FIRST_PERSON|\u4ee5\u7b2c\u4e00\u4eba\u7a31\u8996\u89d2\u958b\u59cb\uff08\u93e1\u982d\u4f4d\u65bc\u89d2\u8272\u7684\u773c\u775b\u8655\uff09\u3002\u904a\u6232\u4e2d\u53ef\u6309 V\uff08\u93e1\u982d\uff1a\u8fd1\u3001\u9060\u3001\u7b2c\u4e00\u4eba\u7a31\uff09\u6216\u7528 F10 \u9078\u55ae\u5207\u63db\u3002
-sw.JAXE_RYZEN_TEMP|\u5728 F9 \u548c\u8a18\u9304\u4e2d\u986f\u793a CPU \u6eab\u5ea6\u3002\u9700\u8981 AMD Ryzen Master Monitoring SDK 3.1.1.5478\u3002\u555f\u52d5\u904a\u6232\u6642\uff0cWindows \u6703\u8981\u6c42\u4ee5\u7cfb\u7d71\u7ba1\u7406\u54e1\u8eab\u5206\u57f7\u884c Jaxe \u611f\u6e2c\u5668\u52a9\u624b\u3002\u9810\u8a2d\u95dc\u9589\u3002
 sw.JAXE_HDR|HDR10 \u8f38\u51fa\u3002\u9700\u8981\u5728 Windows \u4e2d\u70ba\u8a72\u87a2\u5e55\u958b\u555f HDR\uff0c\u5426\u5247\u756b\u9762\u4ecd\u70ba SDR\u3002
 sw.JAXE_HDR_PAPER_WHITE|HDR \u958b\u555f\u6642\uff0cSDR \u9078\u55ae\u548c HUD \u7684\u4eae\u5ea6\uff08\u55ae\u4f4d nits\uff09\u3002
 sw.JAXE_STREAM_AUTO|\u904a\u6232\u6839\u64da\u986f\u793a\u5361\u8a18\u61b6\u9ad4\u7ba1\u7406\u4e32\u6d41\u8a18\u61b6\u9ad4\u6c60\uff0c\u50c5\u5728\u986f\u793a\u8a18\u61b6\u9ad4\u88ab\u4f54\u6eff\u6642\u624d\u964d\u5230 JAXE_STREAM_FLOOR_MB\u3002
@@ -7820,7 +7795,6 @@ sw.JAXE_CONTROLS|\uc785\ub825 \ubc29\uc2dd: auto, mnk(\ub9c8\uc6b0\uc2a4\uc640 \
 sw.JAXE_MNK|0\uc740 \uae30\ubcf8 \ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc \uc9c0\uc6d0\uc744 \ub055\ub2c8\ub2e4(\ucee8\ud2b8\ub864\ub7ec \uc804\uc6a9).
 sw.JAXE_PROMPTS|\ubc84\ud2bc \uc544\uc774\ucf58: keys, playstation \ub610\ub294 xbox.
 sw.JAXE_FIRST_PERSON|1\uc778\uce6d \uc2dc\uc810\uc73c\ub85c \uc2dc\uc791\ud569\ub2c8\ub2e4(\uce74\uba54\ub77c\uac00 \uce90\ub9ad\ud130\uc758 \ub208 \uc704\uce58). \uac8c\uc784\uc5d0\uc11c\ub294 V(\uce74\uba54\ub77c: \uadfc\uac70\ub9ac, \uc6d0\uac70\ub9ac, 1\uc778\uce6d) \ub610\ub294 F10 \uba54\ub274\ub85c \uc804\ud658\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
-sw.JAXE_RYZEN_TEMP|F9\uc640 \ub85c\uadf8\uc5d0 CPU \uc628\ub3c4\ub97c \ud45c\uc2dc\ud569\ub2c8\ub2e4. AMD Ryzen Master Monitoring SDK 3.1.1.5478\uc774 \ud544\uc694\ud569\ub2c8\ub2e4. \uac8c\uc784 \uc2dc\uc791 \uc2dc Windows\uc5d0\uc11c Jaxe \uc13c\uc11c \ub3c4\uc6b0\ubbf8\ub97c \uad00\ub9ac\uc790 \uad8c\ud55c\uc73c\ub85c \uc2e4\ud589\ud560\uc9c0 \ubb3b\uc2b5\ub2c8\ub2e4. \uae30\ubcf8\uac12\uc740 \uaebc\uc9d0\uc785\ub2c8\ub2e4.
 sw.JAXE_HDR|HDR10 \ucd9c\ub825. \ud574\ub2f9 \ubaa8\ub2c8\ud130\uc5d0 Windows HDR\uc774 \ucf1c\uc838 \uc788\uc5b4\uc57c \ud558\uba70, \uadf8\ub807\uc9c0 \uc54a\uc73c\uba74 \ud654\uba74\uc740 SDR\ub85c \uc720\uc9c0\ub429\ub2c8\ub2e4.
 sw.JAXE_HDR_PAPER_WHITE|HDR\uc774 \ucf1c\uc9c4 \ub3d9\uc548 SDR \uba54\ub274\uc640 HUD\uc758 \ubc1d\uae30(nits \ub2e8\uc704).
 sw.JAXE_STREAM_AUTO|\uac8c\uc784\uc774 \uadf8\ub798\ud53d\uce74\ub4dc \uba54\ubaa8\ub9ac\uc5d0 \ub9de\ucdb0 \uc2a4\ud2b8\ub9ac\ubc0d \uba54\ubaa8\ub9ac \ud480\uc744 \uad00\ub9ac\ud558\uba70, \uba54\ubaa8\ub9ac\uac00 \uac00\ub4dd \ucc30 \ub54c\ub9cc JAXE_STREAM_FLOOR_MB\uae4c\uc9c0 \uc904\uc785\ub2c8\ub2e4.
@@ -8148,7 +8122,6 @@ sw.JAXE_CONTROLS|\u5165\u529b: auto\u3001mnk\uff08\u30de\u30a6\u30b9\u3068\u30ad
 sw.JAXE_MNK|0 \u306f\u30cd\u30a4\u30c6\u30a3\u30d6\u306e\u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\u5bfe\u5fdc\u3092\u30aa\u30d5\u306b\u3057\u307e\u3059\uff08\u30b3\u30f3\u30c8\u30ed\u30fc\u30e9\u30fc\u5c02\u7528\uff09\u3002
 sw.JAXE_PROMPTS|\u30dc\u30bf\u30f3\u30a2\u30a4\u30b3\u30f3: keys\u3001playstation\u3001\u307e\u305f\u306f xbox\u3002
 sw.JAXE_FIRST_PERSON|\u4e00\u4eba\u79f0\u8996\u70b9\u3067\u958b\u59cb\u3057\u307e\u3059\uff08\u30ab\u30e1\u30e9\u304c\u30ad\u30e3\u30e9\u30af\u30bf\u30fc\u306e\u76ee\u306e\u4f4d\u7f6e\uff09\u3002\u30b2\u30fc\u30e0\u4e2d\u306f V\uff08\u30ab\u30e1\u30e9: \u8fd1\u3001\u9060\u3001\u4e00\u4eba\u79f0\uff09\u307e\u305f\u306f F10 \u30e1\u30cb\u30e5\u30fc\u3067\u5207\u308a\u66ff\u3048\u3089\u308c\u307e\u3059\u3002
-sw.JAXE_RYZEN_TEMP|F9 \u3068\u30ed\u30b0\u306b CPU \u6e29\u5ea6\u3092\u8868\u793a\u3057\u307e\u3059\u3002AMD Ryzen Master Monitoring SDK 3.1.1.5478 \u304c\u5fc5\u8981\u3067\u3059\u3002\u30b2\u30fc\u30e0\u958b\u59cb\u6642\u306b Jaxe \u30bb\u30f3\u30b5\u30fc\u30d8\u30eb\u30d1\u30fc\u3092\u7ba1\u7406\u8005\u3068\u3057\u3066\u5b9f\u884c\u3059\u308b\u8a31\u53ef\u3092 Windows \u304c\u6c42\u3081\u307e\u3059\u3002\u65e2\u5b9a\u3067\u306f\u30aa\u30d5\u3067\u3059\u3002
 sw.JAXE_HDR|HDR10 \u51fa\u529b\u3002\u305d\u306e\u30e2\u30cb\u30bf\u30fc\u3067 Windows \u306e HDR \u3092\u30aa\u30f3\u306b\u3059\u308b\u5fc5\u8981\u304c\u3042\u308a\u307e\u3059\u3002\u30aa\u30d5\u3060\u3068\u6620\u50cf\u306f SDR \u306e\u307e\u307e\u3067\u3059\u3002
 sw.JAXE_HDR_PAPER_WHITE|HDR \u30aa\u30f3\u6642\u306e SDR \u30e1\u30cb\u30e5\u30fc\u3068HUD\u306e\u660e\u308b\u3055\uff08nits \u5358\u4f4d\uff09\u3002
 sw.JAXE_STREAM_AUTO|\u30b2\u30fc\u30e0\u304c\u30ab\u30fc\u30c9\u306e\u30e1\u30e2\u30ea\u306b\u5408\u308f\u305b\u3066\u30b9\u30c8\u30ea\u30fc\u30df\u30f3\u30b0\u30e1\u30e2\u30ea\u30d7\u30fc\u30eb\u3092\u7ba1\u7406\u3057\u3001\u30e1\u30e2\u30ea\u304c\u57cb\u307e\u308b\u3068\u304d\u3060\u3051 JAXE_STREAM_FLOOR_MB \u307e\u3067\u4e0b\u3052\u307e\u3059\u3002
@@ -8547,7 +8520,6 @@ sw.JAXE_CONTROLS|\u0412\u0432\u043e\u0434: auto, mnk (\u043c\u044b\u0448\u044c \
 sw.JAXE_MNK|0 \u043e\u0442\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u0432\u0441\u0442\u0440\u043e\u0435\u043d\u043d\u044b\u0435 \u043c\u044b\u0448\u044c \u0438 \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0443 (Controller only).
 sw.JAXE_PROMPTS|\u0417\u043d\u0430\u0447\u043a\u0438 \u043a\u043d\u043e\u043f\u043e\u043a: keys, playstation \u0438\u043b\u0438 xbox.
 sw.JAXE_FIRST_PERSON|\u0421\u0442\u0430\u0440\u0442 \u0441 \u0432\u0438\u0434\u043e\u043c \u043e\u0442 \u043f\u0435\u0440\u0432\u043e\u0433\u043e \u043b\u0438\u0446\u0430 (\u043a\u0430\u043c\u0435\u0440\u0430 \u043d\u0430 \u0443\u0440\u043e\u0432\u043d\u0435 \u0433\u043b\u0430\u0437 \u043f\u0435\u0440\u0441\u043e\u043d\u0430\u0436\u0430). \u0412 \u0438\u0433\u0440\u0435 \u043f\u0435\u0440\u0435\u043a\u043b\u044e\u0447\u0430\u0435\u0442\u0441\u044f \u043a\u043b\u0430\u0432\u0438\u0448\u0435\u0439 V (\u043a\u0430\u043c\u0435\u0440\u0430: \u0431\u043b\u0438\u0437\u043a\u043e, \u0434\u0430\u043b\u0435\u043a\u043e, \u043e\u0442 \u043f\u0435\u0440\u0432\u043e\u0433\u043e \u043b\u0438\u0446\u0430) \u0438\u043b\u0438 \u043c\u0435\u043d\u044e F10.
-sw.JAXE_RYZEN_TEMP|\u041f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0435\u0442 \u0442\u0435\u043c\u043f\u0435\u0440\u0430\u0442\u0443\u0440\u0443 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u043e\u0440\u0430 \u0432 F9 \u0438 \u0436\u0443\u0440\u043d\u0430\u043b\u0430\u0445. \u041d\u0443\u0436\u0435\u043d AMD Ryzen Master Monitoring SDK 3.1.1.5478. \u041f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435 \u0438\u0433\u0440\u044b Windows \u0437\u0430\u043f\u0440\u043e\u0441\u0438\u0442 \u043f\u0440\u0430\u0432\u0430 \u0430\u0434\u043c\u0438\u043d\u0438\u0441\u0442\u0440\u0430\u0442\u043e\u0440\u0430 \u0434\u043b\u044f \u0443\u0442\u0438\u043b\u0438\u0442\u044b \u0434\u0430\u0442\u0447\u0438\u043a\u043e\u0432 Jaxe. \u041f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e \u0432\u044b\u043a\u043b\u044e\u0447\u0435\u043d\u043e.
 sw.JAXE_HDR|\u0412\u044b\u0432\u043e\u0434 HDR10. \u041d\u0443\u0436\u0435\u043d \u0432\u043a\u043b\u044e\u0447\u0451\u043d\u043d\u044b\u0439 \u0432 Windows HDR \u0434\u043b\u044f \u043c\u043e\u043d\u0438\u0442\u043e\u0440\u0430, \u0438\u043d\u0430\u0447\u0435 \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430 \u043e\u0441\u0442\u0430\u0451\u0442\u0441\u044f SDR.
 sw.JAXE_HDR_PAPER_WHITE|\u042f\u0440\u043a\u043e\u0441\u0442\u044c SDR-\u043c\u0435\u043d\u044e \u0438 HUD \u0432 \u043d\u0438\u0442\u0430\u0445 \u043f\u0440\u0438 \u0432\u043a\u043b\u044e\u0447\u0451\u043d\u043d\u043e\u043c HDR.
 sw.JAXE_STREAM_AUTO|\u0418\u0433\u0440\u0430 \u0443\u043f\u0440\u0430\u0432\u043b\u044f\u0435\u0442 \u043f\u0443\u043b\u043e\u043c \u0441\u0442\u0440\u0438\u043c\u0438\u043d\u0433\u043e\u0432\u043e\u0439 \u043f\u0430\u043c\u044f\u0442\u0438 \u043f\u043e \u043e\u0431\u044a\u0451\u043c\u0443 \u043f\u0430\u043c\u044f\u0442\u0438 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u044b, \u0441\u043d\u0438\u0436\u0430\u044f \u0435\u0433\u043e \u0434\u043e JAXE_STREAM_FLOOR_MB \u0442\u043e\u043b\u044c\u043a\u043e \u043f\u043e\u043a\u0430 \u043f\u0430\u043c\u044f\u0442\u044c \u0437\u0430\u043f\u043e\u043b\u043d\u044f\u0435\u0442\u0441\u044f.
@@ -8875,7 +8847,6 @@ sw.JAXE_CONTROLS|Eingabe: auto, mnk (Maus und Tastatur) oder pad (Controller).
 sw.JAXE_MNK|0 schaltet die native Maus und Tastatur aus (Controller only).
 sw.JAXE_PROMPTS|Tastensymbole: keys, playstation oder xbox.
 sw.JAXE_FIRST_PERSON|Startet in der Ego-Perspektive (Kamera auf Augenh\u00f6he der Figur). V (Kamera: nah, fern, Ego) oder das F10-Men\u00fc wechselt sie im Spiel.
-sw.JAXE_RYZEN_TEMP|Zeigt die CPU-Temperatur in F9 und den Protokollen an. Erfordert AMD Ryzen Master Monitoring SDK 3.1.1.5478. Beim Spielstart fragt Windows nach Administratorrechten f\u00fcr das Jaxe-Sensorprogramm. Standardm\u00e4\u00dfig aus.
 sw.JAXE_HDR|HDR10-Ausgabe. Braucht Windows-HDR f\u00fcr den Monitor, sonst bleibt das Bild SDR.
 sw.JAXE_HDR_PAPER_WHITE|Helligkeit der SDR-Men\u00fcs und des HUD in Nits bei aktivem HDR.
 sw.JAXE_STREAM_AUTO|Das Spiel verwaltet den Streaming-Speicherpool nach dem Kartenspeicher, bis hinunter zu JAXE_STREAM_FLOOR_MB nur, solange sich die Karte f\u00fcllt.
@@ -9203,7 +9174,6 @@ sw.JAXE_CONTROLS|Girdi: auto, mnk (fare ve klavye) veya pad (kumanda).
 sw.JAXE_MNK|0 yerel fare ve klavyeyi kapat\u0131r (yaln\u0131zca kumanda).
 sw.JAXE_PROMPTS|D\u00fc\u011fme simgeleri: keys, playstation veya xbox.
 sw.JAXE_FIRST_PERSON|Birinci \u015fah\u0131s g\u00f6r\u00fcn\u00fcm\u00fcnde ba\u015fla (kamera karakterin g\u00f6zlerinde). V (kamera: yak\u0131n, uzak, birinci \u015fah\u0131s) veya F10 men\u00fcs\u00fc oyunda bunu de\u011fi\u015ftirir.
-sw.JAXE_RYZEN_TEMP|F9 ve g\u00fcnl\u00fcklerde CPU s\u0131cakl\u0131\u011f\u0131n\u0131 g\u00f6sterir. AMD Ryzen Master Monitoring SDK 3.1.1.5478 gerektirir. Oyun ba\u015flarken Windows, Jaxe sens\u00f6r yard\u0131mc\u0131s\u0131 i\u00e7in y\u00f6netici izni ister. Varsay\u0131lan olarak kapal\u0131d\u0131r.
 sw.JAXE_HDR|HDR10 \u00e7\u0131k\u0131\u015f\u0131. Monit\u00f6r i\u00e7in Windows HDR'nin a\u00e7\u0131k olmas\u0131 gerekir, yoksa g\u00f6r\u00fcnt\u00fc SDR kal\u0131r.
 sw.JAXE_HDR_PAPER_WHITE|HDR a\u00e7\u0131kken SDR men\u00fclerin ve HUD'un nit cinsinden parlakl\u0131\u011f\u0131.
 sw.JAXE_STREAM_AUTO|Oyun ak\u0131t\u0131lan bellek havuzunu kart\u0131n belle\u011fine g\u00f6re y\u00f6netir; yaln\u0131zca kart dolarken JAXE_STREAM_FLOOR_MB de\u011ferine kadar iner.
@@ -11992,7 +11962,6 @@ function Show-SwitchesGuide {
         JAXE_OWNED_SLAB = '0'; JAXE_PERF_OVERLAY = '0'; JAXE_NO_MODS = '0'; JAXE_OWNED_ADDONS = '1'
         JAXE_VIGNETTE = 'off'; JAXE_DOF = 'off'; JAXE_GUARD_MESH_INDIRECT = '0'
         JAXE_WEATHER_FIX = '1'; JAXE_RAIN_FIX = '1'; JAXE_RADEON_LIGHTING = '0'
-        JAXE_RYZEN_TEMP = '0'
     }
     # Rows that apply to this PC's graphics card are drawn in the accent colour.
     $swHwSet = @{}
@@ -12053,7 +12022,6 @@ function Show-SwitchesGuide {
         ,@('JAXE_SUBMIT_AHEAD_PRIORITY', 'highest', 'Submit-ahead thread only. The i5-12600K uses above normal. Use highest for the original priority.')
         ,@('JAXE_SUBRENDER_ORDER', '0', 'The i5-13600KF starts longer ready recording jobs earlier. Set 0 to keep queue order.')
         ,@('JAXE_CPU_BALANCED', '0', 'Automatic for eligible Ryzen and Intel CPUs. Two standard benchmark runs compare FPS and 1% lows. Set 0 to disable or 1 to use the matching profile regardless of the result. Individual worker settings win.')
-        ,@('JAXE_RYZEN_TEMP', '1', 'Read CPU temperature in F9 and logs. Requires AMD Ryzen Master Monitoring SDK 3.1.1.5478. Windows asks to run the Jaxe sensor helper as administrator at Play. Off by default.')
         ,@('JAXE_APU_WORKERS', '1', 'Sound: Opus decoding on our own time-critical thread instead of the game''s (0-4 workers, 0 = off). For crackling sound.')
         ,@('JAXE_DSP_THREAD', '1', 'Sound: reverb computed on our own sound thread instead of the game''s mixer thread. For crackling sound.')
         ,@('JAXE_SOUND_PACERS', '16', 'Sound: how many sound pacers may run in Windows'' Pro Audio class at once (default 3). 16 with the two above stopped crackle.')

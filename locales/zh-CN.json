@@ -49,7 +49,7 @@
     "menu.hud.item.clocks.label": "CPU 和 GPU 频率",
     "menu.hud.item.cpu.about": "游戏占全部 CPU 核心的比例（完整面板另加最忙的线程）。",
     "menu.hud.item.cpu.label": "CPU",
-    "menu.hud.item.cpu_temp.about": "显示 Ryzen Master SDK、HWiNFO 或 MSI Afterburner 提供的 CPU 温度。",
+    "menu.hud.item.cpu_temp.about": "显示来自 HWiNFO、MSI Afterburner 或 AMD Adrenalin 性能日志的 CPU 温度。",
     "menu.hud.item.cpu_temp.label": "CPU 温度",
     "menu.hud.item.errors.about": "自启动以来记录的错误和警告，实时计数。",
     "menu.hud.item.errors.label": "错误和警告",

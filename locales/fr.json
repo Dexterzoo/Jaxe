@@ -49,7 +49,7 @@
     "menu.hud.item.clocks.label": "Fréquences CPU et GPU",
     "menu.hud.item.cpu.about": "La part du jeu sur tous les cœurs du CPU (le panneau complet ajoute ses threads les plus chargés).",
     "menu.hud.item.cpu.label": "CPU",
-    "menu.hud.item.cpu_temp.about": "Affiche la température du CPU fournie par le SDK Ryzen Master, HWiNFO ou MSI Afterburner.",
+    "menu.hud.item.cpu_temp.about": "Affiche la température du CPU fournie par HWiNFO, MSI Afterburner ou le journal des performances d’AMD Adrenalin.",
     "menu.hud.item.cpu_temp.label": "Température du CPU",
     "menu.hud.item.errors.about": "Les erreurs et avertissements écrits dans le journal depuis le lancement, en direct.",
     "menu.hud.item.errors.label": "Erreurs et avertissements",
