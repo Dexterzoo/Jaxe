@@ -13,6 +13,13 @@
 #define PROBE_READ(q, field) q.Candidate##field()
 #define PROBE_STATUS(q) q.CommittedStatus()
 #endif
+// The normal path uses the ray extent on a miss. Keep the optional
+// Palmline variant's zero distance without reading any hit attributes.
+#ifdef JAXE_PROBE_GUARD
+#define PROBE_DISTANCE(q, status) ((status) == 1u ? q.CommittedRayT() : 0.0f)
+#else
+#define PROBE_DISTANCE(q, status) q.CommittedRayT()
+#endif
 // f22a76fcb967ee59, compute: ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning_WithFar.
 //
 // The layer's translation of the console program with its query sites as host ray queries (the translator's
@@ -1032,8 +1039,7 @@ void comp_main()
                                         if (_1214)
                                         {
                                             uint _1228 = PROBE_STATUS(_1183);
-#ifdef JAXE_PROBE_GUARD
-                                            float _1230 = (float)0;
+                                            float _1230 = PROBE_DISTANCE(_1183, _1228);
                                             bool _1231 = (bool)0;
                                             float2 _1232 = (float2)0;
                                             float2 _1234 = (float2)0;
@@ -1043,7 +1049,6 @@ void comp_main()
                                             uint _1240 = (uint)0;
                                             [branch] if (_1228 == 1u)
                                             {
-                                                _1230 = _1183.CommittedRayT();
                                                 _1231 = _1183.CommittedTriangleFrontFace();
                                                 _1232 = _1183.CommittedTriangleBarycentrics();
                                                 _1234 = _1183.CommittedTriangleBarycentrics();
@@ -1052,16 +1057,6 @@ void comp_main()
                                                 _1238 = _1183.CommittedGeometryIndex();
                                                 _1240 = _1183.CommittedPrimitiveIndex();
                                             }
-#else
-                                            float _1230 = _1183.CommittedRayT();
-                                            bool _1231 = _1183.CommittedTriangleFrontFace();
-                                            float2 _1232 = _1183.CommittedTriangleBarycentrics();
-                                            float2 _1234 = _1183.CommittedTriangleBarycentrics();
-                                            uint _1236 = _1183.CommittedInstanceContributionToHitGroupIndex();
-                                            uint _1237 = _1183.CommittedInstanceIndex();
-                                            uint _1238 = _1183.CommittedGeometryIndex();
-                                            uint _1240 = _1183.CommittedPrimitiveIndex();
-#endif
                                             _1241 = _1228 == 1u;
                                             _1242 = _1230;
                                             _1243 = _1231;
@@ -1859,8 +1854,7 @@ void comp_main()
                                             if (_1523)
                                             {
                                                 uint _1546 = PROBE_STATUS(_1492);
-#ifdef JAXE_PROBE_GUARD
-                                                float _1548 = (float)0;
+                                                float _1548 = PROBE_DISTANCE(_1492, _1546);
                                                 bool _1549 = (bool)0;
                                                 float2 _1550 = (float2)0;
                                                 float2 _1552 = (float2)0;
@@ -1870,7 +1864,6 @@ void comp_main()
                                                 uint _1558 = (uint)0;
                                                 [branch] if (_1546 == 1u)
                                                 {
-                                                    _1548 = _1492.CommittedRayT();
                                                     _1549 = _1492.CommittedTriangleFrontFace();
                                                     _1550 = _1492.CommittedTriangleBarycentrics();
                                                     _1552 = _1492.CommittedTriangleBarycentrics();
@@ -1879,16 +1872,6 @@ void comp_main()
                                                     _1556 = _1492.CommittedGeometryIndex();
                                                     _1558 = _1492.CommittedPrimitiveIndex();
                                                 }
-#else
-                                                float _1548 = _1492.CommittedRayT();
-                                                bool _1549 = _1492.CommittedTriangleFrontFace();
-                                                float2 _1550 = _1492.CommittedTriangleBarycentrics();
-                                                float2 _1552 = _1492.CommittedTriangleBarycentrics();
-                                                uint _1554 = _1492.CommittedInstanceContributionToHitGroupIndex();
-                                                uint _1555 = _1492.CommittedInstanceIndex();
-                                                uint _1556 = _1492.CommittedGeometryIndex();
-                                                uint _1558 = _1492.CommittedPrimitiveIndex();
-#endif
                                                 _1559 = _1546 == 1u;
                                                 _1560 = _1548;
                                                 _1561 = _1549;
@@ -2195,8 +2178,7 @@ void comp_main()
                                                         if (_1637)
                                                         {
                                                             uint _1653 = PROBE_STATUS(_1618);
-#ifdef JAXE_PROBE_GUARD
-                                                            float _1655 = (float)0;
+                                                            float _1655 = PROBE_DISTANCE(_1618, _1653);
                                                             bool _1656 = (bool)0;
                                                             float2 _1657 = (float2)0;
                                                             float2 _1659 = (float2)0;
@@ -2206,7 +2188,6 @@ void comp_main()
                                                             uint _1665 = (uint)0;
                                                             [branch] if (_1653 == 1u)
                                                             {
-                                                                _1655 = _1618.CommittedRayT();
                                                                 _1656 = _1618.CommittedTriangleFrontFace();
                                                                 _1657 = _1618.CommittedTriangleBarycentrics();
                                                                 _1659 = _1618.CommittedTriangleBarycentrics();
@@ -2215,16 +2196,6 @@ void comp_main()
                                                                 _1663 = _1618.CommittedGeometryIndex();
                                                                 _1665 = _1618.CommittedPrimitiveIndex();
                                                             }
-#else
-                                                            float _1655 = _1618.CommittedRayT();
-                                                            bool _1656 = _1618.CommittedTriangleFrontFace();
-                                                            float2 _1657 = _1618.CommittedTriangleBarycentrics();
-                                                            float2 _1659 = _1618.CommittedTriangleBarycentrics();
-                                                            uint _1661 = _1618.CommittedInstanceContributionToHitGroupIndex();
-                                                            uint _1662 = _1618.CommittedInstanceIndex();
-                                                            uint _1663 = _1618.CommittedGeometryIndex();
-                                                            uint _1665 = _1618.CommittedPrimitiveIndex();
-#endif
                                                             _1666 = _1653 == 1u;
                                                             _1667 = _1655;
                                                             _1668 = _1656;
