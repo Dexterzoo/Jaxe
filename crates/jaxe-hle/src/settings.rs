@@ -45,6 +45,8 @@ struct Opt {
     /// an option that takes effect at the next start, the last one given to
     /// the title for one that takes effect at once.
     running: Pick,
+    /// The full-size preset holds GI at High without replacing the file's choice.
+    fixed_by_reflections: bool,
     /// A change of an option that takes effect at once, waiting for the
     /// manager's next update.
     queued: Option<Pick>,
@@ -76,7 +78,7 @@ impl Opt {
                 .into_iter()
                 .flatten()
                 .any(|i| self.def.choices[i].text == "ultra"))
-            || (self.def.key == "global_illumination_quality" && crate::reflections::active())
+            || self.fixed_by_reflections
         {
             return When::Start("reflection settings are applied at startup");
         }
@@ -705,6 +707,7 @@ fn reflection_gi(opts: &mut [Opt], active: bool) {
             .find(|o| o.def.key == "global_illumination_quality")
     {
         gi.running = parse(gi.def, "high").unwrap();
+        gi.fixed_by_reflections = true;
     }
 }
 
@@ -740,6 +743,7 @@ pub fn load(path: PathBuf) {
             def,
             wanted: None,
             running: None,
+            fixed_by_reflections: false,
             queued: None,
             title: None,
             env: env(def),

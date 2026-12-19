@@ -591,6 +591,10 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (page + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
+        // The selected row already explains how to release the override.
+        if s.opts[o].fixed_by_reflections {
+            return;
+        }
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => {
                 s.menu.note = Some(jaxe_core::i18n::format("menu.note.fixed_by_env", &[&var]));
@@ -1395,6 +1399,11 @@ fn show(s: &State) {
         show_pad(s);
         return;
     }
+    overlay::show(settings_panel(s));
+}
+
+fn settings_panel(s: &State) -> Panel {
+    let page = s.menu.page;
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let top = s.menu.top[page];
@@ -1422,6 +1431,14 @@ fn show(s: &State) {
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let mut spans = vec![span(LABEL_AT, setting_label(opt.def), label_tone)];
         match (&opt.env, s.menu.edit.filter(|_| selected)) {
+            _ if opt.fixed_by_reflections => {
+                spans.push(span(VALUE_AT, opt.display_text(opt.running), Tone::Fixed));
+                spans.push(span(
+                    WHEN_AT,
+                    jaxe_core::i18n::text("menu.when.locked"),
+                    Tone::Fixed,
+                ));
+            }
             (Some((text, _, _)), _) => {
                 spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
                 spans.push(span(
@@ -1476,6 +1493,11 @@ fn show(s: &State) {
         rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
     }
     let (effect, effect_tone, state_line) = match selected {
+        Some(o) if o.fixed_by_reflections => (
+            jaxe_core::i18n::text("menu.effect.reflections").to_owned(),
+            Tone::Fixed,
+            String::new(),
+        ),
         Some(o) => match (&o.env, o.def.env) {
             (Some((text, _, _)), Some(var)) => (
                 jaxe_core::i18n::format("menu.effect.env", &[&var, text]),
@@ -1536,10 +1558,10 @@ fn show(s: &State) {
         jaxe_core::i18n::text("menu.hints.browse")
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
-    overlay::show(Panel {
+    Panel {
         columns: COLUMNS,
         rows,
-    });
+    }
 }
 
 /// hud.ini, beside the settings file ([`load_hud`]).
@@ -2204,11 +2226,9 @@ mod reflection_tests {
     use super::*;
     use crate::settings::{Opt, ours, ours_status, parse};
 
-    #[test]
-    fn ultra_saved_by_f10_and_direct_launch_select_the_same_restart_mode() {
-        let path = std::env::temp_dir().join(format!("jaxe-ultra-{}.ini", std::process::id()));
-        let mut s = State {
-            path,
+    fn reflection_state() -> State {
+        State {
+            path: std::env::temp_dir().join(format!("jaxe-ultra-{}.ini", std::process::id())),
             file: file::File::parse("[picture]\nfull_size_reflections = off\n"),
             menu: Menu::default(),
             opts: jaxe_game::settings::SETTINGS
@@ -2221,6 +2241,7 @@ mod reflection_tests {
                     def,
                     wanted: None,
                     running: None,
+                    fixed_by_reflections: false,
                     queued: None,
                     title: None,
                     env: None,
@@ -2230,7 +2251,53 @@ mod reflection_tests {
             live: false,
             applied: false,
             ultrawide_output: None,
-        };
+        }
+    }
+
+    #[test]
+    fn f10_shows_and_locks_high_only_when_full_size_reflections_override_gi() {
+        for saved in ["default", "low", "medium", "high"] {
+            for active in [true, false] {
+                let mut s = reflection_state();
+                s.menu.page = TAB_UNTESTED;
+                s.live = true;
+                let list = on_page(&s, TAB_UNTESTED);
+                let at = list
+                    .iter()
+                    .position(|&i| s.opts[i].def.key == "global_illumination_quality")
+                    .unwrap();
+                s.menu.cursor[TAB_UNTESTED] = at;
+                let i = list[at];
+                let gi = &mut s.opts[i];
+                let wanted = parse(gi.def, saved).unwrap();
+                gi.title = Some(1.0); // The title started on Medium.
+                gi.wanted = wanted;
+                gi.running = wanted;
+                let expected = gi.display_text(if active {
+                    parse(gi.def, "high").unwrap()
+                } else {
+                    wanted
+                });
+                crate::settings::reflection_gi(&mut s.opts, active);
+                let panel = settings_panel(&s);
+                let spans = &panel.rows[3 + at].spans;
+                let value = spans.iter().find(|v| v.column == VALUE_AT).unwrap();
+                assert_eq!(value.text, expected, "saved={saved}, active={active}");
+                assert_eq!(value.tone == Tone::Fixed, active);
+                if active {
+                    let when = spans.iter().find(|v| v.column == WHEN_AT).unwrap();
+                    assert_eq!(when.text, jaxe_core::i18n::text("menu.when.locked"));
+                }
+                act_on(&mut s, CONFIRM);
+                assert_eq!(s.menu.edit.is_none(), active);
+                assert_eq!(s.opts[i].wanted, wanted);
+            }
+        }
+    }
+
+    #[test]
+    fn ultra_saved_by_f10_and_direct_launch_select_the_same_restart_mode() {
+        let mut s = reflection_state();
         let row = |key| s.opts.iter().position(|o| o.def.key == key).unwrap();
         let quality = row("reflection_quality");
         let master = row("full_size_reflections");
@@ -2291,6 +2358,7 @@ mod reflection_tests {
                     def,
                     wanted: None,
                     running: None,
+                    fixed_by_reflections: false,
                     queued: None,
                     title: None,
                     env: None,
@@ -2359,6 +2427,7 @@ mod flare_tests {
                 def,
                 wanted: None,
                 running: None,
+                fixed_by_reflections: false,
                 queued: None,
                 title: None,
                 env: None,
