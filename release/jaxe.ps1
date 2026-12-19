@@ -228,7 +228,7 @@ function Set-Title($dir) {
     }
     [bool]$t
 }
-$Version = if (Test-Path "$Root\version.txt") { $v = (Get-Content "$Root\version.txt" -Raw).Trim(); if ($v -eq '2026.12.09.1') { '2026.12.09.2' } else { $v } } else { '2026.12.09.2' }
+$Version = if (Test-Path -LiteralPath "$Root\version.txt") { $v = (Get-Content -LiteralPath "$Root\version.txt" -Raw).Trim(); if ($v -eq '2026.12.09.1') { '2026.12.09.2' } else { $v } } else { '2026.12.09.2' }
 # Where crash reports and feedback are sent: the report relay (tools\report-relay, a Cloudflare Worker that alone
 # holds the chat channel's webhook, so no secret ships in this file). Empty: the feature is off, its setting and
 # button are not shown and nothing is ever sent.
@@ -418,6 +418,9 @@ function Initialize-Cache {
         if ($f) { $f.Show() }
     }
 }
+function Get-UserSwitches([string]$value) {
+    (@(($value -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';')
+}
 function Load-Settings {
     $s = [ordered]@{}; foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
     if (Test-Path -LiteralPath $Ini) { Get-Content -LiteralPath $Ini | Where-Object { $_ -match '^(\w+)=(.*)$' } | ForEach-Object { if ($s.Contains($Matches[1])) { $s[$Matches[1]] = $Matches[2] } } }
@@ -434,7 +437,7 @@ function Load-Settings {
     # ultra goes to high.
     # Scripted pad presses are the Tune benchmark's alone: one left in the switches (a Tune ended early) would press
     # A by itself in play.
-    if (-not $NoGui) { $s.Extra = (@(($s.Extra -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';') }
+    if (-not $NoGui) { $s.Extra = Get-UserSwitches $s.Extra }
     # Ultra is not offered at all (players' crashes and broken pictures came mostly from it): a saved ultra detail goes
     # to high, the Ultra PC console and profile to the series profile.
     foreach ($k in @($s.Keys)) { if ($k -like 'D_*' -and [string]$s[$k] -match '^\W*ultra$') { $s[$k] = 'high' } }
@@ -469,7 +472,25 @@ function Load-Settings {
     }
     $s
 }
-function Save-Settings($s) { if ($s.Contains('_Bench')) { return }; if ($s.Contains('Language')) { $s['Language'] = ([string]$s['Language'] -replace '\s*\([^)]+\)$', '') }; $s.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content $Ini -Encoding UTF8 }
+function Save-Settings($s) {
+    if ($s.Contains('_Bench')) { return }
+    if ($s.Contains('Language')) { $s['Language'] = ([string]$s['Language'] -replace '\s*\([^)]+\)$', '') }
+    # An editor may have changed Extra while the launcher was open. A pending
+    # edit in Advanced switches wins. Never import switches into a trial copy.
+    $form = $null -ne $script:savedExtra -and [object]::ReferenceEquals($s, $script:s)
+    if ($form -and $s.Extra -ceq $script:savedExtra -and $script:xt.Text.Trim() -ceq $script:savedExtra -and [IO.File]::Exists($Ini)) {
+        $disk = $null
+        foreach ($line in [IO.File]::ReadLines($Ini)) {
+            if ($line -match '^Extra=(.*)$') { $disk = $Matches[1] }
+        }
+        if ($null -ne $disk -and $disk -cne $script:savedExtra) {
+            $s.Extra = (Get-UserSwitches $disk).Trim()
+            $script:xt.Text = $s.Extra
+        }
+    }
+    $s.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $Ini -Encoding UTF8
+    if ($form) { $script:savedExtra = $s.Extra }
+}
 
 # The game's own graphics settings each profile writes into data\<title id>\settings.ini (`default`: the title's
 # own value). High end: the title's own Series X settings, ray tracing included: the picture of the reference run.
@@ -597,7 +618,7 @@ function Invoke-Tune($target) {
             $p = Start-Game $run $hw -TuneInput $tuneInput
             if (-not $p) { break }
             Start-Sleep -Seconds 3
-            $err = (Get-ChildItem "$Root\logs\run-*.log.err" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+            $err = (Get-ChildItem -LiteralPath "$Root\logs" -Filter 'run-*.log.err' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
             # Up to 6 minutes to the world (a first start compiles), then 100 s of it.
             $inWorld = $null; $t0 = Get-Date
             while (-not $p.HasExited -and ((Get-Date) - $t0).TotalMinutes -lt 7) {
@@ -1101,10 +1122,10 @@ function Set-StreamPolicy($hw, $s, $console, $e) {
 # soft-bloom variant must not block the independent glare, ghost or halo controls.
 function Get-LensEffectsIssue($hw, $s) {
     $engine = Select-PlayEngine $hw $s
-    if ($s.Engine -eq 'RX 6000 build') { return 'Choose Newest under Graphics > Engine to use lens effects.' }
+    if ($s.Engine -eq 'RX 6000 build') { return 'lens.newest' }
     if (!(Test-FlareEngine $engine 'JAXE_STARBURST')) {
-        if ($engine -ne $ExeMain) { return 'Choose Newest under Graphics > Engine to use lens effects.' }
-        return 'Update the launcher and game engine together to use lens effects.'
+        if ($engine -ne $ExeMain) { return 'lens.newest' }
+        return 'lens.update'
     }
 }
 
@@ -2612,44 +2633,94 @@ $KeroseneTag = 'v0.13.5-alpha'
 $KeroseneUrl = 'https://api.github.com/repos/ACDevkit/Kerosene/releases/assets/900904023'  # v0.13.5-alpha's build for this host
 $KeroseneSha = '4B45EC4AFCD5E666E7FAFE6F1897EC344801C5C8EBD1540F3AF5F7274AA3D30E'
 $KeroseneDir = Join-Path $Root 'kerosene'
+# Publish the host and its companion together. Stage both copies before touching either live file.
+function Install-PackageFiles([string]$destination, [string[]]$sources) {
+    $stage = Join-Path $destination ('.jaxe-package-' + [guid]::NewGuid().ToString('N'))
+    $saved = [Collections.Generic.Stack[string]]::new()
+    $written = [Collections.Generic.Stack[string]]::new()
+    $clean = $false
+    try {
+        [void][IO.Directory]::CreateDirectory("$stage\old")
+        foreach ($source in $sources) {
+            $name = [IO.Path]::GetFileName($source)
+            [IO.File]::Copy($source, "$stage\$name")
+            Unblock-File -LiteralPath "$stage\$name" -ErrorAction SilentlyContinue
+        }
+        foreach ($source in $sources) {
+            $name = [IO.Path]::GetFileName($source)
+            $target = Join-Path $destination $name
+            if ([IO.File]::Exists($target)) {
+                [IO.File]::Move($target, "$stage\old\$name")
+                $saved.Push($name)
+            }
+            [IO.File]::Move("$stage\$name", $target)
+            $written.Push($name)
+        }
+        $clean = $true
+    } catch {
+        # If rollback itself is blocked, leave the original files in the recovery folder.
+        foreach ($name in $written) { [IO.File]::Delete("$destination\$name") }
+        foreach ($name in $saved) { [IO.File]::Move("$stage\old\$name", "$destination\$name") }
+        $clean = $true
+        throw
+    } finally {
+        if ($clean) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+function Test-KeroseneTree($dir) {
+    [IO.File]::Exists("$dir\mods\ViceHook.dll") -and [IO.File]::Exists("$dir\mods\Kerosene.asi") -and
+        [IO.Directory]::Exists("$dir\mods\Kerosene")
+}
 function Get-Kerosene([bool]$fresh = $false) {
-    $have = Test-Path -LiteralPath (Join-Path $KeroseneDir 'mods\ViceHook.dll')
-    # An older release's copy is replaced (it used to stay for good: only a missing one was downloaded).
+    $old = "$KeroseneDir.old"
+    if (![IO.Directory]::Exists($KeroseneDir) -and (Test-KeroseneTree $old)) {
+        try { [IO.Directory]::Move($old, $KeroseneDir) } catch { return $false }
+    }
+    $have = Test-KeroseneTree $KeroseneDir
     $current = $have -and "$(Get-Content -LiteralPath (Join-Path $KeroseneDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim() -eq $KeroseneTag
     if ($current -and -not $fresh) { return $true }
     $tmp = Join-Path $env:TEMP "jaxe-kerosene-$(Get-Random)"
-    $new = "$KeroseneDir.new"
+    $new = "$KeroseneDir.new-$([guid]::NewGuid())"
     try {
         $x = Invoke-Background $PinnedFetch @($KeroseneUrl, $KeroseneSha, $tmp) 120
-        if (-not $x -or -not (Test-Path -LiteralPath (Join-Path $x 'mods\ViceHook.dll'))) { return $have }
-        # The new copy is made whole beside the old one and then takes its place: a failure leaves the old one as it was.
-        if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force }
-        New-Item -ItemType Directory -Force $new | Out-Null
+        # Play may use a complete older copy offline. Tools must report a failed refresh.
+        if (!$x -or !(Test-KeroseneTree $x)) { return (!$fresh -and $have) }
+        [void][IO.Directory]::CreateDirectory($new)
         Copy-Item -LiteralPath (Join-Path $x 'mods') $new -Recurse -Force -ErrorAction Stop
-        Set-Content -LiteralPath (Join-Path $new 'version.txt') $KeroseneTag
-        if (-not (Test-Path -LiteralPath (Join-Path $new 'mods\ViceHook.dll'))) { return $have }
-        if (Test-Path -LiteralPath $KeroseneDir) { Remove-Item -LiteralPath $KeroseneDir -Recurse -Force -ErrorAction Stop }
-        [IO.Directory]::Move($new, $KeroseneDir)
-        Get-ChildItem -LiteralPath $KeroseneDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+        Set-Content -LiteralPath (Join-Path $new 'version.txt') $KeroseneTag -ErrorAction Stop
+        Get-ChildItem -LiteralPath $new -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+        if (!(Test-KeroseneTree $new)) { return (!$fresh -and $have) }
+        $had = [IO.Directory]::Exists($KeroseneDir)
+        if ($had) {
+            if ([IO.Directory]::Exists($old)) { $old = "$new.previous" }
+            [IO.Directory]::Move($KeroseneDir, $old)
+        }
+        try { [IO.Directory]::Move($new, $KeroseneDir) }
+        catch {
+            if ($had -and ![IO.Directory]::Exists($KeroseneDir)) { [IO.Directory]::Move($old, $KeroseneDir) }
+            throw
+        }
+        if ($had) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
         $true
-    } catch { Test-Path -LiteralPath (Join-Path $KeroseneDir 'mods\ViceHook.dll') }
+    } catch { !$fresh -and (Test-KeroseneTree $KeroseneDir) }
     finally {
         foreach ($d in $tmp, $new) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue } }
     }
 }
 function Set-Kerosene($on) {
     $mods = Join-Path $Root 'mods'
-    $patched = Join-Path $Root 'kerosene-patched\Kerosene.asi'
-    # An install without kerosene-patched (only jaxe.ps1 copied over an older one) takes the release's own Kerosene.asi:
-    # without it, this said "could not be downloaded (offline?)" while the download had worked.
-    if ($on -and (Get-Kerosene) -and -not (Test-Path -LiteralPath $patched)) { $patched = Join-Path $KeroseneDir 'mods\Kerosene.asi' }
-    if ($on -and (Test-Path -LiteralPath $patched) -and (Get-Kerosene)) {
-        New-Item -ItemType Directory -Force $mods | Out-Null
-        Copy-Item -LiteralPath (Join-Path $KeroseneDir 'mods\ViceHook.dll') $mods -Force -ErrorAction SilentlyContinue
-        Copy-Item -LiteralPath $patched $mods -Force -ErrorAction SilentlyContinue
-        # Its data folder: the player's settings.ini in it is kept.
-        & robocopy (Join-Path $KeroseneDir 'mods\Kerosene') (Join-Path $mods 'Kerosene') /E /XF settings.ini /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
-        return (Test-Path -LiteralPath (Join-Path $mods 'ViceHook.dll'))
+    if ($on) {
+        if (!(Get-Kerosene)) { return $false }
+        $patched = Join-Path $Root 'kerosene-patched\Kerosene.asi'
+        # Launcher-only updates may lack the rebuilt menu. Keep the upstream host and menu paired.
+        if (![IO.File]::Exists($patched)) { $patched = Join-Path $KeroseneDir 'mods\Kerosene.asi' }
+        try {
+            [void][IO.Directory]::CreateDirectory($mods)
+            & robocopy (Join-Path $KeroseneDir 'mods\Kerosene') (Join-Path $mods 'Kerosene') /E /XF settings.ini /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+            if ($LASTEXITCODE -ge 8) { return $false }
+            Install-PackageFiles $mods @("$KeroseneDir\mods\ViceHook.dll", $patched)
+            return $true
+        } catch { return $false }
     }
     # Off: host and menu go, so nothing of it loads; its settings in mods\Kerosene stay.
     foreach ($f in 'ViceHook.dll', 'Kerosene.asi') { Remove-Item -LiteralPath (Join-Path $mods $f) -Force -ErrorAction SilentlyContinue }
@@ -2657,10 +2728,14 @@ function Set-Kerosene($on) {
 }
 function Update-Kerosene {
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update Kerosene.' 'OK' 'Warning' | Out-Null; return }
-    $ok = Get-Kerosene $true
-    $kv = "$(Get-Content -LiteralPath (Join-Path $KeroseneDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
-    if (-not $ok -or $kv -ne $KeroseneTag) { Show-Msg "Kerosene $KeroseneTag could not be downloaded (offline?)$(if ($ok -and $kv) { "; $kv stays" }). Try again later." 'OK' 'Warning' | Out-Null; return }
-    if ($s.Kerosene -eq 'On') { [void](Set-Kerosene $true) }
+    if (!(Get-Kerosene $true)) {
+        Show-Msg ((TL 'pkg.menuFailed' 'Could not download or install Kerosene {0}. Check your connection and folder permissions, then retry Update Kerosene.') -f $KeroseneTag) 'OK' 'Warning' | Out-Null
+        return
+    }
+    if ($s.Kerosene -eq 'On' -and !(Set-Kerosene $true)) {
+        Show-Msg (TL 'pkg.menuLocked' 'Kerosene downloaded but could not be activated. Close programs using the mods folder and retry Update Kerosene.') 'OK' 'Warning' | Out-Null
+        return
+    }
     $newer = ''
     try {
         $rel = Invoke-Background {
@@ -2670,7 +2745,7 @@ function Update-Kerosene {
         if ($script:closing) { return }
         if ($rel.tag_name -and $rel.tag_name -ne $KeroseneTag) { $newer = " Kerosene $($rel.tag_name) is out upstream: it comes with a jaxe update (rebuilt without the pad combo and quick keys)." }
     } catch {}
-    Show-Msg "Kerosene $KeroseneTag is installed and checked.$newer" | Out-Null
+    Show-Msg (((TL 'pkg.menuReady' 'Kerosene {0} is installed and checked.') -f $KeroseneTag) + $newer) | Out-Null
 }
 
 # DirectX 12 Agility SDK runtime (Microsoft, redistributable) in bin\D3D12. jaxe.exe names the one version it runs with
@@ -2679,29 +2754,30 @@ function Update-Kerosene {
 # Tools > Update DirectX does the same on demand. Each jaxe update moves the exe and this pin to the newest SDK.
 $AgilityVer = '1.621.0'
 $AgilitySha = '560FB6B1904812529FB505A71840674EC1F34BBE48FBA47729170370CDAF0141'
-function Test-Agility {
-    $core = Join-Path $Bin 'D3D12\D3D12Core.dll'
-    (Test-Path -LiteralPath $core) -and "$((Get-Item -LiteralPath $core).VersionInfo.FileVersion)".StartsWith("$AgilityVer.")
+function Test-Agility([string]$dir = "$Bin\D3D12") {
+    foreach ($file in 'D3D12Core.dll','d3d12SDKLayers.dll') {
+        $path = Join-Path $dir $file
+        if (![IO.File]::Exists($path) -or !"$((Get-Item -LiteralPath $path -ErrorAction SilentlyContinue).VersionInfo.FileVersion)".StartsWith("$AgilityVer.")) { return $false }
+    }
+    $true
 }
 function Get-Agility([bool]$force = $false) {
     if (-not $force -and (Test-Agility)) { return $true }
     $tmp = Join-Path $env:TEMP "jaxe-agility-$(Get-Random)"
     try {
         $x = Invoke-Background $PinnedFetch @("https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/$AgilityVer/microsoft.direct3d.d3d12.$AgilityVer.nupkg", $AgilitySha, $tmp) 120
-        if (-not $x) { return (Test-Agility) }
+        if (!$x) { return $false }
         $src = Join-Path $x 'build\native\bin\x64'
-        $to = Join-Path $Bin 'D3D12'
-        New-Item -ItemType Directory -Force $to | Out-Null
-        foreach ($f in 'D3D12Core.dll', 'd3d12SDKLayers.dll') { Copy-Item -LiteralPath (Join-Path $src $f) $to -Force -ErrorAction Stop }
-        Get-ChildItem -LiteralPath $to -File | Unblock-File -ErrorAction SilentlyContinue
+        if (!(Test-Agility $src)) { return $false }
+        Install-PackageFiles "$Bin\D3D12" @("$src\D3D12Core.dll", "$src\d3d12SDKLayers.dll")
         Test-Agility
-    } catch { Test-Agility }
+    } catch { $false }
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 }
 function Update-Agility {
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update DirectX.' 'OK' 'Warning' | Out-Null; return }
-    if (Get-Agility $true) { Show-Msg "DirectX 12 Agility SDK $AgilityVer is installed and checked (the version this jaxe build runs with)." | Out-Null }
-    else { Show-Msg 'The DirectX 12 Agility SDK could not be downloaded (offline?). Try again later.' 'OK' 'Warning' | Out-Null }
+    if (Get-Agility $true) { Show-Msg ((TL 'pkg.sdkReady' 'DirectX 12 Agility SDK {0} is installed and checked (the version this jaxe build runs with).') -f $AgilityVer) | Out-Null }
+    else { Show-Msg ((TL 'pkg.sdkFailed' 'Could not download or install DirectX 12 Agility SDK {0}. Check your connection, close programs using the D3D12 folder and retry Update DirectX.') -f $AgilityVer) 'OK' 'Warning' | Out-Null }
 }
 
 # OptiScaler (GPL-3.0, nightly, shipped in optiscaler\): drives (a) OptiFG -> XeFG with XeLL low latency and MFG
@@ -4105,9 +4181,9 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     if ($s.Multiplayer -ne 'On') { [void](Set-Sixm $false) }
     # Kerosene loads through the mods folder; tested with multiplayer and the mod menu together (12-11).
     $keroOn = $s.Kerosene -eq 'On' -and $s.Mods -ne 'Off' -and ($s.Multiplayer -ne 'On' -or $viseFixed)
-    if ($keroOn -and -not (Set-Kerosene $true)) { Show-Msg 'Kerosene could not be downloaded (offline?). The game starts without it.' | Out-Null }
+    if ($keroOn -and -not (Set-Kerosene $true)) { Show-Msg 'Kerosene could not be installed or activated. Close the game and retry Tools > Update Kerosene.' | Out-Null }
     if (-not $keroOn) { [void](Set-Kerosene $false) }
-    if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with, and it could not be downloaded (offline?). The game may not start: try Tools > Update DirectX when online." 'OK' 'Warning' | Out-Null }
+    if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with. The game may not start. Check your connection and folder permissions, then retry Tools > Update DirectX." 'OK' 'Warning' | Out-Null }
     if (-not $TuneInput) { Initialize-Cache }
     # Sync-FromGame reads the window, which would replace the current Tune step with the player's picks.
     if (-not $TuneInput) { [void](Sync-FromGame) }
@@ -4280,7 +4356,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
             else { Protect-ReportSecrets "$($_.Name)=$($_.Value)" }
         }) +
         @($(if ($viseOn) { Get-ViseInfo } elseif ($s.ModMenu -eq 'On') { 'vise: left out (multiplayer is on)' } else { 'vise: off' })) |
-        Set-Content "$Root\logs\settings-$stamp.txt"
+        Set-Content -LiteralPath "$Root\logs\settings-$stamp.txt"
     # Keep snapshots outside the six recent files and the automatic report upload. No GUI means no choice list.
     if ($choices) {
         try {
@@ -4600,9 +4676,9 @@ function Import-SaveFrom($file, $quiet, [switch]$Restore) {
 
 function Show-SavePicker([switch]$Restore) {
     Read-Form
-    if (!(Set-Title $s.GameDir) -or !$TitleId) { Show-Msg 'Pick the game folder first.' 'OK' 'Warning' | Out-Null; return }
-    $verb = if ($Restore) { 'Restore' } else { 'Import' }
-    $dlg = New-UiDialog "$verb save" 680 460 -Resizable
+    if (!(Set-Title $s.GameDir) -or !$TitleId) { Show-Msg (TL 'save.pickGame' 'Pick the game folder first.') 'OK' 'Warning' | Out-Null; return }
+    $title = if ($Restore) { TL 'save.restore' 'Restore save' } else { TL 'save.import' 'Import save' }
+    $dlg = New-UiDialog $title 680 460 -Resizable
     $dlg.Win.MinWidth = 400
     $dlg.Win.MinHeight = 260
     $list = New-Object Windows.Controls.ScrollViewer
@@ -4612,7 +4688,7 @@ function Show-SavePicker([switch]$Restore) {
     [void]$dlg.Body.Children.Add($list)
     $items = @(Get-SaveSources -Restore:$Restore | Sort-Object Date -Descending)
     if (!$items.Count) {
-        $hint = if ($Restore) { 'No compatible backups found yet.' } else { 'No compatible saves detected. Browse to a folder containing your saves.' }
+        $hint = if ($Restore) { (TL 'save.noBackup' 'No compatible backups found yet.') } else { (TL 'save.noSaves' 'No compatible saves detected. Browse to a folder containing your saves.') }
         [void]$stack.Children.Add((New-Tb $hint 14 'MutedBrush' -Wrap))
     }
     foreach ($item in $items) {
@@ -4623,21 +4699,26 @@ function Show-SavePicker([switch]$Restore) {
         $lines = New-Stack
         $heading = "$($item.Name)    $($item.Date.ToString('yyyy-MM-dd HH:mm:ss'))"
         [void]$lines.Children.Add((New-Tb $heading 14 'TextBrush' 'SemiBold' -Wrap))
-        [void]$lines.Children.Add((New-Tb "Slots  $($item.Slots)" 13 'AccentBrush' -Wrap))
+        [void]$lines.Children.Add((New-Tb ("$(TL 'save.slots' 'Slots')  $($item.Slots)") 13 'AccentBrush' -Wrap))
         [void]$lines.Children.Add((New-Tb $item.Path 12 'MutedBrush' -Wrap))
         $button.Content = $lines
         $button.Add_Click({ $w = [Windows.Window]::GetWindow($this); $w.Tag = $this.Tag; $w.Close() })
         [void]$stack.Children.Add($button)
     }
     if (!$Restore) {
-        [void](Add-DialogButton $dlg 'Browse...' 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'browse'; $w.Close() })
+        [void](Add-DialogButton $dlg (TL 'save.browse' 'Browse...') 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'browse'; $w.Close() })
     }
-    [void](Add-DialogButton $dlg 'Cancel' 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+    [void](Add-DialogButton $dlg (TL 'fb.cancel' 'Cancel') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
     [void]$dlg.Win.ShowDialog()
     $picked = $dlg.Win.Tag
-    if ($picked -eq 'browse') { $picked = Select-Folder 'Pick an installation, data or saves folder' }
+    if ($picked -eq 'browse') { $picked = Select-Folder (TL 'save.folder' 'Pick an installation, data or saves folder') }
     if (!$picked) { return }
-    if ((Show-Msg "$verb from $picked? All current slots will be backed up and replaced. Close both games before continuing." 'YesNo' 'Question') -eq 'Yes') {
+    $confirm = if ($Restore) {
+        TL 'save.restoreConfirm' 'Restore from {0}? All current slots will be backed up and replaced. Close both games before continuing.'
+    } else {
+        TL 'save.importConfirm' 'Import from {0}? All current slots will be backed up and replaced. Close both games before continuing.'
+    }
+    if ((Show-Msg ($confirm -f $picked) 'YesNo' 'Question') -eq 'Yes') {
         Import-SaveFrom $picked $false -Restore:$Restore
     }
 }
@@ -4645,21 +4726,32 @@ function Show-SavePicker([switch]$Restore) {
 function ConvertTo-Version($tag) { if ("$tag" -match '^v?(\d+(\.\d+){1,3})') { [version]$Matches[1] } }
 # GitHub also hosts engine-only downloads and diagnostic reports. Match the
 # full package to its tag, including the first "jaxe-v..." release.
+function Get-LauncherPackage($r, [switch]$Catalog) {
+    if ($r.draft -or $r.prerelease -or $r.tag_name -notmatch '^(?:jaxe-)?v([0-9]+(?:\.[0-9]+){1,3})\z') { return }
+    $number = $Matches[1]
+    try { [void][version]$number } catch { return }
+    $name = "jaxe-v$number.zip"
+    $files = @($r.assets | Where-Object { $_.name -eq $name })
+    if ($files.Count -ne 1 -or $files[0].name -cne $name) { return }
+    $asset = $files[0]
+    $path = "releases/download/$($r.tag_name)/$name"
+    # Switch Version uses the GitHub catalog. Check Updates also supports
+    # the fallback server, where Install-Update verifies SHA256SUMS.txt.
+    if ($asset.browser_download_url -cne "https://github.com/$MirrorRepo/$path" -and
+            ($Catalog -or $asset.browser_download_url -cne "https://git.gtahub.st/$Repo/$path")) { return }
+    if ($Catalog -and ($asset.size -le 0 -or $asset.digest -notmatch '^sha256:[a-f0-9]{64}$')) { return }
+    $asset
+}
 function Get-LauncherReleases($releases) {
     $seen = @{}
     foreach ($r in $releases) {
-        if ($r.draft -or $r.prerelease -or $r.tag_name -notmatch '^(?:jaxe-)?v(\d+(?:\.\d+){1,3})$') { continue }
-        $number = $Matches[1]
-        try { $build = [version]$number } catch { continue }
-        if ($seen.ContainsKey($number)) { continue }
-        $name = "jaxe-v$number.zip"
-        $url = "https://github.com/$MirrorRepo/releases/download/$($r.tag_name)/$name"
-        $asset = $r.assets | Where-Object { $_.name -ceq $name -and $_.browser_download_url -ceq $url -and
-            $_.size -gt 0 -and $_.digest -match '^sha256:[a-f0-9]{64}$' } | Select-Object -First 1
+        $asset = Get-LauncherPackage $r -Catalog
         if (!$asset) { continue }
+        $number = $asset.name -replace '^jaxe-v|\.zip$',''
+        if ($seen.ContainsKey($number)) { continue }
         $seen[$number] = $true
         [pscustomobject]@{
-            Build = $build; Number = $number; tag_name = $r.tag_name; assets = @($asset)
+            Build = [version]$number; Number = $number; tag_name = $r.tag_name; assets = @($asset)
             Date = ([datetime]$r.published_at).ToString('yyyy-MM-dd')
             html_url = "https://github.com/$MirrorRepo/releases/tag/$($r.tag_name)"
         }
@@ -4688,16 +4780,16 @@ function Show-ReleaseSelector {
         $result = Get-LauncherReleasePage $page
         if ($script:closing) { return }
         if (!$result -or $result.Error) {
-            $why = if ($result) { $result.Error } else { 'Request timed out.' }
-            Show-Msg "Could not load GitHub releases. $why" 'OK' 'Warning' | Out-Null
+            $why = if ($result) { $result.Error } else { (TL 'release.timeout' 'Request timed out.') }
+            Show-Msg ((TL 'release.failed' 'Could not load GitHub releases. {0}') -f $why) 'OK' 'Warning' | Out-Null
             return
         }
         $items = @(Get-LauncherReleases $result.Rows | Sort-Object Build -Descending)
-        $dlg = New-UiDialog 'Switch Jaxe version' 620 560 -Resizable
+        $dlg = New-UiDialog (TL 'release.title' 'Switch Jaxe version') 620 560 -Resizable
         $dlg.Win.MinWidth = 460; $dlg.Win.MinHeight = 340
         $layout = New-Grid @('*') @('Auto', '*')
         [void]$dlg.Body.Children.Add($layout)
-        $info = New-Tb "Installed   $Version     /     Stable releases from GitHub" 14 'MutedBrush' -Wrap
+        $info = New-Tb ((TL 'release.info' 'Installed   {0}     /     Stable releases from GitHub') -f $Version) 14 'MutedBrush' -Wrap
         $info.Margin = '0,0,0,12'
         [void]$layout.Children.Add($info)
         $scroll = New-Object Windows.Controls.ScrollViewer
@@ -4705,7 +4797,7 @@ function Show-ReleaseSelector {
         $rows = New-Stack
         $scroll.Content = $rows
         [void]$layout.Children.Add((Set-Cell $scroll 0 1))
-        if (!$items.Count) { [void]$rows.Children.Add((New-Tb 'No compatible releases on this page.' 14 'MutedBrush')) }
+        if (!$items.Count) { [void]$rows.Children.Add((New-Tb (TL 'release.empty' 'No compatible releases on this page.') 14 'MutedBrush')) }
         foreach ($item in $items) {
             $card = New-Card '14,12'; $card.Margin = '0,0,8,8'
             $row = New-Grid @('*','Auto','Auto')
@@ -4716,19 +4808,22 @@ function Show-ReleaseSelector {
             $details = New-Tb ("{0}   /   {1:N1} MiB" -f $item.Date, ($item.assets[0].size / 1MB)) 12 'MutedBrush'
             [void](Add-Kids $lines @($label, $details))
             [void]$row.Children.Add($lines)
-            $notes = New-Btn 'Notes' 'BtnGhost'; $notes.Tag = $item.html_url
+            $notes = New-Btn (TL 'release.notes' 'Notes') 'BtnGhost'; $notes.Tag = $item.html_url
             $notes.Margin = '0,0,8,0'
             $notes.Add_Click({ Start-Process -FilePath $this.Tag })
             [void]$row.Children.Add((Set-Cell $notes 1))
-            $action = if ($item.Build -eq $installed) { 'Installed' } elseif ($installed -and $item.Build -lt $installed) { 'Roll back' } else { 'Install' }
-            $pick = New-Btn $action $(if ($action -eq 'Install') { 'BtnAccent' } else { 'Btn' })
+            $rollback = $installed -and $item.Build -lt $installed
+            $action = if ($item.Build -eq $installed) { TL 'release.installed' 'Installed' }
+                elseif ($rollback) { TL 'release.rollback' 'Roll back' }
+                else { TL 'release.install' 'Install' }
+            $pick = New-Btn $action $(if (!$rollback -and $item.Build -ne $installed) { 'BtnAccent' } else { 'Btn' })
             $pick.MinWidth = 106; $pick.IsEnabled = $item.Build -ne $installed; $pick.Tag = $item
             $pick.Add_Click({ $w = [Windows.Window]::GetWindow($this); $w.Tag = $this.Tag; $w.Close() })
             [void]$row.Children.Add((Set-Cell $pick 2))
             [void]$rows.Children.Add($card)
         }
-        if ($page -gt 1) { [void](Add-DialogButton $dlg 'Newer' 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'newer'; $w.Close() }) }
-        if ($result.More) { [void](Add-DialogButton $dlg 'Older' 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'older'; $w.Close() }) }
+        if ($page -gt 1) { [void](Add-DialogButton $dlg (TL 'release.newer' 'Newer') 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'newer'; $w.Close() }) }
+        if ($result.More) { [void](Add-DialogButton $dlg (TL 'release.older' 'Older') 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'older'; $w.Close() }) }
         [void](Add-DialogButton $dlg (TL 'ui.close' 'Close') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
         [void]$dlg.Win.ShowDialog()
         $choice = $dlg.Win.Tag
@@ -4737,9 +4832,9 @@ function Show-ReleaseSelector {
             if ($choice -eq 'older') { $page++ } else { $page-- }
             continue
         }
-        $question = "Switch from $Version to $($choice.Number)? The launcher will restart. Your settings, saves and bindings stay in place."
+        $question = (TL 'release.confirm' 'Switch from {0} to {1}? The launcher will restart. Your settings, saves and bindings stay in place.') -f $Version, $choice.Number
         if ($installed -and $choice.Build -lt $installed) {
-            $question += [Environment]::NewLine + 'Older launchers may lack this selector. Use Check Updates to return to the latest release.'
+            $question += [Environment]::NewLine + (TL 'release.olderHint' 'Older launchers may lack this selector. Use Check Updates to return to the latest release.')
         }
         if ((Show-Msg $question 'YesNo' 'Question') -eq 'Yes') { Install-Update $choice }
         return
@@ -4780,12 +4875,14 @@ function Install-LauncherFiles($source, [string]$build) {
     try {
         # A newer shader left in the folder can still be loaded by an older
         # engine. Switch the shipped pack as a unit, without replacing bin.
+        $updating = 'bin\shader-replace'
         if ([IO.Directory]::Exists("$source\bin\shader-replace") -and [IO.Directory]::Exists("$Root\bin\shader-replace")) {
             [void][IO.Directory]::CreateDirectory("$backup\bin")
             [IO.Directory]::Move("$Root\bin\shader-replace", "$backup\bin\shader-replace")
             $saved.Push('bin\shader-replace')
         }
         foreach ($rel in @($files) + 'version.txt') {
+            $updating = $rel
             $to = Join-Path $Root $rel
             if ([IO.Directory]::Exists($to)) { throw "A directory is in the way of $rel." }
             if ([IO.File]::Exists($to)) {
@@ -4799,6 +4896,7 @@ function Install-LauncherFiles($source, [string]$build) {
         }
         # Extra shaders might be custom additions. Keep the old pack outside
         # the engine's search path if this release doesn't ship every file.
+        $updating = 'bin\shader-replace'
         $pack = "$backup\bin\shader-replace"
         if ([IO.Directory]::Exists($pack)) {
             $extra = Get-ChildItem -LiteralPath $pack -File -Force -Recurse |
@@ -4810,7 +4908,7 @@ function Install-LauncherFiles($source, [string]$build) {
         }
         $clean = $true
     } catch {
-        $failure = $_.Exception.Message
+        $failure = "[$updating] $($_.Exception.Message)"
         try {
             foreach ($rel in $written) { [IO.File]::Delete("$Root\$rel") }
             foreach ($rel in $saved) {
@@ -4831,8 +4929,8 @@ function Install-LauncherFiles($source, [string]$build) {
 }
 
 function Install-Update($r) {
-    $asset = $r.assets | Where-Object { $_.name -match '^jaxe-v\d+(?:\.\d+){1,3}\.zip$' } | Select-Object -First 1
-    if (!$asset) { Show-Msg 'This release has no compatible package.' 'OK' 'Warning' | Out-Null; return }
+    $asset = Get-LauncherPackage $r
+    if (!$asset) { Show-Msg (TL 'release.noMatch' 'No compatible package matches the release tag.') 'OK' 'Warning' | Out-Null; return }
     $tmp = Join-Path $env:TEMP ('jaxe-update-' + [guid]::NewGuid())
     try {
         Assert-LauncherIdle
@@ -4843,13 +4941,20 @@ function Install-Update($r) {
         # GitHub gives each asset a sha256 digest; git.gtahub.st (the fallback) does not, so its download went
         # unchecked (Fluxer 12-18). There the release's SHA256SUMS.txt names the zip's hash instead.
         $sumsUrl = [string](@($r.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' }) | Select-Object -First 1).browser_download_url
+        $stages = @{
+            Download = TL 'release.downloadFailed' 'Package download failed.'
+            Verify = TL 'release.verifyFailed' 'Package verification failed.'
+            Extract = TL 'release.extractFailed' 'Package extraction failed.'
+        }
         $got = Invoke-Background {
-            param($Url, $Size, $Digest, $Zip, $Out, $SumsUrl)
+            param($Url, $Size, $Digest, $Zip, $Out, $SumsUrl, $Stages)
             $ErrorActionPreference = 'Stop'
             $ProgressPreference = 'SilentlyContinue'
+            $step = $Stages.Download
             try {
                 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
                 Invoke-WebRequest $Url -OutFile $Zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 600
+                $step = $Stages.Verify
                 $len = (Get-Item -LiteralPath $Zip).Length
                 if ($Size -gt 0 -and $len -ne $Size) { return "Incomplete download ($len of $Size bytes)." }
                 if (-not $Digest -and $SumsUrl) {
@@ -4864,11 +4969,12 @@ function Install-Update($r) {
                 if ("sha256:$((Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash)" -ne $Digest.ToUpperInvariant().Replace('SHA256:', 'sha256:')) {
                     return 'The download failed SHA-256 verification.'
                 }
+                $step = $Stages.Extract
                 Add-Type -AssemblyName System.IO.Compression.FileSystem
                 [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Out)
                 'ok'
-            } catch { "$($_.Exception.Message)" }
-        } @($asset.browser_download_url, [int64]$asset.size, [string]$asset.digest, $zip, $out, $sumsUrl) 900
+            } catch { "$step $($_.Exception.Message)" }
+        } @($asset.browser_download_url, [int64]$asset.size, [string]$asset.digest, $zip, $out, $sumsUrl, $stages) 900
         if ($script:closing) { return }
         if ($got -ne 'ok') { throw $(if ($got) { $got } else { 'The download timed out.' }) }
         $src = @(Get-ChildItem -LiteralPath $out -Recurse -File -Filter 'jaxe.ps1')
@@ -4900,14 +5006,14 @@ function Check-Update([switch]$BeforePlay) {
         }
     } @($MirrorRepo, $Repo) 22
     if ($script:closing) { return }
-    $asset = $r.assets | Where-Object { $_.name -match '^jaxe-v.+\.zip$' } | Select-Object -First 1
+    $asset = Get-LauncherPackage $r
     $latest = if ($asset) { $asset.name -replace '^jaxe-v|\.zip$', '' }
     $new = ConvertTo-Version $latest
     $mine = ConvertTo-Version $Version
     if (-not $new) {
         $reason = if ($r.Error) { "Could not check for updates: $($r.Error)" }
                   elseif (-not $r) { 'Could not reach the update server.' }
-                  else { 'No valid release of this build found.' }
+                  else { TL 'release.noMatch' 'No compatible package matches the release tag.' }
         if ($BeforePlay) { return ((Show-Msg "$reason`nPlay the installed version anyway?" 'YesNo' 'Warning') -eq 'Yes') }
         Show-Msg $reason 'OK' 'Warning' | Out-Null
         return
@@ -5556,6 +5662,14 @@ function Start-Compile {
         # A read-only log folder should still allow compilation in the console.
         Show-Msg 'Unable to save the compiler log. Progress will appear in a separate window.' 'OK' 'Warning' | Out-Null
     }
+    # Save the identity of this attempt, even if the player updates before exporting logs.
+    $compileStarted = [DateTime]::UtcNow.ToString('o')
+    $compileVersion = if ($Version -match '^\d+(?:\.\d+){1,3}\z') { $Version } else { 'unknown' }
+    $compileHash = 'unknown'
+    if ($redirect.Count) {
+        try { $compileHash = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256 -ErrorAction Stop).Hash }
+        catch { Write-Verbose 'Compiler hash unavailable' }
+    }
     try { $p = Start-Process -FilePath $Exe -ArgumentList 'precompile' -WorkingDirectory $Root -PassThru @redirect }
     catch {
         Show-Msg "Could not start the shader compiler. Check access to the engine and logs\compile folder. $($_.Exception.Message)" 'OK' 'Warning' | Out-Null
@@ -5590,7 +5704,12 @@ function Start-Compile {
         $p.WaitForExit()
         $exit = $p.ExitCode
         if ($redirect.Count) {
-            try { [IO.File]::WriteAllText("$prefix.txt", "exit_code=$exit") }
+            try {
+                [IO.File]::WriteAllLines("$prefix.txt", [string[]]@(
+                    "exit_code=$exit", "started_utc=$compileStarted",
+                    "launcher_version=$compileVersion", "engine_sha256=$compileHash"
+                ))
+            }
             catch { Write-Verbose $_ }
         }
     } finally {
@@ -9468,6 +9587,89 @@ ui.unknown|bilinmiyor
 ui.version|S\u00fcr\u00fcm
 ui.vramUnknown|VRAM bilinmiyor
 ui.yourCard|SEN\u0130N KARTIN
+tool.Switch Version|S\u00fcr\u00fcm De\u011fi\u015ftir
+ui.checkOnPlayTip|Oyna d\u00fc\u011fmesine her bast\u0131\u011f\u0131nda yeni bir Jaxe s\u00fcr\u00fcm\u00fc olup olmad\u0131\u011f\u0131n\u0131 denetle. Y\u00fcklemeden \u00f6nce onay iste.
+sec.Last session|Son oturum
+sec.Lighting & effects|Ayd\u0131nlatma ve efektler
+tool.Import Saves from Other Launchers|Di\u011fer Ba\u015flat\u0131c\u0131lardan Kay\u0131tlar\u0131 \u0130\u00e7e Aktar
+tooldesc.Import Saves from Other Launchers|AppData ve yak\u0131ndaki kurulumlar\u0131 otomatik olarak ara. Kay\u0131t tarihlerini ve yuvalar\u0131 incele veya ba\u015fka bir klas\u00f6r se\u00e7.
+tool.Restore Save Backup|Kay\u0131t Yede\u011fini Geri Y\u00fckle
+tooldesc.Restore Save Backup|Oyunu ba\u015flatmadan veya kay\u0131tlar\u0131 i\u00e7e aktarmadan \u00f6nceki bir yede\u011fi geri y\u00fckle. \u00d6nce mevcut kayd\u0131n yedeklenir.
+tooldesc.Switch Version|Y\u00fcklemek veya geri d\u00f6nmek istedi\u011fin GitHub s\u00fcr\u00fcm\u00fcn\u00fc se\u00e7. Tarihleri, indirme boyutlar\u0131n\u0131 ve s\u00fcr\u00fcm notlar\u0131n\u0131 incele.
+lbl.D_lens_flare_intensity|Mercek parlamas\u0131 \u015fiddeti
+help.D_lens_flare_intensity|Mercek parlamalar\u0131n\u0131 ve \u0131\u015f\u0131k halelerini %5'lik ad\u0131mlarla ayarlar. %100 se\u00e7ili \u00f6n ayar\u0131 korur. %0'da lambalar ve \u0131\u015f\u0131k demetleri yanmaya devam eder. 1.0.2.1 s\u00fcr\u00fcm\u00fcnde F10 > G\u00f6r\u00fcnt\u00fc men\u00fcs\u00fcnden an\u0131nda ayarlayabilirsin.
+lbl.DirectObjects|Do\u011frudan tampon nesneleri
+help.DirectObjects|Otomatik, Radeon profilini izler. A\u00e7\u0131k, uygun tamponlara do\u011frudan yazmay\u0131 ister. Kapal\u0131, kopyalama kullan\u0131r.
+lbl.DirectPieces|Do\u011frudan geometri aktar\u0131m\u0131
+help.DirectPieces|Deneyseldir. M\u00fcmk\u00fcn oldu\u011funda geometri verilerini do\u011frudan video belle\u011fine yazar. VRAM kullan\u0131m\u0131n\u0131 art\u0131rabilir.
+lbl.DiscordPresence|Discord etkinlik durumu
+help.DiscordPresence|Ba\u015flat\u0131c\u0131da oldu\u011funu veya ne kadar s\u00fcredir oynad\u0131\u011f\u0131n\u0131 Discord'da g\u00f6sterir. Bu bilgisayarda Discord a\u00e7\u0131k olmal\u0131d\u0131r. Kapal\u0131yken ba\u015flat\u0131c\u0131 Discord'a ba\u011flanmaz.
+lbl.GhostStrength|Mercek yans\u0131mas\u0131 \u015fiddeti
+help.GhostStrength|Mercekteki soluk yans\u0131malar\u0131 ayarlar. %0 yans\u0131malar\u0131 kald\u0131r\u0131r, %100 \u00f6zg\u00fcn g\u00f6r\u00fcn\u00fcm\u00fc korur.
+lbl.HeatHaze|S\u0131cak hava dalgalanmas\u0131
+help.HeatHaze|S\u0131cak yollar\u0131n ve motorlar\u0131n \u00fczerindeki hava dalgalanmas\u0131n\u0131 g\u00f6sterir. Oyundaki gibi varsay\u0131lan olarak a\u00e7\u0131kt\u0131r. Kapal\u0131yken oyun bu efekti atlar, g\u00f6r\u00fcnt\u00fc ve g\u00f6ky\u00fcz\u00fc dalgalanmaz. Ayar\u0131 de\u011fi\u015ftirince birka\u00e7 g\u00f6lgelendirici bir defaya mahsus yeniden derlenir. Bu birka\u00e7 saniye s\u00fcrer. VODKA'dan (skuza) uyarlanm\u0131\u015ft\u0131r.
+lbl.LensBloom|I\u015f\u0131k yay\u0131lmas\u0131
+help.LensBloom|Yumu\u015fak, \u0131\u015f\u0131k halelerini %65'e d\u00fc\u015f\u00fcr\u00fcr ve parlak alanlar\u0131n \u00e7evresindeki \u0131\u015f\u0131k yay\u0131lmas\u0131n\u0131 yumu\u015fat\u0131r. Yerel, her ikisinin de \u00f6zg\u00fcn \u015fiddetini korur.
+lbl.LensEffects|Mercek efektleri
+help.LensEffects|Parlamay\u0131 azaltmak i\u00e7in Yumu\u015fak, kendin ayarlamak i\u00e7in \u00d6zel se\u00e7ene\u011fini kullan. Yerel, \u00f6zg\u00fcn \u0131\u015f\u0131k \u00e7izgilerini, yans\u0131malar\u0131 ve \u0131\u015f\u0131k yay\u0131lmas\u0131n\u0131 geri getirir. Mercek parlamas\u0131 \u015fiddeti ba\u011f\u0131ms\u0131zd\u0131r. De\u011fi\u015fiklikler oyunu bir sonraki ba\u015flat\u0131\u015f\u0131nda uygulan\u0131r.
+lbl.LensExposure|Pozlama (deneysel)
+help.LensExposure|Ayd\u0131nlatma de\u011fi\u015fimlerinde olu\u015fan ani parlamalara y\u00f6nelik d\u00fczeltmeleri dener. Ge\u00e7i\u015fleri dengele se\u00e7ene\u011fi GPU e\u015fitlemesi ekler ve performans\u0131 d\u00fc\u015f\u00fcrebilir. Otomatik pozlamada sahneyi FSR veya DLSS \u00f6l\u00e7er. Varsay\u0131lan, oyunun ayar\u0131n\u0131 kullan\u0131r.
+lbl.LensPrecision|Hassasiyet (deneysel)
+help.LensPrecision|Parlama veya \u0131\u015f\u0131k yay\u0131lmas\u0131 i\u00e7in daha hassas hesaplamalar\u0131 dener. Titreyen \u00e7izgiler i\u00e7in Parlama, yan\u0131p s\u00f6nen parlak noktalar i\u00e7in I\u015f\u0131k yay\u0131lmas\u0131 se\u00e7ene\u011fini dene. Varsay\u0131lan, normal hesaplamalar\u0131 korur.
+lbl.MemoryManagement|Bellek y\u00f6netimi
+help.MemoryManagement|Otomatik, etkin harici GPU'nun kapasitesini ve Windows'un anl\u0131k bellek b\u00fct\u00e7esini kullan\u0131r. 6, 8, 10 ve 12 GB kartlarda bellek darald\u0131\u011f\u0131nda bo\u015fta kalan kaynaklar\u0131 serbest b\u0131rak\u0131r ve doku ayr\u0131nt\u0131s\u0131n\u0131 azalt\u0131r. 6 GB profili deneyseldir. Kapal\u0131, bu profili devre d\u0131\u015f\u0131 b\u0131rak\u0131r. Bir sonraki ba\u015flatmada uygulan\u0131r.
+lbl.MeshGuard|Dolayl\u0131 mesh dispatch denetimi
+help.MeshGuard|Deneysel olarak dolayl\u0131 mesh dispatch parametrelerini GPU'da denetler. Otomatik, RX 6700M, 6700 XT, 7900 XT ve 7900 XTX kartlar\u0131nda etkinle\u015fir. Varsay\u0131lan olarak kapal\u0131d\u0131r. Bir testte kare h\u0131z\u0131 yakla\u015f\u0131k yar\u0131ya d\u00fc\u015ft\u00fc. Yaln\u0131zca kart\u0131n kilitleniyorsa a\u00e7.
+lbl.StarburstStrength|I\u015f\u0131k \u00e7izgilerinin \u015fiddeti
+help.StarburstStrength|Parlak \u0131\u015f\u0131klar\u0131n \u00e7evresindeki \u00e7izgileri ayarlar. Her parlama ge\u00e7i\u015fi bu \u015fiddeti kullan\u0131r. %0 \u00e7izgileri kald\u0131r\u0131r, %100 \u00f6zg\u00fcn g\u00f6r\u00fcn\u00fcm\u00fc korur.
+lbl.UploadMode|GPU'ya veri aktar\u0131m\u0131
+help.UploadMode|Oyun verilerini ekran kart\u0131na aktar\u0131r. Otomatik, desteklendi\u011finde fazladan bir kopyalamay\u0131 atlayabilir. A\u015famal\u0131, kopyalar\u0131 s\u0131raya al\u0131r. Kapal\u0131, kar\u015f\u0131la\u015ft\u0131rma i\u00e7in do\u011frudan aktar\u0131m\u0131 devre d\u0131\u015f\u0131 b\u0131rak\u0131r. Normal aktar\u0131mlar s\u00fcrer. Destek ayr\u0131nt\u0131lar\u0131 i\u00e7in Oyna > Bu bilgisayar > ReBAR b\u00f6l\u00fcm\u00fcne bak.
+lbl.UploadReserve|GPU aktar\u0131mlar\u0131 i\u00e7in bo\u015f bellek
+help.UploadReserve|GPU'ya do\u011frudan veri aktar\u0131m\u0131na karar verirken yerel bellek b\u00fct\u00e7esinin bu kadar\u0131n\u0131 bo\u015f tutmaya \u00e7al\u0131\u015f\u0131r. Ay\u0131rma s\u0131ras\u0131nda denetlenir. Kapal\u0131, mevcut s\u0131n\u0131rlar\u0131 kullan\u0131r.
+opt.Soft|Yumu\u015fak
+opt.Staged|A\u015famal\u0131
+opt.Glare|Parlama
+opt.Bloom|I\u015f\u0131k yay\u0131lmas\u0131
+opt.Both|Her ikisi
+opt.Stabilize transitions|Ge\u00e7i\u015fleri dengele
+opt.Upscaler auto exposure|\u00d6l\u00e7ekleyici ile otomatik pozlama
+save.pickGame|\u00d6nce oyun klas\u00f6r\u00fcn\u00fc se\u00e7.
+save.restore|Kayd\u0131 geri y\u00fckle
+save.import|Kayd\u0131 i\u00e7e aktar
+save.noBackup|Hen\u00fcz uyumlu bir yedek bulunamad\u0131.
+save.noSaves|Uyumlu kay\u0131t bulunamad\u0131. Kay\u0131tlar\u0131n\u0131 i\u00e7eren bir klas\u00f6r se\u00e7.
+save.slots|Yuvalar
+save.browse|G\u00f6z at...
+save.folder|Kurulum, veri veya kay\u0131t klas\u00f6r\u00fcn\u00fc se\u00e7
+save.restoreConfirm|{0} konumundaki yedek geri y\u00fcklensin mi? Mevcut t\u00fcm kay\u0131t yuvalar\u0131 yedeklenip de\u011fi\u015ftirilecek. Devam etmeden \u00f6nce iki oyunu da kapat.
+save.importConfirm|{0} konumundaki kay\u0131tlar i\u00e7e aktar\u0131ls\u0131n m\u0131? Mevcut t\u00fcm kay\u0131t yuvalar\u0131 yedeklenip de\u011fi\u015ftirilecek. Devam etmeden \u00f6nce iki oyunu da kapat.
+release.timeout|\u0130stek zaman a\u015f\u0131m\u0131na u\u011frad\u0131.
+release.failed|GitHub s\u00fcr\u00fcmleri y\u00fcklenemedi. {0}
+release.title|Jaxe s\u00fcr\u00fcm\u00fcn\u00fc de\u011fi\u015ftir
+release.info|Y\u00fckl\u00fc s\u00fcr\u00fcm   {0}     /     GitHub'daki kararl\u0131 s\u00fcr\u00fcmler
+release.empty|Bu sayfada uyumlu s\u00fcr\u00fcm yok.
+release.notes|Notlar
+release.installed|Y\u00fckl\u00fc
+release.rollback|Geri d\u00f6n
+release.install|Y\u00fckle
+release.newer|Daha yeni
+release.older|Daha eski
+release.confirm|{0} s\u00fcr\u00fcm\u00fcnden {1} s\u00fcr\u00fcm\u00fcne ge\u00e7ilsin mi? Ba\u015flat\u0131c\u0131 yeniden ba\u015flayacak. Ayarlar\u0131n, kay\u0131tlar\u0131n ve tu\u015f atamalar\u0131n korunacak.
+release.olderHint|Eski ba\u015flat\u0131c\u0131larda bu se\u00e7enek bulunmayabilir. En son s\u00fcr\u00fcme d\u00f6nmek i\u00e7in G\u00fcncelleme Denetle se\u00e7ene\u011fini kullan.
+lens.newest|Mercek efektleri i\u00e7in Grafikler > Motor b\u00f6l\u00fcm\u00fcnde En yeni se\u00e7ene\u011fini se\u00e7.
+lens.update|Mercek efektlerini kullanmak i\u00e7in ba\u015flat\u0131c\u0131y\u0131 ve oyun motorunu birlikte g\u00fcncelle.
+lens.override|Geli\u015fmi\u015f se\u00e7enekler baz\u0131 mercek ayarlar\u0131n\u0131 ge\u00e7ersiz k\u0131l\u0131yor.
+lens.soft|I\u015f\u0131k haleleri ve \u00e7izgileri %65, mercek yans\u0131malar\u0131 %50. I\u015f\u0131k yay\u0131lmas\u0131 daha yumu\u015fak.
+lens.custom|Efektleri a\u015fa\u011f\u0131dan ayarla. De\u011fi\u015fiklikler bir sonraki ba\u015flatmada uygulan\u0131r.
+pkg.menuFailed|Kerosene {0} indirilemedi veya y\u00fcklenemedi. Ba\u011flant\u0131n\u0131 ve klas\u00f6r izinlerini kontrol ettikten sonra Kerosene'i G\u00fcncelle se\u00e7ene\u011fini tekrar dene.
+pkg.menuLocked|Kerosene indirildi ancak etkinle\u015ftirilemedi. Mods klas\u00f6r\u00fcn\u00fc kullanan programlar\u0131 kapat ve Kerosene'i G\u00fcncelle se\u00e7ene\u011fini tekrar dene.
+pkg.menuReady|Kerosene {0} y\u00fcklendi ve do\u011fruland\u0131.
+release.noMatch|S\u00fcr\u00fcm etiketiyle e\u015fle\u015fen uyumlu bir paket yok.
+release.downloadFailed|Paket indirilemedi.
+release.verifyFailed|Paket do\u011frulanamad\u0131.
+release.extractFailed|Paket a\u00e7\u0131lamad\u0131.
+pkg.sdkReady|Bu Jaxe s\u00fcr\u00fcm\u00fc i\u00e7in gereken DirectX 12 Agility SDK {0} y\u00fcklendi ve do\u011fruland\u0131.
+pkg.sdkFailed|DirectX 12 Agility SDK {0} indirilemedi veya y\u00fcklenemedi. Ba\u011flant\u0131n\u0131 kontrol et, D3D12 klas\u00f6r\u00fcn\u00fc kullanan programlar\u0131 kapat ve DirectX'i G\u00fcncelle se\u00e7ene\u011fini tekrar dene.
 '@
 foreach ($TrLn in ($trData -split "`r?`n")) { if ($TrLn -match '^([^|]+)\|(.*)$') { $i18n[$LangTr][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 $i18n['English']['nr.native'] = 'Native Mochi (experimental)'
@@ -13225,7 +13427,7 @@ function Save-ProfileSlot($num) {
     $slots = Get-ProfileSlots
     $all = [ordered]@{}
     foreach ($nm in 'Slot1', 'Slot2', 'Slot3', 'Slot4', 'Slot5') { if ($slots[$nm]) { $all[$nm] = $slots[$nm] } }
-    $extra = (@(($xt.Text -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';')
+    $extra = Get-UserSwitches $xt.Text
     $all["Slot$num"] = [ordered]@{ Profile = [string]$s.Profile; Extra = $extra; Settings = $set; Saved = (Get-Date -Format s) }
     try { $all | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ProfFile -Encoding UTF8 }
     catch { Show-Msg ((TL 'msg.slotFail' 'Could not save the slot: {0}') -f $_.Exception.Message) 'OK' 'Warning' | Out-Null; return }
@@ -13245,7 +13447,7 @@ function Restore-ProfileSlot($num) {
             if ($ok) { $s[$k] = $v; Set-Val $k }
         }
         if ([string]$slot.Profile -in $SeriesProfiles) { $s.Profile = [string]$slot.Profile }
-        $xt.Text = (@(("$($slot.Extra)" -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';')
+        $xt.Text = Get-UserSwitches $slot.Extra
     } finally { $script:ready = $true }
     Read-Form; Save-Settings $s; Show-Tier
     $uiSlotNote.Text = (TL 'msg.slotLoaded' 'Loaded Slot {0}.') -f $num
@@ -13703,6 +13905,7 @@ Initialize-SettingRow $exRec
 $exP = New-Stack 'Horizontal'
 $xt = New-Object Windows.Controls.TextBox; $xt.Text = $s.Extra; $xt.Width = $script:uiCtlW - 52; $xt.FontFamily = Sty 'Mono'; $xt.FontSize = 12.5; $xt.Tag = 'Extra'
 $xt.ToolTip = 'KEY=value;KEY=value'
+$script:savedExtra = $xt.Text.Trim()
 $xtBtn = New-Object Windows.Controls.Button; $xtBtn.Style = Sty 'Btn'; $xtBtn.Width = 42; $xtBtn.Padding = '0'; $xtBtn.Margin = '10,0,0,0'
 $xtBtn.Content = New-Glyph 'E8FD' 14 ''; $xtBtn.ToolTip = (T 'btn.switches')
 $xtBtn.Add_Click({ Show-SwitchesGuide })
@@ -14163,11 +14366,12 @@ function Update-LensEffectsView {
     $row = $script:uiRows['LensEffects']
     if (!$row.Ctl) { return }
     $row.Ctl.IsEnabled = $script:lensAvailable
-    $row.Hint.Text = if ($issue) { $issue }
+    $row.Hint.Text = if ($issue -eq 'lens.newest') { TL $issue 'Choose Newest under Graphics > Engine to use lens effects.' }
+        elseif ($issue) { TL $issue 'Update the launcher and game engine together to use lens effects.' }
         elseif ($s.Extra -match '(?i)(^|;)\s*JAXE_(STARBURST|LENS_GHOSTS|SOFT_BLOOM|MASKED_GLARE|UNMASKED_GLARE|GLARE_PRECISION|BLOOM_PRECISION|EXPOSURE_WAIT|UPSCALER_AUTO_EXPOSURE)=') {
-            'Advanced switches override some lens settings.'
-        } elseif ($s.LensEffects -eq 'Soft') { '65% light halos and starbursts, 50% lens ghosts and softer bloom.' }
-        elseif ($s.LensEffects -eq 'Custom') { 'Tune the effects below. Changes apply on the next launch.' }
+            TL 'lens.override' 'Advanced switches override some lens settings.'
+        } elseif ($s.LensEffects -eq 'Soft') { TL 'lens.soft' '65% light halos and starbursts, 50% lens ghosts and softer bloom.' }
+        elseif ($s.LensEffects -eq 'Custom') { TL 'lens.custom' 'Tune the effects below. Changes apply on the next launch.' }
         else { Get-HelpHint 'LensEffects' }
     if ($script:searchActive) { return }
     foreach ($item in $script:lensSection.Items) {
