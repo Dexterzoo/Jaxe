@@ -44,6 +44,11 @@ Allow extra time on first launch and after driver updates. [Compiling shaders in
 
 ## Controls
 
+**DualSense** adaptive triggers are enabled automatically with the native PlayStation
+controller path. Connect the controller before starting the game so the launcher
+can select that path. Set `JAXE_DS_TRIGGER_STRENGTH` to `strong`, `medium`, `weak`
+or `off` to adjust the resistance. Use USB for the controller's audio haptics.
+
 In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F5</kbd> starts the game.
 
 | Default key | In the game |
@@ -82,7 +87,9 @@ Switching profiles can reset overrides. Keep a copy under **Play → Saved setup
 | --- | --- |
 | **Detect now** | Picks a profile, resolution, upscaler and frame cap from your hardware without starting the game. |
 | **Run tune** | Repeatedly starts the game, loads your save and tests detail settings against a target FPS at 1080p. Leave the controls alone until the result appears. |
-| **Run benchmark** | Runs one automated lap with fixed settings, closes the game and writes `logs\bench-<timestamp>\result.txt`. Your normal settings stay in place. |
+| **Run benchmark** | Runs one automated lap with fixed settings and an isolated copy of the bundled SARC0015 save, closes the game and writes `logs\bench-<timestamp>\result.txt`. Your normal settings stay in place. |
+
+If the benchmark cannot prepare SARC0015, extract the complete ZIP including `bench\save` to a writable folder and check your game folder. The benchmark stops before starting the game. Each run uses a fresh folder under `bench-data`. You can remove those copies with Jaxe closed.
 
 After a normal run, **Play → Last session** shows frame rate and freezes.
 
@@ -126,7 +133,7 @@ Both use **System → [Shader build threads](docs/shader-workers.md)**. Leave it
 - **Mods → Mods (mods folder)** loads `.dll` and `.asi` files from `mods\` at startup. Only install mods you trust.
 - **Kerosene** and **FasterMP** require **Mods (mods folder)**. Multiplayer disables both VISE and Kerosene unless the patched VISE core is installed.
 
-To join a server, enable **Mods → Multiplayer**, enter free roam and press <kbd>F7</kbd>. Press <kbd>R</kbd> to refresh and <kbd>Enter</kbd> to join.
+To join a server, enable both **Mods → Mods (mods folder)** and **Mods → Multiplayer**, enter free roam and press <kbd>F7</kbd>. Press <kbd>R</kbd> to refresh and <kbd>Enter</kbd> to join.
 
 ## Performance and stutters
 
@@ -194,6 +201,17 @@ Native Mochi uses the [vodka-rdna D3D12 wrapper](https://github.com/VGLALALA/vod
 **Switch versions or roll back** by closing the game and selecting the sidebar version number or **Tools → Switch Version**. Confirm a stable [release](https://github.com/JaxeMaster/Jaxe/releases). Jaxe checks the ZIP size and SHA-256, installs in place and restarts, preserving settings, saves and bindings. Older launchers can use **Check Updates** to get the version picker.
 
 ## Troubleshooting
+
+**Check the installation** if the game or Compile Shaders exits immediately. Keep
+`jaxe Launcher.cmd` and `jaxe.ps1` beside the `bin` directory. Extract the full ZIP to
+a new folder so `bin/jaxe.exe`, `bin/D3D12` and `bin/shader-replace` come from the same
+release. A source build produces `target/release/jaxe.exe`. A script looking for
+`victory.exe` targets a different executable. If you have set `JAXE_SHADER_REPLACE`,
+check that it points to the matching replacement shader directory.
+
+**Report shader compilation errors** using **Tools → Save Logs** after a failed
+compile. The manual ZIP includes the latest completed attempt's output and exit
+code. Review it before sharing. Automatic game reports exclude these compiler logs.
 
 | Symptom | First thing to try |
 | --- | --- |

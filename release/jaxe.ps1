@@ -111,9 +111,17 @@ $DiscordAssetKey = 'jaxe'
 # The title's executable and title ID come from the game folder's own MicrosoftGame.Config, so any title
 # folder the player picks works; nothing title-specific is written here.
 function Read-TitleInfo($dir) {
-    $cfg = if ($dir) { Join-Path $dir 'MicrosoftGame.Config' } else { $null }
-    if (-not $cfg -or -not (Test-Path -LiteralPath $cfg)) { return $null }
-    $text = Get-Content -LiteralPath $cfg -Raw
+    if (-not $dir) { return $null }
+    # The saved drive can disappear between selecting a folder and reading it.
+    try {
+        $cfg = Join-Path $dir 'MicrosoftGame.Config' -ErrorAction Stop
+        if (-not (Test-Path -LiteralPath $cfg -PathType Leaf -ErrorAction Stop)) { return $null }
+        $text = Get-Content -LiteralPath $cfg -Raw -ErrorAction Stop
+    } catch {
+        Write-Verbose $_
+        return $null
+    }
+    if (!$text) { return $null }
     $exe = [regex]::Match($text, '<Executable\s+Name="([^"]+)"').Groups[1].Value
     $id = [regex]::Match($text, '<TitleId>\s*([0-9A-Fa-f]+)\s*</TitleId>').Groups[1].Value
     if (-not $exe) { return $null }
@@ -304,19 +312,24 @@ public static CpuLayout Parse(byte[] records, int bytes, ulong allowed) {
 }
 
 function Get-Hardware {
-    $processors = @(Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue)
+    # A missing WMI class must not prevent manual profile selection.
+    function Get-HardwareClass($className) {
+        try { Get-CimInstance $className -ErrorAction Stop }
+        catch { Write-Verbose $_ }
+    }
+    $processors = @(Get-HardwareClass Win32_Processor)
     $threads = [Environment]::ProcessorCount
-    $controllers = @(Get-CimInstance Win32_VideoController)
+    $controllers = @(Get-HardwareClass Win32_VideoController)
     $gpus = @($controllers | Where-Object { $_.Name -match 'AMD|Radeon|NVIDIA|GeForce|Intel.*Arc' -and $_.Name -notmatch 'Graphics$' })
     if (-not $gpus) { $gpus = $controllers }
     $gpu = $gpus | Select-Object -First 1
-    $name = $gpu.Name
+    $name = [string]$gpu.Name
     # Real VRAM size: Win32_VideoController caps at 4 GB, the driver key has the 64-bit value.
     $vram = 0
     Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue | ForEach-Object {
         $p = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
         $v = $p.'HardwareInformation.qwMemorySize'
-        if ($p.DriverDesc -eq $name -and $v -and [uint64]$v -gt $vram) { $vram = [uint64]$v }
+        if ($name -and $p.DriverDesc -eq $name -and $v -and [uint64]$v -gt $vram) { $vram = [uint64]$v }
     }
     if (-not $vram -and $gpu.AdapterRAM) { $vram = [uint64]$gpu.AdapterRAM }
     $gen = switch -Regex ($name) {
@@ -327,7 +340,7 @@ function Get-Hardware {
         DriverVersion = $gpu.DriverVersion
         VideoControllers = @($controllers | Select-Object Name, PNPDeviceID, DriverVersion, DriverDate)
         VramGB = [math]::Round($vram / 1GB)
-        RamGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+        RamGB = [math]::Round((Get-HardwareClass Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
         Threads = $threads
         Cpu = ([string]$processors[0].Name).Trim()
         CpuVendor = ([string]$processors[0].Manufacturer).Trim()
@@ -972,6 +985,7 @@ function Get-RebarDetails($result, $system) {
 
 function Start-RebarProbe {
     # Driver initialization is isolated. Never delay Play or change settings from a probe.
+    if ($script:closing -or $script:barPid) { return }
     if (!(Test-Path -LiteralPath $ExeMain -PathType Leaf)) {
         Set-RebarStatus $null -Failure 'The main jaxe.exe is missing. Restore the engine files and restart the launcher.'
         return
@@ -991,6 +1005,14 @@ function Start-RebarProbe {
         return
     }
     $script:barPid = $script:barProcess.Id
+    $button = $script:barChip
+    $button.IsEnabled = $false
+    $button.Tag = $null
+    $button.ToolTip = $null
+    $button.Label.Text = 'ReBAR: Checking...'
+    $button.Uploads.Text = 'Checking direct GPU uploads'
+    $button.Notice.Visibility = 'Collapsed'
+    [Windows.Automation.AutomationProperties]::SetName($button, $button.Label.Text)
     $script:barRead = $script:barProcess.StandardOutput.ReadToEndAsync()
     $script:barClock = [Diagnostics.Stopwatch]::StartNew()
     $script:barTimedOut = $false
@@ -1011,7 +1033,7 @@ function Start-RebarProbe {
                 }
                 if ($script:barClock.ElapsedMilliseconds -lt 31000) { return }
             }
-            if ($script:barTimedOut) { $failure = 'The GPU check timed out after 30 seconds. Restart the launcher to retry.' }
+            if ($script:barTimedOut) { $failure = 'The GPU check timed out after 30 seconds.' }
             elseif ($script:barProcess.ExitCode -ne 0) { $failure = "The GPU check exited with code $($script:barProcess.ExitCode)." }
             if ($script:barRead.IsCompleted) {
                 $text = $script:barRead.Result
@@ -1026,7 +1048,8 @@ function Start-RebarProbe {
         Set-RebarStatus $result -Failure $failure
     })
     $script:barTimer.Start()
-    if ($script:uiWin) {
+    if ($script:uiWin -and !$script:barCleanupAdded) {
+        $script:barCleanupAdded = $true
         $script:uiWin.Add_Closed({
             if ($script:barTimer.IsEnabled) {
                 $script:barTimer.Stop()
@@ -1674,7 +1697,6 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     $thx = Get-ThemeHex $s.Theme
     if ($s.Theme -in 'Red', 'Santos', 'Gold') { $e.JAXE_THEME = 'red' }
     $e.JAXE_THEME_ACCENT = $thx.Accent; $e.JAXE_THEME_BG = $thx.Bg
-    # Two-player co-op (experimental): loaded and waiting; host or join from its own menu in game (F6), LAN or a VPN.
     $e.JAXE_RELEASE = "$(Get-Content -LiteralPath (Join-Path $Root 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
     # The darkened screen edges are off by default (the final pass's replacement draws none); On brings the game's back.
     if ($s.Vignette -eq 'On') { $e.JAXE_VIGNETTE = 'on' }
@@ -1867,16 +1889,8 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
         # bench\card-times present: the card's time by program, printed with the frame lines (profiling runs; costs ~5 fps).
         if (Test-Path -LiteralPath (Join-Path $Root 'bench\card-times')) { $e.JAXE_CARD_TIMES = 1 }
         $e.JAXE_DRIVE_DIR = $script:benchDir; $e.JAXE_DRIVE_DONE = Join-Path $script:benchDir 'done.txt'
-        # Its own data folder with a fresh copy of the benchmark save (bench\save, slot SARC0015, on foot in the open):
-        # the player's own save could be indoors or in a mission, where the warp to the route's start snaps back.
-        $benchSave = Join-Path $Root 'bench\save'
-        if ($TitleId -and (Test-Path -LiteralPath $benchSave)) {
-            $bd = Join-Path $Root 'bench-data'
-            Remove-Item -LiteralPath $bd -Recurse -Force -ErrorAction SilentlyContinue
-            New-Item -ItemType Directory -Force (Join-Path $bd "$TitleId\saves") | Out-Null
-            Copy-Item -Path (Join-Path $benchSave '*') -Destination (Join-Path $bd "$TitleId\saves") -Recurse -Force
-            $e.JAXE_DATA_DIR = $bd
-        }
+        # Always isolate the drive. Start-Game verifies a fresh copy before either child starts.
+        $e.JAXE_DATA_DIR = Join-Path $Root ('bench-data\' + [guid]::NewGuid().ToString('N'))
         if ($cpuTrial) {
             $cpuTrial | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $script:benchDir 'cpu-trial.json') -Encoding UTF8
         }
@@ -1991,10 +2005,10 @@ function Sync-FromGameNow {
 # menu, and F10's value is kept and taken into the launcher's Detail choice (it used to be written over at every Play).
 # Shared with headless launches so a live F10 adjustment survives the next start.
 $FlareChoices = @('Profile', '0.0', '0.05', '0.1', '0.15', '0.2', '0.25', '0.3', '0.35', '0.4', '0.45', '0.5', '0.55', '0.6', '0.65', '0.7', '0.75', '0.8', '0.85', '0.9', '0.95', '1.0')
-function Set-GameSettings($game, [switch]$TuneStep) {
+function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
     if ($null -eq $choices) { $choices = @{ D_lens_flare_intensity = $FlareChoices } }
     if (-not $TitleId) { return }
-    $dir = Join-Path $DataRoot "$TitleId"
+    $dir = Join-Path $SettingsRoot "$TitleId"
     $file = Join-Path $dir 'settings.ini'
     $wroteFile = Join-Path $dir 'launcher-wrote.ini'
     New-Item -ItemType Directory -Force $dir | Out-Null
@@ -2040,7 +2054,7 @@ function Set-GameSettings($game, [switch]$TuneStep) {
 
 function Test-Ready($s) {
     if (-not (Test-Path -LiteralPath $Exe)) { Show-Msg "bin\jaxe.exe is missing from $Root.`nExtract the release zip again (some antivirus tools quarantine it)." 'OK' 'Error' | Out-Null; return $false }
-    if (-not $s.GameDir -or -not (Set-Title $s.GameDir) -or -not (Test-Path -LiteralPath (Join-Path $s.GameDir $GameExeName))) { Show-Msg "Pick the game folder first (the one with MicrosoftGame.Config and the game's .exe)." 'OK' 'Warning' | Out-Null; return $false }
+    if (-not $s.GameDir -or -not (Set-Title $s.GameDir) -or -not [IO.File]::Exists([IO.Path]::Combine($s.GameDir, $GameExeName))) { Show-Msg "Pick the game folder first (the one with MicrosoftGame.Config and the game's .exe)." 'OK' 'Warning' | Out-Null; return $false }
     # The short-lived hardware probe uses the same executable as the game.
     $running = @(Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue |
         Where-Object { $_.Id -ne $script:barPid })
@@ -2314,7 +2328,10 @@ function Update-ViseNow {
     Remove-Item -LiteralPath (Join-Path $ViseDir 'checked.txt') -Force -ErrorAction SilentlyContinue
     $script:viseChecked = $false
     if (-not (Get-Vise)) { Show-Msg "VISE could not be updated: $($script:viseWhy)" 'OK' 'Warning' | Out-Null; return }
-    if ($s.ModMenu -eq 'On') { [void](Set-Vise $true) }
+    if ($s.ModMenu -eq 'On' -and -not (Set-Vise $true)) {
+        Show-Msg "VISE could not be updated: $($script:viseWhy)" 'OK' 'Warning' | Out-Null
+        return
+    }
     Show-Msg "$($script:viseNote)." | Out-Null
 }
 # VISE stores the menu key beside vise-menu.asi, independently of the downloaded bundle.
@@ -2389,10 +2406,17 @@ function Set-Vise($on) {
                 $from = Join-Path $Root 'vise-patched\vise_core.dll'
             }
             $to = if ($sub) { Join-Path (Join-Path $Bin $sub) $c[0] } else { Join-Path $Bin $c[0] }
-            if (-not (Test-Path -LiteralPath $from)) { continue }
+            # A required file can disappear after Get-Vise checked the bundle.
+            if (-not (Test-Path -LiteralPath $from -PathType Leaf)) {
+                $relative = if ($sub) { Join-Path $sub $c[0] } else { $c[0] }
+                if ($relative -in $ViseNeed) { $bad += "$relative (missing)" }
+                continue
+            }
             try {
-                if ((Get-Sha256 $from) -ne (Get-Sha256 $to)) { Copy-Item -LiteralPath $from $to -Force -ErrorAction Stop }
-                if ((Get-Sha256 $from) -ne (Get-Sha256 $to)) { throw 'differs after the copy' }
+                $hash = Get-Sha256 $from
+                if (!$hash) { throw 'source unavailable' }
+                if ($hash -ne (Get-Sha256 $to)) { Copy-Item -LiteralPath $from $to -Force -ErrorAction Stop }
+                if ($hash -ne (Get-Sha256 $to)) { throw 'differs after the copy' }
             } catch {
                 # Keep the error on one line for Save Logs and omit local installation paths.
                 $reason = $_.Exception.GetBaseException().Message.Replace($from, $c[0]).Replace($to, $c[0]).Replace($Root, '<jaxe>') -replace '[\r\n]+', ' '
@@ -3943,6 +3967,30 @@ function Confirm-Rx6000Bench($hw, $s) {
     $timer.Stop()
     $state.Ok
 }
+function Initialize-BenchmarkSave($destination) {
+    if (!$TitleId -or !$destination) { throw 'Missing benchmark title or data directory.' }
+    $account = Get-SaveAccount
+    $source = Join-Path $Root "bench\save\$account"
+    $target = Join-Path $destination "$TitleId\saves\$account"
+    # Check the committed version and every blob. Old runs must never mask
+    # a failed copy, and a different story slot can change the starting point.
+    function Assert-BenchmarkSlot($profile) {
+        $stories = @(Get-SaveSlots $profile | Where-Object Name -like 'SARC*')
+        if ($stories.Count -ne 1 -or $stories[0].Name -ne 'SARC0015') { throw 'Missing or ambiguous benchmark slot.' }
+    }
+    Assert-BenchmarkSlot $source
+    [void][IO.Directory]::CreateDirectory((Split-Path -LiteralPath $target))
+    Copy-Item -LiteralPath $source -Destination $target -Recurse -Force -ErrorAction Stop
+    Assert-BenchmarkSlot $target
+    # Apply the preset to private copies, preserving normal settings and F10 ownership.
+    foreach ($name in 'settings.ini','launcher-wrote.ini') {
+        $path = Join-Path $DataRoot "$TitleId\$name"
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            [IO.File]::Copy($path, (Join-Path $destination "$TitleId\$name"))
+        }
+    }
+}
+
 function Start-Benchmark($s, $hw) {
     if (-not (Confirm-Rx6000Bench $hw $s)) { return }
     # _Bench: Save-Settings leaves jaxe.ini alone for this copy.
@@ -3954,7 +4002,7 @@ function Start-Benchmark($s, $hw) {
     foreach ($kv in "$env:JAXE_BENCH_SET" -split ';') { if ($kv -match '^\s*(\w+)=(.*)$' -and $b.Contains($Matches[1])) { $b[$Matches[1]] = $Matches[2].Trim() } }
     $script:benchDir = $null
     $r = Start-Game $b $hw
-    if ($script:benchDir) {
+    if ($r -and $script:benchDir) {
         Start-Process powershell -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
             "`"$(Join-Path $Root 'bench-watch.ps1')`"", '-Dir', "`"$script:benchDir`"")
     }
@@ -4044,10 +4092,15 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     $script:viseWhy = 'it is not available (offline?).'
     # (the window closed while it waited for the mod menu's download: nothing is said, and below no game is started)
     if ($viseOn -and -not (Set-Vise $true) -and -not $script:closing) { Show-Msg "The mod menu (VISE) could not be used: $($script:viseWhy)`nThe game starts without it." | Out-Null }
-    if (-not $viseOn) { [void](Set-Vise $false) }
+    if (-not $viseOn) {
+        [void](Set-Vise $false)
+        if ($s.ModMenu -eq 'On' -and $script:uiReadyForMsg -and !$script:closing) {
+            Show-Msg (TL 'msg.viseMultiplayer' 'VISE was skipped because the multiplayer compatibility file is missing. Turn off Multiplayer or restore the complete Jaxe release to use the menu.') 'OK' 'Warning' | Out-Null
+        }
+    }
     # The window was closed while it waited for the mod menu's download: no game is started from a closed launcher.
     if ($script:closing) { return }
-    if ($s.Multiplayer -eq 'On' -and $s.Mods -eq 'Off') { Show-Msg 'Multiplayer needs System > Mods (mods folder) On. The game starts without it.' | Out-Null }
+    if ($s.Multiplayer -eq 'On' -and $s.Mods -eq 'Off') { Show-Msg 'To use multiplayer, turn on Mods (mods folder) on the Mods page. The game starts without it.' | Out-Null }
     elseif ($s.Multiplayer -eq 'On' -and -not (Set-Sixm $true)) { Show-Msg 'Multiplayer (FasterMP) could not be downloaded (offline?). The game starts without it.' | Out-Null }
     if ($s.Multiplayer -ne 'On') { [void](Set-Sixm $false) }
     # Kerosene loads through the mods folder; tested with multiplayer and the mod menu together (12-11).
@@ -4062,7 +4115,16 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     # this launch. Otherwise Set-StreamPolicy sees stale values as overrides.
     Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $l = Get-Launch $hw $s -ForGame:(!$TuneInput -and !$s.Contains('_Bench'))
-    if (!$l.Env.JAXE_DATA_DIR) { Install-BundledSave }
+    if ($s.Contains('_Bench')) {
+        try { Initialize-BenchmarkSave $l.Env.JAXE_DATA_DIR }
+        catch {
+            Write-Verbose $_
+            $message = 'Benchmark stopped. Could not prepare save SARC0015. Extract the full release including bench\save to a writable folder and check the game folder.'
+            if ($NoGui) { throw $message }
+            Show-Msg (TL 'msg.benchSave' $message) 'OK' 'Error' | Out-Null
+            return
+        }
+    } elseif (!$l.Env.JAXE_DATA_DIR) { Install-BundledSave }
     # Keep the temporary script out of the player's saved Advanced switches.
     if ($TuneInput) { $l.Env.JAXE_INPUT_SCRIPT = $TuneInput }
     $bundledTrace = $script:IrradianceLimit -and !$script:standaloneLighting
@@ -4180,9 +4242,9 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     }
     $hasFlare = Test-FlareEngine $Exe
     if (!$hasFlare) { $l.Game.Remove('lens_flare_intensity') }
-    Set-GameSettings $l.Game -TuneStep:([bool]$TuneInput)
-    # A benchmark's own data folder takes the game settings just written.
-    if ($l.Env.JAXE_DATA_DIR -and $TitleId) {
+    $settingsRoot = if ($s.Contains('_Bench')) { $l.Env.JAXE_DATA_DIR } else { $DataRoot }
+    Set-GameSettings $l.Game -TuneStep:([bool]$TuneInput) -SettingsRoot $settingsRoot
+    if (!$s.Contains('_Bench') -and $l.Env.JAXE_DATA_DIR -and $TitleId) {
         Copy-Item -LiteralPath (Join-Path $DataRoot "$TitleId\settings.ini") -Destination (Join-Path $l.Env.JAXE_DATA_DIR "$TitleId\settings.ini") -Force -ErrorAction SilentlyContinue
     }
     $env:JAXE_GAME_DIR = $s.GameDir
@@ -4226,7 +4288,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
             Write-LauncherSettings $s "$Root\logs\launcher\launcher-$stamp.jaxe.ini"
         } catch { Write-Warning "Could not save launcher settings: $_" }
     }
-    $a = @('run', "`"$(Join-Path $s.GameDir $GameExeName)`"", '--execute') + $l.Cmd + @('--')
+    $a = @('run', "`"$([IO.Path]::Combine($s.GameDir, $GameExeName))`"", '--execute') + $l.Cmd + @('--')
     if ($s.Intro -eq 'Skip') { $a += '-skipToIIS' }
     if (!$l.Env.JAXE_DATA_DIR) {
         try { Backup-LaunchSave } catch { Write-Warning "Save backup failed: $_" }
@@ -5126,6 +5188,18 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact, $Session) {
             Where-Object $inSession | Where-Object { $TailChars -eq 0 -or $_.Name -cmatch $relayName } | Sort-Object LastWriteTime -Descending | Select-Object -First 3)
         $files += @(Get-Item -LiteralPath (Join-Path $data 'crashes.log'), (Join-Path $data 'settings.ini') -ErrorAction SilentlyContinue | Where-Object $inSession)
     }
+    # Include the latest completed compile only in a manual export. A
+    # deferred game session and relay uploads must stay scoped to the game.
+    if (!$Session -and ($TailChars -eq 0 -or $Compact)) {
+        $result = Get-ChildItem -LiteralPath "$logs\compile" -File -Filter 'precompile-*.txt' -ErrorAction SilentlyContinue |
+            Where-Object Name -match '^precompile-\d{8}-\d{6}-\d{3}\.txt$' |
+            Sort-Object Name -Descending | Select-Object -First 1
+        if ($result) {
+            $prefix = Join-Path $result.DirectoryName $result.BaseName
+            $files += $result
+            $files += @(Get-Item -LiteralPath "$prefix.log","$prefix.err" -ErrorAction SilentlyContinue)
+        }
+    }
     if (!$files -and !$Session) { return $null }
     if ($Compact -and !($files.Name -match '\.(err|log)$')) { return $null }
     # Stream entries straight to the compressed archive. No multi-GB staging
@@ -5422,12 +5496,49 @@ function Get-ReportResultText($r) {
     }
 }
 
+# Use only fixed messages and validated build identifiers in the dialog.
+function Get-LaunchDiagnosis([string]$tail) {
+    $diagnosis = ''
+    if ($tail -match '(?im)no table of the pieces'' functions for this build \(pieces\): streamed buffers cannot be bound(?: \(build ([a-f0-9]{16})\))?') {
+        $build = $Matches[1]
+        $diagnosis = TL 'msg.unsupportedBuild' 'Unsupported game build. Select a supported game folder or update Jaxe.'
+        if ($build) { $diagnosis += " ($build)" }
+    } elseif ($tail -match 'no compatible hardware adapter selected; D3D12 returned a software adapter') {
+        $diagnosis = TL 'msg.softwareAdapter' 'Windows selected a software renderer. Check that your hardware GPU is enabled and its display driver is installed, then restart Jaxe.'
+    } elseif ($tail -match '(?im)^Error: (?:no replacement shaders:|the replacement shaders'' folder [^\r\n]* cannot be read:)') {
+        $diagnosis = TL 'msg.shaderFolder' 'Jaxe cannot load replacement shaders. Extract the full release ZIP with bin\shader-replace intact. If you set JAXE_SHADER_REPLACE, check that folder.'
+    } elseif ($tail -match '(?im)^Error: precompile stalled during [^\r\n]* after 60s without progress\b') {
+        $hint = TL 'msg.shaderStall' 'No progress for 60 seconds. Use {0} to retry. If it stalls again, use {1} to save the compiler logs.'
+        $diagnosis = $hint -f (TL 'tool.Compile Shaders' 'Compile Shaders'), (TL 'tool.Save Logs' 'Save Logs')
+    } elseif ($tail -match '(?i)\b0x887E0003\b' -and $tail -match '(?im)^Error: no D3D12 device\s*$') {
+        $diagnosis = TL 'msg.d3dRuntime' 'The D3D12 runtime does not match the engine. Restore the bin\D3D12 folder from the same release ZIP as jaxe.exe.'
+    } elseif ($tail -match '(?im)^\s*memory allocation of \d+ bytes failed\s*$' -and
+              $tail -match '(?im)^(?=[^\r\n]*\b(?:os error |win32_error=)1455\b)[^\r\n]*the host refused to commit pages of the arena') {
+        $diagnosis = TL 'msg.commitLimit' 'Windows reached its memory commit limit (error 1455). Close other applications and check available disk space and paging file settings before retrying.'
+    }
+    $diagnosis
+}
+
 # Prepare known pipelines on disk using the same settings and cache as Play.
 function Start-Compile {
-    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
+    # The launcher's own GPU check uses jaxe.exe too.
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue |
+        Where-Object { $_.Id -ne $script:barPid }) {
+        Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null
+        return
+    }
     Use-Engine $hw $s
-    if (-not (Test-Path -LiteralPath $Exe)) { return }
-    if (Test-Path -LiteralPath "$Exe.new") { Move-Item -LiteralPath "$Exe.new" $Exe -Force }
+    if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) {
+        Show-Msg "The engine is missing ($Exe). Extract the release zip again before compiling shaders." 'OK' 'Error' | Out-Null
+        return
+    }
+    if (Test-Path -LiteralPath "$Exe.new") {
+        if ($script:barPid -and $Exe -eq $ExeMain) {
+            Show-Msg (TL 'msg.waitGpuUpdate' 'Wait for the GPU check to finish, then retry so the engine can update.') | Out-Null
+            return
+        }
+        Move-Item -LiteralPath "$Exe.new" $Exe -Force
+    }
     Initialize-Cache
     # The game's own switches (the AMD crash fix's change the translated shaders): compiled without them, every
     # pipeline was made again at the next game start on RX 6000 cards (Auto turns the fix on there).
@@ -5436,8 +5547,20 @@ function Start-Compile {
     foreach ($k in $l.Env.Keys) { Set-Item "env:$k" ([string]$l.Env[$k]) }
     $env:JAXE_LAUNCHER_DIR = $Root
     $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = $DataRoot; $env:JAXE_GAME_DIR = $s.GameDir
-    try { $p = Start-Process -FilePath $Exe -ArgumentList 'precompile' -WorkingDirectory $Root -PassThru }
-    catch { Show-Msg "Windows did not let jaxe.exe start ($($_.Exception.Message)).`nIf a security prompt or your antivirus asked about jaxe.exe, allow it, then Compile Shaders again." 'OK' 'Warning' | Out-Null; return }
+    $redirect = @{}
+    try {
+        $dir = [IO.Directory]::CreateDirectory((Join-Path $Root 'logs\compile'))
+        $prefix = Join-Path $dir.FullName ("precompile-" + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+        $redirect = @{ RedirectStandardOutput="$prefix.log"; RedirectStandardError="$prefix.err"; WindowStyle='Hidden' }
+    } catch {
+        # A read-only log folder should still allow compilation in the console.
+        Show-Msg 'Unable to save the compiler log. Progress will appear in a separate window.' 'OK' 'Warning' | Out-Null
+    }
+    try { $p = Start-Process -FilePath $Exe -ArgumentList 'precompile' -WorkingDirectory $Root -PassThru @redirect }
+    catch {
+        Show-Msg "Could not start the shader compiler. Check access to the engine and logs\compile folder. $($_.Exception.Message)" 'OK' 'Warning' | Out-Null
+        return
+    }
     # Waited for with the window still answering (as Invoke-Background does), not with Start-Process -Wait: a window
     # that did not answer for the minutes of a compile was replaced by Windows' 'Not responding' copy, and the message
     # after it then failed with 'Invalid window handle' (Windows error 1400). Play and the tools are off meanwhile.
@@ -5445,24 +5568,50 @@ function Start-Compile {
     $script:bgBusy = $true
     # (The compile is a jaxe.exe too: the window's 'game running' look leaves this one out.)
     $script:compilePid = $p.Id
+    $progress = $redirect.Count -and $script:uiBusy
     try {
+        [void]$p.Handle
+        if ($progress) {
+            Set-UiBusy $true (TL 'tool.Compile Shaders' 'Compile Shaders') '...'
+            $next = [DateTime]::MinValue
+        }
         if ($busy) { $script:play.Enabled = $false }
         if ($script:f) { $script:f.UseWaitCursor = $true }
         while (-not $p.HasExited) {
-            # The window was closed meanwhile: the compile goes on in its own window; nothing more is said here.
             if ($script:closing) { return }
+            if ($progress -and [DateTime]::UtcNow -ge $next) {
+                $next = [DateTime]::UtcNow.AddMilliseconds(500)
+                $line = Get-Content -LiteralPath "$prefix.log" -Tail 1 -ErrorAction SilentlyContinue
+                if ($line -match '^precompile: (.+)$') { $uiBusySub.Text = $Matches[1] }
+            }
             [Windows.Forms.Application]::DoEvents()
             Start-Sleep -Milliseconds 50
         }
         $p.WaitForExit()
+        $exit = $p.ExitCode
+        if ($redirect.Count) {
+            try { [IO.File]::WriteAllText("$prefix.txt", "exit_code=$exit") }
+            catch { Write-Verbose $_ }
+        }
     } finally {
+        $p.Dispose()
+        $script:compilePid = $null
+        if ($progress) { Set-UiBusy $false }
         if ($script:f) { $script:f.UseWaitCursor = $false }
         if ($busy) { $script:play.Enabled = $true }
         $script:bgBusy = $false
         $script:compilePid = $null
     }
-    if ($p.ExitCode -eq 3) { Show-Msg (TL 'msg.shaderEmpty' 'Nothing to prepare yet. Play to record which shaders the game uses.') 'OK' 'Information' | Out-Null; return }
-    if ($p.ExitCode -ne 0) { Show-Msg "Compiling stopped with an error (code $($p.ExitCode)). Tools > Save Logs and post the zip in bug-reports." 'OK' 'Warning' | Out-Null; return }
+    if ($exit -eq 3) { Show-Msg (TL 'msg.shaderEmpty' 'Nothing to prepare yet. Play to record which shaders the game uses.') 'OK' 'Information' | Out-Null; return }
+    if ($exit -ne 0) {
+        $detail = if ($redirect.Count) {
+            $errFile = Get-Item -LiteralPath "$prefix.err" -ErrorAction SilentlyContinue
+            Get-LaunchDiagnosis (Read-CrashRunTail $errFile)
+        }
+        if (!$detail) { $detail = 'Use Tools > Save Logs and include the ZIP in your bug report.' }
+        Show-Msg "Compiling stopped with an error (code $exit).`n`n$detail" 'OK' 'Warning' | Out-Null
+        return
+    }
     Show-Msg (TL 'msg.shaderReady' 'Shader cache prepared. The game still loads cached pipelines at startup and may compile new ones as you play.') | Out-Null
 }
 
@@ -5478,7 +5627,7 @@ $firstEver = -not (Test-Path -LiteralPath $Ini)
 $s = Load-Settings
 # The very first start only: the PC's own best settings (Detect best settings), with a fixed resolution from the card's
 # memory so later starts never re-pick it from the monitor. After that every pick the player makes stays as saved.
-if ($firstEver -and -not $NoGui) {
+if ($firstEver -and -not $NoGui -and $hw.Gpu -and $hw.RamGB) {
     try {
         $a = Get-AutoSettings $hw
         foreach ($k in $a.Set.Keys) { $s[$k] = $a.Set[$k] }
@@ -5650,7 +5799,6 @@ lbl.Overlay|Panel F9 al iniciar
 lbl.Compile|Compilar shaders al jugar
 lbl.CompileThreads|Hilos de compilaci\u00f3n
 lbl.ModMenu|Men\u00fa de mods (VISE, F5)
-lbl.Coop|Cooperativo (F6)
 lbl.Intro|V\u00eddeos de intro
 lbl.Ultimate|Edici\u00f3n Ultimate
 lbl.Mods|Mods (carpeta mods)
@@ -5666,7 +5814,6 @@ help.FrameGen|Fotogramas extra generados entre los del juego: movimiento m\u00e1
 help.AntiLag|AMD Radeon Anti-Lag 2: menos retardo entre tu entrada y la imagen.\nSolo tarjetas AMD con controlador de 2024 o posterior (RX 6000 en adelante). Funciona con Frame generation Off o FSR 2x (para 60 estables: frame rate '30 game, 60 shown' con Frame generation FSR 2x); no con XeSS, ANR ni la generaci\u00f3n de fotogramas de OptiScaler.
 help.CrashFix|Correcci\u00f3n para tarjetas AMD que se cierran con 'device removed' unos segundos despu\u00e9s de entrar al mundo (sobre todo RX 6000; tambi\u00e9n ayud\u00f3 a una RX 9000 en la tienda de armas).\nAuto: activada en RX 6000. On: en toda tarjeta AMD: el\u00edgela si el juego se cierra en la tienda de armas, al bucear o en el campo de tiro (puede hacer parpadear las sombras en RX 9000). El primer inicio tras un cambio reconstruye los shaders. Off: solo si da problemas. Sin efecto en NVIDIA o Intel.
 help.CompileThreads|Elige cu\u00e1ntos hilos de CPU se usan al compilar shaders y al jugar. Auto se adapta a la CPU y la GPU. Max usa hasta 32 hilos, Fewer cerca de la mitad y Few una cuarta parte. La memoria y el controlador pueden limitar el uso. Si la compilaci\u00f3n falla, prueba Few.
-help.Coop|Cooperativo para dos jugadores, experimental. On: en el juego pulsa F6 para el men\u00fa cooperativo: un jugador aloja y el otro se une con la direcci\u00f3n del anfitri\u00f3n (misma red, o una VPN como Hamachi o ZeroTier; puerto UDP 7790 abierto en el anfitri\u00f3n).\nAmbos jugadores necesitan esta misma versi\u00f3n. Sus paneles se ven sobre el juego en Borderless o Windowed, no en Fullscreen. Las misiones a\u00fan no se sincronizan.
 help.DepthOfField|La profundidad de campo del juego (el fondo o el primer plano se desenfocan alrededor de lo enfocado, al apuntar, en escenas y en la c\u00e1mara del tel\u00e9fono). Desactivada por defecto: todo n\u00edtido. Cambiarla reconstruye unos pocos shaders una vez (segundos).
 help.Window|Borderless: llena la pantalla sin cambiar el modo de pantalla (lo mejor con Alt+Tab). Fullscreen: toma la pantalla. Windowed: una ventana normal.\nBorderless (No Signal fix): solo para monitores de 240Hz+ que se quedan en negro ('No Signal') en el juego: hace que Windows siga componiendo la imagen (algo menos fluido).
 help.Controls|Auto: rat\u00f3n y teclado con apuntado 1:1 hasta que se use un mando. Mouse and keyboard: siempre. Controller only: rat\u00f3n y teclado desactivados.\nF10 > Controls reasigna teclas en el juego.
@@ -5719,6 +5866,10 @@ tool.Fix Shaders|Reparar shaders
 tooldesc.Fix Shaders|Aparta la cach\u00e9 de shaders si hay fallos gr\u00e1ficos o el juego se cierra al cargar. El juego la reconstruye seg\u00fan sea necesario.
 msg.shaderReady|Cach\u00e9 de shaders preparada. El juego carga los pipelines guardados al arrancar y puede compilar otros nuevos mientras juegas.
 msg.shaderEmpty|A\u00fan no hay nada que preparar. Juega para registrar los shaders que usa el juego.
+msg.shaderStall|Sin progreso durante 60 segundos. Usa {0} para reintentar. Si vuelve a bloquearse, usa {1} para guardar los registros del compilador.
+msg.waitGpuUpdate|Espera a que termine la comprobaci\u00f3n de la GPU y vuelve a intentarlo para actualizar el motor.
+msg.benchSave|Prueba detenida. No se pudo preparar la partida SARC0015. Extrae el paquete completo con bench/save en una carpeta con permisos de escritura y comprueba la carpeta del juego.
+msg.viseMultiplayer|Se omiti\u00f3 VISE porque falta el archivo de compatibilidad multijugador. Desactiva el multijugador o restaura la versi\u00f3n completa de Jaxe para usar el men\u00fa.
 msg.shaderOffer|Han cambiado los ajustes de shaders. \u00bfQuieres preparar ahora los shaders conocidos para reducir los tirones? Si lo omites, el juego los preparar\u00e1 cuando los necesite.
 msg.shaderReset|Cach\u00e9 de shaders trasladada a {0}. El juego la reconstruir\u00e1 seg\u00fan sea necesario. El pr\u00f3ximo inicio puede tardar m\u00e1s.
 tool.Shader Cache Folder|Carpeta de cach\u00e9
@@ -5822,9 +5973,8 @@ g.Right stick by keys|Stick derecho con teclas
 g.In-game settings and key rebinding|Ajustes del juego y reasignaci\u00f3n de teclas
 g.Performance panel (Full -> FPS only -> Off)|Panel de rendimiento (Completo -> Solo FPS -> Off)
 g.Copy the current frame (panel included) to the clipboard|Copia el fotograma actual (con el panel) al portapapeles
-g.First-person toggle (also the mod menu when enabled)|Alterna primera persona (tambi\u00e9n el men\u00fa de mods si est\u00e1 activado)
+g.FasterMP server browser (when enabled)|Servidores de FasterMP (si est\u00e1 activado)
 g.Mouse capture toggle|Alterna la captura del rat\u00f3n
-g.Co-op menu (when enabled)|Men\u00fa cooperativo (si est\u00e1 activado)
 g.Fullscreen / Window|Pantalla completa / Ventana
 g.Switch tabs|Cambiar de pesta\u00f1a
 g.Cycle tabs|Recorrer pesta\u00f1as
@@ -5849,7 +5999,7 @@ sw.JAXE_NO_TEARING|Modo sin tearing usado con la correcci\u00f3n de No Signal: h
 sw.JAXE_CONTROLS|Entrada: auto, mnk (rat\u00f3n y teclado) o pad (mando).
 sw.JAXE_MNK|0 desactiva el rat\u00f3n y teclado nativos (solo mando).
 sw.JAXE_PROMPTS|Iconos de botones: keys, playstation o xbox.
-sw.JAXE_FIRST_PERSON|Activa la vista en primera persona (F7 la alterna en el juego).
+sw.JAXE_FIRST_PERSON|Empieza en vista en primera persona (la c\u00e1mara a los ojos del personaje). V (c\u00e1mara: cerca, lejos, primera persona) o el men\u00fa F10 la cambian en el juego.
 sw.JAXE_HDR|Salida HDR10. Necesita HDR de Windows activado para el monitor; si no, la imagen sigue en SDR.
 sw.JAXE_HDR_PAPER_WHITE|Brillo de los men\u00fas y el HUD SDR en nits mientras HDR est\u00e1 activado.
 sw.JAXE_STREAM_AUTO|El juego gestiona el fondo de memoria de streaming seg\u00fan la memoria de la tarjeta, bajando hasta JAXE_STREAM_FLOOR_MB solo mientras la tarjeta se llena.
@@ -5868,7 +6018,6 @@ sw.JAXE_D3D12_DRED|Datos de cierres: registra detalles de los cierres de la GPU.
 sw.JAXE_PERF_OVERLAY|Panel de rendimiento F9 activado al inicio.
 sw.JAXE_NO_MODS|1 no carga ning\u00fan mod de la carpeta mods.
 sw.JAXE_OWNED_ADDONS|0 = edici\u00f3n Standard: sin contenido de la mejora Ultimate ni del paquete adicional.
-sw.JAXE_COOP|Cooperativo para dos jugadores (experimental) cargado y en espera; aloja o \u00fanete con F6, LAN o VPN.
 sw.JAXE_VIGNETTE|Devuelve los bordes oscurecidos de la pantalla del juego (desactivados por defecto).
 sw.JAXE_DOF|Mantiene la profundidad de campo del t\u00edtulo (desactivada por defecto); unos pocos programas se traducen de nuevo una vez.
 sw.JAXE_THEME|Aspecto oscuro para las superposiciones F9 / F10 del juego (lo fijan los temas Red, Santos y Gold).
@@ -5973,7 +6122,6 @@ lbl.Overlay|Panneau F9 au lancement
 lbl.Compile|Compiler shaders en jeu
 lbl.CompileThreads|Threads de compilation
 lbl.ModMenu|Menu de mods (VISE, F5)
-lbl.Coop|Coop\u00e9ration (F6)
 lbl.Intro|Vid\u00e9os d'intro
 lbl.Ultimate|\u00c9dition Ultimate
 lbl.Mods|Mods (dossier mods)
@@ -5989,7 +6137,6 @@ help.FrameGen|Images suppl\u00e9mentaires g\u00e9n\u00e9r\u00e9es entre celles d
 help.AntiLag|AMD Radeon Anti-Lag 2 : moins de d\u00e9lai entre votre commande et l'image.\nCartes AMD avec pilote 2024 ou plus r\u00e9cent uniquement (RX 6000 et plus). Fonctionne avec Frame generation Off ou FSR 2x (pour 60 affich\u00e9s stables : cadence '30 game, 60 shown' avec Frame generation FSR 2x) ; pas avec XeSS, ANR ni la g\u00e9n\u00e9ration d'images d'OptiScaler.
 help.CrashFix|Correctif pour les cartes AMD qui plantent avec 'device removed' quelques secondes apr\u00e8s l'entr\u00e9e dans le monde (surtout RX 6000 ; a aussi aid\u00e9 une RX 9000 \u00e0 l'armurerie).\nAuto : activ\u00e9 sur RX 6000. On : toute carte AMD : \u00e0 choisir si le jeu plante \u00e0 l'armurerie, en plong\u00e9e ou au stand de tir (peut faire scintiller les ombres sur RX 9000). Le premier lancement apr\u00e8s un changement reconstruit les shaders. Off : seulement en cas de probl\u00e8me. Sans effet sur NVIDIA ou Intel.
 help.CompileThreads|R\u00e8gle le nombre de threads CPU pour la compilation des shaders et le jeu. Auto s\u2019adapte au CPU et au GPU. Max utilise jusqu\u2019\u00e0 32 threads, Fewer environ la moiti\u00e9 et Few un quart. La m\u00e9moire et le pilote peuvent limiter la compilation. En cas de plantage, essayez Few.
-help.Coop|Coop\u00e9ration \u00e0 deux joueurs, exp\u00e9rimental. On : en jeu, F6 ouvre le menu coop : un joueur h\u00e9berge, l'autre rejoint avec l'adresse de l'h\u00f4te (m\u00eame r\u00e9seau, ou un VPN comme Hamachi ou ZeroTier ; port UDP 7790 ouvert chez l'h\u00f4te).\nLes deux joueurs doivent avoir cette m\u00eame version. Ses panneaux s'affichent sur le jeu en Borderless ou Windowed, pas en Fullscreen. Les missions ne sont pas encore synchronis\u00e9es.
 help.DepthOfField|La profondeur de champ du jeu (l'arri\u00e8re-plan ou le premier plan flous autour de ce qui est net, en vis\u00e9e, en cin\u00e9matique et avec l'appareil photo du t\u00e9l\u00e9phone). D\u00e9sactiv\u00e9e par d\u00e9faut : tout est net. La changer reconstruit quelques shaders une fois (quelques secondes).
 help.Window|Borderless : remplit l'\u00e9cran sans changer le mode d'affichage (id\u00e9al avec Alt+Tab). Fullscreen : prend l'affichage. Windowed : une fen\u00eatre normale.\nBorderless (No Signal fix) : seulement pour les \u00e9crans 240Hz+ qui passent au noir ('No Signal') en jeu : Windows continue de composer l'image (un peu moins fluide).
 help.Controls|Auto : souris et clavier avec vis\u00e9e 1:1 jusqu'\u00e0 l'usage d'une manette. Mouse and keyboard : toujours. Controller only : souris et clavier d\u00e9sactiv\u00e9s.\nF10 > Controls r\u00e9assigne les touches en jeu.
@@ -6042,6 +6189,10 @@ tool.Fix Shaders|R\u00e9parer les shaders
 tooldesc.Fix Shaders|Met le cache de shaders de c\u00f4t\u00e9 en cas de probl\u00e8me graphique ou de plantage au chargement. Le jeu le reconstruit au besoin.
 msg.shaderReady|Cache de shaders pr\u00eat. Le jeu charge les pipelines en cache au d\u00e9marrage et peut en compiler de nouveaux en cours de partie.
 msg.shaderEmpty|Rien \u00e0 pr\u00e9parer pour le moment. Jouez pour enregistrer les shaders utilis\u00e9s par le jeu.
+msg.shaderStall|Aucune progression depuis 60 secondes. Utilisez {0} pour r\u00e9essayer. Si le blocage se reproduit, utilisez {1} pour enregistrer les journaux du compilateur.
+msg.waitGpuUpdate|Attendez la fin de la v\u00e9rification du GPU, puis r\u00e9essayez pour mettre \u00e0 jour le moteur.
+msg.benchSave|Test arr\u00eat\u00e9. Impossible de pr\u00e9parer la sauvegarde SARC0015. Extrayez le paquet complet avec bench/save dans un dossier accessible en \u00e9criture et v\u00e9rifiez le dossier du jeu.
+msg.viseMultiplayer|VISE a \u00e9t\u00e9 ignor\u00e9 car le fichier de compatibilit\u00e9 multijoueur est absent. D\u00e9sactivez le multijoueur ou r\u00e9installez la version compl\u00e8te de Jaxe pour utiliser le menu.
 msg.shaderOffer|Les param\u00e8tres des shaders ont chang\u00e9. Pr\u00e9parer les shaders connus maintenant pour r\u00e9duire les saccades ? Sinon, le jeu les pr\u00e9parera au besoin.
 msg.shaderReset|Cache de shaders d\u00e9plac\u00e9 vers {0}. Le jeu le reconstruira au besoin. Le prochain d\u00e9marrage peut \u00eatre plus long.
 tool.Shader Cache Folder|Dossier du cache
@@ -6145,9 +6296,8 @@ g.Right stick by keys|Stick droit au clavier
 g.In-game settings and key rebinding|R\u00e9glages du jeu et r\u00e9assignation des touches
 g.Performance panel (Full -> FPS only -> Off)|Panneau de performance (Complet -> FPS seul -> Off)
 g.Copy the current frame (panel included) to the clipboard|Copie l'image actuelle (panneau inclus) dans le presse-papiers
-g.First-person toggle (also the mod menu when enabled)|Bascule la premi\u00e8re personne (aussi le menu de mods s'il est activ\u00e9)
+g.FasterMP server browser (when enabled)|Serveurs FasterMP (si activ\u00e9)
 g.Mouse capture toggle|Bascule la capture de la souris
-g.Co-op menu (when enabled)|Menu coop (s'il est activ\u00e9)
 g.Fullscreen / Window|Plein \u00e9cran / Fen\u00eatr\u00e9
 g.Switch tabs|Changer d'onglet
 g.Cycle tabs|Parcourir les onglets
@@ -6172,7 +6322,7 @@ sw.JAXE_NO_TEARING|Mode sans tearing utilis\u00e9 avec le correctif No Signal : 
 sw.JAXE_CONTROLS|Entr\u00e9e : auto, mnk (souris et clavier) ou pad (manette).
 sw.JAXE_MNK|0 d\u00e9sactive la souris et le clavier natifs (manette seule).
 sw.JAXE_PROMPTS|Ic\u00f4nes de boutons : keys, playstation ou xbox.
-sw.JAXE_FIRST_PERSON|Active la vue \u00e0 la premi\u00e8re personne (F7 la bascule en jeu).
+sw.JAXE_FIRST_PERSON|D\u00e9marre en vue \u00e0 la premi\u00e8re personne (la cam\u00e9ra aux yeux du personnage). V (cam\u00e9ra : proche, \u00e9loign\u00e9e, premi\u00e8re personne) ou le menu F10 la changent en jeu.
 sw.JAXE_HDR|Sortie HDR10. Exige le HDR de Windows activ\u00e9 pour l'\u00e9cran ; sinon l'image reste SDR.
 sw.JAXE_HDR_PAPER_WHITE|Luminosit\u00e9 des menus et du HUD SDR en nits quand le HDR est activ\u00e9.
 sw.JAXE_STREAM_AUTO|Le jeu g\u00e8re le pool de m\u00e9moire de streaming selon la m\u00e9moire de la carte, en descendant jusqu'\u00e0 JAXE_STREAM_FLOOR_MB seulement quand la carte se remplit.
@@ -6190,7 +6340,6 @@ sw.JAXE_D3D12_DRED|Donn\u00e9es de plantage : enregistre les d\u00e9tails des pl
 sw.JAXE_PERF_OVERLAY|Panneau de performance F9 activ\u00e9 au d\u00e9marrage.
 sw.JAXE_NO_MODS|1 ne charge aucun mod du dossier mods.
 sw.JAXE_OWNED_ADDONS|0 = \u00e9dition Standard : sans le contenu de la mise \u00e0 niveau Ultimate ni du pack additionnel.
-sw.JAXE_COOP|Coop\u00e9ration \u00e0 deux joueurs (exp\u00e9rimental) charg\u00e9e et en attente ; h\u00e9bergez ou rejoignez avec F6, LAN ou VPN.
 sw.JAXE_VIGNETTE|R\u00e9tablit les bords assombris de l'\u00e9cran du jeu (d\u00e9sactiv\u00e9s par d\u00e9faut).
 sw.JAXE_DOF|Garde la profondeur de champ du titre (d\u00e9sactiv\u00e9e par d\u00e9faut) ; quelques programmes sont retraduits une fois.
 sw.JAXE_THEME|Aspect sombre pour les surcouches F9 / F10 du jeu (d\u00e9fini par les th\u00e8mes Red, Santos et Gold).
@@ -6295,7 +6444,6 @@ lbl.Overlay|Painel F9 ao iniciar
 lbl.Compile|Compila\u00e7\u00e3o de shaders
 lbl.CompileThreads|Threads de shaders
 lbl.ModMenu|Menu de mods (VISE, F5)
-lbl.Coop|Cooperativo (F6)
 lbl.Intro|V\u00eddeos de abertura
 lbl.Ultimate|Edi\u00e7\u00e3o Ultimate
 lbl.Mods|Mods (pasta mods)
@@ -6311,7 +6459,6 @@ help.FrameGen|Quadros extras gerados entre os do jogo: movimento mais fluido, n\
 help.AntiLag|AMD Radeon Anti-Lag 2: menos atraso entre o seu comando e a imagem.\nS\u00f3 placas AMD com driver de 2024 ou mais novo (RX 6000 em diante). Funciona com Frame generation Off ou FSR 2x (para 60 est\u00e1veis: frame rate '30 game, 60 shown' com Frame generation FSR 2x); n\u00e3o funciona com XeSS, ANR nem com a gera\u00e7\u00e3o de quadros do OptiScaler.
 help.CrashFix|Corre\u00e7\u00e3o para placas AMD que fecham com 'device removed' alguns segundos depois de entrar no mundo (principalmente RX 6000; tamb\u00e9m ajudou uma RX 9000 na loja de armas).\nAuto: ligada nas RX 6000. On: em toda placa AMD: escolha se o jogo fecha na loja de armas, ao mergulhar ou no estande de tiro (pode fazer sombras piscarem na RX 9000). A primeira inicializa\u00e7\u00e3o ap\u00f3s a troca refaz os shaders. Off: s\u00f3 se der problema. Sem efeito em NVIDIA ou Intel.
 help.CompileThreads|Define quantas threads da CPU s\u00e3o usadas para compilar shaders e jogar. Auto se adapta \u00e0 CPU e \u00e0 GPU. Max usa at\u00e9 32 threads, Fewer cerca de metade e Few um quarto. A mem\u00f3ria e o driver podem limitar o uso. Se a compila\u00e7\u00e3o falhar, tente Few.
-help.Coop|Cooperativo para dois jogadores, experimental. On: no jogo, F6 abre o menu co-op: um jogador hospeda e o outro entra com o endere\u00e7o do anfitri\u00e3o (mesma rede, ou uma VPN como Hamachi ou ZeroTier; porta UDP 7790 aberta no anfitri\u00e3o).\nOs dois jogadores precisam desta mesma vers\u00e3o. Os pain\u00e9is aparecem sobre o jogo em Borderless ou Windowed, n\u00e3o em Fullscreen. As miss\u00f5es ainda n\u00e3o s\u00e3o sincronizadas.
 help.DepthOfField|A profundidade de campo do jogo (o fundo ou o primeiro plano ficam desfocados ao redor do que est\u00e1 em foco, ao mirar, em cenas e na c\u00e2mera do celular). Desligada por padr\u00e3o: tudo n\u00edtido. Mudar isso refaz alguns shaders uma vez (segundos).
 help.Window|Borderless: preenche a tela sem trocar o modo de v\u00eddeo (melhor com Alt+Tab). Fullscreen: assume a tela. Windowed: uma janela normal.\nBorderless (No Signal fix): s\u00f3 para monitores de 240Hz+ que ficam pretos ('No Signal') no jogo: mant\u00e9m o Windows compondo a imagem (um pouco menos fluido).
 help.Controls|Auto: mouse e teclado com mira 1:1 at\u00e9 usar um controle. Mouse and keyboard: sempre. Controller only: mouse e teclado desligados.\nF10 > Controls reatribui as teclas no jogo.
@@ -6364,6 +6511,10 @@ tool.Fix Shaders|Corrigir shaders
 tooldesc.Fix Shaders|Move o cache de shaders se houver falhas gr\u00e1ficas ou o jogo fechar ao carregar. O jogo recria o cache conforme necess\u00e1rio.
 msg.shaderReady|Cache de shaders pronto. O jogo carrega os pipelines em cache ao iniciar e pode compilar novos durante a partida.
 msg.shaderEmpty|Ainda n\u00e3o h\u00e1 nada para preparar. Jogue para registrar os shaders usados pelo jogo.
+msg.shaderStall|Nenhum progresso por 60 segundos. Use {0} para tentar de novo. Se travar novamente, use {1} para salvar os logs do compilador.
+msg.waitGpuUpdate|Aguarde a conclus\u00e3o da verifica\u00e7\u00e3o da GPU e tente novamente para atualizar o motor.
+msg.benchSave|Teste interrompido. N\u00e3o foi poss\u00edvel preparar o save SARC0015. Extraia o pacote completo com bench/save para uma pasta com permiss\u00e3o de grava\u00e7\u00e3o e confira a pasta do jogo.
+msg.viseMultiplayer|O VISE foi ignorado porque falta o arquivo de compatibilidade multijogador. Desative o multijogador ou restaure a vers\u00e3o completa do Jaxe para usar o menu.
 msg.shaderOffer|As configura\u00e7\u00f5es de shaders mudaram. Preparar os shaders conhecidos agora para reduzir engasgos? Se voc\u00ea pular esta etapa, o jogo vai prepar\u00e1-los conforme necess\u00e1rio.
 msg.shaderReset|Cache de shaders movido para {0}. O jogo vai recri\u00e1-lo conforme necess\u00e1rio. A pr\u00f3xima inicializa\u00e7\u00e3o pode demorar mais.
 tool.Shader Cache Folder|Pasta do cache
@@ -6467,9 +6618,8 @@ g.Right stick by keys|Anal\u00f3gico direito pelas teclas
 g.In-game settings and key rebinding|Ajustes do jogo e reatribui\u00e7\u00e3o de teclas
 g.Performance panel (Full -> FPS only -> Off)|Painel de desempenho (Completo -> S\u00f3 FPS -> Off)
 g.Copy the current frame (panel included) to the clipboard|Copia o quadro atual (com o painel) para a \u00e1rea de transfer\u00eancia
-g.First-person toggle (also the mod menu when enabled)|Alterna a primeira pessoa (tamb\u00e9m o menu de mods, se ativado)
+g.FasterMP server browser (when enabled)|Servidores do FasterMP (quando ativado)
 g.Mouse capture toggle|Alterna a captura do mouse
-g.Co-op menu (when enabled)|Menu co-op (se ativado)
 g.Fullscreen / Window|Tela cheia / Janela
 g.Switch tabs|Trocar de aba
 g.Cycle tabs|Percorrer abas
@@ -6494,7 +6644,7 @@ sw.JAXE_NO_TEARING|Modo sem tearing usado com a corre\u00e7\u00e3o do No Signal:
 sw.JAXE_CONTROLS|Entrada: auto, mnk (mouse e teclado) ou pad (controle).
 sw.JAXE_MNK|0 desliga o mouse e teclado nativos (s\u00f3 controle).
 sw.JAXE_PROMPTS|\u00cdcones de bot\u00e3o: keys, playstation ou xbox.
-sw.JAXE_FIRST_PERSON|Liga a vis\u00e3o em primeira pessoa (F7 alterna no jogo).
+sw.JAXE_FIRST_PERSON|Come\u00e7a em vis\u00e3o em primeira pessoa (a c\u00e2mera nos olhos do personagem). V (c\u00e2mera: perto, longe, primeira pessoa) ou o menu F10 trocam no jogo.
 sw.JAXE_HDR|Sa\u00edda HDR10. Exige o HDR do Windows ligado para o monitor; sen\u00e3o a imagem continua SDR.
 sw.JAXE_HDR_PAPER_WHITE|Brilho dos menus e da HUD SDR em nits enquanto o HDR est\u00e1 ligado.
 sw.JAXE_STREAM_AUTO|O jogo gerencia o pool de mem\u00f3ria de streaming conforme a mem\u00f3ria da placa, baixando at\u00e9 JAXE_STREAM_FLOOR_MB s\u00f3 enquanto a placa enche.
@@ -6512,7 +6662,6 @@ sw.JAXE_D3D12_DRED|Dados de falhas: registra detalhes das falhas da GPU. Custa F
 sw.JAXE_PERF_OVERLAY|Painel de desempenho F9 ligado ao iniciar.
 sw.JAXE_NO_MODS|1 n\u00e3o carrega nenhum mod da pasta mods.
 sw.JAXE_OWNED_ADDONS|0 = edi\u00e7\u00e3o Standard: sem conte\u00fado do upgrade Ultimate nem do pacote adicional.
-sw.JAXE_COOP|Cooperativo para dois jogadores (experimental) carregado e em espera; hospede ou entre com F6, LAN ou VPN.
 sw.JAXE_VIGNETTE|Traz de volta as bordas escurecidas da tela do jogo (desligadas por padr\u00e3o).
 sw.JAXE_DOF|Mant\u00e9m a profundidade de campo do t\u00edtulo (desligada por padr\u00e3o); alguns programas s\u00e3o traduzidos de novo uma vez.
 sw.JAXE_THEME|Visual escuro para os overlays F9 / F10 do jogo (definido pelos temas Red, Santos e Gold).
@@ -6616,7 +6765,6 @@ lbl.Overlay|\u542f\u52a8\u65f6\u663e\u793a F9 \u9762\u677f
 lbl.Compile|\u6e38\u620f\u4e2d\u7f16\u8bd1\u7740\u8272\u5668
 lbl.CompileThreads|\u7740\u8272\u5668\u7f16\u8bd1\u7ebf\u7a0b\u6570
 lbl.ModMenu|Mod \u83dc\u5355 (VISE, F5)
-lbl.Coop|\u5408\u4f5c\u8054\u673a (F6)
 lbl.Intro|\u5f00\u573a\u89c6\u9891
 lbl.Ultimate|\u7ec8\u6781\u7248
 lbl.Mods|Mods\uff08mods \u6587\u4ef6\u5939\uff09
@@ -6646,7 +6794,6 @@ help.FrameGen|\u5728\u6e38\u620f\u81ea\u8eab\u7684\u5e27\u4e4b\u95f4\u63d2\u5165
 help.AntiLag|AMD Radeon Anti-Lag 2\uff1a\u964d\u4f4e\u8f93\u5165\u5230\u753b\u9762\u4e4b\u95f4\u7684\u5ef6\u8fdf\u3002\n\u4ec5\u9650\u9a71\u52a8\u4e3a 2024 \u5e74\u6216\u66f4\u65b0\u7248\u672c\u7684 AMD \u663e\u5361\uff08RX 6000 \u53ca\u4ee5\u4e0a\uff09\u3002\u53ef\u4e0e\u5e27\u751f\u6210 Off \u6216 FSR 2x \u642d\u914d\uff08\u8981\u7a33\u5b9a\u663e\u793a 60\uff1a\u5e27\u7387\u9009 '30 game, 60 shown' \u5e76\u642d\u914d\u5e27\u751f\u6210 FSR 2x\uff09\uff1b\u4e0d\u9002\u7528\u4e8e XeSS\u3001ANR \u6216 OptiScaler \u5e27\u751f\u6210\u3002
 help.CrashFix|\u4fee\u590d\u90e8\u5206 AMD \u663e\u5361\u8fdb\u5165\u6e38\u620f\u4e16\u754c\u51e0\u79d2\u540e\u51fa\u73b0 'device removed' \u5d29\u6e83\u7684\u95ee\u9898\uff08\u4e3b\u8981\u662f RX 6000\uff1bRX 9000 \u5728\u67aa\u5e97\u5904\u4e5f\u6709\u6539\u5584\uff09\u3002\nAuto\uff1aRX 6000 \u5f00\u542f\u3002On\uff1a\u6240\u6709 AMD \u663e\u5361\uff1a\u5982\u679c\u6e38\u620f\u5728\u67aa\u5e97\u3001\u6f5c\u6c34\u6216\u9776\u573a\u5d29\u6e83\u5c31\u9009\u5b83\uff08\u5728 RX 9000 \u4e0a\u53ef\u80fd\u5bfc\u81f4\u9634\u5f71\u95ea\u70c1\uff09\u3002\u66f4\u6539\u540e\u7684\u9996\u6b21\u542f\u52a8\u4f1a\u91cd\u65b0\u6784\u5efa\u7740\u8272\u5668\u3002Off\uff1a\u4ec5\u5728\u5b83\u5f15\u53d1\u95ee\u9898\u65f6\u4f7f\u7528\u3002\u5bf9 NVIDIA \u548c Intel \u65e0\u6548\u3002
 help.CompileThreads|\u8bbe\u7f6e\u9884\u7f16\u8bd1\u548c\u6e38\u620f\u4e2d\u7f16\u8bd1\u7740\u8272\u5668\u65f6\u4f7f\u7528\u7684 CPU \u7ebf\u7a0b\u6570\u3002Auto \u6839\u636e CPU \u548c GPU \u81ea\u52a8\u8c03\u6574\u3002Max \u6700\u591a\u4f7f\u7528 32 \u4e2a\u7ebf\u7a0b\uff0cFewer \u4f7f\u7528\u7ea6\u4e00\u534a\uff0cFew \u4f7f\u7528\u7ea6\u56db\u5206\u4e4b\u4e00\u3002\u5b9e\u9645\u6570\u91cf\u53d7\u5185\u5b58\u548c\u9a71\u52a8\u7a0b\u5e8f\u9650\u5236\u3002\u5982\u679c\u7f16\u8bd1\u65f6\u5d29\u6e83\uff0c\u8bf7\u5c1d\u8bd5 Few\u3002
-help.Coop|\u53cc\u4eba\u5408\u4f5c\uff0c\u5b9e\u9a8c\u6027\u529f\u80fd\u3002On\uff1a\u6e38\u620f\u4e2d\u6309 F6 \u6253\u5f00\u5408\u4f5c\u83dc\u5355\uff1a\u4e00\u540d\u73a9\u5bb6\u505a\u4e3b\u673a\uff0c\u53e6\u4e00\u540d\u7528\u4e3b\u673a\u5730\u5740\u52a0\u5165\uff08\u540c\u4e00\u7f51\u7edc\uff0c\u6216 Hamachi\u3001ZeroTier \u7b49 VPN\uff1b\u4e3b\u673a\u9700\u5f00\u653e UDP \u7aef\u53e3 7790\uff09\u3002\n\u4e24\u4f4d\u73a9\u5bb6\u9700\u4f7f\u7528\u540c\u4e00\u7248\u672c\u3002\u5176\u9762\u677f\u5728 Borderless \u6216 Windowed \u4e0b\u663e\u793a\u5728\u6e38\u620f\u4e0a\u65b9\uff0cFullscreen \u4e0b\u4e0d\u663e\u793a\u3002\u4efb\u52a1\u6682\u4e0d\u540c\u6b65\u3002
 help.DepthOfField|\u6e38\u620f\u7684\u666f\u6df1\u6548\u679c\uff08\u5728\u7784\u51c6\u3001\u8fc7\u573a\u52a8\u753b\u548c\u624b\u673a\u76f8\u673a\u4e2d\uff0c\u5bf9\u7126\u7269\u4f53\u5468\u56f4\u7684\u80cc\u666f\u6216\u524d\u666f\u4f1a\u88ab\u865a\u5316\uff09\u3002\u9ed8\u8ba4 Off\uff1a\u4e00\u5207\u90fd\u6e05\u6670\u3002\u66f4\u6539\u4f1a\u4e00\u6b21\u6027\u91cd\u65b0\u6784\u5efa\u5c11\u91cf\u7740\u8272\u5668\uff08\u51e0\u79d2\u949f\uff09\u3002
 help.Window|Borderless\uff1a\u94fa\u6ee1\u5c4f\u5e55\u4e14\u4e0d\u6539\u53d8\u663e\u793a\u6a21\u5f0f\uff08\u6700\u9002\u5408 Alt+Tab\uff09\u3002Fullscreen\uff1a\u72ec\u5360\u663e\u793a\u5668\u3002Windowed\uff1a\u666e\u901a\u7a97\u53e3\u3002\nBorderless (No Signal fix)\uff1a\u4ec5\u7528\u4e8e\u5728\u6e38\u620f\u4e2d\u4f1a\u9ed1\u5c4f\uff08'No Signal'\uff09\u7684 240Hz+ \u663e\u793a\u5668\uff1a\u8ba9 Windows \u6301\u7eed\u5408\u6210\u753b\u9762\uff08\u7565\u4e0d\u6d41\u7545\uff09\u3002
 help.Controls|Auto\uff1a\u9f20\u6807\u952e\u76d8 1:1 \u7784\u51c6\uff0c\u76f4\u5230\u4f7f\u7528\u624b\u67c4\u4e3a\u6b62\u3002Mouse and keyboard\uff1a\u59cb\u7ec8\u4f7f\u7528\u9f20\u6807\u952e\u76d8\u3002Controller only\uff1a\u5173\u95ed\u9f20\u6807\u952e\u76d8\u3002\nF10 > Controls \u53ef\u5728\u6e38\u620f\u4e2d\u91cd\u65b0\u7ed1\u5b9a\u6309\u952e\u3002
@@ -6700,6 +6847,10 @@ tool.Fix Shaders|\u4fee\u590d\u7740\u8272\u5668
 tooldesc.Fix Shaders|\u5982\u679c\u753b\u9762\u5f02\u5e38\u6216\u6e38\u620f\u5728\u52a0\u8f7d\u65f6\u5d29\u6e83\uff0c\u53ef\u79fb\u8d70\u7740\u8272\u5668\u7f13\u5b58\u3002\u6e38\u620f\u4f1a\u6309\u9700\u91cd\u5efa\u7f13\u5b58\u3002
 msg.shaderReady|\u7740\u8272\u5668\u7f13\u5b58\u5df2\u51c6\u5907\u597d\u3002\u6e38\u620f\u542f\u52a8\u65f6\u4ecd\u4f1a\u52a0\u8f7d\u7f13\u5b58\u4e2d\u7684\u7ba1\u7ebf\uff0c\u6e38\u73a9\u65f6\u4e5f\u53ef\u80fd\u7f16\u8bd1\u65b0\u7684\u7ba1\u7ebf\u3002
 msg.shaderEmpty|\u6682\u65f6\u6ca1\u6709\u9700\u8981\u51c6\u5907\u7684\u5185\u5bb9\u3002\u8bf7\u5148\u8fd0\u884c\u6e38\u620f\uff0c\u8bb0\u5f55\u4f7f\u7528\u7684\u7740\u8272\u5668\u3002
+msg.shaderStall|60 \u79d2\u5185\u6ca1\u6709\u8fdb\u5c55\u3002\u8bf7\u4f7f\u7528\u201c{0}\u201d\u91cd\u8bd5\u3002\u5982\u679c\u518d\u6b21\u5361\u4f4f\uff0c\u8bf7\u4f7f\u7528\u201c{1}\u201d\u4fdd\u5b58\u7f16\u8bd1\u5668\u65e5\u5fd7\u3002
+msg.waitGpuUpdate|\u8bf7\u7b49\u5f85 GPU \u68c0\u67e5\u5b8c\u6210\uff0c\u7136\u540e\u91cd\u8bd5\u4ee5\u66f4\u65b0\u5f15\u64ce\u3002
+msg.benchSave|\u57fa\u51c6\u6d4b\u8bd5\u5df2\u505c\u6b62\u3002\u65e0\u6cd5\u51c6\u5907\u5b58\u6863 SARC0015\u3002\u8bf7\u5c06\u5305\u542b bench/save \u7684\u5b8c\u6574\u53d1\u884c\u5305\u89e3\u538b\u5230\u53ef\u5199\u6587\u4ef6\u5939\u5e76\u68c0\u67e5\u6e38\u620f\u76ee\u5f55\u3002
+msg.viseMultiplayer|\u7f3a\u5c11\u591a\u4eba\u6e38\u620f\u517c\u5bb9\u6587\u4ef6\uff0c\u5df2\u8df3\u8fc7 VISE\u3002\u8bf7\u5173\u95ed\u591a\u4eba\u6e38\u620f\u6216\u6062\u590d\u5b8c\u6574\u7684 Jaxe \u53d1\u884c\u5305\u4ee5\u4f7f\u7528\u83dc\u5355\u3002
 msg.shaderOffer|\u7740\u8272\u5668\u8bbe\u7f6e\u5df2\u66f4\u6539\u3002\u662f\u5426\u7acb\u5373\u51c6\u5907\u5df2\u77e5\u7684\u7740\u8272\u5668\u4ee5\u51cf\u5c11\u5361\u987f\uff1f\u5982\u679c\u8df3\u8fc7\uff0c\u6e38\u620f\u4f1a\u5728\u9700\u8981\u65f6\u51c6\u5907\u3002
 msg.shaderReset|\u7740\u8272\u5668\u7f13\u5b58\u5df2\u79fb\u81f3 {0}\u3002\u6e38\u620f\u4f1a\u6309\u9700\u91cd\u5efa\u7f13\u5b58\uff0c\u4e0b\u6b21\u542f\u52a8\u53ef\u80fd\u9700\u8981\u66f4\u957f\u65f6\u95f4\u3002
 tool.Shader Cache Folder|\u7740\u8272\u5668\u7f13\u5b58\u6587\u4ef6\u5939
@@ -6774,9 +6925,8 @@ g.Right stick by keys|\u7528\u6309\u952e\u4ee3\u66ff\u53f3\u6447\u6746
 g.In-game settings and key rebinding|\u6e38\u620f\u5185\u8bbe\u7f6e\u4e0e\u6309\u952e\u91cd\u7ed1\u5b9a
 g.Performance panel (Full -> FPS only -> Off)|\u6027\u80fd\u9762\u677f\uff08\u5b8c\u6574 -> \u4ec5 FPS -> \u5173\u95ed\uff09
 g.Copy the current frame (panel included) to the clipboard|\u628a\u5f53\u524d\u753b\u9762\uff08\u542b\u9762\u677f\uff09\u590d\u5236\u5230\u526a\u8d34\u677f
-g.First-person toggle (also the mod menu when enabled)|\u5207\u6362\u7b2c\u4e00\u4eba\u79f0\uff08\u542f\u7528\u65f6\u4e5f\u662f Mod \u83dc\u5355\uff09
+g.FasterMP server browser (when enabled)|FasterMP \u670d\u52a1\u5668\u6d4f\u89c8\u5668\uff08\u542f\u7528\u65f6\uff09
 g.Mouse capture toggle|\u5207\u6362\u9f20\u6807\u6355\u83b7
-g.Co-op menu (when enabled)|\u5408\u4f5c\u83dc\u5355\uff08\u542f\u7528\u65f6\uff09
 g.Fullscreen / Window|\u5168\u5c4f / \u7a97\u53e3
 g.Switch tabs|\u5207\u6362\u6807\u7b7e\u9875
 g.Cycle tabs|\u5faa\u73af\u5207\u6362\u6807\u7b7e\u9875
@@ -6801,7 +6951,7 @@ sw.JAXE_NO_TEARING|\u4e0e No Signal \u4fee\u590d\u914d\u5408\u4f7f\u7528\u7684\u
 sw.JAXE_CONTROLS|\u8f93\u5165\uff1aauto\u3001mnk\uff08\u9f20\u6807\u952e\u76d8\uff09\u6216 pad\uff08\u624b\u67c4\uff09\u3002
 sw.JAXE_MNK|0 \u5173\u95ed\u539f\u751f\u9f20\u6807\u952e\u76d8\uff08\u4ec5\u624b\u67c4\uff09\u3002
 sw.JAXE_PROMPTS|\u6309\u952e\u56fe\u6807\uff1akeys\u3001playstation \u6216 xbox\u3002
-sw.JAXE_FIRST_PERSON|\u5f00\u542f\u7b2c\u4e00\u4eba\u79f0\u89c6\u89d2\uff08\u6e38\u620f\u4e2d\u53ef\u7528 F7 \u5207\u6362\uff09\u3002
+sw.JAXE_FIRST_PERSON|\u4ee5\u7b2c\u4e00\u4eba\u79f0\u89c6\u89d2\u5f00\u59cb\uff08\u955c\u5934\u4f4d\u4e8e\u89d2\u8272\u7684\u773c\u775b\u5904\uff09\u3002\u6e38\u620f\u4e2d\u53ef\u6309 V\uff08\u955c\u5934\uff1a\u8fd1\u3001\u8fdc\u3001\u7b2c\u4e00\u4eba\u79f0\uff09\u6216\u7528 F10 \u83dc\u5355\u5207\u6362\u3002
 sw.JAXE_HDR|HDR10 \u8f93\u51fa\u3002\u9700\u8981\u5728 Windows \u4e2d\u4e3a\u8be5\u663e\u793a\u5668\u5f00\u542f HDR\uff0c\u5426\u5219\u753b\u9762\u4ecd\u4e3a SDR\u3002
 sw.JAXE_HDR_PAPER_WHITE|HDR \u5f00\u542f\u65f6\uff0cSDR \u83dc\u5355\u548c HUD \u7684\u4eae\u5ea6\uff08\u5355\u4f4d nits\uff09\u3002
 sw.JAXE_STREAM_AUTO|\u6e38\u620f\u6839\u636e\u663e\u5361\u5185\u5b58\u7ba1\u7406\u6d41\u9001\u5185\u5b58\u6c60\uff0c\u4ec5\u5728\u663e\u5b58\u88ab\u5360\u6ee1\u65f6\u624d\u964d\u5230 JAXE_STREAM_FLOOR_MB\u3002
@@ -6819,7 +6969,6 @@ sw.JAXE_D3D12_DRED|\u5d29\u6e83\u6570\u636e\uff1a\u8bb0\u5f55 GPU \u5d29\u6e83\u
 sw.JAXE_PERF_OVERLAY|\u542f\u52a8\u65f6\u5f00\u542f F9 \u6027\u80fd\u9762\u677f\u3002
 sw.JAXE_NO_MODS|1 \u4e0d\u4ece mods \u6587\u4ef6\u5939\u52a0\u8f7d\u4efb\u4f55\u6a21\u7ec4\u3002
 sw.JAXE_OWNED_ADDONS|0 = \u6807\u51c6\u7248\uff1a\u6ca1\u6709 Ultimate \u5347\u7ea7\u6216\u9644\u52a0\u5305\u5185\u5bb9\u3002
-sw.JAXE_COOP|\u53cc\u4eba\u5408\u4f5c\uff08\u5b9e\u9a8c\u6027\uff09\u5df2\u52a0\u8f7d\u5e76\u7b49\u5f85\uff1b\u7528 F6 \u521b\u5efa\u6216\u52a0\u5165\uff0c\u652f\u6301 LAN \u6216 VPN\u3002
 sw.JAXE_VIGNETTE|\u6062\u590d\u6e38\u620f\u7684\u5c4f\u5e55\u8fb9\u7f18\u53d8\u6697\u6548\u679c\uff08\u9ed8\u8ba4\u5173\u95ed\uff09\u3002
 sw.JAXE_DOF|\u4fdd\u7559\u6e38\u620f\u7684\u666f\u6df1\uff08\u9ed8\u8ba4\u5173\u95ed\uff09\uff1b\u5c11\u6570\u7740\u8272\u5668\u7a0b\u5e8f\u4f1a\u91cd\u65b0\u8f6c\u6362\u4e00\u6b21\u3002
 sw.JAXE_THEME|\u6e38\u620f F9 / F10 \u8986\u76d6\u5c42\u7684\u6df1\u8272\u5916\u89c2\uff08\u7531 Red\u3001Santos \u548c Gold \u4e3b\u9898\u8bbe\u7f6e\uff09\u3002
@@ -6941,7 +7090,6 @@ lbl.Overlay|\u555f\u52d5\u6642\u986f\u793a F9 \u9762\u677f
 lbl.Compile|\u904a\u6232\u4e2d\u7de8\u8b6f\u8457\u8272\u5668
 lbl.CompileThreads|\u8457\u8272\u5668\u7de8\u8b6f\u57f7\u884c\u7dd2\u6578
 lbl.ModMenu|Mod \u9078\u55ae (VISE, F5)
-lbl.Coop|\u5408\u4f5c\u9023\u7dda (F6)
 lbl.Intro|\u958b\u5834\u5f71\u7247
 lbl.Ultimate|\u7d42\u6975\u7248
 lbl.Mods|Mods\uff08mods \u8cc7\u6599\u593e\uff09
@@ -6971,7 +7119,6 @@ help.FrameGen|\u5728\u904a\u6232\u81ea\u8eab\u7684\u5e40\u4e4b\u9593\u63d2\u5165
 help.AntiLag|AMD Radeon Anti-Lag 2\uff1a\u964d\u4f4e\u8f38\u5165\u5230\u756b\u9762\u4e4b\u9593\u7684\u5ef6\u9072\u3002\n\u50c5\u9650\u9a45\u52d5\u7a0b\u5f0f\u70ba 2024 \u5e74\u6216\u66f4\u65b0\u7248\u672c\u7684 AMD \u986f\u793a\u5361\uff08RX 6000 \u53ca\u4ee5\u4e0a\uff09\u3002\u53ef\u8207\u5e40\u751f\u6210 Off \u6216 FSR 2x \u642d\u914d\uff08\u8981\u7a69\u5b9a\u986f\u793a 60\uff1a\u5e40\u7387\u9078 '30 game, 60 shown' \u4e26\u642d\u914d\u5e40\u751f\u6210 FSR 2x\uff09\uff1b\u4e0d\u9069\u7528\u65bc XeSS\u3001ANR \u6216 OptiScaler \u5e40\u751f\u6210\u3002
 help.CrashFix|\u4fee\u5fa9\u90e8\u5206 AMD \u986f\u793a\u5361\u9032\u5165\u904a\u6232\u4e16\u754c\u5e7e\u79d2\u5f8c\u51fa\u73fe 'device removed' \u5d29\u6f70\u7684\u554f\u984c\uff08\u4e3b\u8981\u662f RX 6000\uff1bRX 9000 \u5728\u69cd\u5e97\u8655\u4e5f\u6709\u6539\u5584\uff09\u3002\nAuto\uff1aRX 6000 \u958b\u555f\u3002On\uff1a\u6240\u6709 AMD \u986f\u793a\u5361\uff1a\u5982\u679c\u904a\u6232\u5728\u69cd\u5e97\u3001\u6f5b\u6c34\u6216\u9776\u5834\u5d29\u6f70\u5c31\u9078\u5b83\uff08\u5728 RX 9000 \u4e0a\u53ef\u80fd\u5c0e\u81f4\u9670\u5f71\u9583\u720d\uff09\u3002\u8b8a\u66f4\u5f8c\u7684\u9996\u6b21\u555f\u52d5\u6703\u91cd\u65b0\u7de8\u8b6f\u8457\u8272\u5668\u3002Off\uff1a\u50c5\u5728\u5b83\u5f15\u767c\u554f\u984c\u6642\u4f7f\u7528\u3002\u5c0d NVIDIA \u548c Intel \u7121\u6548\u3002
 help.CompileThreads|\u8a2d\u5b9a\u9810\u5148\u7de8\u8b6f\u53ca\u904a\u6232\u4e2d\u7de8\u8b6f\u8457\u8272\u5668\u6642\u4f7f\u7528\u7684 CPU \u57f7\u884c\u7dd2\u6578\u3002Auto \u6703\u4f9d CPU \u548c GPU \u81ea\u52d5\u8abf\u6574\u3002Max \u6700\u591a\u4f7f\u7528 32 \u500b\u57f7\u884c\u7dd2\uff0cFewer \u7d04\u7528\u4e00\u534a\uff0cFew \u7d04\u7528\u56db\u5206\u4e4b\u4e00\u3002\u5be6\u969b\u6578\u91cf\u53d7\u8a18\u61b6\u9ad4\u548c\u9a45\u52d5\u7a0b\u5f0f\u9650\u5236\u3002\u82e5\u7de8\u8b6f\u6642\u7576\u6a5f\uff0c\u8acb\u8a66\u7528 Few\u3002
-help.Coop|\u96d9\u4eba\u5408\u4f5c\uff0c\u5be6\u9a57\u6027\u529f\u80fd\u3002On\uff1a\u904a\u6232\u4e2d\u6309 F6 \u958b\u555f\u5408\u4f5c\u9078\u55ae\uff1a\u4e00\u540d\u73a9\u5bb6\u505a\u4e3b\u6a5f\uff0c\u53e6\u4e00\u540d\u7528\u4e3b\u6a5f\u4f4d\u5740\u52a0\u5165\uff08\u540c\u4e00\u7db2\u8def\uff0c\u6216 Hamachi\u3001ZeroTier \u7b49 VPN\uff1b\u4e3b\u6a5f\u9700\u958b\u653e UDP \u57e0 7790\uff09\u3002\n\u5169\u4f4d\u73a9\u5bb6\u9700\u4f7f\u7528\u540c\u4e00\u7248\u672c\u3002\u5176\u9762\u677f\u5728 Borderless \u6216 Windowed \u4e0b\u986f\u793a\u5728\u904a\u6232\u4e0a\u65b9\uff0cFullscreen \u4e0b\u4e0d\u986f\u793a\u3002\u4efb\u52d9\u66ab\u4e0d\u540c\u6b65\u3002
 help.DepthOfField|\u904a\u6232\u7684\u666f\u6df1\u6548\u679c\uff08\u5728\u7784\u6e96\u3001\u904e\u5834\u52d5\u756b\u548c\u624b\u6a5f\u76f8\u6a5f\u4e2d\uff0c\u5c0d\u7126\u7269\u4ef6\u5468\u570d\u7684\u80cc\u666f\u6216\u524d\u666f\u6703\u88ab\u865b\u5316\uff09\u3002\u9810\u8a2d Off\uff1a\u4e00\u5207\u90fd\u6e05\u6670\u3002\u8b8a\u66f4\u6703\u4e00\u6b21\u6027\u91cd\u65b0\u7de8\u8b6f\u5c11\u91cf\u8457\u8272\u5668\uff08\u5e7e\u79d2\u9418\uff09\u3002
 help.Window|Borderless\uff1a\u92ea\u6eff\u87a2\u5e55\u4e14\u4e0d\u6539\u8b8a\u986f\u793a\u6a21\u5f0f\uff08\u6700\u9069\u5408 Alt+Tab\uff09\u3002Fullscreen\uff1a\u7368\u4f54\u87a2\u5e55\u3002Windowed\uff1a\u666e\u901a\u8996\u7a97\u3002\nBorderless (No Signal fix)\uff1a\u50c5\u7528\u65bc\u5728\u904a\u6232\u4e2d\u6703\u9ed1\u756b\u9762\uff08'No Signal'\uff09\u7684 240Hz+ \u87a2\u5e55\uff1a\u8b93 Windows \u6301\u7e8c\u5408\u6210\u756b\u9762\uff08\u7565\u4e0d\u6d41\u66a2\uff09\u3002
 help.Controls|Auto\uff1a\u6ed1\u9f20\u9375\u76e4 1:1 \u7784\u6e96\uff0c\u76f4\u5230\u4f7f\u7528\u63a7\u5236\u5668\u70ba\u6b62\u3002Mouse and keyboard\uff1a\u59cb\u7d42\u4f7f\u7528\u6ed1\u9f20\u9375\u76e4\u3002Controller only\uff1a\u95dc\u9589\u6ed1\u9f20\u9375\u76e4\u3002\nF10 > Controls \u53ef\u5728\u904a\u6232\u4e2d\u91cd\u65b0\u7d81\u5b9a\u6309\u9375\u3002
@@ -7025,6 +7172,10 @@ tool.Fix Shaders|\u4fee\u5fa9\u8457\u8272\u5668
 tooldesc.Fix Shaders|\u82e5\u756b\u9762\u7570\u5e38\u6216\u904a\u6232\u5728\u8f09\u5165\u6642\u7576\u6a5f\uff0c\u53ef\u79fb\u8d70\u8457\u8272\u5668\u5feb\u53d6\u3002\u904a\u6232\u6703\u8996\u9700\u8981\u91cd\u5efa\u5feb\u53d6\u3002
 msg.shaderReady|\u8457\u8272\u5668\u5feb\u53d6\u5df2\u6e96\u5099\u597d\u3002\u904a\u6232\u555f\u52d5\u6642\u4ecd\u6703\u8f09\u5165\u5feb\u53d6\u4e2d\u7684\u7ba1\u7dda\uff0c\u904a\u73a9\u6642\u4e5f\u53ef\u80fd\u7de8\u8b6f\u65b0\u7684\u7ba1\u7dda\u3002
 msg.shaderEmpty|\u76ee\u524d\u6c92\u6709\u9700\u8981\u6e96\u5099\u7684\u5167\u5bb9\u3002\u8acb\u5148\u57f7\u884c\u904a\u6232\uff0c\u8a18\u9304\u4f7f\u7528\u7684\u8457\u8272\u5668\u3002
+msg.shaderStall|60 \u79d2\u5167\u6c92\u6709\u9032\u5c55\u3002\u8acb\u4f7f\u7528\u300c{0}\u300d\u91cd\u8a66\u3002\u82e5\u518d\u6b21\u5361\u4f4f\uff0c\u8acb\u4f7f\u7528\u300c{1}\u300d\u5132\u5b58\u7de8\u8b6f\u5668\u8a18\u9304\u3002
+msg.waitGpuUpdate|\u8acb\u7b49\u5f85 GPU \u6aa2\u67e5\u5b8c\u6210\uff0c\u7136\u5f8c\u91cd\u8a66\u4ee5\u66f4\u65b0\u5f15\u64ce\u3002
+msg.benchSave|\u6548\u80fd\u6e2c\u8a66\u5df2\u505c\u6b62\u3002\u7121\u6cd5\u6e96\u5099\u5b58\u6a94 SARC0015\u3002\u8acb\u5c07\u5305\u542b bench/save \u7684\u5b8c\u6574\u767c\u884c\u5957\u4ef6\u89e3\u58d3\u7e2e\u81f3\u53ef\u5beb\u5165\u7684\u8cc7\u6599\u593e\uff0c\u4e26\u6aa2\u67e5\u904a\u6232\u76ee\u9304\u3002
+msg.viseMultiplayer|\u7f3a\u5c11\u591a\u4eba\u904a\u6232\u76f8\u5bb9\u6027\u6a94\u6848\uff0c\u5df2\u7565\u904e VISE\u3002\u8acb\u95dc\u9589\u591a\u4eba\u904a\u6232\u6216\u9084\u539f\u5b8c\u6574\u7684 Jaxe \u767c\u884c\u5957\u4ef6\u4ee5\u4f7f\u7528\u9078\u55ae\u3002
 msg.shaderOffer|\u8457\u8272\u5668\u8a2d\u5b9a\u5df2\u8b8a\u66f4\u3002\u8981\u7acb\u5373\u6e96\u5099\u5df2\u77e5\u7684\u8457\u8272\u5668\u4ee5\u6e1b\u5c11\u5361\u9813\u55ce\uff1f\u82e5\u7565\u904e\uff0c\u904a\u6232\u6703\u5728\u9700\u8981\u6642\u6e96\u5099\u3002
 msg.shaderReset|\u8457\u8272\u5668\u5feb\u53d6\u5df2\u79fb\u81f3 {0}\u3002\u904a\u6232\u6703\u8996\u9700\u8981\u91cd\u5efa\u5feb\u53d6\uff0c\u4e0b\u6b21\u555f\u52d5\u53ef\u80fd\u9700\u8981\u8f03\u9577\u6642\u9593\u3002
 tool.Shader Cache Folder|\u8457\u8272\u5668\u5feb\u53d6\u8cc7\u6599\u593e
@@ -7099,9 +7250,8 @@ g.Right stick by keys|\u7528\u6309\u9375\u4ee3\u66ff\u53f3\u6416\u687f
 g.In-game settings and key rebinding|\u904a\u6232\u5167\u8a2d\u5b9a\u8207\u6309\u9375\u91cd\u7d81\u5b9a
 g.Performance panel (Full -> FPS only -> Off)|\u6548\u80fd\u9762\u677f\uff08\u5b8c\u6574 -> \u50c5 FPS -> \u95dc\u9589\uff09
 g.Copy the current frame (panel included) to the clipboard|\u628a\u76ee\u524d\u756b\u9762\uff08\u542b\u9762\u677f\uff09\u8907\u88fd\u5230\u526a\u8cbc\u7c3f
-g.First-person toggle (also the mod menu when enabled)|\u5207\u63db\u7b2c\u4e00\u4eba\u7a31\uff08\u555f\u7528\u6642\u4e5f\u662f Mod \u9078\u55ae\uff09
+g.FasterMP server browser (when enabled)|FasterMP \u4f3a\u670d\u5668\u700f\u89bd\u5668\uff08\u555f\u7528\u6642\uff09
 g.Mouse capture toggle|\u5207\u63db\u6ed1\u9f20\u9396\u5b9a
-g.Co-op menu (when enabled)|\u5408\u4f5c\u9078\u55ae\uff08\u555f\u7528\u6642\uff09
 g.Fullscreen / Window|\u5168\u87a2\u5e55 / \u8996\u7a97
 g.Switch tabs|\u5207\u63db\u6a19\u7c64\u9801
 g.Cycle tabs|\u5faa\u74b0\u5207\u63db\u6a19\u7c64\u9801
@@ -7126,7 +7276,7 @@ sw.JAXE_NO_TEARING|\u8207 No Signal \u4fee\u5fa9\u914d\u5408\u4f7f\u7528\u7684\u
 sw.JAXE_CONTROLS|\u8f38\u5165\uff1aauto\u3001mnk\uff08\u6ed1\u9f20\u9375\u76e4\uff09\u6216 pad\uff08\u63a7\u5236\u5668\uff09\u3002
 sw.JAXE_MNK|0 \u95dc\u9589\u539f\u751f\u6ed1\u9f20\u9375\u76e4\uff08\u50c5\u63a7\u5236\u5668\uff09\u3002
 sw.JAXE_PROMPTS|\u6309\u9375\u5716\u793a\uff1akeys\u3001playstation \u6216 xbox\u3002
-sw.JAXE_FIRST_PERSON|\u958b\u555f\u7b2c\u4e00\u4eba\u7a31\u8996\u89d2\uff08\u904a\u6232\u4e2d\u53ef\u7528 F7 \u5207\u63db\uff09\u3002
+sw.JAXE_FIRST_PERSON|\u4ee5\u7b2c\u4e00\u4eba\u7a31\u8996\u89d2\u958b\u59cb\uff08\u93e1\u982d\u4f4d\u65bc\u89d2\u8272\u7684\u773c\u775b\u8655\uff09\u3002\u904a\u6232\u4e2d\u53ef\u6309 V\uff08\u93e1\u982d\uff1a\u8fd1\u3001\u9060\u3001\u7b2c\u4e00\u4eba\u7a31\uff09\u6216\u7528 F10 \u9078\u55ae\u5207\u63db\u3002
 sw.JAXE_HDR|HDR10 \u8f38\u51fa\u3002\u9700\u8981\u5728 Windows \u4e2d\u70ba\u8a72\u87a2\u5e55\u958b\u555f HDR\uff0c\u5426\u5247\u756b\u9762\u4ecd\u70ba SDR\u3002
 sw.JAXE_HDR_PAPER_WHITE|HDR \u958b\u555f\u6642\uff0cSDR \u9078\u55ae\u548c HUD \u7684\u4eae\u5ea6\uff08\u55ae\u4f4d nits\uff09\u3002
 sw.JAXE_STREAM_AUTO|\u904a\u6232\u6839\u64da\u986f\u793a\u5361\u8a18\u61b6\u9ad4\u7ba1\u7406\u4e32\u6d41\u8a18\u61b6\u9ad4\u6c60\uff0c\u50c5\u5728\u986f\u793a\u8a18\u61b6\u9ad4\u88ab\u4f54\u6eff\u6642\u624d\u964d\u5230 JAXE_STREAM_FLOOR_MB\u3002
@@ -7144,7 +7294,6 @@ sw.JAXE_D3D12_DRED|\u5d29\u6f70\u8cc7\u6599\uff1a\u8a18\u9304 GPU \u5d29\u6f70\u
 sw.JAXE_PERF_OVERLAY|\u555f\u52d5\u6642\u958b\u555f F9 \u6548\u80fd\u9762\u677f\u3002
 sw.JAXE_NO_MODS|1 \u4e0d\u5f9e mods \u8cc7\u6599\u593e\u8f09\u5165\u4efb\u4f55\u6a21\u7d44\u3002
 sw.JAXE_OWNED_ADDONS|0 = \u6a19\u6e96\u7248\uff1a\u6c92\u6709 Ultimate \u5347\u7d1a\u6216\u9644\u52a0\u5305\u5167\u5bb9\u3002
-sw.JAXE_COOP|\u96d9\u4eba\u5408\u4f5c\uff08\u5be6\u9a57\u6027\uff09\u5df2\u8f09\u5165\u4e26\u7b49\u5f85\uff1b\u7528 F6 \u5efa\u7acb\u6216\u52a0\u5165\uff0c\u652f\u63f4 LAN \u6216 VPN\u3002
 sw.JAXE_VIGNETTE|\u6062\u5fa9\u904a\u6232\u7684\u87a2\u5e55\u908a\u7de3\u8b8a\u6697\u6548\u679c\uff08\u9810\u8a2d\u95dc\u9589\uff09\u3002
 sw.JAXE_DOF|\u4fdd\u7559\u904a\u6232\u7684\u666f\u6df1\uff08\u9810\u8a2d\u95dc\u9589\uff09\uff1b\u5c11\u6578\u8457\u8272\u5668\u7a0b\u5f0f\u6703\u91cd\u65b0\u8f49\u63db\u4e00\u6b21\u3002
 sw.JAXE_THEME|\u904a\u6232 F9 / F10 \u8986\u84cb\u5c64\u7684\u6df1\u8272\u5916\u89c0\uff08\u7531 Red\u3001Santos \u548c Gold \u4e3b\u984c\u8a2d\u5b9a\uff09\u3002
@@ -7267,7 +7416,6 @@ lbl.Overlay|\uc2dc\uc791 \uc2dc F9 \uc624\ubc84\ub808\uc774
 lbl.Compile|\ud50c\ub808\uc774 \uc911 \uc170\uc774\ub354 \ucef4\ud30c\uc77c
 lbl.CompileThreads|\uc170\uc774\ub354 \ube4c\ub4dc \uc2a4\ub808\ub4dc
 lbl.ModMenu|\ubaa8\ub4dc \uba54\ub274 (VISE, F5)
-lbl.Coop|\ud611\ub3d9 \uba40\ud2f0 (F6)
 lbl.Intro|\uc778\ud2b8\ub85c \uc601\uc0c1
 lbl.Ultimate|\uc5bc\ud2f0\ubc0b \uc5d0\ub514\uc158
 lbl.Mods|\ubaa8\ub4dc (mods \ud3f4\ub354)
@@ -7297,7 +7445,6 @@ help.FrameGen|\uac8c\uc784 \uace0\uc720 \ud504\ub808\uc784 \uc0ac\uc774\uc5d0 \u
 help.AntiLag|AMD Radeon Anti-Lag 2: \uc785\ub825\ubd80\ud130 \ud654\uba74\uc5d0 \ubc18\uc601\ub418\uae30\uae4c\uc9c0\uc758 \uc9c0\uc5f0\uc744 \uc904\uc785\ub2c8\ub2e4.\n2024\ub144 \uc774\ud6c4 \ub4dc\ub77c\uc774\ubc84\ub97c \uc4f0\ub294 AMD \uadf8\ub798\ud53d\uce74\ub4dc(RX 6000 \uc774\uc0c1)\uc5d0\uc11c\ub9cc \ub3d9\uc791\ud569\ub2c8\ub2e4. \ud504\ub808\uc784 \uc0dd\uc131 Off \ub610\ub294 FSR 2x\uc640 \ud568\uaed8 \uc4f8 \uc218 \uc788\uc2b5\ub2c8\ub2e4(60\uc744 \uc548\uc815\uc801\uc73c\ub85c \ud45c\uc2dc\ud558\ub824\uba74 \ud504\ub808\uc784 \ub808\uc774\ud2b8\ub97c '30 game, 60 shown', \ud504\ub808\uc784 \uc0dd\uc131\uc744 FSR 2x\ub85c \uc124\uc815). XeSS, ANR, OptiScaler \ud504\ub808\uc784 \uc0dd\uc131\uacfc\ub294 \ud568\uaed8 \uc4f8 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4.
 help.CrashFix|\uc6d4\ub4dc\uc5d0 \ub4e4\uc5b4\uac00\uace0 \uba87 \ucd08 \ub4a4 'device removed'\ub85c \ud06c\ub798\uc2dc\ud558\ub294 AMD \uadf8\ub798\ud53d\uce74\ub4dc\ub97c \uc704\ud55c \uc218\uc815\uc785\ub2c8\ub2e4(\uc8fc\ub85c RX 6000. RX 9000\uc5d0\uc11c\ub3c4 \ucd1d\ud3ec\uc0c1\uc5d0\uc11c \ub3c4\uc6c0\uc774 \ub41c \uc0ac\ub840\uac00 \uc788\uc2b5\ub2c8\ub2e4).\nAuto: RX 6000\uc5d0\uc11c \ucf1c\uc9d0. On: \ubaa8\ub4e0 AMD \uadf8\ub798\ud53d\uce74\ub4dc. \ucd1d\ud3ec\uc0c1, \ub2e4\uc774\ube59, \uc0ac\uaca9\uc7a5\uc5d0\uc11c \ud06c\ub798\uc2dc\uac00 \ub098\uba74 \uc120\ud0dd\ud558\uc138\uc694(RX 9000\uc5d0\uc11c\ub294 \uadf8\ub9bc\uc790\uac00 \uae5c\ube61\uc77c \uc218 \uc788\uc74c). \ubcc0\uacbd \ud6c4 \uccab \uc2e4\ud589\uc5d0\uc11c \uc170\uc774\ub354\ub97c \ub2e4\uc2dc \ube4c\ub4dc\ud569\ub2c8\ub2e4. Off: \uc774 \uc635\uc158 \ub54c\ubb38\uc5d0 \ubb38\uc81c\uac00 \uc0dd\uae38 \ub54c\ub9cc. NVIDIA\uc640 Intel\uc5d0\ub294 \uc601\ud5a5\uc774 \uc5c6\uc2b5\ub2c8\ub2e4.
 help.CompileThreads|\uc170\uc774\ub354 \uc0ac\uc804 \ucef4\ud30c\uc77c\uacfc \uac8c\uc784 \uc911 \ucef4\ud30c\uc77c\uc5d0 \uc0ac\uc6a9\ud560 CPU \uc2a4\ub808\ub4dc \uc218\ub97c \uc815\ud569\ub2c8\ub2e4. Auto\ub294 CPU\uc640 GPU\uc5d0 \ub9de\ucdb0 \uc870\uc808\ud569\ub2c8\ub2e4. Max\ub294 \ucd5c\ub300 32\uac1c, Fewer\ub294 \uc57d \uc808\ubc18, Few\ub294 \uc57d 4\ubd84\uc758 1\uc744 \uc0ac\uc6a9\ud569\ub2c8\ub2e4. \uba54\ubaa8\ub9ac\uc640 \ub4dc\ub77c\uc774\ubc84\uc5d0 \ub530\ub77c \uc81c\ud55c\ub420 \uc218 \uc788\uc2b5\ub2c8\ub2e4. \ucef4\ud30c\uc77c \uc911 \uac8c\uc784\uc774 \uc885\ub8cc\ub418\uba74 Few\ub97c \uc0ac\uc6a9\ud574 \ubcf4\uc138\uc694.
-help.Coop|2\uc778 \ud611\ub3d9 \ud50c\ub808\uc774(\uc2e4\ud5d8\uc801 \uae30\ub2a5)\uc785\ub2c8\ub2e4. On: \uac8c\uc784 \uc911 F6\uc744 \ub204\ub974\uba74 \ud611\ub3d9 \uba54\ub274\uac00 \uc5f4\ub9bd\ub2c8\ub2e4. \ud55c \uba85\uc774 \ud638\uc2a4\ud2b8\uac00 \ub418\uace0 \ub2e4\ub978 \ud55c \uba85\uc774 \ud638\uc2a4\ud2b8 \uc8fc\uc18c\ub85c \ucc38\uac00\ud569\ub2c8\ub2e4(\uac19\uc740 \ub124\ud2b8\uc6cc\ud06c \ub610\ub294 Hamachi, ZeroTier \uac19\uc740 VPN. \ud638\uc2a4\ud2b8\ub294 UDP \ud3ec\ud2b8 7790\uc744 \uc5f4\uc5b4\uc57c \ud568).\n\ub450 \ud50c\ub808\uc774\uc5b4 \ubaa8\ub450 \uac19\uc740 \ubc84\uc804\uc774 \ud544\uc694\ud569\ub2c8\ub2e4. \ud328\ub110\uc740 Borderless \ub610\ub294 Windowed\uc5d0\uc11c\ub294 \uac8c\uc784 \uc704\uc5d0 \ud45c\uc2dc\ub418\uace0, Fullscreen\uc5d0\uc11c\ub294 \ud45c\uc2dc\ub418\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4. \ubbf8\uc158\uc740 \uc544\uc9c1 \ub3d9\uae30\ud654\ub418\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4.
 help.DepthOfField|\uac8c\uc784\uc758 \ud53c\uc0ac\uacc4 \uc2ec\ub3c4\uc785\ub2c8\ub2e4(\uc870\uc900, \ucef7\uc2e0, \ud3f0 \uce74\uba54\ub77c\uc5d0\uc11c \ucd08\uc810\uc774 \ub9de\uc740 \ub300\uc0c1 \uc8fc\ubcc0\uc758 \ubc30\uacbd\uc774\ub098 \uc804\uacbd\uc774 \ud750\ub824\uc9c0\ub294 \ud6a8\uacfc). \uae30\ubcf8\uac12\uc740 Off\ub85c, \ubaa8\ub4e0 \uac83\uc774 \ub610\ub837\ud558\uac8c \ubcf4\uc785\ub2c8\ub2e4. \ubcc0\uacbd\ud558\uba74 \uc170\uc774\ub354 \uba87 \uac1c\ub97c \ud55c \ubc88 \ub2e4\uc2dc \ube4c\ub4dc\ud569\ub2c8\ub2e4(\uba87 \ucd08).
 help.Window|Borderless: \ub514\uc2a4\ud50c\ub808\uc774 \ubaa8\ub4dc\ub97c \ubc14\uafb8\uc9c0 \uc54a\uace0 \ud654\uba74\uc744 \uac00\ub4dd \ucc44\uc6c1\ub2c8\ub2e4(Alt+Tab\uc5d0 \uac00\uc7a5 \uc801\ud569). Fullscreen: \ub514\uc2a4\ud50c\ub808\uc774\ub97c \ub3c5\uc810\ud569\ub2c8\ub2e4. Windowed: \uc77c\ubc18 \ucc3d.\nBorderless (No Signal fix): \uac8c\uc784\uc5d0\uc11c \ud654\uba74\uc774 \uae4c\ub9e3\uac8c \ub418\ub294('No Signal') 240Hz+ \ubaa8\ub2c8\ud130 \uc804\uc6a9\uc785\ub2c8\ub2e4. Windows\uac00 \uacc4\uc18d \ud654\uba74\uc744 \ud569\uc131\ud558\uac8c \ud569\ub2c8\ub2e4(\uc57d\uac04 \ub35c \ubd80\ub4dc\ub7ec\uc6c0).
 help.Controls|Auto: \ucee8\ud2b8\ub864\ub7ec\ub97c \uc0ac\uc6a9\ud558\uae30 \uc804\uae4c\uc9c0\ub294 \ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc\ub85c 1:1 \uc870\uc900\ud569\ub2c8\ub2e4. Mouse and keyboard: \ud56d\uc0c1 \ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc. Controller only: \ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc \ub054.\n\uac8c\uc784\uc5d0\uc11c F10 > Controls\ub85c \ud0a4\ub97c \ub2e4\uc2dc \uc9c0\uc815\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
@@ -7351,6 +7498,10 @@ tool.Fix Shaders|\uc170\uc774\ub354 \ubcf5\uad6c
 tooldesc.Fix Shaders|\ud654\uba74\uc5d0 \ubb38\uc81c\uac00 \uc788\uac70\ub098 \ub85c\ub529 \uc911 \uac8c\uc784\uc774 \uc885\ub8cc\ub418\uba74 \uc170\uc774\ub354 \uce90\uc2dc\ub97c \uc62e\uae41\ub2c8\ub2e4. \uac8c\uc784\uc774 \ud544\uc694\ud560 \ub54c \uce90\uc2dc\ub97c \ub2e4\uc2dc \ub9cc\ub4ed\ub2c8\ub2e4.
 msg.shaderReady|\uc170\uc774\ub354 \uce90\uc2dc\uac00 \uc900\ube44\ub418\uc5c8\uc2b5\ub2c8\ub2e4. \uac8c\uc784 \uc2dc\uc791 \uc2dc \uce90\uc2dc\ub41c \ud30c\uc774\ud504\ub77c\uc778\uc744 \ubd88\ub7ec\uc624\uba70 \ud50c\ub808\uc774 \uc911 \uc0c8 \ud30c\uc774\ud504\ub77c\uc778\uc744 \ucef4\ud30c\uc77c\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 msg.shaderEmpty|\uc544\uc9c1 \uc900\ube44\ud560 \ud56d\ubaa9\uc774 \uc5c6\uc2b5\ub2c8\ub2e4. \uac8c\uc784\uc744 \ud50c\ub808\uc774\ud558\uba74 \uc0ac\uc6a9\ud55c \uc170\uc774\ub354\uac00 \uae30\ub85d\ub429\ub2c8\ub2e4.
+msg.shaderStall|60\ucd08 \ub3d9\uc548 \uc9c4\ud589\ub418\uc9c0 \uc54a\uc558\uc2b5\ub2c8\ub2e4. {0}\uc744 \uc120\ud0dd\ud574 \ub2e4\uc2dc \uc2dc\ub3c4\ud558\uc138\uc694. \ub610 \uba48\ucd94\uba74 {1}\uc744 \uc120\ud0dd\ud574 \ucef4\ud30c\uc77c\ub7ec \ub85c\uadf8\ub97c \uc800\uc7a5\ud558\uc138\uc694.
+msg.waitGpuUpdate|GPU \ud655\uc778\uc774 \uc644\ub8cc\ub420 \ub54c\uae4c\uc9c0 \uae30\ub2e4\ub9b0 \ud6c4 \ub2e4\uc2dc \uc2dc\ub3c4\ud558\uc5ec \uc5d4\uc9c4\uc744 \uc5c5\ub370\uc774\ud2b8\ud558\uc138\uc694.
+msg.benchSave|\ubca4\uce58\ub9c8\ud06c\uac00 \uc911\ub2e8\ub418\uc5c8\uc2b5\ub2c8\ub2e4. SARC0015 \uc800\uc7a5 \ud30c\uc77c\uc744 \uc900\ube44\ud560 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4. bench/save\uac00 \ud3ec\ud568\ub41c \uc804\uccb4 \ud328\ud0a4\uc9c0\ub97c \uc4f0\uae30 \uac00\ub2a5\ud55c \ud3f4\ub354\uc5d0 \ud480\uace0 \uac8c\uc784 \ud3f4\ub354\ub97c \ud655\uc778\ud558\uc138\uc694.
+msg.viseMultiplayer|\uba40\ud2f0\ud50c\ub808\uc774 \ud638\ud658 \ud30c\uc77c\uc774 \uc5c6\uc5b4 VISE\ub97c \uac74\ub108\ub6f0\uc5c8\uc2b5\ub2c8\ub2e4. \uba54\ub274\ub97c \uc0ac\uc6a9\ud558\ub824\uba74 \uba40\ud2f0\ud50c\ub808\uc774\ub97c \ub044\uac70\ub098 Jaxe \uc804\uccb4 \ud328\ud0a4\uc9c0\ub97c \ubcf5\uc6d0\ud558\uc138\uc694.
 msg.shaderOffer|\uc170\uc774\ub354 \uc124\uc815\uc774 \ubcc0\uacbd\ub418\uc5c8\uc2b5\ub2c8\ub2e4. \ub04a\uae40\uc744 \uc904\uc774\uae30 \uc704\ud574 \uc54c\ub824\uc9c4 \uc170\uc774\ub354\ub97c \uc9c0\uae08 \uc900\ube44\ud560\uae4c\uc694? \uac74\ub108\ub6f0\uba74 \uac8c\uc784\uc774 \ud544\uc694\ud560 \ub54c \uc900\ube44\ud569\ub2c8\ub2e4.
 msg.shaderReset|\uc170\uc774\ub354 \uce90\uc2dc\ub97c {0}(\uc73c)\ub85c \uc62e\uacbc\uc2b5\ub2c8\ub2e4. \uac8c\uc784\uc774 \ud544\uc694\ud560 \ub54c \uce90\uc2dc\ub97c \ub2e4\uc2dc \ub9cc\ub4ed\ub2c8\ub2e4. \ub2e4\uc74c \uc2dc\uc791 \uc2dc \uc2dc\uac04\uc774 \ub354 \uac78\ub9b4 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 tool.Shader Cache Folder|\uc170\uc774\ub354 \uce90\uc2dc \ud3f4\ub354
@@ -7400,7 +7551,7 @@ sw.JAXE_NO_TEARING|No Signal \ud574\uacb0\ucc45\uacfc \ud568\uaed8 \uc4f0\ub294 
 sw.JAXE_CONTROLS|\uc785\ub825 \ubc29\uc2dd: auto, mnk(\ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc) \ub610\ub294 pad(\ucee8\ud2b8\ub864\ub7ec).
 sw.JAXE_MNK|0\uc740 \uae30\ubcf8 \ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc \uc9c0\uc6d0\uc744 \ub055\ub2c8\ub2e4(\ucee8\ud2b8\ub864\ub7ec \uc804\uc6a9).
 sw.JAXE_PROMPTS|\ubc84\ud2bc \uc544\uc774\ucf58: keys, playstation \ub610\ub294 xbox.
-sw.JAXE_FIRST_PERSON|1\uc778\uce6d \uc2dc\uc810\uc744 \ucf2d\ub2c8\ub2e4(\uac8c\uc784 \uc911 F7\ub85c \uc804\ud658).
+sw.JAXE_FIRST_PERSON|1\uc778\uce6d \uc2dc\uc810\uc73c\ub85c \uc2dc\uc791\ud569\ub2c8\ub2e4(\uce74\uba54\ub77c\uac00 \uce90\ub9ad\ud130\uc758 \ub208 \uc704\uce58). \uac8c\uc784\uc5d0\uc11c\ub294 V(\uce74\uba54\ub77c: \uadfc\uac70\ub9ac, \uc6d0\uac70\ub9ac, 1\uc778\uce6d) \ub610\ub294 F10 \uba54\ub274\ub85c \uc804\ud658\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 sw.JAXE_HDR|HDR10 \ucd9c\ub825. \ud574\ub2f9 \ubaa8\ub2c8\ud130\uc5d0 Windows HDR\uc774 \ucf1c\uc838 \uc788\uc5b4\uc57c \ud558\uba70, \uadf8\ub807\uc9c0 \uc54a\uc73c\uba74 \ud654\uba74\uc740 SDR\ub85c \uc720\uc9c0\ub429\ub2c8\ub2e4.
 sw.JAXE_HDR_PAPER_WHITE|HDR\uc774 \ucf1c\uc9c4 \ub3d9\uc548 SDR \uba54\ub274\uc640 HUD\uc758 \ubc1d\uae30(nits \ub2e8\uc704).
 sw.JAXE_STREAM_AUTO|\uac8c\uc784\uc774 \uadf8\ub798\ud53d\uce74\ub4dc \uba54\ubaa8\ub9ac\uc5d0 \ub9de\ucdb0 \uc2a4\ud2b8\ub9ac\ubc0d \uba54\ubaa8\ub9ac \ud480\uc744 \uad00\ub9ac\ud558\uba70, \uba54\ubaa8\ub9ac\uac00 \uac00\ub4dd \ucc30 \ub54c\ub9cc JAXE_STREAM_FLOOR_MB\uae4c\uc9c0 \uc904\uc785\ub2c8\ub2e4.
@@ -7418,7 +7569,6 @@ sw.JAXE_D3D12_DRED|\ud06c\ub798\uc2dc \ub370\uc774\ud130: GPU \ud06c\ub798\uc2dc
 sw.JAXE_PERF_OVERLAY|\uc2dc\uc791\ud560 \ub54c F9 \uc131\ub2a5 \ud328\ub110\uc744 \ucf2d\ub2c8\ub2e4.
 sw.JAXE_NO_MODS|1\uc740 mods \ud3f4\ub354\uc758 \ubaa8\ub4dc\ub97c \ud558\ub098\ub3c4 \ub85c\ub4dc\ud558\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4.
 sw.JAXE_OWNED_ADDONS|0 = \uc2a4\ud0e0\ub354\ub4dc \uc5d0\ub514\uc158: \uc5bc\ud2f0\ubc0b \uc5c5\uadf8\ub808\uc774\ub4dc\uc640 \ucd94\uac00 \ud329 \ucf58\ud150\uce20 \uc5c6\uc74c.
-sw.JAXE_COOP|2\uc778 \ud611\ub3d9(\uc2e4\ud5d8\uc801 \uae30\ub2a5)\uc774 \ub85c\ub4dc\ub418\uc5b4 \ub300\uae30 \uc911\uc785\ub2c8\ub2e4. F6\uc73c\ub85c \ud638\uc2a4\ud2b8\ud558\uac70\ub098 \ucc38\uac00\ud558\uba70, LAN \ub610\ub294 VPN\uc744 \uc9c0\uc6d0\ud569\ub2c8\ub2e4.
 sw.JAXE_VIGNETTE|\uac8c\uc784\uc758 \uc5b4\ub450\uc6b4 \ud654\uba74 \uac00\uc7a5\uc790\ub9ac \ud6a8\uacfc\ub97c \ub418\uc0b4\ub9bd\ub2c8\ub2e4(\uae30\ubcf8\uac12\uc740 \uaebc\uc9d0).
 sw.JAXE_DOF|\ud0c0\uc774\ud2c0\uc758 \ud53c\uc0ac\uacc4 \uc2ec\ub3c4\ub97c \uc720\uc9c0\ud569\ub2c8\ub2e4(\uae30\ubcf8\uac12\uc740 \uaebc\uc9d0). \uc77c\ubd80 \ud504\ub85c\uadf8\ub7a8\uc774 \ud55c \ubc88 \ub2e4\uc2dc \ubcc0\ud658\ub429\ub2c8\ub2e4.
 sw.JAXE_THEME|\uac8c\uc784 F9 / F10 \uc624\ubc84\ub808\uc774\uc758 \uc5b4\ub450\uc6b4 \ubaa8\uc2b5(Red, Santos, Gold \ud14c\ub9c8\uac00 \uc124\uc815).
@@ -7485,9 +7635,8 @@ g.Right stick by keys|\ud0a4\ub85c \uc624\ub978\ucabd \uc2a4\ud2f1 \uc870\uc791
 g.In-game settings and key rebinding|\uac8c\uc784 \ub0b4 \uc124\uc815 \ubc0f \ud0a4 \uc7ac\uc9c0\uc815
 g.Performance panel (Full -> FPS only -> Off)|\uc131\ub2a5 \ud328\ub110 (\uc804\uccb4 -> FPS\ub9cc -> \ub054)
 g.Copy the current frame (panel included) to the clipboard|\ud604\uc7ac \ud654\uba74(\ud328\ub110 \ud3ec\ud568)\uc744 \ud074\ub9bd\ubcf4\ub4dc\uc5d0 \ubcf5\uc0ac
-g.First-person toggle (also the mod menu when enabled)|1\uc778\uce6d \uc804\ud658 (\ud65c\uc131\ud654 \uc2dc \ubaa8\ub4dc \uba54\ub274 \uacb8\uc6a9)
+g.FasterMP server browser (when enabled)|FasterMP \uc11c\ubc84 \ubaa9\ub85d (\ud65c\uc131\ud654 \uc2dc)
 g.Mouse capture toggle|\ub9c8\uc6b0\uc2a4 \ucea1\ucc98 \uc804\ud658
-g.Co-op menu (when enabled)|\ud611\ub3d9 \uba54\ub274 (\ud65c\uc131\ud654 \uc2dc)
 g.Fullscreen / Window|\uc804\uccb4 \ud654\uba74 / \ucc3d \ubaa8\ub4dc
 g.Switch tabs|\ud0ed \uc804\ud658
 g.Cycle tabs|\ud0ed \uc21c\ud658
@@ -7592,7 +7741,6 @@ lbl.Overlay|\u8d77\u52d5\u6642\u306eF9\u30aa\u30fc\u30d0\u30fc\u30ec\u30a4
 lbl.Compile|\u30d7\u30ec\u30a4\u4e2d\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u30b3\u30f3\u30d1\u30a4\u30eb
 lbl.CompileThreads|\u30b7\u30a7\u30fc\u30c0\u30fc\u30d3\u30eb\u30c9\u30b9\u30ec\u30c3\u30c9
 lbl.ModMenu|Mod\u30e1\u30cb\u30e5\u30fc (VISE, F5)
-lbl.Coop|\u5354\u529b\u30de\u30eb\u30c1 (F6)
 lbl.Intro|\u30a4\u30f3\u30c8\u30ed\u52d5\u753b
 lbl.Ultimate|\u30a2\u30eb\u30c6\u30a3\u30e1\u30c3\u30c8\u7248
 lbl.Mods|Mod\uff08mods\u30d5\u30a9\u30eb\u30c0\uff09
@@ -7622,7 +7770,6 @@ help.FrameGen|\u30b2\u30fc\u30e0\u672c\u6765\u306e\u30d5\u30ec\u30fc\u30e0\u306e
 help.AntiLag|AMD Radeon Anti-Lag 2: \u5165\u529b\u304b\u3089\u6620\u50cf\u306b\u53cd\u6620\u3055\u308c\u308b\u307e\u3067\u306e\u9045\u5ef6\u3092\u6e1b\u3089\u3057\u307e\u3059\u3002\n2024\u5e74\u4ee5\u964d\u306e\u30c9\u30e9\u30a4\u30d0\u30fc\u3092\u4f7f\u3046 AMD \u30ab\u30fc\u30c9\uff08RX 6000 \u4ee5\u4e0a\uff09\u306e\u307f\u5bfe\u5fdc\u3002\u30d5\u30ec\u30fc\u30e0\u751f\u6210 Off \u307e\u305f\u306f FSR 2x \u3068\u4f75\u7528\u3067\u304d\u307e\u3059\uff0860\u3092\u5b89\u5b9a\u3057\u3066\u8868\u793a\u3059\u308b\u306b\u306f\u3001\u30d5\u30ec\u30fc\u30e0\u30ec\u30fc\u30c8\u3092 '30 game, 60 shown'\u3001\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3092 FSR 2x \u306b\u8a2d\u5b9a\uff09\u3002XeSS\u3001ANR\u3001OptiScaler \u306e\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3068\u306f\u4f75\u7528\u3067\u304d\u307e\u305b\u3093\u3002
 help.CrashFix|\u30ef\u30fc\u30eb\u30c9\u306b\u5165\u3063\u3066\u6570\u79d2\u5f8c\u306b 'device removed' \u3067\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308b AMD \u30ab\u30fc\u30c9\u5411\u3051\u306e\u4fee\u6b63\u3067\u3059\uff08\u4e3b\u306b RX 6000\u3002RX 9000 \u3067\u3082\u9283\u7832\u5e97\u3067\u6539\u5584\u3057\u305f\u4f8b\u304c\u3042\u308a\u307e\u3059\uff09\u3002\nAuto: RX 6000 \u3067\u30aa\u30f3\u3002On: \u3059\u3079\u3066\u306e AMD \u30ab\u30fc\u30c9\u3002\u9283\u7832\u5e97\u3001\u30c0\u30a4\u30d3\u30f3\u30b0\u3001\u5c04\u6483\u5834\u3067\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308b\u5834\u5408\u306b\u9078\u3093\u3067\u304f\u3060\u3055\u3044\uff08RX 9000 \u3067\u306f\u5f71\u304c\u3061\u3089\u3064\u304f\u3053\u3068\u304c\u3042\u308a\u307e\u3059\uff09\u3002\u5909\u66f4\u5f8c\u306e\u521d\u56de\u8d77\u52d5\u3067\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u518d\u30d3\u30eb\u30c9\u3057\u307e\u3059\u3002Off: \u3053\u306e\u8a2d\u5b9a\u304c\u554f\u984c\u3092\u8d77\u3053\u3059\u5834\u5408\u306e\u307f\u3002NVIDIA \u3068 Intel \u306b\u306f\u5f71\u97ff\u3057\u307e\u305b\u3093\u3002
 help.CompileThreads|\u4e8b\u524d\u30b3\u30f3\u30d1\u30a4\u30eb\u3068\u30d7\u30ec\u30a4\u4e2d\u306e\u30b3\u30f3\u30d1\u30a4\u30eb\u306b\u4f7f\u3046 CPU \u30b9\u30ec\u30c3\u30c9\u6570\u3092\u8a2d\u5b9a\u3057\u307e\u3059\u3002Auto \u306f CPU \u3068 GPU \u306b\u5fdc\u3058\u3066\u8abf\u6574\u3057\u307e\u3059\u3002Max \u306f\u6700\u5927 32\u3001Fewer \u306f\u7d04\u534a\u6570\u3001Few \u306f\u7d04 4 \u5206\u306e 1 \u3067\u3059\u3002\u30e1\u30e2\u30ea\u3084\u30c9\u30e9\u30a4\u30d0\u30fc\u306b\u3088\u308b\u5236\u9650\u3082\u3042\u308a\u307e\u3059\u3002\u30b3\u30f3\u30d1\u30a4\u30eb\u4e2d\u306b\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308b\u5834\u5408\u306f Few \u3092\u8a66\u3057\u3066\u304f\u3060\u3055\u3044\u3002
-help.Coop|2\u4eba\u5354\u529b\u30d7\u30ec\u30a4\uff08\u5b9f\u9a13\u7684\u6a5f\u80fd\uff09\u3067\u3059\u3002On: \u30b2\u30fc\u30e0\u4e2d\u306b F6 \u3067\u5354\u529b\u30e1\u30cb\u30e5\u30fc\u3092\u958b\u304d\u307e\u3059\u30021\u4eba\u304c\u30db\u30b9\u30c8\u306b\u306a\u308a\u3001\u3082\u30461\u4eba\u304c\u30db\u30b9\u30c8\u306e\u30a2\u30c9\u30ec\u30b9\u3067\u53c2\u52a0\u3057\u307e\u3059\uff08\u540c\u3058\u30cd\u30c3\u30c8\u30ef\u30fc\u30af\u3001\u307e\u305f\u306f Hamachi \u3084 ZeroTier \u306a\u3069\u306e VPN\u3002\u30db\u30b9\u30c8\u306f UDP \u30dd\u30fc\u30c8 7790 \u3092\u958b\u653e\uff09\u3002\n\u4e21\u30d7\u30ec\u30a4\u30e4\u30fc\u3068\u3082\u540c\u3058\u30d0\u30fc\u30b8\u30e7\u30f3\u304c\u5fc5\u8981\u3067\u3059\u3002\u30d1\u30cd\u30eb\u306f Borderless \u307e\u305f\u306f Windowed \u3067\u306f\u30b2\u30fc\u30e0\u4e0a\u306b\u8868\u793a\u3055\u308c\u3001Fullscreen \u3067\u306f\u8868\u793a\u3055\u308c\u307e\u305b\u3093\u3002\u30df\u30c3\u30b7\u30e7\u30f3\u306f\u307e\u3060\u540c\u671f\u3055\u308c\u307e\u305b\u3093\u3002
 help.DepthOfField|\u30b2\u30fc\u30e0\u306e\u88ab\u5199\u754c\u6df1\u5ea6\u3067\u3059\uff08\u7167\u6e96\u3001\u30ab\u30c3\u30c8\u30b7\u30fc\u30f3\u3001\u30b9\u30de\u30db\u30ab\u30e1\u30e9\u3067\u3001\u30d4\u30f3\u30c8\u306e\u5408\u3063\u305f\u5bfe\u8c61\u306e\u524d\u5f8c\u304c\u307c\u3051\u308b\u52b9\u679c\uff09\u3002\u65e2\u5b9a\u306f Off \u3067\u3001\u3059\u3079\u3066\u304c\u304f\u3063\u304d\u308a\u898b\u3048\u307e\u3059\u3002\u5909\u66f4\u3059\u308b\u3068\u4e00\u90e8\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u4e00\u5ea6\u3060\u3051\u518d\u30d3\u30eb\u30c9\u3057\u307e\u3059\uff08\u6570\u79d2\uff09\u3002
 help.Window|Borderless: \u30c7\u30a3\u30b9\u30d7\u30ec\u30a4\u30e2\u30fc\u30c9\u3092\u5909\u3048\u305a\u306b\u753b\u9762\u5168\u4f53\u306b\u8868\u793a\u3057\u307e\u3059\uff08Alt+Tab \u306b\u6700\u9069\uff09\u3002Fullscreen: \u30c7\u30a3\u30b9\u30d7\u30ec\u30a4\u3092\u5360\u6709\u3057\u307e\u3059\u3002Windowed: \u901a\u5e38\u306e\u30a6\u30a3\u30f3\u30c9\u30a6\u3002\nBorderless (No Signal fix): \u30b2\u30fc\u30e0\u4e2d\u306b\u753b\u9762\u304c\u771f\u3063\u6697\u306b\u306a\u308b\uff08'No Signal'\uff09240Hz+ \u30e2\u30cb\u30bf\u30fc\u5c02\u7528\u3067\u3059\u3002Windows \u306b\u5408\u6210\u3092\u7d9a\u3051\u3055\u305b\u307e\u3059\uff08\u5c11\u3057\u6ed1\u3089\u304b\u3055\u304c\u843d\u3061\u307e\u3059\uff09\u3002
 help.Controls|Auto: \u30b3\u30f3\u30c8\u30ed\u30fc\u30e9\u30fc\u3092\u4f7f\u3046\u307e\u3067\u306f\u3001\u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\u3067 1:1 \u30a8\u30a4\u30e0\u3002Mouse and keyboard: \u5e38\u306b\u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\u3002Controller only: \u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\u3092\u30aa\u30d5\u3002\n\u30b2\u30fc\u30e0\u5185\u306e F10 > Controls \u3067\u30ad\u30fc\u5272\u308a\u5f53\u3066\u3092\u5909\u66f4\u3067\u304d\u307e\u3059\u3002
@@ -7676,6 +7823,10 @@ tool.Fix Shaders|\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u4fee\u5fa9
 tooldesc.Fix Shaders|\u8868\u793a\u304c\u4e71\u308c\u305f\u308a\u30ed\u30fc\u30c9\u4e2d\u306b\u30af\u30e9\u30c3\u30b7\u30e5\u3057\u305f\u308a\u3059\u308b\u5834\u5408\u306b\u30b7\u30a7\u30fc\u30c0\u30fc\u30ad\u30e3\u30c3\u30b7\u30e5\u3092\u9000\u907f\u3057\u307e\u3059\u3002\u30b2\u30fc\u30e0\u306f\u5fc5\u8981\u306b\u5fdc\u3058\u3066\u30ad\u30e3\u30c3\u30b7\u30e5\u3092\u518d\u69cb\u7bc9\u3057\u307e\u3059\u3002
 msg.shaderReady|\u30b7\u30a7\u30fc\u30c0\u30fc\u30ad\u30e3\u30c3\u30b7\u30e5\u306e\u6e96\u5099\u304c\u3067\u304d\u307e\u3057\u305f\u3002\u8d77\u52d5\u6642\u306b\u30ad\u30e3\u30c3\u30b7\u30e5\u6e08\u307f\u306e\u30d1\u30a4\u30d7\u30e9\u30a4\u30f3\u3092\u8aad\u307f\u8fbc\u307f\u3001\u30d7\u30ec\u30a4\u4e2d\u306b\u65b0\u3057\u3044\u30d1\u30a4\u30d7\u30e9\u30a4\u30f3\u3092\u30b3\u30f3\u30d1\u30a4\u30eb\u3059\u308b\u5834\u5408\u304c\u3042\u308a\u307e\u3059\u3002
 msg.shaderEmpty|\u307e\u3060\u6e96\u5099\u3067\u304d\u308b\u9805\u76ee\u304c\u3042\u308a\u307e\u305b\u3093\u3002\u30b2\u30fc\u30e0\u3092\u30d7\u30ec\u30a4\u3059\u308b\u3068\u4f7f\u7528\u3057\u305f\u30b7\u30a7\u30fc\u30c0\u30fc\u304c\u8a18\u9332\u3055\u308c\u307e\u3059\u3002
+msg.shaderStall|60 \u79d2\u9593\u9032\u884c\u304c\u3042\u308a\u307e\u305b\u3093\u3002\u300c{0}\u300d\u3067\u518d\u8a66\u884c\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u518d\u3073\u505c\u6b62\u3057\u305f\u5834\u5408\u306f\u300c{1}\u300d\u3067\u30b3\u30f3\u30d1\u30a4\u30e9\u306e\u30ed\u30b0\u3092\u4fdd\u5b58\u3057\u3066\u304f\u3060\u3055\u3044\u3002
+msg.waitGpuUpdate|GPU \u306e\u78ba\u8a8d\u304c\u7d42\u308f\u3063\u305f\u3089\u3001\u3082\u3046\u4e00\u5ea6\u8a66\u3057\u3066\u30a8\u30f3\u30b8\u30f3\u3092\u66f4\u65b0\u3057\u3066\u304f\u3060\u3055\u3044\u3002
+msg.benchSave|\u30d9\u30f3\u30c1\u30de\u30fc\u30af\u3092\u505c\u6b62\u3057\u307e\u3057\u305f\u3002\u30bb\u30fc\u30d6\u30c7\u30fc\u30bf SARC0015 \u3092\u6e96\u5099\u3067\u304d\u307e\u305b\u3093\u3002bench/save \u3092\u542b\u3080\u5b8c\u5168\u306a\u914d\u5e03\u30d1\u30c3\u30b1\u30fc\u30b8\u3092\u66f8\u304d\u8fbc\u307f\u53ef\u80fd\u306a\u30d5\u30a9\u30eb\u30c0\u30fc\u306b\u5c55\u958b\u3057\u3001\u30b2\u30fc\u30e0\u30d5\u30a9\u30eb\u30c0\u30fc\u3092\u78ba\u8a8d\u3057\u3066\u304f\u3060\u3055\u3044\u3002
+msg.viseMultiplayer|\u30de\u30eb\u30c1\u30d7\u30ec\u30a4\u7528\u306e\u4e92\u63db\u30d5\u30a1\u30a4\u30eb\u304c\u306a\u3044\u305f\u3081 VISE \u3092\u30b9\u30ad\u30c3\u30d7\u3057\u307e\u3057\u305f\u3002\u30e1\u30cb\u30e5\u30fc\u3092\u4f7f\u3046\u306b\u306f\u3001\u30de\u30eb\u30c1\u30d7\u30ec\u30a4\u3092\u7121\u52b9\u306b\u3059\u308b\u304b\u3001Jaxe \u306e\u5b8c\u5168\u306a\u914d\u5e03\u30d1\u30c3\u30b1\u30fc\u30b8\u3092\u5fa9\u5143\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 msg.shaderOffer|\u30b7\u30a7\u30fc\u30c0\u30fc\u8a2d\u5b9a\u304c\u5909\u308f\u308a\u307e\u3057\u305f\u3002\u30ab\u30af\u3064\u304d\u3092\u6291\u3048\u308b\u305f\u3081\u3001\u65e2\u77e5\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u4eca\u3059\u3050\u6e96\u5099\u3057\u307e\u3059\u304b\uff1f\u30b9\u30ad\u30c3\u30d7\u3059\u308b\u3068\u5fc5\u8981\u306b\u5fdc\u3058\u3066\u30b2\u30fc\u30e0\u304c\u6e96\u5099\u3057\u307e\u3059\u3002
 msg.shaderReset|\u30b7\u30a7\u30fc\u30c0\u30fc\u30ad\u30e3\u30c3\u30b7\u30e5\u3092 {0} \u306b\u9000\u907f\u3057\u307e\u3057\u305f\u3002\u5fc5\u8981\u306b\u5fdc\u3058\u3066\u518d\u69cb\u7bc9\u3059\u308b\u305f\u3081\u3001\u6b21\u56de\u306e\u8d77\u52d5\u306b\u6642\u9593\u304c\u304b\u304b\u308b\u3053\u3068\u304c\u3042\u308a\u307e\u3059\u3002
 tool.Shader Cache Folder|\u30ad\u30e3\u30c3\u30b7\u30e5\u306e\u4fdd\u5b58\u5148
@@ -7725,7 +7876,7 @@ sw.JAXE_NO_TEARING|No Signal \u5bfe\u7b56\u3068\u4f75\u7528\u3059\u308b\u30c6\u3
 sw.JAXE_CONTROLS|\u5165\u529b: auto\u3001mnk\uff08\u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\uff09\u3001\u307e\u305f\u306f pad\uff08\u30b3\u30f3\u30c8\u30ed\u30fc\u30e9\u30fc\uff09\u3002
 sw.JAXE_MNK|0 \u306f\u30cd\u30a4\u30c6\u30a3\u30d6\u306e\u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\u5bfe\u5fdc\u3092\u30aa\u30d5\u306b\u3057\u307e\u3059\uff08\u30b3\u30f3\u30c8\u30ed\u30fc\u30e9\u30fc\u5c02\u7528\uff09\u3002
 sw.JAXE_PROMPTS|\u30dc\u30bf\u30f3\u30a2\u30a4\u30b3\u30f3: keys\u3001playstation\u3001\u307e\u305f\u306f xbox\u3002
-sw.JAXE_FIRST_PERSON|\u4e00\u4eba\u79f0\u8996\u70b9\u3092\u30aa\u30f3\u306b\u3057\u307e\u3059\uff08\u30b2\u30fc\u30e0\u4e2d\u306f F7 \u3067\u5207\u308a\u66ff\u3048\uff09\u3002
+sw.JAXE_FIRST_PERSON|\u4e00\u4eba\u79f0\u8996\u70b9\u3067\u958b\u59cb\u3057\u307e\u3059\uff08\u30ab\u30e1\u30e9\u304c\u30ad\u30e3\u30e9\u30af\u30bf\u30fc\u306e\u76ee\u306e\u4f4d\u7f6e\uff09\u3002\u30b2\u30fc\u30e0\u4e2d\u306f V\uff08\u30ab\u30e1\u30e9: \u8fd1\u3001\u9060\u3001\u4e00\u4eba\u79f0\uff09\u307e\u305f\u306f F10 \u30e1\u30cb\u30e5\u30fc\u3067\u5207\u308a\u66ff\u3048\u3089\u308c\u307e\u3059\u3002
 sw.JAXE_HDR|HDR10 \u51fa\u529b\u3002\u305d\u306e\u30e2\u30cb\u30bf\u30fc\u3067 Windows \u306e HDR \u3092\u30aa\u30f3\u306b\u3059\u308b\u5fc5\u8981\u304c\u3042\u308a\u307e\u3059\u3002\u30aa\u30d5\u3060\u3068\u6620\u50cf\u306f SDR \u306e\u307e\u307e\u3067\u3059\u3002
 sw.JAXE_HDR_PAPER_WHITE|HDR \u30aa\u30f3\u6642\u306e SDR \u30e1\u30cb\u30e5\u30fc\u3068HUD\u306e\u660e\u308b\u3055\uff08nits \u5358\u4f4d\uff09\u3002
 sw.JAXE_STREAM_AUTO|\u30b2\u30fc\u30e0\u304c\u30ab\u30fc\u30c9\u306e\u30e1\u30e2\u30ea\u306b\u5408\u308f\u305b\u3066\u30b9\u30c8\u30ea\u30fc\u30df\u30f3\u30b0\u30e1\u30e2\u30ea\u30d7\u30fc\u30eb\u3092\u7ba1\u7406\u3057\u3001\u30e1\u30e2\u30ea\u304c\u57cb\u307e\u308b\u3068\u304d\u3060\u3051 JAXE_STREAM_FLOOR_MB \u307e\u3067\u4e0b\u3052\u307e\u3059\u3002
@@ -7743,7 +7894,6 @@ sw.JAXE_D3D12_DRED|\u30af\u30e9\u30c3\u30b7\u30e5\u30c7\u30fc\u30bf: GPU \u30af\
 sw.JAXE_PERF_OVERLAY|\u8d77\u52d5\u6642\u306b F9 \u30d1\u30d5\u30a9\u30fc\u30de\u30f3\u30b9\u30d1\u30cd\u30eb\u3092\u30aa\u30f3\u306b\u3057\u307e\u3059\u3002
 sw.JAXE_NO_MODS|1 \u306f mods \u30d5\u30a9\u30eb\u30c0\u306e Mod \u3092\u4f55\u3082\u8aad\u307f\u8fbc\u307f\u307e\u305b\u3093\u3002
 sw.JAXE_OWNED_ADDONS|0 = \u30b9\u30bf\u30f3\u30c0\u30fc\u30c9\u7248: \u30a2\u30eb\u30c6\u30a3\u30e1\u30c3\u30c8\u30a2\u30c3\u30d7\u30b0\u30ec\u30fc\u30c9\u3068\u8ffd\u52a0\u30d1\u30c3\u30af\u306e\u30b3\u30f3\u30c6\u30f3\u30c4\u306a\u3057\u3002
-sw.JAXE_COOP|2\u4eba\u5354\u529b\uff08\u5b9f\u9a13\u7684\uff09\u304c\u8aad\u307f\u8fbc\u307e\u308c\u3066\u5f85\u6a5f\u4e2d\u3067\u3059\u3002F6 \u3067\u30db\u30b9\u30c8\u307e\u305f\u306f\u53c2\u52a0\u3057\u3001LAN \u307e\u305f\u306f VPN \u306b\u5bfe\u5fdc\u3057\u307e\u3059\u3002
 sw.JAXE_VIGNETTE|\u30b2\u30fc\u30e0\u306e\u753b\u9762\u56db\u9685\u3092\u6697\u304f\u3059\u308b\u52b9\u679c\u3092\u5fa9\u6d3b\u3055\u305b\u307e\u3059\uff08\u65e2\u5b9a\u306f\u30aa\u30d5\uff09\u3002
 sw.JAXE_DOF|\u30bf\u30a4\u30c8\u30eb\u306e\u88ab\u5199\u754c\u6df1\u5ea6\u3092\u7dad\u6301\u3057\u307e\u3059\uff08\u65e2\u5b9a\u306f\u30aa\u30d5\uff09\u3002\u4e00\u90e8\u306e\u30d7\u30ed\u30b0\u30e9\u30e0\u304c\u4e00\u5ea6\u3060\u3051\u518d\u5909\u63db\u3055\u308c\u307e\u3059\u3002
 sw.JAXE_THEME|\u30b2\u30fc\u30e0\u306e F9 / F10 \u30aa\u30fc\u30d0\u30fc\u30ec\u30a4\u306e\u30c0\u30fc\u30af\u306a\u898b\u305f\u76ee\uff08Red\u3001Santos\u3001Gold \u30c6\u30fc\u30de\u3067\u8a2d\u5b9a\uff09\u3002
@@ -7810,9 +7960,8 @@ g.Right stick by keys|\u30ad\u30fc\u3067\u53f3\u30b9\u30c6\u30a3\u30c3\u30af\u64
 g.In-game settings and key rebinding|\u30b2\u30fc\u30e0\u5185\u8a2d\u5b9a\u3068\u30ad\u30fc\u5272\u308a\u5f53\u3066\u5909\u66f4
 g.Performance panel (Full -> FPS only -> Off)|\u30d1\u30d5\u30a9\u30fc\u30de\u30f3\u30b9\u30d1\u30cd\u30eb\uff08\u30d5\u30eb -> FPS\u306e\u307f -> \u30aa\u30d5\uff09
 g.Copy the current frame (panel included) to the clipboard|\u73fe\u5728\u306e\u753b\u9762\uff08\u30d1\u30cd\u30eb\u8fbc\u307f\uff09\u3092\u30af\u30ea\u30c3\u30d7\u30dc\u30fc\u30c9\u306b\u30b3\u30d4\u30fc
-g.First-person toggle (also the mod menu when enabled)|\u4e00\u4eba\u79f0\u5207\u308a\u66ff\u3048\uff08\u6709\u52b9\u6642\u306f Mod\u30e1\u30cb\u30e5\u30fc\u3082\u517c\u306d\u308b\uff09
+g.FasterMP server browser (when enabled)|FasterMP \u30b5\u30fc\u30d0\u30fc\u4e00\u89a7\uff08\u6709\u52b9\u6642\uff09
 g.Mouse capture toggle|\u30de\u30a6\u30b9\u30ad\u30e3\u30d7\u30c1\u30e3\u306e\u5207\u308a\u66ff\u3048
-g.Co-op menu (when enabled)|\u5354\u529b\u30e1\u30cb\u30e5\u30fc\uff08\u6709\u52b9\u6642\uff09
 g.Fullscreen / Window|\u30d5\u30eb\u30b9\u30af\u30ea\u30fc\u30f3 / \u30a6\u30a3\u30f3\u30c9\u30a6
 g.Switch tabs|\u30bf\u30d6\u5207\u308a\u66ff\u3048
 g.Cycle tabs|\u30bf\u30d6\u3092\u9806\u306b\u5207\u308a\u66ff\u3048
@@ -7918,7 +8067,6 @@ lbl.Overlay|\u041e\u0432\u0435\u0440\u043b\u0435\u0439 F9 \u043f\u0440\u0438 \u0
 lbl.Compile|\u0428\u0435\u0439\u0434\u0435\u0440\u044b \u0432 \u0438\u0433\u0440\u0435
 lbl.CompileThreads|\u041f\u043e\u0442\u043e\u043a\u0438 \u0441\u0431\u043e\u0440\u043a\u0438 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432
 lbl.ModMenu|\u041c\u043e\u0434-\u043c\u0435\u043d\u044e (VISE, F5)
-lbl.Coop|\u041a\u043e\u043e\u043f\u0435\u0440\u0430\u0442\u0438\u0432 (F6)
 lbl.Intro|\u0412\u0441\u0442\u0443\u043f\u0438\u0442\u0435\u043b\u044c\u043d\u044b\u0435 \u0440\u043e\u043b\u0438\u043a\u0438
 lbl.Ultimate|Ultimate-\u0438\u0437\u0434\u0430\u043d\u0438\u0435
 lbl.Mods|\u041c\u043e\u0434\u044b (\u043f\u0430\u043f\u043a\u0430 mods)
@@ -7949,7 +8097,6 @@ help.FrameGen|\u0414\u043e\u043f\u043e\u043b\u043d\u0438\u0442\u0435\u043b\u044c
 help.AntiLag|AMD Radeon Anti-Lag 2: \u043c\u0435\u043d\u044c\u0448\u0435 \u0437\u0430\u0434\u0435\u0440\u0436\u043a\u0430 \u043c\u0435\u0436\u0434\u0443 \u0432\u0430\u0448\u0438\u043c \u0432\u0432\u043e\u0434\u043e\u043c \u0438 \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u043e\u0439.\n\u0422\u043e\u043b\u044c\u043a\u043e \u043a\u0430\u0440\u0442\u044b AMD \u0441 \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u043e\u043c 2024 \u0433\u043e\u0434\u0430 \u0438\u043b\u0438 \u043d\u043e\u0432\u0435\u0435 (RX 6000 \u0438 \u0432\u044b\u0448\u0435). \u0420\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u043f\u0440\u0438 Frame generation Off \u0438\u043b\u0438 FSR 2x (\u0434\u043b\u044f \u0441\u0442\u0430\u0431\u0438\u043b\u044c\u043d\u044b\u0445 60 \u043d\u0430 \u044d\u043a\u0440\u0430\u043d\u0435: \u0447\u0430\u0441\u0442\u043e\u0442\u0430 '30 game, 60 shown' \u0441 Frame generation FSR 2x); \u043d\u0435 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u0441 XeSS, ANR \u0438 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0435\u0439 \u043a\u0430\u0434\u0440\u043e\u0432 OptiScaler.
 help.CrashFix|\u0418\u0441\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u0435 \u0434\u043b\u044f \u043a\u0430\u0440\u0442 AMD, \u043a\u043e\u0442\u043e\u0440\u044b\u0435 \u0432\u044b\u043b\u0435\u0442\u0430\u044e\u0442 \u0441 'device removed' \u0447\u0435\u0440\u0435\u0437 \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u0441\u0435\u043a\u0443\u043d\u0434 \u043f\u043e\u0441\u043b\u0435 \u0432\u0445\u043e\u0434\u0430 \u0432 \u043c\u0438\u0440 (\u0432 \u043e\u0441\u043d\u043e\u0432\u043d\u043e\u043c RX 6000; \u043f\u043e\u043c\u043e\u0433\u043b\u043e \u0438 RX 9000 \u0432 \u043e\u0440\u0443\u0436\u0435\u0439\u043d\u043e\u043c \u043c\u0430\u0433\u0430\u0437\u0438\u043d\u0435).\nAuto: \u0432\u043a\u043b\u044e\u0447\u0435\u043d\u043e \u0434\u043b\u044f RX 6000. On: \u0434\u043b\u044f \u0432\u0441\u0435\u0445 \u043a\u0430\u0440\u0442 AMD \u2014 \u0432\u044b\u0431\u0438\u0440\u0430\u0439\u0442\u0435, \u0435\u0441\u043b\u0438 \u0438\u0433\u0440\u0430 \u0432\u044b\u043b\u0435\u0442\u0430\u0435\u0442 \u0432 \u043e\u0440\u0443\u0436\u0435\u0439\u043d\u043e\u043c \u043c\u0430\u0433\u0430\u0437\u0438\u043d\u0435, \u043f\u0440\u0438 \u043d\u044b\u0440\u044f\u043d\u0438\u0438 \u0438\u043b\u0438 \u0432 \u0442\u0438\u0440\u0435 (\u043d\u0430 RX 9000 \u043c\u043e\u0436\u0435\u0442 \u0432\u044b\u0437\u044b\u0432\u0430\u0442\u044c \u043c\u0435\u0440\u0446\u0430\u043d\u0438\u0435 \u0442\u0435\u043d\u0435\u0439). \u041f\u0435\u0440\u0432\u044b\u0439 \u0437\u0430\u043f\u0443\u0441\u043a \u043f\u043e\u0441\u043b\u0435 \u0441\u043c\u0435\u043d\u044b \u043f\u0435\u0440\u0435\u0441\u043e\u0431\u0438\u0440\u0430\u0435\u0442 \u0448\u0435\u0439\u0434\u0435\u0440\u044b. Off: \u0442\u043e\u043b\u044c\u043a\u043e \u0435\u0441\u043b\u0438 \u0432\u044b\u0437\u044b\u0432\u0430\u0435\u0442 \u043f\u0440\u043e\u0431\u043b\u0435\u043c\u044b. \u041d\u0435 \u0432\u043b\u0438\u044f\u0435\u0442 \u043d\u0430 NVIDIA \u0438 Intel.
 help.CompileThreads|\u0427\u0438\u0441\u043b\u043e \u043f\u043e\u0442\u043e\u043a\u043e\u0432 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u043e\u0440\u0430 \u0434\u043b\u044f \u043a\u043e\u043c\u043f\u0438\u043b\u044f\u0446\u0438\u0438 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 \u0434\u043e \u0437\u0430\u043f\u0443\u0441\u043a\u0430 \u0438 \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u0438\u0433\u0440\u044b. Auto \u0443\u0447\u0438\u0442\u044b\u0432\u0430\u0435\u0442 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u043e\u0440 \u0438 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0443. Max \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 \u0434\u043e 32 \u043f\u043e\u0442\u043e\u043a\u043e\u0432, Fewer \u2014 \u043f\u0440\u0438\u043c\u0435\u0440\u043d\u043e \u043f\u043e\u043b\u043e\u0432\u0438\u043d\u0443, Few \u2014 \u0447\u0435\u0442\u0432\u0435\u0440\u0442\u044c. \u0414\u0435\u0439\u0441\u0442\u0432\u0443\u044e\u0442 \u043e\u0433\u0440\u0430\u043d\u0438\u0447\u0435\u043d\u0438\u044f \u043f\u0430\u043c\u044f\u0442\u0438 \u0438 \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u0430. \u041f\u0440\u0438 \u0432\u044b\u043b\u0435\u0442\u0430\u0445 \u043f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 Few.
-help.Coop|\u041a\u043e\u043e\u043f\u0435\u0440\u0430\u0442\u0438\u0432 \u043d\u0430 \u0434\u0432\u043e\u0438\u0445, \u044d\u043a\u0441\u043f\u0435\u0440\u0438\u043c\u0435\u043d\u0442\u0430\u043b\u044c\u043d\u043e. On: \u0432 \u0438\u0433\u0440\u0435 \u043d\u0430\u0436\u043c\u0438\u0442\u0435 F6 \u0434\u043b\u044f \u043c\u0435\u043d\u044e \u043a\u043e\u043e\u043f\u0435\u0440\u0430\u0442\u0438\u0432\u0430: \u043e\u0434\u0438\u043d \u0438\u0433\u0440\u043e\u043a \u0441\u043e\u0437\u0434\u0430\u0451\u0442 \u0438\u0433\u0440\u0443, \u0434\u0440\u0443\u0433\u043e\u0439 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0430\u0435\u0442\u0441\u044f \u043f\u043e \u0430\u0434\u0440\u0435\u0441\u0443 \u0445\u043e\u0441\u0442\u0430 (\u0442\u0430 \u0436\u0435 \u0441\u0435\u0442\u044c \u0438\u043b\u0438 VPN \u0432\u0440\u043e\u0434\u0435 Hamachi \u0438\u043b\u0438 ZeroTier; \u043d\u0430 \u0445\u043e\u0441\u0442\u0435 \u043e\u0442\u043a\u0440\u044b\u0442 UDP-\u043f\u043e\u0440\u0442 7790).\n\u0423 \u043e\u0431\u043e\u0438\u0445 \u0438\u0433\u0440\u043e\u043a\u043e\u0432 \u0434\u043e\u043b\u0436\u043d\u0430 \u0431\u044b\u0442\u044c \u043e\u0434\u043d\u0430 \u0438 \u0442\u0430 \u0436\u0435 \u0432\u0435\u0440\u0441\u0438\u044f. \u0415\u0433\u043e \u043f\u0430\u043d\u0435\u043b\u0438 \u043e\u0442\u043e\u0431\u0440\u0430\u0436\u0430\u044e\u0442\u0441\u044f \u043f\u043e\u0432\u0435\u0440\u0445 \u0438\u0433\u0440\u044b \u0432 Borderless \u0438\u043b\u0438 Windowed, \u043d\u043e \u043d\u0435 \u0432 Fullscreen. \u041c\u0438\u0441\u0441\u0438\u0438 \u043f\u043e\u043a\u0430 \u043d\u0435 \u0441\u0438\u043d\u0445\u0440\u043e\u043d\u0438\u0437\u0438\u0440\u0443\u044e\u0442\u0441\u044f.
 help.DepthOfField|\u0413\u043b\u0443\u0431\u0438\u043d\u0430 \u0440\u0435\u0437\u043a\u043e\u0441\u0442\u0438 \u0438\u0433\u0440\u044b (\u0444\u043e\u043d \u0438\u043b\u0438 \u043f\u0435\u0440\u0435\u0434\u043d\u0438\u0439 \u043f\u043b\u0430\u043d \u0440\u0430\u0437\u043c\u044b\u0432\u0430\u044e\u0442\u0441\u044f \u0432\u043e\u043a\u0440\u0443\u0433 \u043f\u0440\u0435\u0434\u043c\u0435\u0442\u0430 \u0432 \u0444\u043e\u043a\u0443\u0441\u0435: \u043f\u0440\u0438 \u043f\u0440\u0438\u0446\u0435\u043b\u0438\u0432\u0430\u043d\u0438\u0438, \u0432 \u043a\u0430\u0442\u0441\u0446\u0435\u043d\u0430\u0445 \u0438 \u0432 \u043a\u0430\u043c\u0435\u0440\u0435 \u0442\u0435\u043b\u0435\u0444\u043e\u043d\u0430). \u041f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e Off: \u0432\u0441\u0451 \u0447\u0451\u0442\u043a\u043e. \u0421\u043c\u0435\u043d\u0430 \u043e\u0434\u0438\u043d \u0440\u0430\u0437 \u043f\u0435\u0440\u0435\u0441\u043e\u0431\u0438\u0440\u0430\u0435\u0442 \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 (\u0441\u0435\u043a\u0443\u043d\u0434\u044b).
 help.Window|Borderless: \u0437\u0430\u043f\u043e\u043b\u043d\u044f\u0435\u0442 \u044d\u043a\u0440\u0430\u043d \u0431\u0435\u0437 \u0441\u043c\u0435\u043d\u044b \u0440\u0435\u0436\u0438\u043c\u0430 \u0434\u0438\u0441\u043f\u043b\u0435\u044f (\u043b\u0443\u0447\u0448\u0435 \u0432\u0441\u0435\u0433\u043e \u0434\u043b\u044f Alt+Tab). Fullscreen: \u0437\u0430\u043d\u0438\u043c\u0430\u0435\u0442 \u0434\u0438\u0441\u043f\u043b\u0435\u0439. Windowed: \u043e\u0431\u044b\u0447\u043d\u043e\u0435 \u043e\u043a\u043d\u043e.\nBorderless (No Signal fix): \u0442\u043e\u043b\u044c\u043a\u043e \u0434\u043b\u044f \u043c\u043e\u043d\u0438\u0442\u043e\u0440\u043e\u0432 240 \u0413\u0446+, \u0443 \u043a\u043e\u0442\u043e\u0440\u044b\u0445 \u0432 \u0438\u0433\u0440\u0435 \u043f\u0440\u043e\u043f\u0430\u0434\u0430\u0435\u0442 \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430 ('No Signal'): Windows \u043f\u0440\u043e\u0434\u043e\u043b\u0436\u0430\u0435\u0442 \u043a\u043e\u043c\u043f\u043e\u043d\u043e\u0432\u0430\u0442\u044c \u0438\u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u0438\u0435 (\u0447\u0443\u0442\u044c \u043c\u0435\u043d\u0435\u0435 \u043f\u043b\u0430\u0432\u043d\u043e).
 help.Controls|Auto: \u043c\u044b\u0448\u044c \u0438 \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0430 \u0441 \u043f\u0440\u0438\u0446\u0435\u043b\u043e\u043c 1:1, \u043f\u043e\u043a\u0430 \u043d\u0435 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442\u0441\u044f \u0433\u0435\u0439\u043c\u043f\u0430\u0434. Mouse and keyboard: \u0432\u0441\u0435\u0433\u0434\u0430. Controller only: \u043c\u044b\u0448\u044c \u0438 \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0430 \u043e\u0442\u043a\u043b\u044e\u0447\u0435\u043d\u044b.\nF10 > Controls \u043f\u0435\u0440\u0435\u043d\u0430\u0437\u043d\u0430\u0447\u0430\u0435\u0442 \u043a\u043b\u0430\u0432\u0438\u0448\u0438 \u0432 \u0438\u0433\u0440\u0435.
@@ -8002,6 +8149,10 @@ tool.Fix Shaders|\u0418\u0441\u043f\u0440\u0430\u0432\u0438\u0442\u044c \u0448\u
 tooldesc.Fix Shaders|\u041f\u0435\u0440\u0435\u043c\u0435\u0441\u0442\u0438\u0442\u044c \u043a\u044d\u0448 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432, \u0435\u0441\u043b\u0438 \u0438\u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u0438\u0435 \u0438\u0441\u043a\u0430\u0436\u0435\u043d\u043e \u0438\u043b\u0438 \u0438\u0433\u0440\u0430 \u0432\u044b\u043b\u0435\u0442\u0430\u0435\u0442 \u043f\u0440\u0438 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0435. \u0418\u0433\u0440\u0430 \u0437\u0430\u043d\u043e\u0432\u043e \u0441\u043e\u0437\u0434\u0430\u0441\u0442 \u043a\u044d\u0448 \u043f\u043e \u043c\u0435\u0440\u0435 \u043d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c\u043e\u0441\u0442\u0438.
 msg.shaderReady|\u041a\u044d\u0448 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 \u043f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u043b\u0435\u043d. \u041f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435 \u0438\u0433\u0440\u0430 \u0437\u0430\u0433\u0440\u0443\u0436\u0430\u0435\u0442 \u043a\u043e\u043d\u0432\u0435\u0439\u0435\u0440\u044b \u0438\u0437 \u043a\u044d\u0448\u0430, \u0430 \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u0438\u0433\u0440\u044b \u043c\u043e\u0436\u0435\u0442 \u043a\u043e\u043c\u043f\u0438\u043b\u0438\u0440\u043e\u0432\u0430\u0442\u044c \u043d\u043e\u0432\u044b\u0435.
 msg.shaderEmpty|\u041f\u043e\u043a\u0430 \u043d\u0435\u0447\u0435\u0433\u043e \u043f\u043e\u0434\u0433\u043e\u0442\u0430\u0432\u043b\u0438\u0432\u0430\u0442\u044c. \u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0438\u0433\u0440\u0443, \u0447\u0442\u043e\u0431\u044b \u043e\u043d\u0430 \u0437\u0430\u043f\u0438\u0441\u0430\u043b\u0430 \u0441\u043f\u0438\u0441\u043e\u043a \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u043c\u044b\u0445 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432.
+msg.shaderStall|\u041d\u0435\u0442 \u043f\u0440\u043e\u0433\u0440\u0435\u0441\u0441\u0430 \u0432 \u0442\u0435\u0447\u0435\u043d\u0438\u0435 60 \u0441\u0435\u043a\u0443\u043d\u0434. \u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u00ab{0}\u00bb, \u0447\u0442\u043e\u0431\u044b \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u044c \u043f\u043e\u043f\u044b\u0442\u043a\u0443. \u0415\u0441\u043b\u0438 \u043a\u043e\u043c\u043f\u0438\u043b\u044f\u0446\u0438\u044f \u0441\u043d\u043e\u0432\u0430 \u0437\u0430\u0432\u0438\u0441\u043d\u0435\u0442, \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u00ab{1}\u00bb, \u0447\u0442\u043e\u0431\u044b \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0436\u0443\u0440\u043d\u0430\u043b\u044b \u043a\u043e\u043c\u043f\u0438\u043b\u044f\u0442\u043e\u0440\u0430.
+msg.waitGpuUpdate|\u0414\u043e\u0436\u0434\u0438\u0442\u0435\u0441\u044c \u043e\u043a\u043e\u043d\u0447\u0430\u043d\u0438\u044f \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0438 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u044b \u0438 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435 \u043f\u043e\u043f\u044b\u0442\u043a\u0443, \u0447\u0442\u043e\u0431\u044b \u043e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u0434\u0432\u0438\u0436\u043e\u043a.
+msg.benchSave|\u0422\u0435\u0441\u0442 \u043e\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d. \u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u0438\u0442\u044c \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 SARC0015. \u0420\u0430\u0441\u043f\u0430\u043a\u0443\u0439\u0442\u0435 \u0432\u0435\u0441\u044c \u0430\u0440\u0445\u0438\u0432, \u0432\u043a\u043b\u044e\u0447\u0430\u044f bench/save, \u0432 \u043f\u0430\u043f\u043a\u0443 \u0441 \u043f\u0440\u0430\u0432\u0430\u043c\u0438 \u043d\u0430 \u0437\u0430\u043f\u0438\u0441\u044c \u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u043f\u0430\u043f\u043a\u0443 \u0438\u0433\u0440\u044b.
+msg.viseMultiplayer|VISE \u043f\u0440\u043e\u043f\u0443\u0449\u0435\u043d, \u043f\u043e\u0441\u043a\u043e\u043b\u044c\u043a\u0443 \u043e\u0442\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u0435\u0442 \u0444\u0430\u0439\u043b \u0441\u043e\u0432\u043c\u0435\u0441\u0442\u0438\u043c\u043e\u0441\u0442\u0438 \u0441 \u043c\u0443\u043b\u044c\u0442\u0438\u043f\u043b\u0435\u0435\u0440\u043e\u043c. \u0427\u0442\u043e\u0431\u044b \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u044c \u043c\u0435\u043d\u044e, \u0432\u044b\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u043c\u0443\u043b\u044c\u0442\u0438\u043f\u043b\u0435\u0435\u0440 \u0438\u043b\u0438 \u0432\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u0435 \u043f\u043e\u043b\u043d\u044b\u0439 \u043a\u043e\u043c\u043f\u043b\u0435\u043a\u0442 \u0444\u0430\u0439\u043b\u043e\u0432 Jaxe.
 msg.shaderOffer|\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0438\u0441\u044c. \u041f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u0438\u0442\u044c \u0438\u0437\u0432\u0435\u0441\u0442\u043d\u044b\u0435 \u0448\u0435\u0439\u0434\u0435\u0440\u044b \u0441\u0435\u0439\u0447\u0430\u0441, \u0447\u0442\u043e\u0431\u044b \u0443\u043c\u0435\u043d\u044c\u0448\u0438\u0442\u044c \u0440\u044b\u0432\u043a\u0438? \u0415\u0441\u043b\u0438 \u043f\u0440\u043e\u043f\u0443\u0441\u0442\u0438\u0442\u044c \u044d\u0442\u043e\u0442 \u0448\u0430\u0433, \u0438\u0433\u0440\u0430 \u043f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u0438\u0442 \u0438\u0445 \u043f\u043e \u043c\u0435\u0440\u0435 \u043d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c\u043e\u0441\u0442\u0438.
 msg.shaderReset|\u041a\u044d\u0448 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 \u043f\u0435\u0440\u0435\u043c\u0435\u0449\u0451\u043d \u0432 {0}. \u0418\u0433\u0440\u0430 \u0437\u0430\u043d\u043e\u0432\u043e \u0441\u043e\u0437\u0434\u0430\u0441\u0442 \u0435\u0433\u043e \u043f\u043e \u043c\u0435\u0440\u0435 \u043d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c\u043e\u0441\u0442\u0438. \u0421\u043b\u0435\u0434\u0443\u044e\u0449\u0438\u0439 \u0437\u0430\u043f\u0443\u0441\u043a \u043c\u043e\u0436\u0435\u0442 \u0437\u0430\u043d\u044f\u0442\u044c \u0431\u043e\u043b\u044c\u0448\u0435 \u0432\u0440\u0435\u043c\u0435\u043d\u0438.
 tool.Shader Cache Folder|\u041f\u0430\u043f\u043a\u0430 \u043a\u044d\u0448\u0430 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432
@@ -8095,9 +8246,8 @@ g.Right stick by keys|\u041f\u0440\u0430\u0432\u044b\u0439 \u0441\u0442\u0438\u0
 g.In-game settings and key rebinding|\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0438\u0433\u0440\u044b \u0438 \u043f\u0435\u0440\u0435\u043d\u0430\u0437\u043d\u0430\u0447\u0435\u043d\u0438\u0435 \u043a\u043b\u0430\u0432\u0438\u0448
 g.Performance panel (Full -> FPS only -> Off)|\u041f\u0430\u043d\u0435\u043b\u044c \u043f\u0440\u043e\u0438\u0437\u0432\u043e\u0434\u0438\u0442\u0435\u043b\u044c\u043d\u043e\u0441\u0442\u0438 (\u041f\u043e\u043b\u043d\u0430\u044f -> \u0422\u043e\u043b\u044c\u043a\u043e FPS -> \u0412\u044b\u043a\u043b.)
 g.Copy the current frame (panel included) to the clipboard|\u041a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u0442\u044c \u0442\u0435\u043a\u0443\u0449\u0438\u0439 \u043a\u0430\u0434\u0440 (\u0432\u043c\u0435\u0441\u0442\u0435 \u0441 \u043f\u0430\u043d\u0435\u043b\u044c\u044e) \u0432 \u0431\u0443\u0444\u0435\u0440 \u043e\u0431\u043c\u0435\u043d\u0430
-g.First-person toggle (also the mod menu when enabled)|\u0412\u0438\u0434 \u043e\u0442 \u043f\u0435\u0440\u0432\u043e\u0433\u043e \u043b\u0438\u0446\u0430 (\u0430 \u0442\u0430\u043a\u0436\u0435 \u043c\u043e\u0434-\u043c\u0435\u043d\u044e, \u0435\u0441\u043b\u0438 \u0432\u043a\u043b\u044e\u0447\u0435\u043d\u043e)
+g.FasterMP server browser (when enabled)|\u0421\u043f\u0438\u0441\u043e\u043a \u0441\u0435\u0440\u0432\u0435\u0440\u043e\u0432 FasterMP (\u0435\u0441\u043b\u0438 \u0432\u043a\u043b\u044e\u0447\u0435\u043d\u043e)
 g.Mouse capture toggle|\u0417\u0430\u0445\u0432\u0430\u0442 \u043c\u044b\u0448\u0438 \u0432\u043a\u043b/\u0432\u044b\u043a\u043b
-g.Co-op menu (when enabled)|\u041c\u0435\u043d\u044e \u043a\u043e\u043e\u043f\u0435\u0440\u0430\u0442\u0438\u0432\u0430 (\u0435\u0441\u043b\u0438 \u0432\u043a\u043b\u044e\u0447\u0435\u043d\u043e)
 g.Fullscreen / Window|\u041f\u043e\u043b\u043d\u044b\u0439 \u044d\u043a\u0440\u0430\u043d / \u041e\u043a\u043d\u043e
 g.Switch tabs|\u041f\u0435\u0440\u0435\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0435 \u0432\u043a\u043b\u0430\u0434\u043e\u043a
 g.Cycle tabs|\u041f\u0435\u0440\u0435\u0431\u043e\u0440 \u0432\u043a\u043b\u0430\u0434\u043e\u043a
@@ -8122,7 +8272,7 @@ sw.JAXE_NO_TEARING|\u0420\u0435\u0436\u0438\u043c \u0431\u0435\u0437 \u0440\u043
 sw.JAXE_CONTROLS|\u0412\u0432\u043e\u0434: auto, mnk (\u043c\u044b\u0448\u044c \u0438 \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0430) \u0438\u043b\u0438 pad (\u0433\u0435\u0439\u043c\u043f\u0430\u0434).
 sw.JAXE_MNK|0 \u043e\u0442\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u0432\u0441\u0442\u0440\u043e\u0435\u043d\u043d\u044b\u0435 \u043c\u044b\u0448\u044c \u0438 \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0443 (Controller only).
 sw.JAXE_PROMPTS|\u0417\u043d\u0430\u0447\u043a\u0438 \u043a\u043d\u043e\u043f\u043e\u043a: keys, playstation \u0438\u043b\u0438 xbox.
-sw.JAXE_FIRST_PERSON|\u0412\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u0432\u0438\u0434 \u043e\u0442 \u043f\u0435\u0440\u0432\u043e\u0433\u043e \u043b\u0438\u0446\u0430 (F7 \u043f\u0435\u0440\u0435\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u0435\u0433\u043e \u0432 \u0438\u0433\u0440\u0435).
+sw.JAXE_FIRST_PERSON|\u0421\u0442\u0430\u0440\u0442 \u0441 \u0432\u0438\u0434\u043e\u043c \u043e\u0442 \u043f\u0435\u0440\u0432\u043e\u0433\u043e \u043b\u0438\u0446\u0430 (\u043a\u0430\u043c\u0435\u0440\u0430 \u043d\u0430 \u0443\u0440\u043e\u0432\u043d\u0435 \u0433\u043b\u0430\u0437 \u043f\u0435\u0440\u0441\u043e\u043d\u0430\u0436\u0430). \u0412 \u0438\u0433\u0440\u0435 \u043f\u0435\u0440\u0435\u043a\u043b\u044e\u0447\u0430\u0435\u0442\u0441\u044f \u043a\u043b\u0430\u0432\u0438\u0448\u0435\u0439 V (\u043a\u0430\u043c\u0435\u0440\u0430: \u0431\u043b\u0438\u0437\u043a\u043e, \u0434\u0430\u043b\u0435\u043a\u043e, \u043e\u0442 \u043f\u0435\u0440\u0432\u043e\u0433\u043e \u043b\u0438\u0446\u0430) \u0438\u043b\u0438 \u043c\u0435\u043d\u044e F10.
 sw.JAXE_HDR|\u0412\u044b\u0432\u043e\u0434 HDR10. \u041d\u0443\u0436\u0435\u043d \u0432\u043a\u043b\u044e\u0447\u0451\u043d\u043d\u044b\u0439 \u0432 Windows HDR \u0434\u043b\u044f \u043c\u043e\u043d\u0438\u0442\u043e\u0440\u0430, \u0438\u043d\u0430\u0447\u0435 \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430 \u043e\u0441\u0442\u0430\u0451\u0442\u0441\u044f SDR.
 sw.JAXE_HDR_PAPER_WHITE|\u042f\u0440\u043a\u043e\u0441\u0442\u044c SDR-\u043c\u0435\u043d\u044e \u0438 HUD \u0432 \u043d\u0438\u0442\u0430\u0445 \u043f\u0440\u0438 \u0432\u043a\u043b\u044e\u0447\u0451\u043d\u043d\u043e\u043c HDR.
 sw.JAXE_STREAM_AUTO|\u0418\u0433\u0440\u0430 \u0443\u043f\u0440\u0430\u0432\u043b\u044f\u0435\u0442 \u043f\u0443\u043b\u043e\u043c \u0441\u0442\u0440\u0438\u043c\u0438\u043d\u0433\u043e\u0432\u043e\u0439 \u043f\u0430\u043c\u044f\u0442\u0438 \u043f\u043e \u043e\u0431\u044a\u0451\u043c\u0443 \u043f\u0430\u043c\u044f\u0442\u0438 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u044b, \u0441\u043d\u0438\u0436\u0430\u044f \u0435\u0433\u043e \u0434\u043e JAXE_STREAM_FLOOR_MB \u0442\u043e\u043b\u044c\u043a\u043e \u043f\u043e\u043a\u0430 \u043f\u0430\u043c\u044f\u0442\u044c \u0437\u0430\u043f\u043e\u043b\u043d\u044f\u0435\u0442\u0441\u044f.
@@ -8140,7 +8290,6 @@ sw.JAXE_D3D12_DRED|\u0414\u0430\u043d\u043d\u044b\u0435 \u0441\u0431\u043e\u0435
 sw.JAXE_PERF_OVERLAY|\u041f\u0430\u043d\u0435\u043b\u044c \u043f\u0440\u043e\u0438\u0437\u0432\u043e\u0434\u0438\u0442\u0435\u043b\u044c\u043d\u043e\u0441\u0442\u0438 F9 \u0432\u043a\u043b\u044e\u0447\u0435\u043d\u0430 \u043f\u0440\u0438 \u0441\u0442\u0430\u0440\u0442\u0435.
 sw.JAXE_NO_MODS|1 \u043d\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0430\u0435\u0442 \u043c\u043e\u0434\u044b \u0438\u0437 \u043f\u0430\u043f\u043a\u0438 mods.
 sw.JAXE_OWNED_ADDONS|0 = \u0441\u0442\u0430\u043d\u0434\u0430\u0440\u0442\u043d\u043e\u0435 \u0438\u0437\u0434\u0430\u043d\u0438\u0435: \u0431\u0435\u0437 \u043a\u043e\u043d\u0442\u0435\u043d\u0442\u0430 \u0443\u043b\u0443\u0447\u0448\u0435\u043d\u0438\u044f Ultimate \u0438 \u0434\u043e\u043f\u043e\u043b\u043d\u0438\u0442\u0435\u043b\u044c\u043d\u043e\u0433\u043e \u043f\u0430\u043a\u0435\u0442\u0430.
-sw.JAXE_COOP|\u041a\u043e\u043e\u043f\u0435\u0440\u0430\u0442\u0438\u0432 \u043d\u0430 \u0434\u0432\u043e\u0438\u0445 (\u044d\u043a\u0441\u043f\u0435\u0440\u0438\u043c\u0435\u043d\u0442\u0430\u043b\u044c\u043d\u043e) \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d \u0438 \u043e\u0436\u0438\u0434\u0430\u0435\u0442; \u0441\u043e\u0437\u0434\u0430\u0439\u0442\u0435 \u0438\u0433\u0440\u0443 \u0438\u043b\u0438 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0438\u0442\u0435\u0441\u044c \u0447\u0435\u0440\u0435\u0437 F6, LAN \u0438\u043b\u0438 VPN.
 sw.JAXE_VIGNETTE|\u0412\u043e\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442 \u0437\u0430\u0442\u0435\u043c\u043d\u0451\u043d\u043d\u044b\u0435 \u043a\u0440\u0430\u044f \u044d\u043a\u0440\u0430\u043d\u0430 \u0438\u0433\u0440\u044b (\u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e \u0432\u044b\u043a\u043b\u044e\u0447\u0435\u043d\u043e).
 sw.JAXE_DOF|\u0421\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u0442 \u0433\u043b\u0443\u0431\u0438\u043d\u0443 \u0440\u0435\u0437\u043a\u043e\u0441\u0442\u0438 \u0442\u0430\u0439\u0442\u043b\u0430 (\u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e \u0432\u044b\u043a\u043b\u044e\u0447\u0435\u043d\u043e); \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u043f\u0440\u043e\u0433\u0440\u0430\u043c\u043c \u043e\u0434\u0438\u043d \u0440\u0430\u0437 \u0442\u0440\u0430\u043d\u0441\u043b\u0438\u0440\u0443\u044e\u0442\u0441\u044f \u0437\u0430\u043d\u043e\u0432\u043e.
 sw.JAXE_THEME|\u0422\u0451\u043c\u043d\u044b\u0439 \u0432\u0438\u0434 \u043e\u0432\u0435\u0440\u043b\u0435\u0435\u0432 \u0438\u0433\u0440\u044b F9 / F10 (\u0437\u0430\u0434\u0430\u0451\u0442\u0441\u044f \u0442\u0435\u043c\u0430\u043c\u0438 Red, Santos \u0438 Gold).
@@ -8243,7 +8392,6 @@ lbl.Overlay|F9-Overlay beim Start
 lbl.Compile|Shader live kompilieren
 lbl.CompileThreads|Shader-Build-Threads
 lbl.ModMenu|Mod-Men\u00fc (VISE, F5)
-lbl.Coop|Koop-Multiplayer (F6)
 lbl.Intro|Intro-Videos
 lbl.Ultimate|Ultimate Edition
 lbl.Mods|Mods (Ordner mods)
@@ -8274,7 +8422,6 @@ help.FrameGen|Zus\u00e4tzlich erzeugte Bilder zwischen den eigenen des Spiels: f
 help.AntiLag|AMD Radeon Anti-Lag 2: weniger Verz\u00f6gerung zwischen deiner Eingabe und dem Bild.\nNur AMD-Karten mit Treiber von 2024 oder neuer (RX 6000 und h\u00f6her). Funktioniert mit Frame Generation Off oder FSR 2x (f\u00fcr stabile 60 angezeigte: Bildrate '30 game, 60 shown' mit Frame Generation FSR 2x); nicht mit XeSS, ANR oder der Frame Generation von OptiScaler.
 help.CrashFix|Fix f\u00fcr AMD-Karten, die wenige Sekunden nach dem Betreten der Welt mit 'device removed' abst\u00fcrzen (meist RX 6000; half auch einer RX 9000 im Waffenladen).\nAuto: an f\u00fcr RX 6000. On: jede AMD-Karte \u2014 w\u00e4hle es, wenn das Spiel im Waffenladen, beim Tauchen oder auf dem Schie\u00dfstand abst\u00fcrzt (auf RX 9000 kann es Schatten flackern lassen). Der erste Start nach einer \u00c4nderung baut die Shader neu. Off: nur, wenn es Probleme macht. Keine Wirkung auf NVIDIA oder Intel.
 help.CompileThreads|Legt die CPU-Threads f\u00fcr die Shader-Kompilierung vor und w\u00e4hrend des Spiels fest. Auto richtet sich nach CPU und GPU. Max nutzt bis zu 32 Threads, Fewer etwa die H\u00e4lfte und Few ein Viertel. Speicher und Treiber k\u00f6nnen die Anzahl begrenzen. Bei Abst\u00fcrzen hilft eventuell Few.
-help.Coop|Koop f\u00fcr zwei Spieler, experimentell. On: Im Spiel \u00f6ffnet F6 das Koop-Men\u00fc: Ein Spieler hostet, der andere tritt mit der Adresse des Hosts bei (gleiches Netzwerk oder ein VPN wie Hamachi oder ZeroTier; UDP-Port 7790 beim Host offen).\nBeide Spieler brauchen dieselbe Version. Die Panels erscheinen \u00fcber dem Spiel in Borderless oder Windowed, nicht in Fullscreen. Missionen werden noch nicht synchronisiert.
 help.DepthOfField|Die Tiefensch\u00e4rfe des Spiels (Hintergrund oder Vordergrund werden um das Fokussierte unscharf, beim Zielen, in Zwischensequenzen und in der Handykamera). Standardm\u00e4\u00dfig Off: alles scharf. Eine \u00c4nderung baut einmalig ein paar Shader neu (Sekunden).
 help.Window|Borderless: f\u00fcllt den Bildschirm, ohne den Anzeigemodus zu \u00e4ndern (am besten mit Alt+Tab). Fullscreen: \u00fcbernimmt die Anzeige. Windowed: ein normales Fenster.\nBorderless (No Signal fix): nur f\u00fcr 240-Hz+-Monitore, die im Spiel schwarz werden ('No Signal'): Windows setzt das Bild weiter zusammen (etwas weniger fl\u00fcssig).
 help.Controls|Auto: Maus und Tastatur mit 1:1-Zielen, bis ein Controller benutzt wird. Mouse and keyboard: immer. Controller only: Maus und Tastatur aus.\nF10 > Controls belegt Tasten im Spiel neu.
@@ -8327,6 +8474,10 @@ tool.Fix Shaders|Shader reparieren
 tooldesc.Fix Shaders|Verschiebt den Shader-Cache bei Grafikfehlern oder Abst\u00fcrzen beim Laden. Das Spiel baut den Cache bei Bedarf neu auf.
 msg.shaderReady|Shader-Cache vorbereitet. Das Spiel l\u00e4dt beim Start gespeicherte Pipelines und kann beim Spielen neue kompilieren.
 msg.shaderEmpty|Noch nichts vorzubereiten. Beim Spielen werden die verwendeten Shader erfasst.
+msg.shaderStall|Seit 60 Sekunden kein Fortschritt. Mit \u201e{0}\u201c erneut versuchen. Bei erneutem Stillstand mit \u201e{1}\u201c die Compilerprotokolle speichern.
+msg.waitGpuUpdate|Warte, bis die GPU-Pr\u00fcfung abgeschlossen ist, und versuche es erneut, um die Engine zu aktualisieren.
+msg.benchSave|Benchmark abgebrochen. Spielstand SARC0015 konnte nicht vorbereitet werden. Entpacke die vollst\u00e4ndige Version mit bench/save in einen beschreibbaren Ordner und pr\u00fcfe den Spielordner.
+msg.viseMultiplayer|VISE wurde \u00fcbersprungen, weil die Datei f\u00fcr die Mehrspielerkompatibilit\u00e4t fehlt. Deaktiviere den Mehrspielermodus oder stelle das vollst\u00e4ndige Jaxe-Paket wieder her, um das Men\u00fc zu nutzen.
 msg.shaderOffer|Die Shader-Einstellungen haben sich ge\u00e4ndert. Bekannte Shader jetzt vorbereiten, um Ruckler zu verringern? Andernfalls bereitet das Spiel sie bei Bedarf vor.
 msg.shaderReset|Shader-Cache nach {0} verschoben. Das Spiel baut ihn bei Bedarf neu auf. Der n\u00e4chste Start kann l\u00e4nger dauern.
 tool.Shader Cache Folder|Shader-Cache-Ordner
@@ -8340,7 +8491,7 @@ tooldesc.Reset All Settings|Jede Launcher-Einstellung zur\u00fcck auf Standard (
 tool.Load Save Preset|Save-Preset laden
 tooldesc.Load Save Preset|Starte mit einem der mit jaxe gelieferten Saves (saves\\presets): zwei Saves vom Story-Anfang, ein 70-%-Save oder ein 100-%-Save. Dein jetziger Save wird vorher gesichert.
 tool.Open Mods Folder|Mods-Ordner \u00f6ffnen
-tooldesc.Open Mods Folder|Mods: Leg die .dll oder .asi einer Mod hier ab; sie l\u00e4dt beim n\u00e4chsten Spielstart (System > Mods schaltet alle aus). Teile Mods als diese Dateien.
+tooldesc.Open Mods Folder|Mods: Leg die .dll oder .asi einer Mod hier ab; sie l\u00e4dt beim n\u00e4chsten Spielstart (Mods > Mods schaltet alle aus). Teile Mods als diese Dateien.
 tool.AMD Fluid Motion Frames|AMD Fluid Motion Frames
 tooldesc.AMD Fluid Motion Frames|AMD Fluid Motion Frames ist die Frame Generation des Grafiktreibers selbst: Nur AMD Software (Adrenalin) schaltet sie ein (Gaming > Graphics > AMD Fluid Motion Frames). Das \u00f6ffnet AMD Software. Stell hier Frame Generation auf Off, solange sie an ist (zwei Generatoren gleichzeitig verschmieren das Bild).
 tool.Open Logs|Logs \u00f6ffnen
@@ -8420,9 +8571,8 @@ g.Right stick by keys|Rechter Stick per Tasten
 g.In-game settings and key rebinding|Spieleinstellungen und Tastenbelegung
 g.Performance panel (Full -> FPS only -> Off)|Leistungspanel (Voll -> Nur FPS -> Aus)
 g.Copy the current frame (panel included) to the clipboard|Aktuelles Bild (samt Panel) in die Zwischenablage kopieren
-g.First-person toggle (also the mod menu when enabled)|Ego-Perspektive umschalten (auch das Mod-Men\u00fc, wenn aktiv)
+g.FasterMP server browser (when enabled)|FasterMP-Serverliste (wenn aktiviert)
 g.Mouse capture toggle|Mausfang umschalten
-g.Co-op menu (when enabled)|Koop-Men\u00fc (wenn aktiv)
 g.Fullscreen / Window|Vollbild / Fenster
 g.Switch tabs|Tabs wechseln
 g.Cycle tabs|Durch Tabs wechseln
@@ -8447,7 +8597,7 @@ sw.JAXE_NO_TEARING|No-Tearing-Modus, genutzt mit dem No-Signal-Fix: Windows setz
 sw.JAXE_CONTROLS|Eingabe: auto, mnk (Maus und Tastatur) oder pad (Controller).
 sw.JAXE_MNK|0 schaltet die native Maus und Tastatur aus (Controller only).
 sw.JAXE_PROMPTS|Tastensymbole: keys, playstation oder xbox.
-sw.JAXE_FIRST_PERSON|Schaltet die Ego-Perspektive ein (F7 wechselt sie im Spiel).
+sw.JAXE_FIRST_PERSON|Startet in der Ego-Perspektive (Kamera auf Augenh\u00f6he der Figur). V (Kamera: nah, fern, Ego) oder das F10-Men\u00fc wechselt sie im Spiel.
 sw.JAXE_HDR|HDR10-Ausgabe. Braucht Windows-HDR f\u00fcr den Monitor, sonst bleibt das Bild SDR.
 sw.JAXE_HDR_PAPER_WHITE|Helligkeit der SDR-Men\u00fcs und des HUD in Nits bei aktivem HDR.
 sw.JAXE_STREAM_AUTO|Das Spiel verwaltet den Streaming-Speicherpool nach dem Kartenspeicher, bis hinunter zu JAXE_STREAM_FLOOR_MB nur, solange sich die Karte f\u00fcllt.
@@ -8465,7 +8615,6 @@ sw.JAXE_D3D12_DRED|Absturzdaten: zeichnet Details zu GPU-Abst\u00fcrzen auf. Kos
 sw.JAXE_PERF_OVERLAY|F9-Leistungspanel beim Start an.
 sw.JAXE_NO_MODS|1 l\u00e4dt keine Mods aus dem Ordner mods.
 sw.JAXE_OWNED_ADDONS|0 = Standard Edition: keine Inhalte des Ultimate-Upgrades oder Zusatzpakets.
-sw.JAXE_COOP|Koop f\u00fcr zwei Spieler (experimentell) geladen und wartend; hosten oder beitreten mit F6, LAN oder VPN.
 sw.JAXE_VIGNETTE|Bringt die abgedunkelten Bildschirmr\u00e4nder des Spiels zur\u00fcck (standardm\u00e4\u00dfig aus).
 sw.JAXE_DOF|Beh\u00e4lt die Tiefensch\u00e4rfe des Titels (standardm\u00e4\u00dfig aus); ein paar Programme werden einmal neu \u00fcbersetzt.
 sw.JAXE_THEME|Dunkler Look f\u00fcr die F9-/F10-Overlays des Spiels (gesetzt von den Designs Red, Santos und Gold).
@@ -8569,7 +8718,6 @@ lbl.Overlay|Ba\u015flang\u0131\u00e7ta F9 paneli
 lbl.Compile|Oynarken shader derle
 lbl.CompileThreads|Derleme i\u015f par\u00e7ac\u0131klar\u0131
 lbl.ModMenu|Mod men\u00fcs\u00fc (VISE, F5)
-lbl.Coop|Co-op (F6)
 lbl.Intro|Giri\u015f videolar\u0131
 lbl.Ultimate|Ultimate s\u00fcr\u00fcm
 lbl.Mods|Modlar (mods klas\u00f6r\u00fc)
@@ -8589,7 +8737,6 @@ help.FrameGen|Oyunun kendi kareleri aras\u0131na \u00fcretilen ek kareler: daha 
 help.AntiLag|AMD Radeon Anti-Lag 2: girdin ile g\u00f6r\u00fcnt\u00fc aras\u0131ndaki gecikmeyi azalt\u0131r.\nYaln\u0131zca 2024 veya daha yeni s\u00fcr\u00fcc\u00fcl\u00fc AMD kartlar (RX 6000 ve \u00fczeri). Kare \u00fcretimi Off veya FSR 2x ile \u00e7al\u0131\u015f\u0131r (sabit 60 g\u00f6rmek i\u00e7in: kare h\u0131z\u0131 '30 game, 60 shown' ve kare \u00fcretimi FSR 2x); XeSS, ANR veya OptiScaler kare \u00fcretimiyle \u00e7al\u0131\u015fmaz.
 help.CrashFix|D\u00fcnyaya girdikten birka\u00e7 saniye sonra 'device removed' ile \u00e7\u00f6ken AMD kartlar i\u00e7in d\u00fczeltme (\u00e7o\u011funlukla RX 6000; silah d\u00fckk\u00e2n\u0131nda bir RX 9000'e de yard\u0131mc\u0131 oldu).\nAuto: RX 6000'de a\u00e7\u0131k. On: her AMD kart: oyun silah d\u00fckk\u00e2n\u0131nda, dal\u0131\u015fta veya at\u0131\u015f poligonunda \u00e7\u00f6k\u00fcyorsa bunu se\u00e7 (RX 9000'de g\u00f6lgelerin titremesine yol a\u00e7abilir). De\u011fi\u015fiklikten sonraki ilk a\u00e7\u0131l\u0131\u015f shader'lar\u0131 yeniden derler. Off: yaln\u0131zca sorun \u00e7\u0131kar\u0131rsa. NVIDIA veya Intel'de etkisi yoktur.
 help.CompileThreads|Oyundan \u00f6nce ve oyun s\u0131ras\u0131nda shader derlemek i\u00e7in kullan\u0131lacak CPU i\u015f par\u00e7ac\u0131\u011f\u0131 say\u0131s\u0131. Otomatik, CPU ve GPU\u2019ya g\u00f6re ayarlar. Maks en fazla 32, Daha az yakla\u015f\u0131k yar\u0131s\u0131n\u0131, Az ise d\u00f6rtte birini kullan\u0131r. Bellek ve s\u00fcr\u00fcc\u00fc s\u0131n\u0131rlar\u0131 ge\u00e7erlidir. Derleme s\u0131ras\u0131nda \u00e7\u00f6kme olursa Az se\u00e7ene\u011fini deneyin.
-help.Coop|\u0130ki oyunculu co-op, deneysel. On: oyunda co-op men\u00fcs\u00fc i\u00e7in F6'ya bas: bir oyuncu sunucu olur, di\u011feri sunucunun adresiyle kat\u0131l\u0131r (ayn\u0131 a\u011f veya Hamachi ya da ZeroTier gibi bir VPN; sunucuda UDP 7790 portu a\u00e7\u0131k olmal\u0131).\n\u0130ki oyuncunun da ayn\u0131 s\u00fcr\u00fcme ihtiyac\u0131 var. Panelleri Borderless veya Windowed modunda oyunun \u00fczerinde g\u00f6r\u00fcn\u00fcr, Fullscreen'de g\u00f6r\u00fcnmez. G\u00f6revler hen\u00fcz e\u015fitlenmiyor.
 help.DepthOfField|Oyunun alan derinli\u011fi (odaktaki \u015feyin \u00e7evresinde bulan\u0131kla\u015fan arka veya \u00f6n plan; ni\u015fan al\u0131rken, ara sahnelerde ve telefon kameras\u0131nda). Varsay\u0131lan olarak kapal\u0131: her \u015fey net. De\u011fi\u015ftirmek birka\u00e7 shader'\u0131 bir kez yeniden derler (saniyeler).
 help.Window|Borderless: g\u00f6r\u00fcnt\u00fc modunu de\u011fi\u015ftirmeden ekran\u0131 doldurur (Alt+Tab i\u00e7in en iyisi). Fullscreen: ekran\u0131 devral\u0131r. Windowed: normal pencere.\nBorderless (No Signal fix): yaln\u0131zca oyunda kararan ('No Signal') 240Hz+ monit\u00f6rler i\u00e7in: Windows'un g\u00f6r\u00fcnt\u00fcy\u00fc birle\u015ftirmesini s\u00fcrd\u00fcr\u00fcr (biraz daha az ak\u0131c\u0131).
 help.Controls|Otomatik: kumanda kullan\u0131lana kadar 1:1 ni\u015fanl\u0131 fare ve klavye. Fare ve klavye: her zaman. Yaln\u0131zca kumanda: fare ve klavye kapal\u0131. Steam Kumanda Deste\u011fi: kumanday\u0131 Steam Input \u00fczerinden okur (Steam Controller, Steam Deck ve Steam'in tan\u0131d\u0131\u011f\u0131 t\u00fcm kumandalar; Steam \u00e7al\u0131\u015f\u0131yor olmal\u0131). Steam Input yoksa normal kumanda deste\u011fine d\u00f6ner; RX 6000 motorunda \u00e7al\u0131\u015fmaz.\nF10 > Kontroller oyunda tu\u015flar\u0131 yeniden atar.
@@ -8642,6 +8789,10 @@ tool.Fix Shaders|Shader'lar\u0131 Onar
 tooldesc.Fix Shaders|G\u00f6r\u00fcnt\u00fc bozulursa veya oyun y\u00fckleme s\u0131ras\u0131nda \u00e7\u00f6kerse shader \u00f6nbelle\u011fini ta\u015f\u0131r. Oyun gerekti\u011finde \u00f6nbelle\u011fi yeniden olu\u015fturur.
 msg.shaderReady|Shader \u00f6nbelle\u011fi haz\u0131r. Oyun a\u00e7\u0131l\u0131\u015fta \u00f6nbelle\u011fe al\u0131nm\u0131\u015f i\u015flem hatlar\u0131n\u0131 y\u00fckler ve oynarken yenilerini derleyebilir.
 msg.shaderEmpty|Hen\u00fcz haz\u0131rlanacak bir \u015fey yok. Kullan\u0131lan shader\u2019lar\u0131n kaydedilmesi i\u00e7in oyunu oynay\u0131n.
+msg.shaderStall|60 saniyedir ilerleme yok. Yeniden denemek i\u00e7in {0} se\u00e7ene\u011fini kullan\u0131n. Tekrar tak\u0131l\u0131rsa {1} ile derleyici g\u00fcnl\u00fcklerini kaydedin.
+msg.waitGpuUpdate|GPU denetiminin bitmesini bekleyin ve motoru g\u00fcncellemek i\u00e7in yeniden deneyin.
+msg.benchSave|Performans testi durdu. SARC0015 kayd\u0131 haz\u0131rlanamad\u0131. bench/save i\u00e7eren tam paketi yaz\u0131labilir bir klas\u00f6re \u00e7\u0131kar\u0131n ve oyun klas\u00f6r\u00fcn\u00fc kontrol edin.
+msg.viseMultiplayer|\u00c7ok oyunculu mod i\u00e7in uyumluluk dosyas\u0131 eksik oldu\u011fundan VISE atland\u0131. Men\u00fcy\u00fc kullanmak i\u00e7in \u00e7ok oyunculu modu kapat\u0131n veya tam Jaxe paketini geri y\u00fckleyin.
 msg.shaderOffer|Shader ayarlar\u0131 de\u011fi\u015fti. Tak\u0131lmalar\u0131 azaltmak i\u00e7in bilinen shader\u2019lar \u015fimdi haz\u0131rlans\u0131n m\u0131? Bu ad\u0131m\u0131 atlarsan\u0131z oyun gerekti\u011finde haz\u0131rlar.
 msg.shaderReset|Shader \u00f6nbelle\u011fi {0} konumuna ta\u015f\u0131nd\u0131. Oyun gerekti\u011finde \u00f6nbelle\u011fi yeniden olu\u015fturacak. Bir sonraki a\u00e7\u0131l\u0131\u015f daha uzun s\u00fcrebilir.
 tool.Shader Cache Folder|Shader \u00d6nbelle\u011fi
@@ -8745,9 +8896,8 @@ g.Right stick by keys|Sa\u011f \u00e7ubuk tu\u015flarla
 g.In-game settings and key rebinding|Oyun i\u00e7i ayarlar ve tu\u015f atama
 g.Performance panel (Full -> FPS only -> Off)|Performans paneli (Tam -> Yaln\u0131zca FPS -> Kapal\u0131)
 g.Copy the current frame (panel included) to the clipboard|Ge\u00e7erli kareyi (panel dahil) panoya kopyala
-g.First-person toggle (also the mod menu when enabled)|Birinci \u015fah\u0131s ge\u00e7i\u015fi (etkinse mod men\u00fcs\u00fc de)
+g.FasterMP server browser (when enabled)|FasterMP sunucu listesi (etkinse)
 g.Mouse capture toggle|Fare yakalama ge\u00e7i\u015fi
-g.Co-op menu (when enabled)|Co-op men\u00fcs\u00fc (etkinse)
 g.Fullscreen / Window|Tam ekran / Pencere
 g.Switch tabs|Sekme de\u011fi\u015ftir
 g.Cycle tabs|Sekmeler aras\u0131nda dola\u015f
@@ -8772,7 +8922,7 @@ sw.JAXE_NO_TEARING|No Signal d\u00fczeltmesiyle kullan\u0131lan y\u0131rt\u0131l
 sw.JAXE_CONTROLS|Girdi: auto, mnk (fare ve klavye) veya pad (kumanda).
 sw.JAXE_MNK|0 yerel fare ve klavyeyi kapat\u0131r (yaln\u0131zca kumanda).
 sw.JAXE_PROMPTS|D\u00fc\u011fme simgeleri: keys, playstation veya xbox.
-sw.JAXE_FIRST_PERSON|Birinci \u015fah\u0131s g\u00f6r\u00fcn\u00fcm\u00fcn\u00fc a\u00e7ar (F7 oyunda de\u011fi\u015ftirir).
+sw.JAXE_FIRST_PERSON|Birinci \u015fah\u0131s g\u00f6r\u00fcn\u00fcm\u00fcnde ba\u015fla (kamera karakterin g\u00f6zlerinde). V (kamera: yak\u0131n, uzak, birinci \u015fah\u0131s) veya F10 men\u00fcs\u00fc oyunda bunu de\u011fi\u015ftirir.
 sw.JAXE_HDR|HDR10 \u00e7\u0131k\u0131\u015f\u0131. Monit\u00f6r i\u00e7in Windows HDR'nin a\u00e7\u0131k olmas\u0131 gerekir, yoksa g\u00f6r\u00fcnt\u00fc SDR kal\u0131r.
 sw.JAXE_HDR_PAPER_WHITE|HDR a\u00e7\u0131kken SDR men\u00fclerin ve HUD'un nit cinsinden parlakl\u0131\u011f\u0131.
 sw.JAXE_STREAM_AUTO|Oyun ak\u0131t\u0131lan bellek havuzunu kart\u0131n belle\u011fine g\u00f6re y\u00f6netir; yaln\u0131zca kart dolarken JAXE_STREAM_FLOOR_MB de\u011ferine kadar iner.
@@ -8790,7 +8940,6 @@ sw.JAXE_D3D12_DRED|\u00c7\u00f6kme verisi: GPU \u00e7\u00f6kme ayr\u0131nt\u0131
 sw.JAXE_PERF_OVERLAY|Ba\u015flang\u0131\u00e7ta F9 performans paneli a\u00e7\u0131k.
 sw.JAXE_NO_MODS|1 mods klas\u00f6r\u00fcnden hi\u00e7 mod y\u00fcklemez.
 sw.JAXE_OWNED_ADDONS|0 = Standart s\u00fcr\u00fcm: Ultimate y\u00fckseltmesi veya eklenti paketi i\u00e7eri\u011fi yok.
-sw.JAXE_COOP|\u0130ki oyunculu co-op (deneysel) y\u00fcklenmi\u015f ve bekliyor; F6, LAN veya VPN ile sunucu ol ya da kat\u0131l.
 sw.JAXE_VIGNETTE|Oyunun kararan ekran kenarlar\u0131n\u0131 geri getirir (varsay\u0131lan olarak kapal\u0131).
 sw.JAXE_DOF|Oyunun alan derinli\u011fini korur (varsay\u0131lan olarak kapal\u0131); birka\u00e7 program bir kez yeniden \u00e7evrilir.
 sw.JAXE_THEME|Oyunun F9 / F10 katmanlar\u0131 i\u00e7in koyu g\u00f6r\u00fcn\u00fcm (Red, Santos ve Gold temalar\u0131nca ayarlan\u0131r).
@@ -8958,6 +9107,11 @@ lbl.TrafficDensity|Trafik yo\u011funlu\u011fu
 lbl.VSync|V-Sync
 lbl.WaveWidth|Shader dalga geni\u015fli\u011fi
 lbl.WeatherFix|Dinamik Hava D\u00fczeltmesi (Deneysel)
+msg.softwareAdapter|Windows yaz\u0131l\u0131m tabanl\u0131 bir grafik i\u015flemcisi se\u00e7ti. Ekran kart\u0131n\u0131n etkin ve s\u00fcr\u00fcc\u00fcs\u00fcn\u00fcn y\u00fckl\u00fc oldu\u011funu kontrol edip Jaxe'yi yeniden ba\u015flat\u0131n.
+msg.shaderFolder|Jaxe yedek shader'lar\u0131 y\u00fckleyemiyor. S\u00fcr\u00fcm ZIP dosyas\u0131n\u0131 bin\\shader-replace ile birlikte tamamen \u00e7\u0131kar\u0131n. JAXE_SHADER_REPLACE ayarl\u0131ysa ilgili klas\u00f6r\u00fc kontrol edin.
+msg.d3dRuntime|D3D12 s\u00fcr\u00fcm\u00fc motorla e\u015fle\u015fmiyor. bin\\D3D12 klas\u00f6r\u00fcn\u00fc jaxe.exe ile ayn\u0131 s\u00fcr\u00fcm\u00fcn ZIP dosyas\u0131ndan geri y\u00fckleyin.
+msg.unsupportedBuild|Desteklenmeyen oyun s\u00fcr\u00fcm\u00fc. Desteklenen bir oyun klas\u00f6r\u00fc se\u00e7in veya Jaxe'yi g\u00fcncelleyin.
+msg.commitLimit|Windows bellek ay\u0131rma s\u0131n\u0131r\u0131na ula\u015ft\u0131 (hata 1455). Di\u011fer uygulamalar\u0131 kapat\u0131n ve bo\u015f disk alan\u0131 ile disk belle\u011fi dosyas\u0131 ayarlar\u0131n\u0131 kontrol edin.
 msg.crashSend|Oyun beklenmedik bi\u00e7imde kapand\u0131.\n\nGeli\u015ftiricilere bir \u00e7\u00f6kme raporu g\u00f6nderilsin mi? Rapor, bilgisayar bilgilerini ve varsa son g\u00fcnl\u00fckleri ve ayarlar\u0131 i\u00e7erir. G\u00f6rev ve konum g\u00f6r\u00fcnebilir. Kullan\u0131c\u0131 ad\u0131, bilgisayar ad\u0131 ve a\u011f adresleri kald\u0131r\u0131l\u0131r.
 ui.btn.sendReport|Rapor g\u00f6nder
 ui.btn.saveLogs|G\u00fcnl\u00fc\u011f\u00fc kaydet
@@ -9265,7 +9419,7 @@ ui.fixOff|Uygulanmad\u0131
 ui.fixOn|Uyguland\u0131
 ui.fixReset|D\u00fczeltme geri al\u0131nd\u0131.
 ui.folderFound|Bulundu: {0}   (ba\u015fl\u0131k kimli\u011fi {1})
-ui.folderMissing|Bu klas\u00f6rde MicrosoftGame.Config yok. Onu ve oyunun .exe dosyas\u0131n\u0131 i\u00e7eren klas\u00f6r\u00fc se\u00e7.
+ui.folderMissing|Bu klas\u00f6rdeki MicrosoftGame.Config okunam\u0131yor. S\u00fcr\u00fcc\u00fcy\u00fc yeniden ba\u011fla veya oyun dosyalar\u0131n\u0131n bulundu\u011fu klas\u00f6r\u00fc se\u00e7.
 ui.gpuUnknown|Ekran kart\u0131 bilinmiyor
 ui.helpIdle|Ne yapt\u0131\u011f\u0131n\u0131, \u015fu an neye ayarl\u0131 oldu\u011funu ve varsay\u0131lan de\u011ferini g\u00f6rmek i\u00e7in herhangi bir ayar\u0131n \u00fczerine gel.
 ui.helpTitle|Ayar yard\u0131m\u0131
@@ -9355,7 +9509,7 @@ $help = @{
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
     CompileThreads = "Controls CPU threads for both Compile Shaders and Play. Auto adapts to your CPU and GPU. Max uses up to 32 threads, Fewer about half your CPU threads and Few about a quarter.`nMemory and driver limits still apply. If compilation crashes, try Few."
     WaveWidth      = "Advanced. How many lanes each shader wave uses on your card (Radeon runs 32 or 64, NVIDIA and Intel only 32).`nAuto: the widest your card runs (64 on Radeon), what every build has used so far. 32: shaders translated for 32-lane waves; on some Radeon cards and drivers this changes speed or fixes shader glitches (flicker, blocky reflections), on others it is slower.`nWARNING: changing this rebuilds every shader once (the first start after it takes as long as a fresh install), and again when you change it back. Leave it on Auto unless you are testing a shader problem."
-    Multiplayer    = "FasterMP online multiplayer (formerly sixm; jaxe's own build with story-mode traffic, people and police shared; GPL-3.0; downloaded from the jaxe release). On: in free roam its server browser opens by itself, or press F7 (controller: RB + d-pad up). Up/Down choose, Enter joins, R refreshes. F8 opens its console (it also toggles the car camera's auto-center). Story missions are off while it is on (console: story on). The mod menu (VISE) is not loaded while it is on (the two together crash at start).`nTools > Update Multiplayer gets its newest version. Needs System > Mods On. Off: not loaded."
+    Multiplayer    = "FasterMP online multiplayer (formerly sixm; jaxe's own build with story-mode traffic, people and police shared; GPL-3.0; downloaded from the jaxe release). On: in free roam its server browser opens by itself, or press F7 (controller: RB + d-pad up). Up/Down choose, Enter joins, R refreshes. F8 opens its console (it also toggles the car camera's auto-center). Story missions are off while it is on (console: story on). The mod menu (VISE) is not loaded while it is on (the two together crash at start).`nTools > Update Multiplayer gets its newest version. Turn on Mods (mods folder) on the Mods page. Off: not loaded."
     DepthOfField   = "The game's depth of field (the background or foreground blurred around what is in focus, in aiming, cutscenes and the phone camera). Off by default: everything sharp. Changing it rebuilds a few shaders once (seconds)."
     HeatHaze       = "The shimmer over hot roads and engines (heat haze). On by default, as the game has it. Off takes the game's own no-haze path: the picture and the sky stay as they were, without the wobble. Changing it rebuilds a few shaders once (seconds). Ported from VODKA (skuza)."
     Window         = "Borderless: fills the screen without changing the display mode (best with Alt+Tab). Fullscreen: takes the display. Windowed: a normal window.`nBorderless (No Signal fix): only for 240Hz+ monitors that go black ('No Signal') in the game: keeps Windows composing the picture (a little less smooth)."
@@ -9369,7 +9523,7 @@ $help = @{
     Language       = "The language of the launcher's own text: tabs, titles, labels, help and buttons. It changes at once, without restarting. Texts that have no translation yet stay in English."
     UiScale        = "Scales the entire launcher UI (fonts, row heights, sidebar, cards, and buttons) for 1080p, 1440p, or 4K displays. Auto scales smoothly with window width."
     ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). F5 opens it. Includes 3 bundled Luau mods in bin\scripts (Autosave every 5 min, EarnedIt achievements, Nap Mod on benches/chairs; Tools > Open VISE Scripts Folder). Offline single player only.`nOff: not loaded at all."
-    Kerosene       = "Kerosene mod menu (third-party, MIT; downloaded once). F12 opens it; on a pad it is navigated once open (no pad combo opens it). Its quick actions have no key unless you pick one in its own settings. Needs System > Mods On; stays off while Multiplayer is on."
+    Kerosene       = "Kerosene mod menu (third-party, MIT; downloaded once). F12 opens it; on a pad it is navigated once open (no pad combo opens it). Its quick actions have no key unless you pick one in its own settings. Needs Mods > Mods On; stays off while Multiplayer is on."
     Ultrawide      = "Renders at an ultrawide size with the right field of view and HUD (VI-Ultrawide's patches, built into jaxe: nothing to download).`nAuto uses this monitor's aspect ratio and caps its height at the selected resolution (only if wider than 16:9). Off: 16:9 with black bars at the sides. Heavier than 16:9: pair with FSR or XeSS.`nCan break the pause map; turn Off if something looks wrong."
     D_texture_detail = "Texture sharpness. Lower saves video memory (8 GB cards: 1 level down)."
     D_texture_streaming_quality = "How fast and how much the game streams textures in. Higher needs more video memory and disk speed."
@@ -11316,6 +11470,17 @@ function New-RebarDialog($result) {
     $description = New-Tb $meaning 14 'TextBrush' -Wrap
     $description.Margin = '0,5,0,0'
     [void](Add-Kids $stack @($status,$description))
+    if ($result.State -in 'unknown','likely') {
+        $retry = New-Btn (TL 'ui.btn.Retry' 'Retry') 'Btn' 'E72C'
+        $retry.Name = 'RetryGpuProbe'
+        $retry.Margin = '0,10,0,0'
+        $retry.HorizontalAlignment = 'Left'
+        $retry.Add_Click({
+            [Windows.Window]::GetWindow($this).Close()
+            try { Start-RebarProbe } catch { Write-Verbose $_; Set-RebarStatus $null }
+        })
+        [void]$stack.Children.Add($retry)
+    }
     if ($result.Firmware) {
         $firmware = New-Tb $result.Firmware 13 'MutedBrush' -Wrap
         $firmware.Margin = '0,6,0,0'
@@ -11391,7 +11556,7 @@ function Show-ControlsGuide {
     $jk = @(
         @('F10', 'In-game settings and key rebinding'), @('F9', 'Performance panel (Compact -> Full -> FPS only -> Off)'),
         @('Shift + 2', 'Copy the current frame (panel included) to the clipboard'), @('F7', 'FasterMP server browser (when enabled)'),
-        @('F11', 'Mouse capture toggle'), @('F6', 'Co-op menu (when enabled)'), @('Alt + Enter', 'Fullscreen / Window'))
+        @('F11', 'Mouse capture toggle'), @('Alt + Enter', 'Fullscreen / Window'))
     $lk = @(
         @('1-7', 'Switch tabs'), @('Ctrl + Tab', 'Cycle tabs'), @('F5 / Ctrl + Enter', 'Launch (PLAY - F5)'), @('Ctrl + F', 'Search settings'), @('Esc', 'Clear search / Close'))
     $outer = New-Grid @('*') @('Auto', '*')
@@ -11533,7 +11698,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_CONTROLS', 'mnk', 'Input: auto, mnk (mouse and keyboard) or pad (controller).')
         ,@('JAXE_MNK', '0', '0 turns the native mouse and keyboard off (Controller only).')
         ,@('JAXE_PROMPTS', 'keys', 'Button icons: keys, playstation or xbox.')
-        ,@('JAXE_FIRST_PERSON', 'on', 'Turns the first-person view on (F7 toggles it in game).')
+        ,@('JAXE_FIRST_PERSON', 'on', 'Starts in first-person view. Switch cameras with V or the F10 menu.')
         ,@('JAXE_HDR', '1', 'HDR10 output. Needs Windows HDR on for the monitor, else the picture stays SDR.')
         ,@('JAXE_HDR_PAPER_WHITE', '200', 'Brightness of SDR menus and HUD in nits while HDR is on.')
         ,@('JAXE_STREAM_AUTO', '1', 'The game manages the streamed-memory pool by the card''s memory, down to JAXE_STREAM_FLOOR_MB only while the card fills.')
@@ -11572,7 +11737,6 @@ function Show-SwitchesGuide {
         ,@('JAXE_PERF_OVERLAY', '1', 'F9 performance panel on at start.')
         ,@('JAXE_NO_MODS', '1', '1 loads no mods from the mods folder.')
         ,@('JAXE_OWNED_ADDONS', '0', '0 = Standard edition: no Ultimate upgrade or add-on pack content.')
-        ,@('JAXE_COOP', 'standby', 'Two-player co-op (experimental) loaded and waiting; host or join with F6, LAN or VPN.')
         ,@('JAXE_VIGNETTE', 'on', 'Brings back the game''s darkened screen edges (off by default).')
         ,@('JAXE_DOF', 'on', 'Keeps the title''s depth of field (off by default); a few programs translate again once.')
         ,@('JAXE_WEATHER_FIX', '0', 'Dynamic weather and season cycle fix (on by default). 0 turns it off.')
@@ -12574,7 +12738,8 @@ $hwCpu = New-Tb ([string]$hw.Cpu) 12 'MutedBrush'; $hwCpu.TextTrimming = 'Charac
 [void](Add-Kids $hwNm @($hwT1, $hwT2, $hwCpu)); [void](Add-Kids $hwHead @($hwIc, $hwNm))
 $hwChips = New-Object Windows.Controls.WrapPanel; $hwChips.Margin = '0,14,0,0'
 $vramText = if ($hw.VramGB) { "$($hw.VramGB) GB VRAM" } else { TL 'ui.vramUnknown' 'VRAM unknown' }
-foreach ($ct in @([string]$hw.Gen, $vramText, "$($hw.RamGB) GB RAM")) { if ($ct) { $hc = New-Chip $ct 'Surface3Brush' 'TextBrush'; $hc.Margin = '0,0,6,6'; $hc.Padding = '8,3'; if (-not $hw.VramGB -and $ct -eq $vramText) { Reg-T $hc.Label 'ui.vramUnknown' 'VRAM unknown' }; [void]$hwChips.Children.Add($hc) } }
+$ramText = if ($hw.RamGB) { "$($hw.RamGB) GB RAM" }
+foreach ($ct in @([string]$hw.Gen, $vramText, $ramText)) { if ($ct) { $hc = New-Chip $ct 'Surface3Brush' 'TextBrush'; $hc.Margin = '0,0,6,6'; $hc.Padding = '8,3'; if (-not $hw.VramGB -and $ct -eq $vramText) { Reg-T $hc.Label 'ui.vramUnknown' 'VRAM unknown' }; [void]$hwChips.Children.Add($hc) } }
 $hcThr = New-Chip ((TL 'ui.threads' '{0} threads') -f $hw.Threads) 'Surface3Brush' 'TextBrush'; $hcThr.Margin = '0,0,6,6'; $hcThr.Padding = '8,3'
 Reg-T $hcThr.Label 'ui.threads' '{0} threads' '' 'Text' { param($v) $v -f $hw.Threads }
 [void]$hwChips.Children.Add($hcThr)
@@ -12663,7 +12828,7 @@ function Update-Status($force) {
 }
 
 function Invoke-BrowseGame {
-    $start = $gt.Text.Trim(); if (-not $start) { $start = Split-Path $Root }
+    $start = $gt.Text.Trim(); if (-not [IO.Directory]::Exists($start)) { $start = Split-Path $Root }
     $p = Select-Folder (TL 'ui.pickGame' "Pick the game's folder (the one with MicrosoftGame.Config)") $start
     if ($p) { $gt.Text = $p; Read-Form; Save-Settings $s }
 }
@@ -12671,7 +12836,7 @@ $gb.Add_Click({ Invoke-BrowseGame })
 $openGame.Add_Click({
     Read-Form
     $dir = $s.GameDir
-    if ($dir -and (Test-Path -LiteralPath $dir -PathType Container)) { Start-Process -FilePath $dir }
+    if ($dir -and [IO.Directory]::Exists($dir)) { Start-Process -FilePath $dir }
     else { Show-Msg 'Pick the game folder first (Browse...).' 'OK' 'Warning' | Out-Null }
 })
 $openSaves.Add_Click({
@@ -12694,7 +12859,7 @@ function Update-Folder {
         $uiHeroState.Child.Children[0].Text = [string][char]0xE73E; Res $uiHeroState.Child.Children[0] 'Foreground' 'GoodBrush'
         $uiHeroGo.Visibility = 'Collapsed'
     } else {
-        $folderStatus.Text = TL 'ui.folderMissing' "No MicrosoftGame.Config in this folder. Pick the folder that holds it and the game's .exe."
+        $folderStatus.Text = TL 'ui.folderMissing' "Cannot read MicrosoftGame.Config in this folder. Reconnect the drive or pick the folder with the game files."
         Res $folderStatus 'Foreground' 'WarnBrush'; Res $uiFolderGlyph 'Foreground' 'WarnBrush'; $uiFolderGlyph.Text = [string][char]0xE7BA
         $uiHeroTitle.Text = TL 'ui.setup' 'Choose your game folder'
         $uiHeroSub.Text = TL 'ui.setupSub' "Point jaxe at your own copy of the game: the folder that holds MicrosoftGame.Config and the game's .exe. Everything else is set up for you."
@@ -13686,7 +13851,7 @@ Add-Tool 'Settings' 'E8C8' 'Copy Launch Info' "Copies your detected GPU/VRAM, ac
         Show-Toast (T 'msg.launchInfoCopied') 'E8C8'
     } catch { Show-Msg ('Could not copy launch info: ' + $_.Exception.Message) 'OK' 'Warning' | Out-Null }
 }
-Add-Tool 'Mods and add-ons' 'E8B7' 'Open Mods Folder' "Mods: put a mod's .dll or .asi here; it loads the next time the game starts (System > Mods turns them all off). Share mods as these files." { New-Item -ItemType Directory -Force "$Root\mods" | Out-Null; Start-Process "$Root\mods" }
+Add-Tool 'Mods and add-ons' 'E8B7' 'Open Mods Folder' "Mods: put a mod's .dll or .asi here; it loads the next time the game starts (Mods > Mods turns them all off). Share mods as these files." { New-Item -ItemType Directory -Force "$Root\mods" | Out-Null; Start-Process "$Root\mods" }
 Add-Tool 'Mods and add-ons' 'E943' 'Open VISE Scripts Folder' "VISE Luau mods (.luau): put them here; they load with the mod menu on (System > Mod menu)." { New-Item -ItemType Directory -Force (Join-Path $Bin 'scripts') | Out-Null; Start-Process (Join-Path $Bin 'scripts') }
 Add-Tool 'Mods and add-ons' 'E896' 'Get XeSS' "Download and set up Intel XeSS (upscaler and frame generation) from Intel's own release, about 60 MB. Also happens by itself the first time XeSS is picked." { if (Get-Xess $true) { Update-AmdNrStatusCard; Show-Msg "Intel XeSS is set up in bin\xess. Pick XeSS under Graphics > Upscaler or Frame generation." | Out-Null } else { Show-Msg "XeSS could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
 Add-Tool 'Mods and add-ons' 'E896' 'Get AMD-NR Suite' "Download and install AMD-NR Suite ($AmdNrVer, 430 MB, credit: 3zwr1/AMD-NR---OptiScaler) into amdnr\ for 6x XeFG FrameGen, Ray Regeneration, Neural Rendering and FSR 4 Fast." { [void](Invoke-AmdNrPackageDownload 'suite') }
@@ -13695,7 +13860,7 @@ Add-Tool 'Mods and add-ons' 'E896' 'Get AMD-NR Launcher' "Download the optional 
 Add-Tool 'Mods and add-ons' 'E8B7' 'Open AMD-NR Folder' "Open the amdnr\ folder holding your downloaded AMD-NR Suite, Mochi runtime and model tools." { New-Item -ItemType Directory -Force $AmdNrDir | Out-Null; Start-Process $AmdNrDir }
 Add-Tool 'Mods and add-ons' 'E896' 'Get ANR FG' "Download and set up Apex Neural Rendering FG (V.B20) from its GitHub release into bin\OptiScaler\custom. Also happens by itself the first time ANR is picked." { if (Get-Anr) { Show-Msg "Apex ANR FG (V.B20) is set up in bin\OptiScaler\custom. Pick ANR 2x/3x/4x (OptiScaler) under Graphics > Frame generation." | Out-Null } else { Show-Msg "Apex ANR FG could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
 Add-Tool 'Mods and add-ons' 'EC05' 'Get Custom Radio' "Download Custom Radio Station (a community mod by kunaiss) from its GitHub release: your own music on a radio station (play, pause, next, volume, your station's name). Needs the mod menu on (System > Mod menu). Music goes in the music folder it opens; run it again to update (your music and settings stay)." { if (Get-Radio) { Show-Msg "Custom Radio Station is installed.`n`nPut your music in the folder that opens now, then start the game with the mod menu on (System > Mod menu)." | Out-Null; Start-Process (Join-Path $script:radioDir 'music') } else { Show-Msg 'Custom Radio Station could not be downloaded (offline, or the download changed). Try again later.' 'OK' 'Warning' | Out-Null } }
-Add-Tool 'Mods and add-ons' 'E716' 'Update Multiplayer' "Get the newest FasterMP (online multiplayer, System > Multiplayer). It also updates by itself at every launch." { Update-Sixm }
+Add-Tool 'Mods and add-ons' 'E716' 'Update Multiplayer' "Get the newest FasterMP (online multiplayer, Mods > Multiplayer). It also updates by itself at every launch." { Update-Sixm }
 Add-Tool 'Mods and add-ons' 'E777' 'Update VISE' "Check for the newest VISE mod menu now (System > Mod menu) and repair it. It also checks by itself every 6 hours; a release known to break something is skipped." { Update-ViseNow }
 Add-Tool 'Mods and add-ons' 'E777' 'Update Kerosene' "Check and repair Kerosene (System > Kerosene menu); tells you when a newer one is out." { Update-Kerosene }
 Add-Tool 'Mods and add-ons' 'E7F8' 'Update DirectX' "Check and repair the DirectX 12 Agility SDK in bin\D3D12 (it is also checked at every start)." { Update-Agility }
@@ -14630,7 +14795,11 @@ $script:padTimer.Add_Tick({ try { Step-Pad } catch { } })
 # It works when the Discord desktop app runs on this PC. The application ID is $DiscordAppId above (the same for every
 # user). The connection runs on a background thread; a Discord that is closed or opened later is found again by itself.
 if (-not ('jaxeLauncher.DiscordPresence' -as [type])) {
-Add-Type -ReferencedAssemblies System.Core -TypeDefinition @'
+# Desktop needs System.Core for named pipes. On PowerShell 7 an explicit
+# reference list replaces the defaults, including System.IO.Pipes.
+$presenceRefs = @{}
+if ($PSVersionTable.PSEdition -eq 'Desktop') { $presenceRefs.ReferencedAssemblies = 'System.Core' }
+Add-Type @presenceRefs -TypeDefinition @'
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -14998,6 +15167,8 @@ function Invoke-CrashCheck($check) {
     # temporary GPU stalls and the ordinary device-removal diagnostics do not.
     $fatal = $tail -match '(?im)^(?:jaxe: (?:host GPU failure:|unhandled exception\b|panic on thread\b)|host abort \(the process exits with code 3\)|thread .+ panicked at )' -or
         $tail -match '(?im)(?:copies back: |mips: the title''s branch )[^\r\n]*; stopping\s*$|title: (?:aborts|calls terminate|passed an invalid parameter)\b|host GPU device removed (?:after|while)\b'
+    $diagnosis = Get-LaunchDiagnosis $tail
+    if ($diagnosis) { $fatal = $true }
     $clean = $tail -match 'title: suspending \((window closed|quit)'
     $freshTitleCrash = $check.Started -and $last -and $last.Name -like '*.crash.log' -and $last.LastWriteTimeUtc -ge $check.Started.ToUniversalTime()
     if (!$fatal -and !$freshTitleCrash -and $clean -and (!$last -or $last.LastWriteTimeUtc -le $run.LastWriteTimeUtc) -and
@@ -15039,7 +15210,7 @@ function Invoke-CrashCheck($check) {
         $latest = ((Read-CrashRunTail $last) -split '(?m)^unix time \d+, process \d+\r?\n')[-1]
         $gpuFailure = $latest -match '(?im)^jaxe: host GPU failure:'
     }
-    $option = if ($gpuFailure -and $s.CrashData -eq 'Off' -and $s.DebugMode -ne 'On') {
+    $option = if ($gpuFailure -and !$diagnosis -and $s.CrashData -eq 'Off' -and $s.DebugMode -ne 'On') {
         @{
             Label = TL 'msg.captureNext' 'Capture extra GPU data for the next game only'
             Hint = TL 'msg.captureHint' 'May lower FPS. GPU snapshots stay on this PC and can make the full ZIP large.'
@@ -15055,17 +15226,20 @@ function Invoke-CrashCheck($check) {
     }
     $a = $null
     if ($ReportUrl -and $s.CrashReports -eq 'Always') {
+        if ($diagnosis) { Show-Msg $diagnosis 'OK' 'Warning' | Out-Null }
         $check.Sending = $true
         Send-CrashReport $true
         if ($script:closing) { return }
     } elseif ($ReportUrl -and $s.CrashReports -ne 'Never') {
         $text = TL 'msg.crashSend' "The game closed unexpectedly.`n`nSend a crash report to the developers? It includes PC details and, when available, recent logs and settings. These can show your mission and location. User and PC names and network addresses are removed."
         if ($check.BeforeUtc) { $text = "An earlier game session closed unexpectedly.`n`n" + ($text -split "`n`n", 2)[-1] }
+        if ($diagnosis) { $text = "$diagnosis`n`n$text" }
         if ($abnormal) { $text += "`n`nExit code $code" }
         $a = Show-Msg $text 'YesNoCancel' 'Question' @{ Yes=(TL 'ui.btn.sendReport' 'Send report'); No=(TL 'ui.btn.saveLogs' 'Save logs') } $option
         if ($a -notin 'Yes','No','Cancel') { throw 'Crash dialog returned no answer' }
     } else {
-        $save = Show-Msg "The game closed unexpectedly.`n`nSave logs to your desktop for a bug report?" 'YesNo' 'Question' @{Yes=(TL 'ui.btn.saveLogs' 'Save logs');No=(TL 'ui.btn.Cancel' 'Cancel')} $option
+        $heading = if ($diagnosis) { $diagnosis } else { 'The game closed unexpectedly.' }
+        $save = Show-Msg "$heading`n`nSave logs to your desktop for a bug report?" 'YesNo' 'Question' @{Yes=(TL 'ui.btn.saveLogs' 'Save logs');No=(TL 'ui.btn.Cancel' 'Cancel')} $option
         if ($save -notin 'Yes','No') { throw 'Save dialog returned no answer' }
         $a = if ($save -eq 'Yes') { 'Save' } else { 'Cancel' }
     }
