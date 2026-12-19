@@ -69,6 +69,17 @@ impl Opt {
     /// When a change takes effect in this run. One of the layer's own
     /// options does not go through the title's settings manager.
     fn when(&self, live: bool) -> When {
+        // The title can reset these fields live, but the full-size buffers and
+        // shader variants belong to this run. Change them together on restart.
+        if (self.def.key == "reflection_quality"
+            && [self.running, self.wanted]
+                .into_iter()
+                .flatten()
+                .any(|i| self.def.choices[i].text == "ultra"))
+            || (self.def.key == "global_illumination_quality" && crate::reflections::active())
+        {
+            return When::Start("reflection settings are applied at startup");
+        }
         match self.def.when {
             When::Now | When::Reset if !live && self.def.target.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
@@ -671,6 +682,32 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
     None
 }
 
+// Direct launches can read an Ultra pick that F10 saved after the launcher
+// last wrote the master switch. Resolve the pair before installing any hooks.
+fn reflection_startup(opts: &mut [Opt]) {
+    if opts.iter().any(|o| {
+        o.def.key == "reflection_quality"
+            && o.wanted.is_some_and(|i| o.def.choices[i].text == "ultra")
+    }) && let Some(master) = opts
+        .iter_mut()
+        .find(|o| o.def.target == Target::FullSizeReflections)
+    {
+        master.wanted = parse(master.def, "on").unwrap();
+    }
+}
+
+// Only the High GI preset has the requested layer sizes. Leave the saved GI
+// choice alone so switching reflections back restores it on the next launch.
+fn reflection_gi(opts: &mut [Opt], active: bool) {
+    if active
+        && let Some(gi) = opts
+            .iter_mut()
+            .find(|o| o.def.key == "global_illumination_quality")
+    {
+        gi.running = parse(gi.def, "high").unwrap();
+    }
+}
+
 pub fn load(path: PathBuf) {
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -736,6 +773,7 @@ pub fn load(path: PathBuf) {
             ),
         }
     }
+    reflection_startup(&mut opts);
     launcher_colour::settle(&path, &mut file, &mut opts);
     // F10 > Pad keeps its choices in pad.ini beside this file; nothing read it back, so vibration, layout, dead zone
     // and binds were back at the defaults every start (Fluxer 12-18).
@@ -1051,6 +1089,9 @@ pub unsafe fn applying(block: *mut u8) {
     let mut guard = state();
     let Some(s) = guard.as_mut() else { return };
     let first = !s.applied;
+    if first {
+        reflection_gi(&mut s.opts, crate::reflections::active());
+    }
     s.applied = true;
     let mut ours = Vec::new();
     for o in &mut s.opts {
@@ -1125,6 +1166,8 @@ pub unsafe fn updating(manager: usize) {
 /// `manager` must be the title's settings manager, at the entry of its
 /// update's condition.
 pub unsafe fn asking(manager: usize) {
+    // SAFETY: this condition runs between frame graphs on the settings thread.
+    unsafe { crate::reflections::keep_full_size() };
     #[cfg(feature = "diagnostics")]
     count::asked();
     if !QUEUED.load(Ordering::Acquire) {

@@ -41,7 +41,10 @@
 //! target's, 0x40 bytes on (`+0x1eece61`). The teardown (`+0x358d170`) frees
 //! both slots, the same texture twice, so its hook clears a shared slot first.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicU8, AtomicUsize,
+    Ordering::{Acquire, Relaxed, Release},
+};
 
 use jaxe_game::settings::Target;
 use jaxe_loader::callhook::{self, Regs};
@@ -109,6 +112,10 @@ pub fn on() -> bool {
     ON.load(Relaxed)
 }
 
+pub(crate) fn active() -> bool {
+    PLACED.load(Relaxed) == PLACED_YES
+}
+
 pub(crate) fn set_glass(on: bool) {
     GLASS.store(on, Relaxed);
 }
@@ -156,13 +163,15 @@ fn high_shifts_for(glass: bool, water: bool) -> [u32; 3] {
 /// Makes the requested High reflection buffers full size and hooks the reflection setup
 /// and teardown, in the image (BLAKE3 `blake3_hex`) at `base`, when the
 /// option is on and the image is the retail build with every checked byte as
-/// expected; else nothing. One line in the log either way.
+/// expected. Returns true only if the hooks and layer sizes were installed.
 ///
 /// # Safety
 /// `base` is the mapped title image; no title thread runs yet.
-pub unsafe fn install(blake3_hex: &str, base: usize) {
+pub unsafe fn install(blake3_hex: &str, base: usize) -> bool {
     // SAFETY: the caller's promise.
-    PLACED.store(unsafe { place(on(), blake3_hex, base) }, Relaxed);
+    let placed = unsafe { place(on(), blake3_hex, base) };
+    PLACED.store(placed, Relaxed);
+    placed == PLACED_YES
 }
 
 /// [`install`] with the option's value given; how the patch stands after
@@ -260,14 +269,14 @@ unsafe extern "C" fn setup_entered(regs: *mut Regs) {
         let switch = (base + UPSCALE_SWITCH) as *mut u8;
         if upscale_off_for(shifts) {
             *switch = 0;
-            if !UPSCALE_OFF.swap(true, Relaxed) {
+            if !UPSCALE_OFF.swap(true, Release) {
                 tracing::info!(
                     preset,
                     ?shifts,
                     "reflections: car paint's layer full size, the title's upscale turned off"
                 );
             }
-        } else if UPSCALE_OFF.swap(false, Relaxed) {
+        } else if UPSCALE_OFF.swap(false, Release) {
             *switch = 1;
             tracing::info!(
                 preset,
@@ -275,6 +284,28 @@ unsafe extern "C" fn setup_entered(regs: *mut Regs) {
                 "reflections: car paint's layer reduced again, the title's upscale back on"
             );
         }
+    }
+}
+
+/// The title can refresh the tunable between setup calls. As in Sauce
+/// 9153e060 (rtultra::tick), keep the direct resolve selected every frame.
+/// Use the actual layer size observed at setup, never a pending menu pick.
+///
+/// # Safety
+/// Called between frame graphs while the verified title is still mapped.
+pub(crate) unsafe fn keep_full_size() {
+    if !UPSCALE_OFF.load(Acquire) {
+        return;
+    }
+    let switch = (BASE.load(Relaxed) + UPSCALE_SWITCH) as *mut u8;
+    // SAFETY: only the installed setup hook sets UPSCALE_OFF, after validating
+    // the image and sizing the opaque layer. The caller excludes renderer work.
+    unsafe { restore_direct_resolve(&mut *switch) };
+}
+
+fn restore_direct_resolve(switch: &mut u8) {
+    if *switch == 1 {
+        *switch = 0;
     }
 }
 
@@ -339,6 +370,14 @@ mod tests {
             let shifts = high_shifts_for(glass, water);
             assert_eq!(shifts, expected);
             assert!(upscale_off_for(shifts));
+        }
+    }
+
+    #[test]
+    fn a_tunable_refresh_cannot_upscale_full_size_reflections() {
+        for (mut switch, expected) in [(1, 0), (0, 0), (2, 2)] {
+            restore_direct_resolve(&mut switch);
+            assert_eq!(switch, expected);
         }
     }
 

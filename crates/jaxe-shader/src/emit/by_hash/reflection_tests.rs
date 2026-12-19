@@ -617,3 +617,81 @@ fn original_reflection_path_excludes_rewrite_and_lds_overrides() {
         assert_eq!(lds_rule(length(fnv), fnv), None);
     }
 }
+
+// Only the child enables the process-wide mode. Other tests keep their original shader choices.
+#[test]
+fn ultra_selects_spatial_glass_and_prepass_rules_even_with_disabled_overrides() {
+    const CHILD: &str = "reflection-mode-test-child";
+    if std::env::var_os(CHILD).is_none() {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("JAXE_REFLECTION_RULES", "0")
+            .env("JAXE_GI_REFLECT_FIX", "0")
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success() && String::from_utf8_lossy(&run.stdout).contains("1 passed"),
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        return;
+    }
+    for key in [OPAQUE, ALPHA, STD, FULL] {
+        assert_eq!(code_rules_for(length(key), key).count(), 0);
+    }
+    let prepasses = [0x7168_dd78_1ca7_efb9, 0xd2b1_69b8_2f67_ec5b];
+    for key in prepasses {
+        assert_eq!(super::rule_of(key), None);
+    }
+    crate::native::enable_full_size_reflections();
+    for (key, count) in [(STD, 10), (FULL, 10), (OPAQUE, 10), (ALPHA, 24)] {
+        assert_eq!(code_rules_for(length(key), key).count(), count, "{key:x}");
+    }
+    for key in prepasses {
+        assert_eq!(super::rule_of(key), Some(super::Rule::WaveWide));
+    }
+    for key in [OPAQUE, ALPHA] {
+        assert_eq!(lds_rule(length(key), key), Some(4608));
+    }
+    assert_eq!(super::rule_of(0x03e3_e267_83a5_799b), None);
+    // Exercise the selected program's actual immediate operands over every
+    // 4x4 coverage mask and the four phases. Based on VODKA #2259.
+    let rules: Vec<_> = code_rules_for(length(ALPHA), ALPHA).collect();
+    let mut occupied = vec![false; length(ALPHA)];
+    for rule in &rules {
+        assert_eq!(rule.to - rule.from, rule.words.len() * 4);
+        assert!(occupied[rule.from..rule.to].iter().all(|used| !used));
+        occupied[rule.from..rule.to].fill(true);
+    }
+    let at = |offset| rules.iter().find(|r| r.from == offset).unwrap().words;
+    let threshold = (at(0x180)[1] & 255) - 0x80;
+    let start = (at(0x904)[0] & 255) - 0xc0;
+    let span = (at(0x928)[1] & 255) - 0x80;
+    let mut recovered = 0;
+    for mask in 0u32..=0xffff {
+        let n = mask.count_ones();
+        assert_eq!(n.wrapping_sub(start) <= span, (1..=8).contains(&n));
+        for phase in [0x0505, 0x0a0a, 0x5050, 0xa0a0] {
+            let samples = if n < threshold { mask & phase } else { mask };
+            assert_eq!(samples, mask);
+            if n < 5 && mask & phase == 0 && samples != 0 {
+                recovered += 1;
+            }
+        }
+    }
+    assert_eq!(recovered, 3172);
+    for offset in [0xadc, 0xbfc, 0xd2c, 0x104c, 0x12fc] {
+        let ops = text(at(offset));
+        assert_eq!(ops.len(), 3);
+        assert!(ops[0].starts_with("v_fma_f16"));
+        assert!(ops[1].starts_with("v_rcp_f16"));
+        assert!(ops[2].starts_with("v_mul_f16"));
+    }
+    assert_eq!(at(0x2288), [0.99f32.to_bits()]);
+}

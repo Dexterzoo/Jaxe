@@ -41,15 +41,17 @@ const KEPT: &[Kept] = &[
     // 2026-12-18: heat haze off (`JAXE_HEAT_HAZE=0`, `native::heathaze`). With the switch unset no program's
     // code changes; with it set, only the patched programs key apart (`by_hash::rules_for`). So every player's
     // cache stays good across the update.
+    // 2026-12-20: full-size reflections use the same per-program key. rules_for
+    // includes the selected code, LDS sizes and wave rules. Normal mode is unchanged.
     Kept {
         path: "native.rs",
-        ours: 0xa4754bda4ed3aaf0,
+        ours: 0x175d743fc2c9e123,
         upstream: include_str!("../key-sources/v2026.12.18.7/native.rs.txt"),
         upstream_fnv: 0xb95622a16e5d0c34,
     },
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0x5c5c70d7cd4c62d0,
+        ours: 0x70a24512fad3e65b,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },

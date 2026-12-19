@@ -53,6 +53,18 @@ try {
     $s.GameDir = $Root
     $s.SmoothOnce = '6'
     $s.D_global_illumination_quality = 'high'
+    $s.Extra = 'JAXE_REFLECTION_RULES=0;JAXE_GI_REFLECT_FIX=0'
+    $s.D_reflection_quality = 'ultra'
+    $ultra = Get-Launch $hw $s
+    if ($ultra.Env.JAXE_FULL_SIZE_REFLECTIONS -ne '1' -or $ultra.Env.JAXE_RADEON_LIGHTING -eq '1') {
+        throw 'Ultra must prepare full-size reflection shaders independently of Radeon lighting'
+    }
+    $s.D_reflection_quality = 'high'
+    $high = Get-Launch $hw $s
+    if ($high.Env.JAXE_FULL_SIZE_REFLECTIONS -or $high.Env.JAXE_REFLECTION_RULES -ne '0' -or
+        $high.Env.JAXE_GI_REFLECT_FIX -ne '0') { throw 'High must restore manual shader choices' }
+    $s.Extra = ''
+    'PASS Ultra prepares the full-size shaders without changing High or enabling the lighting package'
     $s.D_reflection_quality = 'high'
     Assert-Reflection high off high
     Set-F10Reflection ultra
@@ -165,6 +177,23 @@ try {
     }
     Assert-Reflection ultra on high
     'PASS sync keeps explicit launcher choices, accepts F10 resets and rejects invalid layers'
+
+    Set-F10Reflection high
+    if (!(Sync-FromGameNow) -or (Get-Launch $hw $s).Env.JAXE_FULL_SIZE_REFLECTIONS) {
+        throw 'Precompile kept the Ultra variant after leaving Ultra in F10'
+    }
+    Assert-Reflection high off high
+    Set-F10Reflection ultra
+    if (!(Sync-FromGameNow) -or (Get-Launch $hw $s).Env.JAXE_FULL_SIZE_REFLECTIONS -ne '1') {
+        throw 'Precompile missed the Ultra variant selected by F10'
+    }
+    Assert-Reflection ultra on high
+    Set-F10Reflection high
+    $s.D_reflection_quality = 'medium'
+    if ((Sync-FromGameNow) -or $s.D_reflection_quality -ne 'medium') {
+        throw 'F10 replaced a pending launcher reflection pick'
+    }
+    'PASS precompile follows F10 reflection changes and respects pending launcher picks'
 } finally {
     if ((Split-Path $Root) -eq $env:TEMP -and (Split-Path $Root -Leaf) -match '^jaxe-reflections-[a-f0-9]{32}$') {
         Remove-Item -LiteralPath $Root -Recurse -Force

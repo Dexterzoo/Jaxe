@@ -990,6 +990,33 @@ fn change(s: &mut State, o: usize, to: Pick) {
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
     s.file.set(def.key, text, def.page);
+    // Keep the restart-only master in step with the quality row, including
+    // switches away from Ultra. Running shader choices stay fixed until restart.
+    if def.key == "reflection_quality"
+        && let Some(master) = s
+            .opts
+            .iter_mut()
+            .find(|o| o.def.target == Target::FullSizeReflections)
+    {
+        let value = if text == "ultra" { "on" } else { "off" };
+        master.wanted = super::parse(master.def, value).unwrap();
+        s.file.set(master.def.key, value, master.def.page);
+    } else if def.target == Target::FullSizeReflections
+        && let Some(quality) = s
+            .opts
+            .iter_mut()
+            .find(|o| o.def.key == "reflection_quality")
+        && (text == "on"
+            || quality
+                .wanted
+                .is_some_and(|i| quality.def.choices[i].text == "ultra"))
+    {
+        // The launcher derives the master from quality when it reads F10 edits.
+        let value = if text == "on" { "ultra" } else { "high" };
+        quality.wanted = super::parse(quality.def, value).unwrap();
+        quality.queued = None;
+        s.file.set(quality.def.key, value, quality.def.page);
+    }
     if def.target == Target::InterfaceColour {
         super::launcher_colour::picked(&s.path, to.is_some());
     }
@@ -1028,7 +1055,10 @@ fn change(s: &mut State, o: usize, to: Pick) {
             }
             .to_owned()
         }
-        When::Start(why) => format!("at the next start ({why})"),
+        When::Start(why) => {
+            opt.queued = None;
+            format!("at the next start ({why})")
+        }
     };
     println!(
         "settings       menu: {} {} -> {}, {when}; {saved}",
@@ -2173,6 +2203,78 @@ mod profile_tests {
 mod reflection_tests {
     use super::*;
     use crate::settings::{Opt, ours, ours_status, parse};
+
+    #[test]
+    fn ultra_saved_by_f10_and_direct_launch_select_the_same_restart_mode() {
+        let path = std::env::temp_dir().join(format!("jaxe-ultra-{}.ini", std::process::id()));
+        let mut s = State {
+            path,
+            file: file::File::parse("[picture]\nfull_size_reflections = off\n"),
+            menu: Menu::default(),
+            opts: jaxe_game::settings::SETTINGS
+                .iter()
+                .filter(|d| {
+                    matches!(d.key, "reflection_quality" | "global_illumination_quality")
+                        || d.target == Target::FullSizeReflections
+                })
+                .map(|def| Opt {
+                    def,
+                    wanted: None,
+                    running: None,
+                    queued: None,
+                    title: None,
+                    env: None,
+                })
+                .collect(),
+            manager: None,
+            live: false,
+            applied: false,
+            ultrawide_output: None,
+        };
+        let row = |key| s.opts.iter().position(|o| o.def.key == key).unwrap();
+        let quality = row("reflection_quality");
+        let master = row("full_size_reflections");
+        let gi = row("global_illumination_quality");
+        let pick = |key: usize, value: &str| parse(s.opts[key].def, value).unwrap();
+        let (ultra, high) = (pick(quality, "ultra"), pick(quality, "high"));
+        let (on, off) = (pick(master, "on"), pick(master, "off"));
+        let (low_gi, high_gi) = (pick(gi, "low"), pick(gi, "high"));
+        s.opts[gi].wanted = low_gi;
+        s.opts[gi].running = low_gi;
+        s.live = true;
+        change(&mut s, quality, ultra);
+        assert!(s.opts[quality].queued.is_none());
+        assert!(matches!(s.opts[quality].when(true), When::Start(_)));
+        let text = std::fs::read_to_string(&s.path).unwrap();
+        assert!(text.contains("full_size_reflections = on"));
+        assert_eq!(s.opts[master].running, None);
+        s.opts[master].wanted = off;
+        crate::settings::reflection_startup(&mut s.opts);
+        assert_eq!(s.opts[master].wanted, on);
+        change(&mut s, quality, high);
+        let text = std::fs::read_to_string(&s.path).unwrap();
+        assert!(text.contains("full_size_reflections = off"));
+        crate::settings::reflection_startup(&mut s.opts);
+        assert_eq!(s.opts[master].wanted, off);
+        assert_eq!(s.opts[quality].when(true), When::Reset);
+        change(&mut s, master, on);
+        assert_eq!(s.opts[quality].wanted, ultra);
+        assert!(
+            std::fs::read_to_string(&s.path)
+                .unwrap()
+                .contains("reflection_quality = ultra")
+        );
+        s.opts[quality].running = ultra;
+        change(&mut s, master, off);
+        assert_eq!(s.opts[quality].wanted, high);
+        assert!(matches!(s.opts[quality].when(true), When::Start(_)));
+        crate::settings::reflection_gi(&mut s.opts, false);
+        assert_eq!(s.opts[gi].running, low_gi);
+        crate::settings::reflection_gi(&mut s.opts, true);
+        assert_eq!(s.opts[gi].running, high_gi);
+        assert_eq!(s.opts[gi].wanted, low_gi);
+        std::fs::remove_file(&s.path).unwrap();
+    }
 
     #[test]
     fn picture_saves_each_reflection_layer_for_the_next_start() {
