@@ -46,7 +46,7 @@
     "menu.hud.item.clocks.label": "CPU ve GPU saat hızları",
     "menu.hud.item.cpu.about": "Oyunun tüm CPU çekirdeklerindeki payı (tam panel en yoğun iş parçacıklarını da ekler).",
     "menu.hud.item.cpu.label": "CPU",
-    "menu.hud.item.cpu_temp.about": "HWiNFO veya MSI Afterburner güncel CPU sıcaklığını paylaştığında görünür.",
+    "menu.hud.item.cpu_temp.about": "HWiNFO, MSI Afterburner veya AMD Adrenalin performans günlüğünden CPU sıcaklığını gösterir.",
     "menu.hud.item.cpu_temp.label": "CPU sıcaklığı",
     "menu.hud.item.errors.about": "Başlangıçtan beri günlüğe yazılan hatalar ve uyarılar, canlı sayılır.",
     "menu.hud.item.errors.label": "Hatalar ve uyarılar",

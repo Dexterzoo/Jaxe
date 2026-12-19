@@ -46,7 +46,7 @@
     "menu.hud.item.clocks.label": "CPU & GPU clocks",
     "menu.hud.item.cpu.about": "The game's share of all CPU cores (the full panel adds its busiest threads).",
     "menu.hud.item.cpu.label": "CPU",
-    "menu.hud.item.cpu_temp.about": "Shown when HWiNFO or MSI Afterburner shares a current CPU temperature.",
+    "menu.hud.item.cpu_temp.about": "Shows CPU temperature from HWiNFO, MSI Afterburner or AMD Adrenalin performance logging.",
     "menu.hud.item.cpu_temp.label": "CPU temperature",
     "menu.hud.item.errors.about": "Errors and warnings logged since the start, counted live.",
     "menu.hud.item.errors.label": "Errors & warnings",

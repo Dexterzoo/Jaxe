@@ -146,7 +146,13 @@ Press **F9** once for compact stats and twice for the full panel. Hide individua
 | **CPU and GPU** | Check the busiest CPU threads, clock speeds and GPU load. CPU clock is an estimate. GPU busy time per game frame comes from queue activity and excludes generated frames. |
 | **Memory** | Compare VRAM usage with its budget and check free RAM. The full panel breaks down VRAM by pool. |
 
-**Missing CPU temperature?** Check **F10 → HUD → CPU temperature**. Run HWiNFO with shared memory enabled or MSI Afterburner with CPU temperature monitoring. Jaxe starts neither app and hides stale readings.
+**Missing CPU temperature?** Check **F10 → HUD → CPU temperature**. Both F9 views show °C on the **CPU** row when one of these sources provides a reading, in order of preference.
+
+1. **HWiNFO** with shared memory enabled.
+2. **MSI Afterburner** with CPU temperature monitoring enabled.
+3. **[AMD Software: Adrenalin Edition](https://www.amd.com/en/resources/support-articles/faqs/DH3-038.html)** with CPU Temperature tracked under **Performance → Metrics**. Select **Start Logging** (default **Ctrl+Shift+L**). Keep the default log folder (`%LOCALAPPDATA%\AMD\CN`). Jaxe checks for new rows in the latest `Hardware.*.CSV` file. Allow a few samples for the reading to appear. Use the same hotkey to stop logging.
+
+Jaxe never starts or installs a monitor. If none reports a valid CPU temperature, Jaxe leaves it out. A zero in Adrenalin counts as unavailable. A stopped log's last reading expires within 15 seconds of the last observed update.
 
 <details>
 <summary><strong>Find a hitch in the logs, even with F9 hidden</strong></summary>
@@ -243,7 +249,7 @@ The game log records the processor, memory speeds reported by firmware, and the 
 - **slow storage request** shows one slow worker request of at least 100 ms per reporting interval when available. Compare queue, source read, decode, cache and remaining worker time. Check the source first. A memory copy can also have a read time. File reads include OS and scheduling delays.
 - **storage waits** still measures the interval from submission to status completion. A status may wait for several requests. Its maximum can differ from the sampled request. To compare runs, repeat the same route in focus with settings and caches unchanged.
 
-Missing readings are unknown. CPU temperatures use live HWiNFO or MSI Afterburner shared readings when available. `hwinfo_thermal_limit` summarizes recognized thermal flags across sensors, which can include other adapters. These samples alone cannot confirm undervolting, cooling problems, or a particular app's memory use.
+Missing readings are unknown. Look for `cpu_c=` in **hardware sample** lines even when F9 is hidden. `hwinfo_thermal_limit` summarizes recognized thermal flags across sensors, which can include other adapters. These samples alone cannot confirm undervolting, cooling problems, or a particular app's memory use.
 
 The additional diagnostics omit app lists, drive serial numbers and paths. The compact sharing ZIP keeps up to four recognized hardware lines from the start of a long log. Review the rest of the logs before sharing. To disable the additional lines, set `JAXE_HARDWARE_LOG=0` in the launcher's Advanced variables and restart. Remove it to restore logging.
 

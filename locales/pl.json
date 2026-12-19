@@ -45,7 +45,7 @@
     "menu.hud.item.clocks.label": "Taktowanie CPU i GPU",
     "menu.hud.item.cpu.about": "Udział gry we wszystkich rdzeniach CPU (pełny panel dodaje najbardziej obciążone wątki).",
     "menu.hud.item.cpu.label": "CPU",
-    "menu.hud.item.cpu_temp.about": "Widoczna, gdy HWiNFO lub MSI Afterburner udostępnia aktualną temperaturę CPU.",
+    "menu.hud.item.cpu_temp.about": "Pokazuje temperaturę CPU z HWiNFO, MSI Afterburner lub dziennika wydajności AMD Adrenalin.",
     "menu.hud.item.cpu_temp.label": "Temperatura CPU",
     "menu.hud.item.errors.about": "Błędy i ostrzeżenia zapisane w dzienniku od startu, liczone na bieżąco.",
     "menu.hud.item.errors.label": "Błędy i ostrzeżenia",

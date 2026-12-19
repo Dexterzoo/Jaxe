@@ -1,7 +1,8 @@
-//! Optional temperature feeds from running monitors. Open their published mappings
-//! read-only for a single poll so closing the monitor removes its readings too.
+//! Optional temperature feeds from running monitors. Read only on the sampler thread.
 
 use std::time::UNIX_EPOCH;
+
+mod adrenalin;
 
 #[derive(Default, Debug, Clone, Copy, PartialEq)]
 pub(super) struct Thermal {
@@ -13,13 +14,23 @@ pub(super) struct Thermal {
 
 pub(super) fn sample() -> Option<Thermal> {
     let now = UNIX_EPOCH.elapsed().ok()?.as_secs();
-    let mut result = snapshot(r"Global\HWiNFO_SENS_SM2")
+    let result = snapshot(r"Global\HWiNFO_SENS_SM2")
         .and_then(|data| hwinfo(&data, now))
         .unwrap_or_default();
-    if result.cpu.is_none() {
-        result.cpu = snapshot("MAHMSharedMemory").and_then(|data| afterburner(&data, now));
-    }
-    Some(result)
+    Some(resolve(
+        result,
+        || snapshot("MAHMSharedMemory").and_then(|data| afterburner(&data, now)),
+        adrenalin::sample,
+    ))
+}
+
+fn resolve(
+    mut result: Thermal,
+    afterburner: impl FnOnce() -> Option<f32>,
+    adrenalin: impl FnOnce() -> Option<f32>,
+) -> Thermal {
+    result.cpu = result.cpu.or_else(afterburner).or_else(adrenalin);
+    result
 }
 
 fn snapshot(name: &str) -> Option<Vec<u8>> {
@@ -163,6 +174,21 @@ fn afterburner(data: &[u8], now: u64) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adrenalin_only_fills_a_missing_temperature_and_preserves_thermal_flags() {
+        let mut t = Thermal {
+            cpu: Some(62.0),
+            limited: Some(true),
+        };
+        assert_eq!(resolve(t, || unreachable!(), || unreachable!()), t);
+        t.cpu = None;
+        assert_eq!(resolve(t, || Some(61.0), || unreachable!()).cpu, Some(61.0));
+        assert_eq!(resolve(t, || None, || None), t);
+        let amd = resolve(t, || None, || Some(68.5));
+        assert_eq!(amd.cpu, Some(68.5));
+        assert_eq!(amd.limited, Some(true));
+    }
 
     #[test]
     fn reads_a_temporary_windows_mapping_and_releases_it() {
