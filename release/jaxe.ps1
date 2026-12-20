@@ -6062,6 +6062,50 @@ function Initialize-ProfileHardware {
     if ($s.ProfileRules -eq 'Classic') { $script:hw = $script:classicHardware }
 }
 
+# A timer can keep raising ERROR_NOT_ENOUGH_QUOTA while its first dialog is
+# still running the dispatcher. Wait for 30 quiet seconds before warning again.
+function Show-LauncherQuotaError($exception) {
+    $line = 'unknown'
+    for ($ex = $exception; $ex; $ex = $ex.InnerException) {
+        $record = $ex.ErrorRecord
+        if ($record.InvocationInfo.ScriptLineNumber) { $line = $record.InvocationInfo.ScriptLineNumber }
+        if ($ex.NativeErrorCode -eq 1816 -or $ex.HResult -eq 0x80070718) { break }
+        if ($record.Exception.NativeErrorCode -eq 1816 -or $record.Exception.HResult -eq 0x80070718) {
+            $ex = $record.Exception
+            break
+        }
+    }
+    if (!$ex) { return $false }
+    if ($script:quotaPromptOpen) { return $true }
+    if ($script:quotaQuiet -and $script:quotaQuiet.Elapsed.TotalSeconds -lt 30) {
+        $script:quotaQuiet.Restart()
+        return $true
+    }
+    $script:quotaPromptOpen = $true
+    try {
+        $details = "window win32=1816 type=$($ex.GetType().FullName) line=$line PowerShell=$($PSVersionTable.PSVersion)"
+        try {
+            # Keep method names only. Raw stacks and messages can contain local paths.
+            $stack = [Diagnostics.StackTrace]::new($ex, $false)
+            if (!$stack.FrameCount -and $ex -ne $exception) { $stack = [Diagnostics.StackTrace]::new($exception, $false) }
+            $frames = for ($i = 0; $i -lt [Math]::Min(10, $stack.FrameCount); $i++) {
+                $method = $stack.GetFrame($i).GetMethod()
+                if ($method.DeclaringType) { "$($method.DeclaringType.FullName).$($method.Name)" }
+            }
+            $dir = [IO.Directory]::CreateDirectory((Join-Path $Root 'logs\launcher'))
+            $log = "$([DateTime]::UtcNow.ToString('o')) $details`n" + ($frames -join "`n")
+            [IO.File]::WriteAllText((Join-Path $dir.FullName 'last-error.txt'), $log)
+        } catch { Write-Verbose 'Could not save launcher diagnostics' }
+        $hint = 'Windows reached a resource limit. Wait a moment and try again. If it keeps happening, restart the launcher and report what you were doing.'
+        if ($script:i18n -and $s) { $hint = TL 'msg.quotaError' $hint }
+        try { Show-Msg "$hint`n`n$details" 'OK' 'Error' | Out-Null } catch { }
+    } finally {
+        $script:quotaPromptOpen = $false
+        $script:quotaQuiet = [Diagnostics.Stopwatch]::StartNew()
+    }
+    return $true
+}
+
 # PowerShell's localized exception text can include the entire command and path.
 # Keep only the failing command, parameter and line for a support report.
 function Get-LauncherParameterError($exception, $invocation, $stage) {
@@ -6406,6 +6450,7 @@ msg.slotLoaded|Ranura {0} cargada.
 msg.slotEmpty|La ranura {0} est\u00e1 vac\u00eda. Configura todo a tu gusto y pulsa antes Guardar ranura {0}.
 msg.slotFail|No se pudo guardar la ranura: {0}
 msg.parameterError|PowerShell no pudo ejecutar un comando del lanzador. Comprueba que la unidad est\u00e9 disponible. Extrae el ZIP completo de Jaxe en una carpeta nueva con permiso de escritura y vuelve a intentarlo. Si se repite, incluye estos datos en tu informe.
+msg.quotaError|Windows ha alcanzado un l\u00edmite de recursos. Espera un momento y vuelve a intentarlo. Si se repite, reinicia el lanzador e indica qu\u00e9 estabas haciendo al informar del error.
 ui.close|Cerrar
 ctl.title|Controles - teclado, rat\u00f3n y atajos
 ctl.note|Distribuci\u00f3n predeterminada (v2026.12.09.2) para la disposici\u00f3n de mando 1/3. Reasigna en vivo en el juego con F10 -> Controls (F10 -> Controls -> Reset restaura los valores predeterminados) o edita bin\\bindings.ini (teclas separadas por comas).
@@ -6748,6 +6793,7 @@ msg.slotLoaded|Emplacement {0} charg\u00e9.
 msg.slotEmpty|L'emplacement {0} est vide. R\u00e9glez tout \u00e0 votre go\u00fbt, puis cliquez d'abord sur Enregistrer l'emplacement {0}.
 msg.slotFail|Impossible d'enregistrer l'emplacement : {0}
 msg.parameterError|PowerShell n\u2019a pas pu ex\u00e9cuter une commande du lanceur. V\u00e9rifiez que le lecteur est accessible. Extrayez tout le ZIP de Jaxe dans un nouveau dossier accessible en \u00e9criture et r\u00e9essayez. Si le probl\u00e8me persiste, joignez les d\u00e9tails ci-dessous \u00e0 votre rapport.
+msg.quotaError|Windows a atteint une limite de ressources. Patientez un instant et r\u00e9essayez. Si le probl\u00e8me persiste, red\u00e9marrez le lanceur et indiquez dans votre rapport ce que vous faisiez au moment de l\u2019erreur.
 ui.close|Fermer
 ctl.title|Commandes - clavier, souris et raccourcis
 ctl.note|Disposition par d\u00e9faut (v2026.12.09.2) pour la disposition de manette 1/3. R\u00e9assignez en direct en jeu via F10 -> Controls (F10 -> Controls -> Reset r\u00e9tablit les valeurs par d\u00e9faut) ou modifiez bin\\bindings.ini (touches s\u00e9par\u00e9es par des virgules).
@@ -7089,6 +7135,7 @@ msg.slotLoaded|Slot {0} carregado.
 msg.slotEmpty|O Slot {0} est\u00e1 vazio. Configure tudo do seu jeito e clique antes em Salvar Slot {0}.
 msg.slotFail|N\u00e3o foi poss\u00edvel salvar o slot: {0}
 msg.parameterError|O PowerShell n\u00e3o conseguiu executar um comando do inicializador. Verifique se a unidade est\u00e1 dispon\u00edvel. Extraia todo o ZIP do Jaxe em uma nova pasta com permiss\u00e3o de grava\u00e7\u00e3o e tente novamente. Se o erro persistir, inclua os dados abaixo no relat\u00f3rio.
+msg.quotaError|O Windows atingiu um limite de recursos. Aguarde um momento e tente novamente. Se o problema persistir, reinicie o inicializador e informe o que estava fazendo ao relatar o erro.
 ui.close|Fechar
 ctl.title|Controles - teclado, mouse e atalhos
 ctl.note|Layout padr\u00e3o (v2026.12.09.2) para o layout de controle 1/3. Reatribua ao vivo no jogo com F10 -> Controls (F10 -> Controls -> Reset restaura o padr\u00e3o) ou edite bin\\bindings.ini (teclas separadas por v\u00edrgula).
@@ -7329,6 +7376,7 @@ msg.slotLoaded|\u5df2\u8bfb\u53d6\u5b58\u6863\u69fd {0}\u3002
 msg.slotEmpty|\u5b58\u6863\u69fd {0} \u4e3a\u7a7a\u3002\u8bf7\u5148\u6309\u559c\u597d\u8bbe\u7f6e\u597d\uff0c\u518d\u70b9\u51fb\u201c\u4fdd\u5b58 \u5b58\u6863\u69fd {0}\u201d\u3002
 msg.slotFail|\u65e0\u6cd5\u4fdd\u5b58\u5b58\u6863\u69fd\uff1a{0}
 msg.parameterError|PowerShell \u65e0\u6cd5\u6267\u884c\u542f\u52a8\u5668\u547d\u4ee4\u3002\u8bf7\u68c0\u67e5\u9a71\u52a8\u5668\u662f\u5426\u53ef\u7528\u3002\u5c06 Jaxe ZIP \u538b\u7f29\u5305\u5b8c\u6574\u89e3\u538b\u5230\u4e00\u4e2a\u65b0\u7684\u53ef\u5199\u6587\u4ef6\u5939\uff0c\u7136\u540e\u91cd\u8bd5\u3002\u5982\u679c\u95ee\u9898\u518d\u6b21\u51fa\u73b0\uff0c\u8bf7\u5728\u62a5\u544a\u4e2d\u9644\u4e0a\u4ee5\u4e0b\u4fe1\u606f\u3002
+msg.quotaError|Windows \u5df2\u8fbe\u5230\u8d44\u6e90\u9650\u5236\u3002\u8bf7\u7a0d\u5019\u518d\u8bd5\u3002\u5982\u679c\u95ee\u9898\u53cd\u590d\u51fa\u73b0\uff0c\u8bf7\u91cd\u542f\u542f\u52a8\u5668\uff0c\u5e76\u5728\u62a5\u544a\u95ee\u9898\u65f6\u8bf4\u660e\u5f53\u65f6\u6b63\u5728\u6267\u884c\u7684\u64cd\u4f5c\u3002
 ui.close|\u5173\u95ed
 ctl.title|\u64cd\u4f5c - \u952e\u76d8\u3001\u9f20\u6807\u4e0e\u5feb\u6377\u952e
 ctl.open|\u6253\u5f00 bindings.ini
@@ -7673,6 +7721,7 @@ msg.slotLoaded|\u5df2\u8b80\u53d6\u5b58\u6a94\u69fd {0}\u3002
 msg.slotEmpty|\u5b58\u6a94\u69fd {0} \u662f\u7a7a\u7684\u3002\u8acb\u5148\u4f9d\u559c\u597d\u8a2d\u5b9a\u597d\uff0c\u518d\u9ede\u64ca\u300c\u5132\u5b58 \u5b58\u6a94\u69fd {0}\u300d\u3002
 msg.slotFail|\u7121\u6cd5\u5132\u5b58\u5b58\u6a94\u69fd\uff1a{0}
 msg.parameterError|PowerShell \u7121\u6cd5\u57f7\u884c\u555f\u52d5\u5668\u547d\u4ee4\u3002\u8acb\u78ba\u8a8d\u78c1\u789f\u6a5f\u53ef\u7528\u3002\u5c07 Jaxe ZIP \u58d3\u7e2e\u6a94\u5b8c\u6574\u89e3\u58d3\u7e2e\u5230\u65b0\u7684\u53ef\u5beb\u5165\u8cc7\u6599\u593e\u5f8c\u518d\u8a66\u4e00\u6b21\u3002\u5982\u679c\u554f\u984c\u518d\u6b21\u767c\u751f\uff0c\u8acb\u5728\u56de\u5831\u6642\u9644\u4e0a\u4e0b\u5217\u8cc7\u8a0a\u3002
+msg.quotaError|Windows \u5df2\u9054\u8cc7\u6e90\u4e0a\u9650\u3002\u8acb\u7a0d\u5019\u518d\u8a66\u3002\u5982\u679c\u554f\u984c\u6301\u7e8c\u767c\u751f\uff0c\u8acb\u91cd\u65b0\u555f\u52d5\u555f\u52d5\u5668\uff0c\u4e26\u5728\u56de\u5831\u554f\u984c\u6642\u8aaa\u660e\u7576\u6642\u6b63\u5728\u57f7\u884c\u7684\u64cd\u4f5c\u3002
 ui.close|\u95dc\u9589
 ctl.title|\u64cd\u4f5c - \u9375\u76e4\u3001\u6ed1\u9f20\u8207\u5feb\u901f\u9375
 ctl.open|\u958b\u555f bindings.ini
@@ -8018,6 +8067,7 @@ msg.slotLoaded|\uc2ac\ub86f {0}\uc744(\ub97c) \ubd88\ub7ec\uc654\uc2b5\ub2c8\ub2
 msg.slotEmpty|\uc2ac\ub86f {0}\uc774(\uac00) \ube44\uc5b4 \uc788\uc2b5\ub2c8\ub2e4. \uc6d0\ud558\ub294 \ub300\ub85c \uc124\uc815\ud55c \ub4a4 \uba3c\uc800 \u201c\uc800\uc7a5 \uc2ac\ub86f {0}\u201d\uc744(\ub97c) \ud074\ub9ad\ud558\uc138\uc694.
 msg.slotFail|\uc2ac\ub86f\uc744 \uc800\uc7a5\ud558\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4: {0}
 msg.parameterError|PowerShell\uc5d0\uc11c \ub7f0\ucc98 \uba85\ub839\uc744 \uc2e4\ud589\ud560 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4. \ub4dc\ub77c\uc774\ube0c\ub97c \uc0ac\uc6a9\ud560 \uc218 \uc788\ub294\uc9c0 \ud655\uc778\ud558\uc138\uc694. \uc4f0\uae30 \uad8c\ud55c\uc774 \uc788\ub294 \uc0c8 \ud3f4\ub354\uc5d0 Jaxe ZIP \ud30c\uc77c \uc804\uccb4\ub97c \uc555\ucd95 \ud574\uc81c\ud55c \ud6c4 \ub2e4\uc2dc \uc2dc\ub3c4\ud558\uc138\uc694. \ubb38\uc81c\uac00 \ubc18\ubcf5\ub418\uba74 \uc544\ub798 \uc815\ubcf4\ub97c \ucca8\ubd80\ud574 \uc2e0\uace0\ud574 \uc8fc\uc138\uc694.
+msg.quotaError|Windows \ub9ac\uc18c\uc2a4\uac00 \ud55c\ub3c4\uc5d0 \ub3c4\ub2ec\ud588\uc2b5\ub2c8\ub2e4. \uc7a0\uc2dc \ud6c4 \ub2e4\uc2dc \uc2dc\ub3c4\ud558\uc138\uc694. \ubb38\uc81c\uac00 \uacc4\uc18d\ub418\uba74 \ub7f0\ucc98\ub97c \ub2e4\uc2dc \uc2dc\uc791\ud558\uace0 \uc624\ub958\uac00 \ubc1c\uc0dd\ud588\uc744 \ub54c \ubb34\uc5c7\uc744 \ud558\uace0 \uc788\uc5c8\ub294\uc9c0 \uc54c\ub824 \uc8fc\uc138\uc694.
 ui.close|\ub2eb\uae30
 ctl.title|\uc870\uc791 - \ud0a4\ubcf4\ub4dc, \ub9c8\uc6b0\uc2a4, \ub2e8\ucd95\ud0a4
 ctl.open|bindings.ini \uc5f4\uae30
@@ -8362,6 +8412,7 @@ msg.slotLoaded|\u30b9\u30ed\u30c3\u30c8 {0} \u3092\u8aad\u307f\u8fbc\u307f\u307e
 msg.slotEmpty|\u30b9\u30ed\u30c3\u30c8 {0} \u306f\u7a7a\u3067\u3059\u3002\u597d\u307f\u306b\u8a2d\u5b9a\u3057\u3066\u304b\u3089\u3001\u5148\u306b\u300c\u30bb\u30fc\u30d6 \u30b9\u30ed\u30c3\u30c8 {0}\u300d\u3092\u30af\u30ea\u30c3\u30af\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 msg.slotFail|\u30b9\u30ed\u30c3\u30c8\u3092\u4fdd\u5b58\u3067\u304d\u307e\u305b\u3093\u3067\u3057\u305f: {0}
 msg.parameterError|PowerShell \u3067\u30e9\u30f3\u30c1\u30e3\u30fc\u306e\u30b3\u30de\u30f3\u30c9\u3092\u5b9f\u884c\u3067\u304d\u307e\u305b\u3093\u3067\u3057\u305f\u3002\u30c9\u30e9\u30a4\u30d6\u304c\u5229\u7528\u53ef\u80fd\u304b\u78ba\u8a8d\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u66f8\u304d\u8fbc\u307f\u53ef\u80fd\u306a\u65b0\u3057\u3044\u30d5\u30a9\u30eb\u30c0\u30fc\u306b Jaxe \u306e ZIP \u30d5\u30a1\u30a4\u30eb\u3092\u3059\u3079\u3066\u5c55\u958b\u3057\u3001\u518d\u8a66\u884c\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u518d\u767a\u3059\u308b\u5834\u5408\u306f\u3001\u4ee5\u4e0b\u306e\u60c5\u5831\u3092\u6dfb\u3048\u3066\u5831\u544a\u3057\u3066\u304f\u3060\u3055\u3044\u3002
+msg.quotaError|Windows \u306e\u30ea\u30bd\u30fc\u30b9\u304c\u4e0a\u9650\u306b\u9054\u3057\u307e\u3057\u305f\u3002\u5c11\u3057\u5f85\u3063\u3066\u304b\u3089\u3082\u3046\u4e00\u5ea6\u304a\u8a66\u3057\u304f\u3060\u3055\u3044\u3002\u554f\u984c\u304c\u7d9a\u304f\u5834\u5408\u306f\u30e9\u30f3\u30c1\u30e3\u30fc\u3092\u518d\u8d77\u52d5\u3057\u3001\u767a\u751f\u6642\u306b\u4f55\u3092\u3057\u3066\u3044\u305f\u304b\u3092\u6dfb\u3048\u3066\u3054\u5831\u544a\u304f\u3060\u3055\u3044\u3002
 ui.close|\u9589\u3058\u308b
 ctl.title|\u64cd\u4f5c - \u30ad\u30fc\u30dc\u30fc\u30c9\u3001\u30de\u30a6\u30b9\u3001\u30db\u30c3\u30c8\u30ad\u30fc
 ctl.open|bindings.ini \u3092\u958b\u304f
@@ -8707,6 +8758,7 @@ msg.slotLoaded|\u0421\u043b\u043e\u0442 {0} \u0437\u0430\u0433\u0440\u0443\u0436
 msg.slotEmpty|\u0421\u043b\u043e\u0442 {0} \u043f\u0443\u0441\u0442. \u041d\u0430\u0441\u0442\u0440\u043e\u0439\u0442\u0435 \u0432\u0441\u0451 \u043a\u0430\u043a \u043d\u0443\u0436\u043d\u043e, \u0437\u0430\u0442\u0435\u043c \u0441\u043d\u0430\u0447\u0430\u043b\u0430 \u043d\u0430\u0436\u043c\u0438\u0442\u0435 \u00ab\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u043b\u043e\u0442 {0}\u00bb.
 msg.slotFail|\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u043b\u043e\u0442: {0}
 msg.parameterError|PowerShell \u043d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0432\u044b\u043f\u043e\u043b\u043d\u0438\u0442\u044c \u043a\u043e\u043c\u0430\u043d\u0434\u0443 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430. \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e\u0441\u0442\u044c \u0434\u0438\u0441\u043a\u0430. \u041f\u043e\u043b\u043d\u043e\u0441\u0442\u044c\u044e \u0440\u0430\u0441\u043f\u0430\u043a\u0443\u0439\u0442\u0435 ZIP-\u0430\u0440\u0445\u0438\u0432 Jaxe \u0432 \u043d\u043e\u0432\u0443\u044e \u043f\u0430\u043f\u043a\u0443 \u0441 \u043f\u0440\u0430\u0432\u043e\u043c \u0437\u0430\u043f\u0438\u0441\u0438 \u0438 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435 \u043f\u043e\u043f\u044b\u0442\u043a\u0443. \u0415\u0441\u043b\u0438 \u043e\u0448\u0438\u0431\u043a\u0430 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0441\u044f, \u043f\u0440\u0438\u043b\u043e\u0436\u0438\u0442\u0435 \u043a \u043e\u0442\u0447\u0451\u0442\u0443 \u0441\u0432\u0435\u0434\u0435\u043d\u0438\u044f \u043d\u0438\u0436\u0435.
+msg.quotaError|\u0414\u043e\u0441\u0442\u0438\u0433\u043d\u0443\u0442 \u043b\u0438\u043c\u0438\u0442 \u0440\u0435\u0441\u0443\u0440\u0441\u043e\u0432 Windows. \u041d\u0435\u043c\u043d\u043e\u0433\u043e \u043f\u043e\u0434\u043e\u0436\u0434\u0438\u0442\u0435 \u0438 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435 \u043f\u043e\u043f\u044b\u0442\u043a\u0443. \u0415\u0441\u043b\u0438 \u043e\u0448\u0438\u0431\u043a\u0430 \u043f\u043e\u0432\u0442\u043e\u0440\u044f\u0435\u0442\u0441\u044f, \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u043b\u0430\u0443\u043d\u0447\u0435\u0440 \u0438 \u0441\u043e\u043e\u0431\u0449\u0438\u0442\u0435, \u0447\u0442\u043e \u0432\u044b \u0434\u0435\u043b\u0430\u043b\u0438 \u0432 \u043c\u043e\u043c\u0435\u043d\u0442 \u0441\u0431\u043e\u044f.
 ui.close|\u0417\u0430\u043a\u0440\u044b\u0442\u044c
 ctl.title|\u0423\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u0435 - \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0430, \u043c\u044b\u0448\u044c \u0438 \u0433\u043e\u0440\u044f\u0447\u0438\u0435 \u043a\u043b\u0430\u0432\u0438\u0448\u0438
 ctl.open|\u041e\u0442\u043a\u0440\u044b\u0442\u044c bindings.ini
@@ -9051,6 +9103,7 @@ msg.slotLoaded|Slot {0} geladen.
 msg.slotEmpty|Slot {0} ist leer. Stell alles nach Wunsch ein und klicke zuerst auf \u201eSpeichern Slot {0}\u201c.
 msg.slotFail|Slot konnte nicht gespeichert werden: {0}
 msg.parameterError|PowerShell konnte einen Launcher-Befehl nicht ausf\u00fchren. Pr\u00fcfe, ob das Laufwerk verf\u00fcgbar ist. Entpacke die gesamte ZIP-Datei von Jaxe in einen neuen Ordner mit Schreibzugriff und versuche es erneut. Wenn der Fehler erneut auftritt, melde ihn mit den folgenden Angaben.
+msg.quotaError|Windows hat ein Ressourcenlimit erreicht. Warte kurz und versuche es erneut. Wenn das Problem weiterhin auftritt, starte den Launcher neu und beschreibe im Fehlerbericht, was du gerade gemacht hast.
 ui.close|Schlie\u00dfen
 ctl.title|Steuerung - Tastatur, Maus und Hotkeys
 ctl.open|bindings.ini \u00f6ffnen
@@ -9503,6 +9556,7 @@ msg.slotLoaded|Yuva {0} y\u00fcklendi.
 msg.slotEmpty|Yuva {0} bo\u015f. Ayarlar\u0131 istedi\u011fin gibi yap, sonra \u00f6nce Yuva {0}'\u0131 Kaydet'e t\u0131kla.
 msg.slotFail|Yuva kaydedilemedi: {0}
 msg.parameterError|PowerShell bir ba\u015flat\u0131c\u0131 komutunu \u00e7al\u0131\u015ft\u0131ramad\u0131. S\u00fcr\u00fcc\u00fcn\u00fcn eri\u015filebilir oldu\u011funu kontrol edin. Jaxe ZIP dosyas\u0131n\u0131n tamam\u0131n\u0131 yazma izniniz olan yeni bir klas\u00f6re \u00e7\u0131kar\u0131p yeniden deneyin. Sorun tekrarlan\u0131rsa raporunuza a\u015fa\u011f\u0131daki bilgileri ekleyin.
+msg.quotaError|Windows bir kaynak s\u0131n\u0131r\u0131na ula\u015ft\u0131. Biraz bekleyip yeniden deneyin. Sorun devam ederse ba\u015flat\u0131c\u0131y\u0131 yeniden ba\u015flat\u0131n ve hatay\u0131 bildirirken o s\u0131rada ne yapt\u0131\u011f\u0131n\u0131z\u0131 belirtin.
 ctl.note|Kumanda d\u00fczeni 1/3 i\u00e7in varsay\u0131lan d\u00fczen (v2026.12.09.2). Oyun i\u00e7inde F10 -> Controls ile canl\u0131 yeniden ata (F10 -> Controls -> Reset varsay\u0131lanlar\u0131 geri getirir) veya bin\\bindings.ini dosyas\u0131n\u0131 d\u00fczenle (virg\u00fclle ayr\u0131lm\u0131\u015f tu\u015flar).
 ctl.noBindings|bindings.ini hen\u00fcz olu\u015fturulmad\u0131. Oyunda bir tu\u015fu de\u011fi\u015ftirdi\u011finde (F10 > Controls) ya da bu s\u00fcr\u00fcmle oyunun ilk a\u00e7\u0131l\u0131\u015f\u0131ndan sonra bin klas\u00f6r\u00fcnde belirir.
 sw.title|Anahtarlar - JAXE_ ba\u015fvurusu
@@ -16214,6 +16268,7 @@ $script:uiWin.Add_ContentRendered({
 $script:uiApp.Add_DispatcherUnhandledException({
     param($snd, $ev)
     $ev.Handled = $true
+    if (Show-LauncherQuotaError $ev.Exception) { return }
     $hint = Get-LauncherParameterError $ev.Exception $null 'window'
     if (!$hint) {
         $ex = $ev.Exception; while ($ex.InnerException -and $ex -is [Management.Automation.MethodInvocationException]) { $ex = $ex.InnerException }
