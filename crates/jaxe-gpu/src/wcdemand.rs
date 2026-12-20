@@ -90,15 +90,16 @@ fn live() -> std::sync::MutexGuard<'static, BTreeMap<usize, usize>> {
 }
 
 /// The allocator object `allocator` handed out `[at, at + len)`: its pages
-/// are committed before the caller has the address.
-pub fn allocated(allocator: usize, at: usize, len: usize) {
+/// are committed before the caller has the address. On failure the hook
+/// must return the range to the title's allocator and report no room.
+#[must_use]
+pub fn allocated(allocator: usize, at: usize, len: usize) -> bool {
     if at == 0 || allocator != ALLOCATOR.load(Relaxed) || !in_range(at) {
-        return;
+        return true;
     }
     let len = len.max(1);
     let (from, to) = (at & !(PAGE - 1), (at + len).next_multiple_of(PAGE));
     let mut live = live();
-    live.insert(at, len);
     let started = std::time::Instant::now();
     // SAFETY: pages of the heap's reservation; committing a committed page
     // leaves it as it is.
@@ -110,16 +111,25 @@ pub fn allocated(allocator: usize, at: usize, len: usize) {
             PROTECT.load(Relaxed) as u32,
         )
     };
+    let failure = done.is_null().then(std::io::Error::last_os_error);
     COUNTS[COMMIT_NS].fetch_add(started.elapsed().as_nanos() as u64, Relaxed);
     COUNTS[COMMITS].fetch_add(1, Relaxed);
-    if done.is_null() {
-        let error = std::io::Error::last_os_error();
+    if let Some(error) = failure {
         COUNTS[3].fetch_add(1, Relaxed);
-        tracing::error!(at = format_args!("{at:#x}"), len, %error, "write-combined heap: an allocation's pages could not be committed");
-        return;
+        drop(live);
+        tracing::error!(
+            at = format_args!("{at:#x}"),
+            len,
+            win32_error = error.raw_os_error(),
+            %error,
+            "write-combined heap: an allocation's pages could not be committed"
+        );
+        return false;
     }
+    live.insert(at, len);
     let now = COUNTS[0].fetch_add((to - from) as u64, Relaxed) + (to - from) as u64;
     COUNTS[1].fetch_max(now, Relaxed);
+    true
 }
 
 /// The allocator object `allocator` is about to free the allocation at

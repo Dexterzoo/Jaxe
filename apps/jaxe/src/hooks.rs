@@ -354,18 +354,132 @@ extern "system" fn wc_heap_alloc(allocator: u64, size: u64, align: u64) -> u64 {
     let original: extern "system" fn(u64, u64, u64) -> u64 =
         unsafe { std::mem::transmute(WC_HEAP_ALLOC.load(Ordering::Acquire)) };
     let at = original(allocator, size, align);
-    jaxe_hle::wcdemand::allocated(allocator as usize, at as usize, size as usize);
-    at
+    if jaxe_hle::wcdemand::allocated(allocator as usize, at as usize, size as usize) {
+        return at;
+    }
+    // The title has already claimed the range, but no live pages were
+    // registered. Undo only the title allocation and return its no-room value.
+    original_wc_heap_free(allocator, at);
+    0
 }
 
 /// In place of `xmem_extheap_free_vfn(allocator, address)`: the pages only
 /// this allocation holds are given back, then the function as it was.
 extern "system" fn wc_heap_free(allocator: u64, at: u64) -> u64 {
     jaxe_hle::wcdemand::freeing(allocator as usize, at as usize);
+    original_wc_heap_free(allocator, at)
+}
+
+fn original_wc_heap_free(allocator: u64, at: u64) -> u64 {
     // SAFETY: the function as it was, with its arguments; its `rax` is passed back.
     let original: extern "system" fn(u64, u64) -> u64 =
         unsafe { std::mem::transmute(WC_HEAP_FREE.load(Ordering::Acquire)) };
     original(allocator, at)
+}
+
+#[test]
+fn wc_heap_refused_commit_returns_zero_and_releases_the_range() {
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, PAGE_READWRITE,
+        VirtualAlloc, VirtualFree, VirtualQuery,
+    };
+
+    // The heap installs a process-wide fault handler and the hooks use global entry points.
+    if std::env::var_os("JAXE_TEST_WC_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "hooks::wc_heap_refused_commit_returns_zero_and_releases_the_range",
+            ])
+            .env("JAXE_TEST_WC_CHILD", "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&output.stdout);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && out.contains("1 passed"),
+            "{out}{err}"
+        );
+        return;
+    }
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    static FREES: AtomicUsize = AtomicUsize::new(0);
+    static RELEASED: AtomicU64 = AtomicU64::new(0);
+    extern "system" fn allocate(_: u64, _: u64, _: u64) -> u64 {
+        NEXT.load(Ordering::Relaxed)
+    }
+    extern "system" fn free(allocator: u64, at: u64) -> u64 {
+        FREES.fetch_add(1, Ordering::Relaxed);
+        if allocator == HEAP {
+            RELEASED.store(at, Ordering::Relaxed);
+        }
+        allocator
+    }
+    fn state(at: u64) -> u32 {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        let size = std::mem::size_of_val(&info);
+        // SAFETY: the query writes to a matching structure and does not touch the page.
+        assert_eq!(
+            unsafe { VirtualQuery(at as *const _, &mut info, size) },
+            size
+        );
+        info.State
+    }
+
+    const HEAP: u64 = 42;
+    const LEN: usize = 8192;
+    // SAFETY: reserve two private pages, initially inaccessible.
+    let region = unsafe { VirtualAlloc(std::ptr::null(), LEN, MEM_RESERVE, PAGE_READWRITE) };
+    assert!(!region.is_null());
+    let base = region as u64;
+    let last = base + LEN as u64 - 1;
+    WC_HEAP_ALLOC.store(allocate as *const () as usize, Ordering::Release);
+    WC_HEAP_FREE.store(free as *const () as usize, Ordering::Release);
+    jaxe_hle::wcdemand::arm(HEAP as usize);
+    jaxe_hle::wcdemand::reserved(base as usize, LEN, PAGE_READWRITE);
+    assert_eq!(wc_heap_alloc(HEAP, 64, 64), 0);
+    NEXT.store(base, Ordering::Relaxed);
+    assert_eq!(wc_heap_alloc(HEAP + 1, 64, 64), base);
+    assert_eq!(state(base), MEM_RESERVE);
+    assert_eq!(wc_heap_alloc(HEAP, 64, 64), base);
+    assert_eq!(state(base), MEM_COMMIT);
+    assert_eq!(FREES.load(Ordering::Relaxed), 0);
+
+    // Invalid protection forces a real commit refusal without exhausting host memory.
+    jaxe_hle::wcdemand::reserved(base as usize, LEN, 0);
+    NEXT.store(base + 64, Ordering::Relaxed);
+    let result = wc_heap_alloc(HEAP, LEN as u64 - 64, 64);
+    assert_eq!(state(last), MEM_RESERVE);
+    assert_eq!(result, 0, "returned a range containing reserved pages");
+    assert_eq!(FREES.load(Ordering::Relaxed), 1);
+    assert_eq!(RELEASED.load(Ordering::Relaxed), base + 64);
+    assert_eq!(state(base), MEM_COMMIT);
+    assert_eq!(wc_heap_free(HEAP, base), HEAP);
+    // A failed range left in the live map would pin its neighbour's page.
+    assert_eq!(state(base), MEM_RESERVE);
+
+    // Reuse the range with valid protection. Two allocations share the first page.
+    jaxe_hle::wcdemand::reserved(base as usize, LEN, PAGE_READWRITE);
+    NEXT.store(base, Ordering::Relaxed);
+    assert_eq!(wc_heap_alloc(HEAP, 64, 64), base);
+    NEXT.store(base + 64, Ordering::Relaxed);
+    assert_eq!(wc_heap_alloc(HEAP, LEN as u64 - 64, 64), base + 64);
+    assert_eq!(state(base), MEM_COMMIT);
+    assert_eq!(state(last), MEM_COMMIT);
+    // SAFETY: both bytes are in the live, writable allocations checked above.
+    unsafe {
+        (base as *mut u8).write_volatile(1);
+        (last as *mut u8).write_volatile(2);
+    }
+    assert_eq!(wc_heap_free(HEAP, base + 64), HEAP);
+    assert_eq!(state(last), MEM_RESERVE);
+    assert_eq!(state(base), MEM_COMMIT);
+    assert_eq!(wc_heap_free(HEAP, base), HEAP);
+    assert_eq!(state(base), MEM_RESERVE);
+    assert_eq!(FREES.load(Ordering::Relaxed), 4);
+    // SAFETY: release the original reservation in the isolated process.
+    assert_ne!(unsafe { VirtualFree(region, 0, MEM_RELEASE) }, 0);
 }
 
 /// Where `slot_ensure` was, and the title's lock functions and the range
