@@ -1,1 +1,3 @@
 Read [AGENTS.md](../AGENTS.md) and follow its linked Jaxe guides for the task, including performance checks for changes that can affect timing or memory. Use the same evidence and naming rules in reviews. Report unavailable checks explicitly.
+
+For reviews, merges and copied changes, follow [Maintainer review](../.agents/skills/jaxe-pr/SKILL.md#maintainer-review). Trace each claim from the real caller to its effect. Find a case the submitted tests miss. Check what would land on the current target, including omitted dependencies. Report concrete failures with file, line, trigger and consequence. Flag unverified claims and give the smallest remaining test before recommending a merge.

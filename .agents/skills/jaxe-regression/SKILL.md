@@ -11,6 +11,16 @@ description: Plan and run Jaxe regression tests for changes to Rust, graphics, t
 2. Trace the relevant paths from launcher, config or CLI through the runtime and back to the visible result. If timing, memory, hot paths, graphics, cache behavior or defaults could change, use [$jaxe-performance](../jaxe-performance/SKILL.md) now to define the comparison.
 3. Reproduce first. Add a focused test that fails for the intended reason on the baseline, passes after the fix and protects the negative case. Run the new test against both versions, applying only the test to the old code if necessary. If a live reproduction is unsafe or unavailable, use a disposable fixture, label its limits and retain exact manual steps. Do not equate an unrelated build failure with a reproduced bug.
 
+## Verify the behavior at the consumer
+
+Start at the entry point the reporter used. Identify what would still pass if the last connection to the consumer were missing. Add a check that would fail in that situation. Keep the same inputs on base and head and change only the variable under test.
+
+- **Settings and launcher** — Exercise the real selection, save, reload and launch functions. Inspect the emitted file and environment, then the effective value and route chosen by the engine. For changed choices, cover every added value, fresh and upgraded profiles, stale overrides, Auto, reset and the reverse path from F10 where applicable. Switch back to a known working choice.
+- **Hooks and rendering** — Find the installer and its actual caller. Confirm the callback runs at the required time, changes the output and preserves the disabled or unsupported path. Distinguish startup from per-frame work. If gameplay is unavailable, exercise the real boundary with a fixture and identify exactly what remains unobserved.
+- **Other changes** — Test the public operation and its effect, including a failure or fallback. For tooling, try a plausible bad input and a valid control. For documentation, check the instructions against the actual commands and defaults.
+
+Stub only dependencies outside the behavior being tested. A test that bypasses the changed mapping, calls an otherwise unreachable handler directly or checks only a getter can pass with the feature disconnected.
+
 ## Select and run checks
 
 From the repository root, use the read-only planner. No arguments covers local staged, unstaged and untracked changes. Use `--base origin/main` for the whole branch after verifying that ref, or pass explicit paths to isolate one task.

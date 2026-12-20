@@ -10,7 +10,16 @@
 
 ## Verification
 
-<!-- Give the steps, before and after results, a nearby case that still works and any untested paths. -->
+<!-- Review the full diff against the original report before submitting. Try a case that
+     would expose a disconnected change even with passing unit tests. Fix and retest.
+     Replace this comment with the real evidence, using one outcome per claim.
+
+     Tested `<head SHA>` against `<base SHA>` with <command or reproduction steps>.
+     - Outcome #N — <before and after at the point of use>
+     - Control — <nearby case and observed result>
+
+     Give each issue this PR closes its own outcome. Omit #N for other outcomes.
+     Use Refs for partial work. Name any untested paths and the remaining check. -->
 
 ## Performance
 
@@ -20,3 +29,7 @@
 ## Risks and rollback
 
 <!-- Who might be affected? How can they recover or revert? -->
+
+<!-- Maintainers and review agents can find the pre-merge checklist in AGENTS.md
+     under "Before merging or importing code". Recheck each claim independently
+     on the target branch, including when taking only part of this PR. -->

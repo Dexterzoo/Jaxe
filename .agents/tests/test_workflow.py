@@ -93,6 +93,60 @@ class WorkflowTests(unittest.TestCase):
         draft = DRAFT.replace("## Risks", "## Performance\nGPU unavailable. Timing unverified.\n## Risks")
         self.draft(draft, branch="perf/save-memory", title=title)
 
+    def test_build_and_preference_tests_cannot_stand_in_for_issue_results(self):
+        body = (
+            "Fixes JaxeMaster/Jaxe#209\nFixes #205\n"
+            "Resolves https://github.com/JaxeMaster/Jaxe/issues/366\nClosed: #370\n"
+            + DRAFT.replace(
+                "A saved cap of 30 reset to 60 before the fix and now stays at 30.",
+                "Release build passed. The setting clamps 1.25 correctly. Gameplay untested.",
+            )
+        )
+        output = self.draft(body=body, expected=1)
+        for issue in (209, 205, 366, 370):
+            self.assertIn(f"#{issue}", output)
+
+    def test_each_closing_reference_needs_its_own_visible_outcome(self):
+        body = "Fixes #12, resolves JaxeMaster/Jaxe#123\n" + DRAFT.replace(
+            "## Verification", "## Verification\n- Outcome #123 — The saved cap survived a restart."
+        )
+        for non_result in (
+            "<!-- - Outcome #12 — The old profile loaded. -->",
+            "```text\n- Outcome #12 — The old profile loaded.\n```",
+            "- Outcome #12 — pending",
+            "- Outcome #12 — <before and after at the point of use>",
+            "- Outcome #12 — Not tested.",
+            "- Outcome #12 —",
+        ):
+            with self.subTest(non_result=non_result):
+                draft = body.replace("## Verification", "## Verification\n" + non_result)
+                self.assertIn("#12", self.draft(body=draft, expected=1))
+        self.draft(body=body.replace("Fixes #12,", "Refs #12,"))
+        self.draft(body=body.replace("## Verification", "## Verification\n- Outcome #12 — Old profiles keep 30 FPS."))
+        self.draft(body=body + "\n- Outcome #12 — Outside verification.", expected=1)
+
+    def test_ready_check_requires_the_tested_head_result_and_control(self):
+        head = "abcdef1234" * 4
+        args = ("--head", head)
+        result = "- Outcome — Reloading a saved 30 FPS cap returned 60 on base and 30 on head."
+        control = "- Control — A fresh profile still starts at 60 FPS."
+        proof = f"Tested `{head[:9]}` against 1234567.\n{result}\n{control}"
+        body = DRAFT.replace("## Verification", "## Verification\n" + proof)
+        self.draft(body=body, extra=args)
+        self.draft(body="Fixes #12\n" + body.replace("Outcome —", "Outcome #12 —"), extra=args)
+        self.draft(body=body.replace(head[:9], head), extra=args)
+        self.draft(body=body, extra=("--head", "abc"), expected=1)
+        for missing in (head[:9], result, control):
+            with self.subTest(missing=missing):
+                self.draft(body=body.replace(missing, ""), extra=args, expected=1)
+        self.draft(body=body.replace(head[:9], "abcdef1239"), extra=args, expected=1)
+        self.draft(body=body.replace(control, "- Control — TODO"), extra=args, expected=1)
+        self.draft(body=body.replace(control, "- Control — <nearby case and observed result>"), extra=args, expected=1)
+
+    def test_examples_and_nonclosing_references_are_not_closure_requests(self):
+        examples = "Refs #12\n<!-- Fixes #1 -->\nUse `Fixes #2` only after testing.\n```\nCloses #3\n```\n"
+        self.draft(body=examples + DRAFT)
+
     def test_unfilled_github_template_cannot_pass_as_evidence(self):
         template = SKILLS.parents[1] / ".github/pull_request_template.md"
         output = self.draft(body=template.read_text(encoding="utf-8"), extra=("--performance",), expected=1)

@@ -7,7 +7,24 @@ Read the relevant guides below even if your agent does not discover skills autom
 | Change code, investigate a regression, verify a fix or choose tests | [$jaxe-regression](.agents/skills/jaxe-regression/SKILL.md) |
 | Change a hot path, scheduling, rendering, caches, memory, startup, a performance setting or a default, or evaluate a speed claim | [$jaxe-performance](.agents/skills/jaxe-performance/SKILL.md) before editing and again before reporting |
 | Find, file, update, retest or close a GitHub issue | [$jaxe-issues](.agents/skills/jaxe-issues/SKILL.md) |
-| Name a branch or commit, prepare, review or follow up a PR | [$jaxe-pr](.agents/skills/jaxe-pr/SKILL.md) |
+| Review or merge a PR, cherry-pick, backport or copy code into a target branch | [Maintainer review](.agents/skills/jaxe-pr/SKILL.md#maintainer-review) |
+| Name a branch or commit, prepare or follow up a PR | [$jaxe-pr](.agents/skills/jaxe-pr/SKILL.md) |
+
+## Before merging or importing code
+
+Use the [maintainer review](.agents/skills/jaxe-pr/SKILL.md#maintainer-review) even for a clean cherry-pick or files copied directly into `main`. A review request authorizes no approval, merge or push.
+
+1. Read the original report and the full diff. Record the target and source revisions. List each promised result and each issue the change would close.
+2. Independently try to break each claim. Trace the real entry point to its observable effect, run the reproduction and check a nearby case that should still work. Look for a failure the author's tests would miss.
+3. Check what will actually land on the current target, including omitted dependencies and conflict resolutions. Recheck after changes. Give a verdict with evidence for each claim. **Hold the merge** for a blocking defect or missing evidence needed to establish correctness. State the smallest check that would resolve any uncertainty.
+
+## Review your own work before submission
+
+Before handing off a change as ready, opening a PR or updating its code, do a separate review of the final diff against the target branch. Follow [the author review](.agents/skills/jaxe-pr/SKILL.md#author-review) even if another reviewer will look later.
+
+- Try to disprove each claim from the original report. Exercise the real entry point, observe the result at the consumer and check a nearby case that must stay unchanged. A build or a test of a stored value alone cannot establish that the feature works.
+- Fix problems you find within scope, add regression coverage and repeat the review on the corrected revision. Do the available checks yourself before requesting hardware or human testing.
+- Do not submit a known broken change as ready. For partial or unverified work, use `Refs #N`, give the exact remaining test and respect the user's publication scope. Run the [PR preflight](.agents/skills/jaxe-pr/SKILL.md#submission-check) against the tested head before submission.
 
 ## Shared rules
 
