@@ -61,12 +61,18 @@ try {
     $s.Engine = 'Newest'
     $s.LensEffects = 'Native'
     Update-LensEffectsView
-    foreach ($key in 'LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','ShaderOptimizer','MemoryManagement') {
+    foreach ($key in 'LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','ShaderOptimizer','MemoryManagement') {
         $row = $script:uiRows[$key]
         Select-Page $row.Page.Index
         Assert-Ui ($row.Label.Text -eq $dict["lbl.$key"]) "Wrong label for $key"
         Assert-Ui ($row.Hint.Text -and $dict["help.$key"].StartsWith($row.Hint.Text)) "Wrong hint for $key"
         Assert-Ui ($help[$key] -eq $dict["help.$key"]) "Wrong help for $key"
+    }
+    foreach ($language in $LangShow.Keys) {
+        $guide = $script:i18n[$language]['help.Window']
+        $hint = ($guide -split "`n")[0]
+        Assert-Ui ($hint -match 'Fullscreen' -and $hint -match 'Borderless') "Missing fullscreen alias in $language"
+        Assert-Ui ($guide -match 'Windowed' -and $guide -match 'Alt\+Enter') "Missing window toggle in $language"
     }
     $picker = $boxes.ShaderOptimizer
     $expectedMode = if ($Mode -eq 'restart') { 'Combined' } else { 'Auto' }

@@ -21081,11 +21081,11 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             bottom: height as i32,
         };
         AdjustWindowRect(&mut rect, WS_OVERLAPPEDWINDOW, false)?;
-        CreateWindowExW(
+        let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
             w!("jaxe"),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             rect.right - rect.left,
@@ -21094,7 +21094,118 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
             None,
             Some(instance.into()),
             None,
-        )
+        )?;
+        // Let Windows choose the monitor, then fit the frame before the first
+        // show. Alt+Enter saves this placement when it goes borderless.
+        fit_presentation_window(hwnd, width, height);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        // The launcher hides the console. Windows can use that startup flag
+        // instead of SW_SHOW on the process's first ShowWindow call.
+        if !IsWindowVisible(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+        Ok(hwnd)
+    }
+}
+
+fn fit_presentation_window(hwnd: HWND, width: u32, height: u32) {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    let mut monitor = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mut outer = RECT::default();
+    let mut client = RECT::default();
+    // SAFETY: our newly created window on its own thread. Keep the system's
+    // placement if the monitor or either rectangle is unavailable.
+    unsafe {
+        let display = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(display, &mut monitor).as_bool()
+            || GetWindowRect(hwnd, &mut outer).is_err()
+            || GetClientRect(hwnd, &mut client).is_err()
+        {
+            return;
+        }
+        if let Some((x, y, w, h)) = fitted_frame(monitor.rcWork, outer, client, width, height) {
+            let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+        }
+    }
+}
+
+/// Keep a fitting window where Windows put it. Windows can already have
+/// clipped one dimension, so use the requested picture for the aspect ratio
+/// and the actual rectangles only to measure the frame.
+fn fitted_frame(
+    work: RECT,
+    outer: RECT,
+    client: RECT,
+    width: u32,
+    height: u32,
+) -> Option<(i32, i32, i32, i32)> {
+    if outer.left >= work.left
+        && outer.top >= work.top
+        && outer.right <= work.right
+        && outer.bottom <= work.bottom
+    {
+        return None;
+    }
+    let frame_w = outer.right - outer.left - client.right;
+    let frame_h = outer.bottom - outer.top - client.bottom;
+    let room_w = work.right - work.left - frame_w;
+    let room_h = work.bottom - work.top - frame_h;
+    if room_w <= 0 || room_h <= 0 || width == 0 || height == 0 {
+        return None;
+    }
+    let (w, h) = capped_to(width, height, [room_w as u32, room_h as u32]);
+    let x = work.left + (room_w - w as i32) / 2;
+    let y = work.top + (room_h - h as i32) / 2;
+    Some((x, y, w as i32 + frame_w, h as i32 + frame_h))
+}
+
+#[cfg(test)]
+mod presentation_window_tests {
+    use super::*;
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn desktop_picture_leaves_room_for_the_frame_and_taskbar() {
+        let work = rect(0, 0, 2560, 1392);
+        let outer = rect(0, 0, 2576, 1460);
+        let client = rect(0, 0, 2560, 1421);
+        assert_eq!(
+            fitted_frame(work, outer, client, 2560, 1440),
+            Some((69, 0, 2421, 1392))
+        );
+    }
+
+    #[test]
+    fn wide_picture_fits_left_of_the_primary_with_a_side_taskbar() {
+        let work = rect(-1872, 0, 0, 1080);
+        let outer = rect(-1920, 0, 16, 1119);
+        let client = rect(0, 0, 1920, 1080);
+        assert_eq!(
+            fitted_frame(work, outer, client, 3440, 1440),
+            Some((-1872, 132, 1872, 816))
+        );
+    }
+
+    #[test]
+    fn fitting_window_or_unknown_work_area_keeps_the_original_placement() {
+        let work = rect(0, 0, 1920, 1032);
+        let outer = rect(100, 100, 916, 589);
+        let client = rect(0, 0, 800, 450);
+        assert_eq!(fitted_frame(work, outer, client, 800, 450), None);
+        assert_eq!(fitted_frame(RECT::default(), outer, client, 800, 450), None);
     }
 }
 
