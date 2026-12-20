@@ -1583,6 +1583,15 @@ pub const SETTINGS: &[Setting] = &[
         When::Reset,
     ),
     untested(
+        "volumetrics_raymarch_quality",
+        "Volumetric raymarch quality",
+        "Sets the sampling quality for fog, haze and clouds.",
+        0x5e4,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
         "volumetrics_raymarch_resolution_unclamped",
         "Volumetric full resolution",
         "Ray marching of volumetric effects at an unclamped resolution.",

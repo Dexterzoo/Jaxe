@@ -391,6 +391,8 @@
     "setting.vehicle_max_texture_quality.label": "Vehicle texture limit",
     "setting.volumetrics_lighting_quality.about": "Quality of the lighting of volumetric effects.",
     "setting.volumetrics_lighting_quality.label": "Volumetric lighting quality",
+    "setting.volumetrics_raymarch_quality.about": "Sets the sampling quality for fog, haze and clouds.",
+    "setting.volumetrics_raymarch_quality.label": "Volumetric raymarch quality",
     "setting.volumetrics_raymarch_resolution_unclamped.about": "Ray marching of volumetric effects at an unclamped resolution.",
     "setting.volumetrics_raymarch_resolution_unclamped.label": "Volumetric full resolution",
     "setting.vrs_enabled.about": "Variable-rate shading.",

@@ -2527,6 +2527,92 @@ mod display_tests {
     use crate::settings::{load, parse, requested_resolution, state, ultrawide_requested};
 
     #[test]
+    fn raymarch_quality_cycles_in_f10_and_only_changes_its_own_field() {
+        // load() replaces the process-wide settings, including the menu.
+        const CHILD: &str = "JAXE_TEST_RAYMARCH_CHILD";
+        const NAME: &str = concat!(
+            "settings::menu::display_tests::",
+            "raymarch_quality_cycles_in_f10_and_only_changes_its_own_field"
+        );
+        if std::env::var_os(CHILD).is_none() {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("JAXE_") {
+                    cmd.env_remove(key);
+                }
+            }
+            cmd.args(["--exact", NAME]).env(CHILD, "1");
+            let output = cmd.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        const KEY: &str = "volumetrics_raymarch_quality";
+        jaxe_core::i18n::set_language(Some("en"));
+        let dir = std::env::temp_dir().join(format!("jaxe-raymarch-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.ini");
+        std::fs::write(
+            &path,
+            "[untested]\n\
+             volumetrics_lighting_quality = high\n\
+             volumetrics_raymarch_resolution_unclamped = on\n",
+        )
+        .unwrap();
+        let apply = |original: u8, expected: u8| {
+            load(path.clone());
+            let mut block = [0u8; jaxe_game::settings::BLOCK_SIZE];
+            block[0x4d8] = 4; // The title's custom volumetrics preset.
+            block[0x5e4] = original;
+            // SAFETY: this test owns a full writable settings block.
+            unsafe { crate::settings::applying(block.as_mut_ptr()) };
+            assert_eq!(block[0x4d8], 4);
+            assert_eq!(&block[0x5e0..0x5e9], &[2, 0, 0, 0, expected, 0, 0, 0, 1]);
+        };
+        apply(1, 1); // An existing file without the key preserves Medium.
+        for (text, value) in [
+            ("low", 0),
+            ("medium", 1),
+            ("high", 2),
+            ("ultra", 3),
+            ("default", 2), // A game preset of High must also survive.
+        ] {
+            {
+                let mut locked = state();
+                let s = locked.as_mut().unwrap();
+                s.live = true;
+                s.menu.page = TAB_UNTESTED;
+                let rows = on_page(s, TAB_UNTESTED);
+                let row = rows
+                    .iter()
+                    .position(|&i| s.opts[i].def.key == KEY)
+                    .expect(KEY);
+                s.menu.cursor[TAB_UNTESTED] = row;
+                keep_cursor_in_view(s);
+                let panel = settings_panel(s);
+                let selected = &panel.rows[3 + row - s.menu.top[TAB_UNTESTED]];
+                assert_eq!(selected.spans[0].text, "Volumetric raymarch quality");
+                let i = rows[row];
+                assert_eq!(s.opts[i].when(true), When::Reset);
+                for action in [CONFIRM, RIGHT, CONFIRM] {
+                    act_on(s, action);
+                }
+                assert_eq!(s.opts[i].queued, Some(parse(s.opts[i].def, text).unwrap()));
+            }
+            let saved = std::fs::read_to_string(&path).unwrap();
+            let entry = format!("{KEY} = {text}");
+            assert!(saved.lines().any(|line| line == entry));
+            apply(2, value);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn resolution_menu_survives_restart_and_keeps_wide_sizes_out_of_title_fields() {
         const NAME: &str = "settings::menu::display_tests::resolution_menu_survives_restart_and_keeps_wide_sizes_out_of_title_fields";
         const CHILD: &str = "JAXE_TEST_DISPLAY_CHILD";

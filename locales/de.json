@@ -394,6 +394,8 @@
     "setting.vehicle_max_texture_quality.label": "Fahrzeug-Texturen",
     "setting.volumetrics_lighting_quality.about": "Beleuchtungsqualität volumetrischer Effekte.",
     "setting.volumetrics_lighting_quality.label": "Volumen-Beleuchtung",
+    "setting.volumetrics_raymarch_quality.about": "Legt die Abtastqualität für Nebel, Dunst und Wolken fest.",
+    "setting.volumetrics_raymarch_quality.label": "Volumetrisches Raymarching",
     "setting.volumetrics_raymarch_resolution_unclamped.about": "Raymarching volumetrischer Effekte in unbegrenzter Auflösung.",
     "setting.volumetrics_raymarch_resolution_unclamped.label": "Volumen volle Auflös.",
     "setting.vrs_enabled.about": "Variable-Rate Shading (VRS).",
