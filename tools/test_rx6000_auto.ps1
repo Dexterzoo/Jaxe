@@ -52,6 +52,25 @@ try {
     $Defaults.StreamBudget = 'Auto'
     $hw.Threads = 24
     $hw.RamGB = 32
+    if ($Defaults.ShaderOptimizer -cne 'Auto') { throw 'New profiles must use Auto' }
+    foreach ($case in @(@('RDNA2',196863), @('RDNA3',33493247), @('RDNA4',16716031), @('Other',200959))) {
+        $cardHw = $hw.Clone()
+        $cardHw.Gen = $case[0]
+        $cardHw.IsAMD = $case[0] -ne 'Other'
+        $map = (Get-Launch $cardHw $Defaults -ForGame).Env
+        if ($map.JAXE_SHADER_OPT -ne $case[1] -or $map.JAXE_PROBE_OPT -cne 'auto' -or $map.Contains('JAXE_SPLIT_JOINS')) {
+            throw "Wrong Auto optimizer for $($cardHw.Gen)"
+        }
+    }
+    foreach ($mode in @('Original','base'), @('Split Joins','split'), @('PLACE','place'), @('Combined','both'), @('bad','auto'), @('Auto','auto')) {
+        $Defaults.ShaderOptimizer = $mode[0]
+        $map = (Get-Launch $hw $Defaults).Env
+        if ($map.JAXE_PROBE_OPT -cne $mode[1] -or $map.JAXE_SHADER_OPT -ne 196863) { throw "Probe mode $($mode[0])" }
+    }
+    $Defaults.Extra = 'JAXE_PROBE_OPT=place;JAXE_SPLIT_JOINS=1'
+    $map = (Get-Launch $hw $Defaults -ForGame).Env
+    if ($map.JAXE_PROBE_OPT -cne 'place' -or $map.JAXE_SPLIT_JOINS -ne '1') { throw 'Probe overrides lost priority' }
+    $Defaults.Extra = ''
     foreach ($card in '6700M','6700 XT') {
         $hw.Gpu = "AMD Radeon RX $card"
         $hw.VramGB = if ($card -eq '6700M') { 10 } else { 12 }
@@ -72,6 +91,7 @@ try {
     $Defaults.MeshGuard = 'Off'
     $Defaults.Engine = 'RX 6000 build'
     $legacy = (Get-Launch $hw $Defaults).Env
+    if ($legacy.Contains('JAXE_PROBE_OPT')) { throw 'Probe setting leaked to the rollback engine' }
     if ($legacy.JAXE_MESH_WAVE32 -or $legacy.JAXE_GUARD_MESH_INDIRECT -ne 0) { throw 'Legacy defaults changed' }
     $Defaults.Engine = 'Auto'
     $hw.Gpu = 'AMD Radeon RX 7900 XT'

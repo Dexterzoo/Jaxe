@@ -18,7 +18,7 @@ fn probe_variants_preserve_bindings_and_control() {
         translate_pair();
         return;
     }
-    for mask in ["196863", "33493247", "16716031"] {
+    for mask in ["196863", "33493247", "16716031", "200959"] {
         let mut variants = BTreeMap::new();
         for (case, mode, manual) in [
             ("base", Some("base"), None),
@@ -26,6 +26,7 @@ fn probe_variants_preserve_bindings_and_control() {
             ("place", Some("place"), None),
             ("both", Some("both"), None),
             ("unset", None, None),
+            ("auto", Some("auto"), None),
             ("force-split", Some("place"), Some("1")),
             ("disable-split", Some("both"), Some("0")),
         ] {
@@ -63,6 +64,7 @@ fn probe_variants_preserve_bindings_and_control() {
         }
         let base = &variants["base"];
         assert_eq!(&variants["unset"], base, "{mask} unqualified adapter");
+        assert_eq!(variants["auto"], variants["unset"], "{mask} explicit Auto");
         assert_eq!(variants["force-split"], variants["both"]);
         assert_eq!(variants["disable-split"], variants["place"]);
         for (mode, rows) in &variants {
@@ -88,12 +90,14 @@ fn probe_variants_preserve_bindings_and_control() {
 }
 
 fn translate_pair() {
-    emit::set_host_amd(true);
-    emit::set_host_rdna(true);
-    emit::set_host_rdna2(std::env::var("JAXE_SHADER_OPT").unwrap() == "196863");
-    emit::set_host_max_wave(64);
+    let mask = std::env::var("JAXE_SHADER_OPT").unwrap();
+    let rdna = mask != "200959";
+    emit::set_host_amd(rdna);
+    emit::set_host_rdna(rdna);
+    emit::set_host_rdna2(mask == "196863");
+    emit::set_host_max_wave(if rdna { 64 } else { 32 });
     emit::set_host_native_16bit(true);
-    emit::set_probe_adapter("Unlisted Radeon", true);
+    emit::set_probe_adapter("Unlisted adapter", rdna);
     emit::set_view_heap_limit(999_999);
     emit::set_view_title_limit(606_782);
     assert_eq!(emit::shader_opt() & emit::OPT_PLAIN_LEGACY_MUL, 0);

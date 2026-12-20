@@ -1,6 +1,8 @@
 # Screen probe shader optimization
 
-Players can leave the launcher's Auto setting alone. It selects the original optimizer on RX 6000 and the LARP-AMD optimizer on RX 7000 and RX 9000. The RX 7000 native half multiply-add choice stays with the launcher. Neither additional pass changes the legacy multiply setting. In particular, do not enable plain multiplication to speed up this shader. It can turn a zero contribution into a NaN.
+**System → Shaders → Shader optimizer** defaults to **Auto** on every GPU. New installs and upgrades need no configuration. The launcher retains saved choices. Older setups without a choice use Auto. Confirming **Detect now** also resets this setting to Auto. Changes apply on the next launch or shader preparation.
+
+The launcher selects the original optimizer on RX 6000 and the LARP-AMD optimizer on RX 7000 and RX 9000. Other GPUs keep their existing settings. The RX 7000 native half multiply-add choice stays with the launcher. Neither additional pass changes the legacy multiply setting. In particular, do not enable plain multiplication to speed up this shader. It can turn a zero contribution into a NaN.
 
 The only candidate is `CS_ScreenProbes_ActivateRays` (`39f0e9aeb156a61c`). Automatic selection in [probe.rs](../crates/jaxe-shader/src/emit/probe.rs) requires an exact match on the selected DXGI adapter name and the effective optimizer mask after host capability checks. Unqualified combinations keep their existing translation. No measurements or trial compiles run at startup. The profile list is currently empty. The RX 9070 XT trials did not establish a repeatable frame-rate gain.
 
@@ -8,19 +10,23 @@ The only candidate is `CS_ScreenProbes_ActivateRays` (`39f0e9aeb156a61c`). Autom
 - [Split Joins by DexterZoo](https://github.com/JaxeMaster/Jaxe/pull/193) runs afterwards. It can duplicate blocks to reduce register pressure. It keeps Jaxe's existing loop folding and hoisting rules, including the loop limit for invalid cascade positions. Larger shader binaries can still use fewer registers.
 - [Raikzer's VODKA change](https://github.com/skuza-oss/vodka/pull/3964) inspired the restriction by shader hash in both translation and caching. The program rule records the effective pair of passes. Switching trials preserves the cache keys of unrelated programs. The global source key stays compatible with v2026.12.20.1. Only opted-in probe variants include the probe-specific sources in their key.
 
-## Developer checks
+## Launcher choices
 
-For a trial, set `JAXE_PROBE_OPT` in the engine environment and restart between runs. Leave the launcher's hardware settings intact and clear manual overrides for `JAXE_SPLIT_JOINS`, `JAXE_LOOP_FOLD` and `JAXE_HOIST_LOOPS` for the comparison.
+Choose **Combined** to try both passes. **Original** keeps the normal optimizer for your GPU and skips the two experimental passes. Remove `JAXE_PROBE_OPT` from **System → Diagnostics → Advanced switches** to let the selector take effect. An explicit override or the separate RX 6000 rollback engine disables the selector. The rollback engine has no probe optimization support.
 
-| Value | Probe passes |
-| --- | --- |
-| unset or `auto` | Qualified profile, otherwise baseline |
-| `base` or `0` | Baseline and rollback |
-| `split` | Split Joins |
-| `place` | PLACE |
-| `both` | PLACE followed by Split Joins |
+| Launcher | `JAXE_PROBE_OPT` | Probe passes |
+| --- | --- | --- |
+| Auto | `auto` or unset | Qualified profile, otherwise baseline |
+| Original | `base` or `0` | Baseline and rollback |
+| Split Joins | `split` | Split Joins |
+| PLACE | `place` | PLACE |
+| Combined | `both` | PLACE followed by Split Joins |
 
 An explicit `JAXE_SPLIT_JOINS` still decides splitting, including its off, expanded and global modes. PLACE requires reuse and dead code elimination. Existing manual optimizer masks remain authoritative. No VIcity mask bits are imported.
+
+## Developer checks
+
+For comparisons, restart between runs and clear manual overrides for `JAXE_PROBE_OPT`, `JAXE_SPLIT_JOINS`, `JAXE_LOOP_FOLD` and `JAXE_HOIST_LOOPS`. Leave the launcher's hardware settings intact.
 
 Run the unit tests with `cargo test --locked -p jaxe-shader -p jaxe-gpu --lib`. For the Windows driver test, set `JAXE_TEST_CONTAINERS` to a private folder with the original probe and light gather (`9c15f00bc28065f6`) as `*.compute.cdxil` files. Run `cargo test --locked -p jaxe-shader --features host --test probe -- --ignored --nocapture`. The test checks bindings, per-program cache keys, DXIL validation and pipeline creation. Simulated launcher settings exercise both translators. Only the installed adapter is tested for driver acceptance.
 
