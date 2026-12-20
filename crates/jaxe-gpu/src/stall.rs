@@ -53,11 +53,13 @@ pub(crate) enum Doing {
     RelayReadback,
     /// Waiting for the relay's private readback fence.
     ReadbackWait,
+    /// Checking the device before returning landed lists (first submission).
+    RelayDeviceCheck,
 }
 
 impl Doing {
     fn from(n: u32) -> Doing {
-        const ALL: [Doing; 14] = [
+        const ALL: [Doing; 15] = [
             Doing::Nothing,
             Doing::Idle,
             Doing::GuardsLock,
@@ -72,6 +74,7 @@ impl Doing {
             Doing::PipelineMake,
             Doing::RelayReadback,
             Doing::ReadbackWait,
+            Doing::RelayDeviceCheck,
         ];
         ALL.get(n as usize).copied().unwrap_or(Doing::Nothing)
     }
@@ -185,6 +188,7 @@ fn zone(what: Doing) -> jaxe_tracy::Zone {
         Doing::PipelineMake => at!("pipeline: make here"),
         Doing::RelayReadback => at!("relay: submit readback"),
         Doing::ReadbackWait => at!("relay: wait for readback"),
+        Doing::RelayDeviceCheck => at!("relay: GetDeviceRemovedReason"),
     })
 }
 
@@ -368,10 +372,7 @@ fn name_of(thread: u32) -> String {
     }
 }
 
-/// Says what every thread with a slot is waiting for, and the locks'
-/// state, under `why`.
-pub(crate) fn say(why: &str) {
-    let now = now_ms();
+fn waits(now: u64) -> (Vec<String>, usize) {
     let taken = (TAKEN.load(Relaxed) as usize).min(SLOTS);
     let mut lines = Vec::new();
     let mut idle = 0;
@@ -391,6 +392,9 @@ pub(crate) fn say(why: &str) {
             Doing::CardWait | Doing::RelayReadback | Doing::ReadbackWait => {
                 format!("target fence {arg}")
             }
+            Doing::RelayDeviceCheck => {
+                format!("GetDeviceRemovedReason (first submission {arg})")
+            }
             _ => format!("at {arg:#x}"),
         };
         lines.push(format!(
@@ -399,6 +403,37 @@ pub(crate) fn say(why: &str) {
             now.saturating_sub(s.since.load(Relaxed))
         ));
     }
+    (lines, idle)
+}
+
+#[test]
+fn relay_device_check_is_visible_only_during_the_query() {
+    let outer = doing(Doing::CardWait, 83);
+    let thread = thread_id();
+    let current = || {
+        waits(now_ms())
+            .0
+            .into_iter()
+            .find(|line| line.starts_with(&format!("thread {thread} ")))
+            .expect("test thread's wait")
+    };
+    {
+        let _query = doing(Doing::RelayDeviceCheck, 42);
+        std::thread::scope(|scope| {
+            let observed = scope.spawn(current).join().unwrap();
+            assert!(observed.contains("GetDeviceRemovedReason (first submission 42) for "));
+            assert!(observed.ends_with(" ms"));
+        });
+    }
+    assert!(current().contains("CardWait target fence 83"));
+    drop(outer);
+}
+
+/// Says what every thread with a slot is waiting for, and the locks'
+/// state, under `why`.
+pub(crate) fn say(why: &str) {
+    let now = now_ms();
+    let (lines, idle) = waits(now);
     // What waiting queues hold: a title thread may wait for a fence whose
     // signal a queue holds behind a wait (`crate::queue::held_report`).
     let mut queues = crate::queue::held_report();

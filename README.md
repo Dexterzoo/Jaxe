@@ -259,6 +259,12 @@ The **Fixes** page offers targeted changes. The Radeon lighting fix is opt-in an
 
 If your bug has the `needs-logs` label, you can attach the reviewed ZIP to the original report or a follow-up comment on GitHub. The label clears automatically when the workflow recognizes your upload.
 
+#### Reading a GPU stall report
+
+If the game freezes and then exits, find the first `stall: no frame begun` line in the matching run's error log. A `RelayDeviceCheck` entry shows how long the relay has been inside `GetDeviceRemovedReason` when sampled. Zero queued flights can still mean the relay is working on a batch. Compare its landing targets with the fence values recorded just before landing.
+
+`UINT64_MAX` is a device removal signal. If the driver returns an error, the relay logs its code before collecting the longer GPU report. A fence wait ending by itself does not establish that frames resumed. Include the action immediately before the freeze when reporting it.
+
 #### Reading a stutter or late texture report
 
 The game log records the processor, memory speeds reported by firmware, and the drives holding the game and decoded cache. On Windows, `storage device` includes the model, bus, a media hint based on seek penalty, and the current NVMe PCIe link and startup temperature when available. A shared drive is identified once. Some controllers and virtual or spanned drives hide those details.

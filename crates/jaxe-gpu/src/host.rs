@@ -2659,11 +2659,17 @@ pub(crate) fn frame_thread() {
 /// the debug layer's first error, if any (`JAXE_D3D12_DEBUG=1` names
 /// the command, on a D3D12 that has the layer).
 pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
+    fail_with_reason(what, None)
+}
+
+/// Keep a removal reason the caller already obtained. A second query can
+/// itself block in the runtime while Windows is reporting the failure.
+fn fail_with_reason(what: std::fmt::Arguments, reason: Option<windows::core::Error>) -> ! {
     let mut text = what.to_string();
     let mut removed = false;
     if let Some(host) = host() {
         // SAFETY: a plain query.
-        if let Err(e) = unsafe { host.device.GetDeviceRemovedReason() } {
+        if let Some(e) = reason.or_else(|| unsafe { host.device.GetDeviceRemovedReason() }.err()) {
             removed = true;
             text.push_str(&format!("; device removed: {e}"));
             let (overlaps, nulls) = crate::draw::guard_totals();
@@ -6451,6 +6457,7 @@ enum Late {
     Signal(crate::fence::FenceRef, u64),
 }
 
+#[cfg_attr(test, derive(Default))]
 struct Line {
     line: Vec<Late>,
     /// The title memory the flights' shaders and read-backs may write
@@ -6464,6 +6471,10 @@ struct Line {
     /// A settle has taken the line and is not done: a signal still goes
     /// behind it.
     settling: bool,
+    /// Only meaningful while settling. The flights are no longer in
+    /// `line` when the relay checks device status before landing them.
+    landing_targets: [Option<u64>; 2],
+    landing_completed: [u64; 2],
     /// Something was settled away from a queue's own calls: the helper
     /// thread looks at what queues hold.
     poke: bool,
@@ -6493,6 +6504,8 @@ static LINE: Mutex<Line> = Mutex::new(Line {
     by_copy: Vec::new(),
     lists: 0,
     settling: false,
+    landing_targets: [None; 2],
+    landing_completed: [0; 2],
     poke: false,
     landed: Vec::new(),
     in_hand: Vec::new(),
@@ -7947,14 +7960,7 @@ fn relay_worker() {
                         fence(&line.line[0]).expect("only a pending flight blocks the relay")
                     );
                 }
-                line.settling = true;
-                let items: Vec<Late> = line.line.drain(..n).collect();
-                line.in_hand.clear();
-                line.in_hand.extend(items.iter().filter_map(|l| match l {
-                    Late::Write(at, what, bytes, _) => Some((*at, *what, *bytes)),
-                    _ => None,
-                }));
-                break Ok(items);
+                break Ok(line.begin_landing(n, completed));
             }
         };
         match next {
@@ -7977,6 +7983,42 @@ fn relay_worker() {
             }
         }
     }
+}
+
+impl Line {
+    fn begin_landing(&mut self, n: usize, completed: [u64; 2]) -> Vec<Late> {
+        self.settling = true;
+        self.landing_completed = completed;
+        self.landing_targets = [None; 2];
+        let items: Vec<Late> = self.line.drain(..n).collect();
+        self.in_hand.clear();
+        self.in_hand.extend(items.iter().filter_map(|l| match l {
+            Late::Write(at, what, bytes, _) => Some((*at, *what, *bytes)),
+            Late::Run(flight) => {
+                self.landing_targets[flight.queue] = Some(flight.fence);
+                None
+            }
+            Late::Signal(..) => None,
+        }));
+        items
+    }
+}
+
+/// The relay can be waiting inside D3D12 even after the fence event fired.
+/// Keep the wait note scoped to the query, excluding readbacks and DRED.
+fn relay_device_status(device: &ID3D12Device, first: u64) -> windows::core::Result<()> {
+    let checking = crate::stall::doing(crate::stall::Doing::RelayDeviceCheck, first);
+    // SAFETY: a plain query on the relay's live device.
+    let status = unsafe { device.GetDeviceRemovedReason() };
+    drop(checking);
+    if let Err(reason) = &status {
+        // Report before the much larger flight dump and any more driver calls.
+        tracing::error!(
+            "relay: GetDeviceRemovedReason returned {:#010x} at submission {first}",
+            reason.code().0 as u32
+        );
+    }
+    status
 }
 
 /// [`late`]: what shaders wrote to the declared ranges `back` of copies
@@ -11886,9 +11928,8 @@ impl Host {
                     _ => None,
                 })
                 .collect();
-            if !flights.is_empty() {
-                // SAFETY: a plain query.
-                if unsafe { self.device.GetDeviceRemovedReason() }.is_err() {
+            if let Some(first) = flights.first() {
+                if let Err(reason) = relay_device_status(&self.device, first.number) {
                     // A removed device's fences read as reached (vkd3d-proton
                     // with its fault report and breadcrumbs off), so these are
                     // every flight the line held, the ones the card finished
@@ -11901,13 +11942,16 @@ impl Host {
                         .iter()
                         .flat_map(|f| f.order.iter().map(|&i| f.lists[i].host()))
                         .collect();
-                    fail(format_args!(
-                        "host GPU device removed after {} submissions sent ahead of {} lists{}{}",
-                        flights.len(),
-                        runs.len(),
-                        self.removal_data(&runs),
-                        last_notes(&runs)
-                    ));
+                    fail_with_reason(
+                        format_args!(
+                            "host GPU device removed after {} submissions sent ahead of {} lists{}{}",
+                            flights.len(),
+                            runs.len(),
+                            self.removal_data(&runs),
+                            last_notes(&runs)
+                        ),
+                        Some(reason),
+                    );
                 }
                 let plans: Vec<&CardPlan> =
                     flights.iter().filter_map(|f| f.card.as_ref()).collect();
@@ -13832,7 +13876,7 @@ impl Host {
             );
         }
         // SAFETY: a plain query.
-        if unsafe { self.device.GetDeviceRemovedReason() }.is_err() {
+        if let Err(reason) = unsafe { self.device.GetDeviceRemovedReason() } {
             // Flights sent ahead were settled before this submission was
             // sent: the card stood in one of these lists.
             for (n, run) in runs.iter().enumerate() {
@@ -13846,12 +13890,15 @@ impl Host {
                     runs.len()
                 );
             }
-            fail(format_args!(
-                "host GPU device removed after a submission of {} lists{}{}",
-                runs.len(),
-                self.removal_data(runs),
-                last_notes(runs)
-            ));
+            fail_with_reason(
+                format_args!(
+                    "host GPU device removed after a submission of {} lists{}{}",
+                    runs.len(),
+                    self.removal_data(runs),
+                    last_notes(runs)
+                ),
+                Some(reason),
+            );
         }
         submitting(3, runs.len());
         crate::vmcalls::set(crate::vmcalls::Phase::Back);
@@ -17012,11 +17059,17 @@ fn read_pieces(src: *const u8, dst: *mut u8, len: usize, in_place: bool) {
 /// The stall watcher must be able to dump stacks even if a driver call
 /// holds the line lock. Never call into D3D12 from this path.
 pub(crate) fn relay_report() -> String {
-    let Ok(line) = LINE.try_lock() else {
+    relay_report_for(&LINE)
+}
+
+fn relay_report_for(line: &Mutex<Line>) -> String {
+    let Ok(line) = line.try_lock() else {
         return "relay: submission line unavailable".into();
     };
     let lists = line.lists;
     let settling = line.settling;
+    let targets = line.landing_targets;
+    let completed = line.landing_completed;
     let mut pending = 0;
     let mut first = [None; 2];
     for item in &line.line {
@@ -17026,11 +17079,25 @@ pub(crate) fn relay_report() -> String {
         }
     }
     drop(line);
-    format!(
+    let mut report = format!(
         "relay: {lists} lists (limit {LATE_MOST}), landing in progress {settling}, {pending} queued flights, first queued fences graphics {:?}, compute {:?}",
         first[crate::queues::GRAPHICS],
         first[crate::queues::COMPUTE]
-    )
+    );
+    if settling {
+        // D3D12 returns UINT64_MAX on removal. Do not describe that value
+        // as normal progress, or guess an HRESULT from it.
+        let [graphics, compute] =
+            targets.map(|f| f.map_or_else(|| "none".into(), |v| v.to_string()));
+        let [g, c] = completed.map(|v| match v {
+            u64::MAX => "UINT64_MAX (removal signal)".into(),
+            _ => v.to_string(),
+        });
+        report.push_str(&format!(
+            ", landing targets graphics {graphics}, compute {compute}, completed before landing graphics {g}, compute {c}"
+        ));
+    }
+    report
 }
 
 #[test]
@@ -17164,14 +17231,19 @@ fn wait_long(event: HANDLE, what: &str) {
         if card_event_ready(event, 1000, what) {
             return;
         }
-        // SAFETY: a plain query.
-        if let Some(host) = host()
-            && unsafe { host.device.GetDeviceRemovedReason() }.is_err()
-        {
-            fail(format_args!(
-                "host GPU device removed while {what} waited for the card"
-            ));
+        if let Some(host) = host() {
+            check_wait_device(host, what);
         }
+    }
+}
+
+fn check_wait_device(host: &Host, what: &str) {
+    // SAFETY: a plain query.
+    if let Err(reason) = unsafe { host.device.GetDeviceRemovedReason() } {
+        fail_with_reason(
+            format_args!("host GPU device removed while {what} waited for the card"),
+            Some(reason),
+        );
     }
 }
 
@@ -17250,12 +17322,7 @@ fn wait_card_inner(event: HANDLE, what: &'static str) {
                 );
                 hang_said = say_hang(host, what);
             }
-            // SAFETY: a plain query.
-            if unsafe { host.device.GetDeviceRemovedReason() }.is_err() {
-                fail(format_args!(
-                    "host GPU device removed while {what} waited for the card"
-                ));
-            }
+            check_wait_device(host, what);
         }
     }
 }
@@ -20399,6 +20466,116 @@ mod empty_list_tests {
 #[cfg(test)]
 mod in_flight_tests {
     use super::*;
+
+    fn flight(queue: usize, fence: u64) -> Late {
+        Late::Run(Flight {
+            number: fence,
+            queue,
+            fence,
+            lists: vec![],
+            order: vec![],
+            card: None,
+            back: vec![],
+            closed: vec![],
+            backs: vec![],
+            touch: None,
+            layers: vec![],
+            sent_at: Default::default(),
+        })
+    }
+
+    #[test]
+    fn relay_stall_keeps_fences_after_the_last_flights_leave_the_queue() {
+        use crate::queues::{COMPUTE, GRAPHICS};
+        let line = Mutex::new(Line {
+            line: vec![
+                flight(GRAPHICS, 10),
+                flight(COMPUTE, 5),
+                flight(GRAPHICS, 11),
+            ],
+            lists: LATE_MOST,
+            ..Line::default()
+        });
+        let mut locked = line.lock().unwrap();
+        let _landing = locked.begin_landing(3, [12, u64::MAX]);
+        assert_eq!(
+            relay_report_for(&line),
+            "relay: submission line unavailable"
+        );
+        drop(locked);
+        let text = relay_report_for(&line);
+        assert!(text.contains("0 queued flights"), "{text}");
+        assert!(
+            text.contains("landing targets graphics 11, compute 5"),
+            "{text}"
+        );
+        assert!(
+            text.contains("completed before landing graphics 12, compute UINT64_MAX"),
+            "{text}"
+        );
+        line.lock().unwrap().settling = false;
+        assert!(!relay_report_for(&line).contains("landing targets"));
+    }
+
+    #[test]
+    fn relay_stall_separates_a_new_landing_from_pending_and_previous_fences() {
+        use crate::queues::{COMPUTE, GRAPHICS};
+        let line = Mutex::new(Line {
+            line: vec![flight(COMPUTE, 4), flight(GRAPHICS, 7), flight(COMPUTE, 5)],
+            ..Line::default()
+        });
+        let mut locked = line.lock().unwrap();
+        let _previous = locked.begin_landing(1, [6, 4]);
+        let _current = locked.begin_landing(1, [7, 4]);
+        drop(locked);
+        let text = relay_report_for(&line);
+        assert!(text.contains("1 queued flights"), "{text}");
+        assert!(text.contains("compute Some(5)"), "{text}");
+        assert!(
+            text.contains("landing targets graphics 7, compute none"),
+            "{text}"
+        );
+        assert!(!text.contains("removal"), "{text}");
+    }
+
+    #[test]
+    #[ignore = "run alone, explicitly removes this process's D3D12 software device"]
+    fn relay_device_status_distinguishes_healthy_and_removed_warp() -> windows::core::Result<()> {
+        // SAFETY: this test creates only a local software device and fence.
+        // No physical adapter, command queue or game session is involved.
+        unsafe {
+            let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
+                .EnumWarpAdapter::<IDXGIAdapter1>()?;
+            let mut warp: Option<ID3D12Device> = None;
+            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut warp)?;
+            let device = warp.unwrap();
+            let fence: ID3D12Fence = device.CreateFence(7, D3D12_FENCE_FLAG_NONE)?;
+            assert_eq!(fence.GetCompletedValue(), 7);
+            relay_device_status(&device, 1)?;
+            device.cast::<ID3D12Device5>()?.RemoveDevice();
+            let reason = relay_device_status(&device, 2).unwrap_err();
+            assert_eq!(reason.code(), DXGI_ERROR_DEVICE_REMOVED);
+            assert_eq!(fence.GetCompletedValue(), u64::MAX);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "isolated D3D12 hardware run without JAXE_GPU_TIMING"]
+    fn relay_healthy_device_returns_the_list_budget_after_landing() {
+        assert!(late());
+        let host = host().unwrap();
+        let list = host.new_list().unwrap();
+        crate::barriers::sync_wait(&list);
+        list.close();
+        let number = host.execute_own(&list);
+        assert_ne!(number, 0, "expected a submission sent ahead");
+        relay_wait(WHY_SYNC, |line| line.line.is_empty() && !line.settling);
+        assert_eq!(FINISHED.load(Ordering::Acquire), number);
+        assert_eq!(line().lists, 0);
+        assert!(!relay_report().contains("landing targets"));
+        eprintln!("{} landed submission {number}", host.adapter_name());
+    }
 
     #[test]
     fn relay_stops_at_first_unfinished_flight_across_queues() {
