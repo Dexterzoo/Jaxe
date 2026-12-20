@@ -32,11 +32,37 @@ struct Kept {
 }
 
 const KEPT: &[Kept] = &[
+    // The probe variants key their sources and selected passes in
+    // rules_for. Ordinary translations retain the v2026.12.20.1 fingerprint.
+    Kept {
+        path: "emit/bitcode/opt.rs",
+        ours: 0x858a2ab755d6b348,
+        upstream: include_str!("../key-sources/v2026.12.20.1/emit/bitcode/opt.rs.txt"),
+        upstream_fnv: 0x04338ce8b84ce098,
+    },
+    Kept {
+        path: "emit/bitcode/tree.rs",
+        ours: 0x14df2f42f603f7fc,
+        upstream: include_str!("../key-sources/v2026.12.20.1/emit/bitcode/tree.rs.txt"),
+        upstream_fnv: 0x048e83602944f66f,
+    },
+    Kept {
+        path: "emit/shader.rs",
+        ours: 0x3feafb25316ca043,
+        upstream: include_str!("../key-sources/v2026.12.20.1/emit/shader.rs.txt"),
+        upstream_fnv: 0x5c154e4c44724f17,
+    },
+    Kept {
+        path: "lib.rs",
+        ours: 0x8d912eae794c2a31,
+        upstream: include_str!("../key-sources/v2026.12.20.1/lib.rs.txt"),
+        upstream_fnv: 0xb675a53ad7d86f0c,
+    },
     // RET-B's compute and vertex shaders are private, memory-only alternatives.
     // Extending their input allowlist does not change ordinary translations.
     Kept {
         path: "emit/mod.rs",
-        ours: 0xe114e67e17905359,
+        ours: 0xe5047454648567eb,
         upstream: include_str!("../key-sources/v2026.12.19.2/emit/mod.rs.txt"),
         upstream_fnv: 0xa61776a1f8d479af,
     },
@@ -59,7 +85,7 @@ const KEPT: &[Kept] = &[
     },
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0x70a24512fad3e65b,
+        ours: 0x3af934c2aef07d73,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
@@ -148,7 +174,7 @@ mod every_translator_file {
     /// Every file of the translator is in the cache key ([`crate::sources`]): a translator
     /// file left out would serve stale translations after a change to it. Not listed, and
     /// keyed otherwise: `key_sources.rs` (it makes the key), and the data tables by program
-    /// hash under `emit/by_hash/` and `emit/sites/`, digested in each program's own key
+    /// hash under `emit/by_hash/` and `emit/sites/`, plus the probe-specific sources in each program's own key
     /// ([`crate::emit::rules_for`]).
     #[test]
     fn every_translator_file_is_keyed() {
@@ -176,7 +202,10 @@ mod every_translator_file {
             .filter(|f| {
                 f.as_str() != "key_sources.rs"
                     && !tables(f)
-                    && !crate::OWN_SOURCES.iter().any(|(p, _)| p == f)
+                    && !crate::OWN_SOURCES
+                        .iter()
+                        .chain(crate::PROBE_SOURCES)
+                        .any(|(p, _)| p == f)
             })
             .collect();
         assert!(

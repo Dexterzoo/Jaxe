@@ -53,7 +53,7 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 
 | Default key | In the game |
 | --- | --- |
-| <kbd>F9</kbd> | Cycle through compact stats, full stats, FPS only and hidden. |
+| <kbd>F9</kbd> | Cycle through compact stats, full stats, FPS only, strip and hidden. |
 | <kbd>F10</kbd> | Change picture settings, rebind controls, customize the HUD or adjust the gamepad. |
 | <kbd>Shift</kbd> + <kbd>2</kbd> | Copy the current frame to the clipboard, including visible panels. |
 | <kbd>V</kbd> | Cycle through near, far and first-person cameras. |
@@ -67,6 +67,8 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 | <kbd>Home</kbd> | Open the AMD-NR or OptiScaler menu when active. |
 
 Under **Controls**, choose **Auto** to mix mouse, keyboard and controller, or select **Steam Controller Support**. Set **Button icons** to Keyboard, PlayStation or Xbox. Adjust layout, vibration and dead zones in **F10 → Pad**.
+
+For Steam Link, run Steam and select **Steam Controller Support**. Look for **Game Controls** in the touch layout editor. If you only see **Spacewar Ship Controls**, check the same run’s `.log.err` for `requested GameControls`, missing actions or `trying SDL/XInput`. The request shows what Jaxe asked Steam to activate. The phone may still show a different layout.
 
 If a mission uses driving controls when you need to shoot on foot, open **F10 → Controls** and bind **On-foot controls (hold)** to an unused key. Hold it to aim and fire with your on-foot bindings. Release it to drive again. This only changes keyboard and mouse controls in a driver seat. It starts unbound. Before switching to an older build, clear it with Delete while rebinding so the older build can read `bindings.ini`.
 
@@ -82,9 +84,15 @@ If a mission uses driving controls when you need to shoot on foot, open **F10 �
 | **Frame warp** | Update camera turns just before display while keeping the HUD still. Enable **With frame generation** to combine the two. |
 | **System** | Change language, theme, UI scale, window mode, startup screens, F9 startup and position, shader workers and diagnostics. |
 
+Under **System → Window**, **Fullscreen** and **Borderless** both cover the monitor without changing its display mode. Choose **Windowed** for a framed window. Press **Alt+Enter** to switch back and forth.
+
+**Graphics → Resolution** sets the game's output size. The game can still supply a 4K interface layer. Jaxe normally limits the combined picture to the monitor size and scales it to the window. A 4K buffer in a log alone doesn't tell you the resolution of the 3D scene.
+
 **Upgrading?** Your current setup keeps the **Classic** rules, even for choices marked **Profile** or **Monitor**. To try the new rules, choose **Graphics → Automatic profiles → Updated**. Switch back to **Classic** at any time. Either choice keeps your manual settings. New setups also start on **Classic**.
 
 Saved setups and exported settings remember this choice. Older saved setups and complete exports load with **Classic**. Picking a card under **Play** resets settings that offer **Profile**. Hardware fixes still follow the detected GPU. Keep a copy under **Play → Saved setups** or use **Tools → Export Settings** and **Import Settings**.
+
+To name a saved setup, double-click its label under **Play → Saved setups** or tab to the label and press **F2**. Press **Enter** to save or **Esc** to cancel. Saving new settings to that slot keeps the name. Clear the name to bring back the numbered label.
 
 **System → Startup screens** keeps your existing **Intro videos** choice. Choose **Skip** to bypass the movies and, on a fresh profile, the setup menu, photosensitivity warning, privacy notices and terms. You still select your account. Choose **Play** for the game's normal startup.
 
@@ -120,6 +128,12 @@ On Ryzen PCs with 8–16 logical processors, the current engine starts with CPU 
 - On game build **1.0.2.1**, go to **Detail → Lighting and shadows**. Set **Reflections** to **Ultra** for full-resolution car paint. Enable **Full-size glass reflections** and **Full-size water reflections** independently if desired. Both default to off. Restart after changing these settings. The launcher and F10 show **High** global illumination while Ultra controls it. To change it, leave Ultra and restart. Your saved GI choice returns automatically. Full size follows the internal render resolution. Glass can still lose reflected shadows. Full-size reflections may lower FPS.
 - Use **Detail → Camera and picture → Sharpening** or **F10 → Picture → Upscaler sharpening**. F10 changes carry over to the next launch unless you change the launcher slider. F10's default turns sharpening off. **Profile** restores your launcher's profile value. This control applies to FSR and DLSS. XeSS and the game's own upscaler ignore it.
 - Under **Detail → Lighting & effects → Lens effects**, choose **Native**, **Soft** or **Custom** and restart the game. Adjust **F10 → Picture → Lens flare intensity** while playing. **Native** and **100%** restore the original look.
+
+**Experimental FSR HUD test**
+
+To test HUD trails with **FSR 2x** and **AMD driver** pacing, set `JAXE_FSR_FG_PROXY_HUDLESS=1` in Advanced switches and restart. This experiment supplies a copy of the scene before the HUD is drawn. Use SDR, turn frame warp off and match the picture and window sizes. It skips resized or letterboxed output, separate interface planes and exposure adjustments.
+
+The log says **pre-UI copies ready** when allocation succeeds. The four copies use about 32 MiB at 1080p or 127 MiB at 4K for 32-bit color, plus alignment. Waiting for the presenter can affect frame times. Remove the switch and restart to restore normal pacing behavior.
 
 Read the [memory guide](release/MemoryManagement.md), [RX 6000 notes](release/RX6000.md), [ReBAR guide](docs/rebar.md) or [lighting guide](release/AMD-lighting.md).
 
@@ -158,6 +172,10 @@ To join a server, enable both **Mods → Mods (mods folder)** and **Mods → Mul
 ## Performance and stutters
 
 Press **F9** once for compact stats and twice for the full panel. Hide individual readings in **F10 → HUD**.
+
+From hidden, press **F9** four times or select **F10 → HUD → F9 panel → strip** for one row of readings. **Frame rate** controls FPS and frame time. **GPU load** controls the percentage. With frame generation active, **GAME** is the rendered rate and **OUT** includes generated frames. Milliseconds always refer to game frames. One more press hides the strip.
+
+![F9 strip with example readings of 60 game FPS, 16.7 ms, 120 output FPS and 97% GPU load](docs/f9-strip.png)
 
 | What to check | How to read it |
 | --- | --- |

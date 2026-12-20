@@ -50,6 +50,8 @@
 //! Which passes run is `emit::shader_opt()` (`JAXE_SHADER_OPT`), part of
 //! the translation and so of the shader cache's key.
 
+mod place;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
@@ -879,9 +881,9 @@ impl Module {
         }
     }
 
-    /// [`Self::optimise`] after [`Self::split_joins`]: without [`Self::thread`], which would lead
-    /// ways past the block they were made to meet in.
-    pub(crate) fn tidy_split(&mut self, passes: u32) {
+    /// Clean up after splitting joins or placing shared computations. Threading branches
+    /// here would bypass the very blocks the branches were made to meet in.
+    pub(crate) fn tidy_joins(&mut self, passes: u32) {
         // (instructions no block holds: [`Self::drop_unused_functions`] left them stale function
         // numbers, which a pass over every instruction must not look up)
         let mut held = vec![false; self.insts.len()];
@@ -11476,6 +11478,113 @@ mod pr3145_tests {
             .collect();
         assert_eq!(barriers, vec![9, 9]);
         k.m.write();
+    }
+
+    fn probe_join(first: Bin, second: Bin) -> Module {
+        let Kit {
+            mut m, b, writes, ..
+        } = kit();
+        let ty = m.int(32);
+        let fty = m.func_ty(ty, vec![ty, ty]);
+        let input = m.function("dx.op.loadInput.i32", fty, Some(Attr::ReadNone), false);
+        let (zero, one) = (m.i32(0), m.i32(1));
+        let x = m.call(b, input, vec![zero, zero]);
+        let y = m.call(b, input, vec![one, zero]);
+        let c = m.cmp(b, pred::IULT, x, y);
+        let (left, right, join) = (m.new_block(), m.new_block(), m.new_block());
+        m.terminate(b, Term::CondBr(c, left, right));
+        let mut values = Vec::new();
+        for side in [left, right] {
+            let v = m.bin(side, if side == left { first } else { second }, x, y);
+            values.push((m.bin(side, Bin::Add, v, one), side));
+            if side == left {
+                m.call(side, writes, vec![zero, x]);
+            }
+            m.terminate(side, Term::Br(join));
+        }
+        let p = m.phi(join, ty);
+        m.set_phi(p, values);
+        m.call(join, writes, vec![one, p]);
+        m.terminate(join, Term::Ret);
+        m
+    }
+
+    #[test]
+    fn probe_join_leaves_guarded_or_distinct_computations_in_place() {
+        for (left, right) in [
+            (Bin::Mul, Bin::Add),
+            (Bin::UDiv, Bin::UDiv),
+            (Bin::SDiv, Bin::SDiv),
+            (Bin::URem, Bin::URem),
+            (Bin::Shl, Bin::Shl),
+        ] {
+            let mut m = probe_join(left, right);
+            let bodies = |m: &Module| m.blocks.iter().map(|b| b.body.clone()).collect::<Vec<_>>();
+            let before = bodies(&m);
+            assert!(!m.place_probe_values(ALL));
+            assert_eq!(bodies(&m), before);
+        }
+        let mut m = probe_join(Bin::Mul, Bin::Mul);
+        assert!(!m.place_probe_values(ALL & !REUSE));
+        assert!(!m.place_probe_values(ALL & !DEAD));
+        assert!(m.place_probe_values(ALL));
+    }
+
+    #[test]
+    fn probe_join_keeps_wave_operands_on_their_own_branch() {
+        let mut m = probe_join(Bin::Mul, Bin::Mul);
+        let ty = m.int(32);
+        let fty = m.func_ty(ty, vec![ty, ty]);
+        let wave = m.function("dx.op.waveReadLaneFirst.i32", fty, Some(Attr::ReadNone), false);
+        let opcode = m.i32(118);
+        let left = 1;
+        let product = m.blocks[left].body[0];
+        m.call(left, wave, vec![opcode, V::Inst(product)]);
+        let before = m.blocks[left].body.clone();
+        assert!(!m.place_probe_values(ALL));
+        assert_eq!(m.blocks[left].body, before);
+    }
+
+    #[test]
+    fn probe_join_computes_shared_products_once_on_both_optimizers() {
+        for passes in [ALL & !(NEW | NEW_PASSES), ALL] {
+            let mut m = probe_join(Bin::Mul, Bin::Mul);
+            let inputs = [[0, 1], [1, 0], [u32::MAX, 17], [9, 9]];
+            let want = inputs.map(|i| run(&m, &i));
+            m.optimise(passes);
+            let products = |m: &Module| {
+                m.blocks
+                    .iter()
+                    .flat_map(|b| &b.body)
+                    .filter(|&&id| matches!(m.insts[id as usize].op, Op::Bin(Bin::Mul, ..)))
+                    .count()
+            };
+            assert_eq!(products(&m), 2);
+            assert!(m.place_probe_values(passes));
+            assert_eq!(products(&m), 1);
+            assert_eq!(inputs.map(|i| run(&m, &i)), want);
+            m.write();
+        }
+    }
+
+    #[test]
+    fn probe_join_then_split_preserves_random_program_stores() {
+        for seed in 1..=100 {
+            let inputs = [[0; 7], [u32::MAX; 7], [0, 1, 33, 42, 17, 100, u32::MAX]];
+            let plain = random_program(seed);
+            let want = inputs.map(|i| run(&plain, &i));
+            for passes in [ALL & !(NEW | NEW_PASSES), ALL] {
+                let mut m = random_program(seed);
+                m.optimise(passes);
+                m.place_probe_values(passes);
+                assert_eq!(inputs.map(|i| run(&m, &i)), want, "place seed {seed}");
+                if m.split_side_joins() {
+                    m.tidy_joins(passes);
+                }
+                assert_eq!(inputs.map(|i| run(&m, &i)), want, "both seed {seed}");
+                m.write();
+            }
+        }
     }
 
     #[test]

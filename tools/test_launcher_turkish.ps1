@@ -61,16 +61,44 @@ try {
     $s.Engine = 'Newest'
     $s.LensEffects = 'Native'
     Update-LensEffectsView
-    foreach ($key in 'LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','MemoryManagement') {
+    foreach ($key in 'LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','ShaderOptimizer','MemoryManagement') {
         $row = $script:uiRows[$key]
         Select-Page $row.Page.Index
         Assert-Ui ($row.Label.Text -eq $dict["lbl.$key"]) "Wrong label for $key"
         Assert-Ui ($row.Hint.Text -and $dict["help.$key"].StartsWith($row.Hint.Text)) "Wrong hint for $key"
         Assert-Ui ($help[$key] -eq $dict["help.$key"]) "Wrong help for $key"
     }
-    $s.Engine = 'RX 6000 build'
+    foreach ($language in $LangShow.Keys) {
+        $guide = $script:i18n[$language]['help.Window']
+        $hint = ($guide -split "`n")[0]
+        Assert-Ui ($hint -match 'Fullscreen' -and $hint -match 'Borderless') "Missing fullscreen alias in $language"
+        Assert-Ui ($guide -match 'Windowed' -and $guide -match 'Alt\+Enter') "Missing window toggle in $language"
+    }
+    $picker = $boxes.ShaderOptimizer
+    $expectedMode = if ($Mode -eq 'restart') { 'Combined' } else { 'Auto' }
+    Assert-Ui ($picker.SelectedItem.Tag -ceq $expectedMode) "Optimizer selection lost on $Mode"
+    Assert-Ui ($picker.SelectedItem.Content -eq $dict["opt.$expectedMode"]) 'Wrong optimizer translation'
+    $picker.SelectedIndex = if ($Mode -eq 'upgrade') { 4 } else { 0 }
+    Read-Form
+    $expectedPasses = if ($Mode -eq 'upgrade') { 'both' } else { 'auto' }
+    Assert-Ui ((Get-Launch $hw $s).Env.JAXE_PROBE_OPT -ceq $expectedPasses) 'Optimizer choice did not reach shader preparation'
+    $xt.Text = 'JAXE_PROBE_OPT=split'
+    Read-Form
+    Show-Tier
+    $hint = $script:uiRows.ShaderOptimizer.Hint
+    Assert-Ui (!$picker.IsEnabled -and $hint.Text -eq $dict['probe.override']) 'Missing manual optimizer override hint'
+    $xt.Text = ''
+    Read-Form
+    Show-Tier
+    Assert-Ui ($picker.IsEnabled -and (Get-Launch $hw $s).Env.JAXE_PROBE_OPT -ceq $expectedPasses) 'Override stuck after removal'
+    [IO.File]::WriteAllText("$fixture\bin\jaxe-rx6000.exe", '')
+    Select-Page $pGr.Index
+    $boxes.Engine.SelectedIndex = 2
+    Assert-Ui (!$picker.IsEnabled -and $hint.Text -eq $dict['probe.newest']) 'Rollback engine offered unsupported optimizer'
     Update-LensEffectsView
     Assert-Ui ($script:uiRows.LensEffects.Hint.Text -eq $dict['lens.newest']) 'Untranslated engine hint'
+    $boxes.Engine.SelectedIndex = 1
+    Assert-Ui $picker.IsEnabled 'Optimizer did not return with the current engine'
     function Read-Form {}
     function Set-Title { $true }
     function Get-SaveSources { @() }
@@ -90,6 +118,37 @@ try {
     $s.Language = 'English'
     Apply-Language
     Assert-Ui ($pFx.NavText.Text -eq 'Fixes' -and $row.Label.Text -eq 'Memory management') 'English switch failed'
+    if ($Mode -eq 'clean') {
+        function Get-GuideText($node) {
+            if ($node -is [Windows.Controls.TextBlock]) { return $node.Text }
+            foreach ($child in [Windows.LogicalTreeHelper]::GetChildren($node)) {
+                if ($child -is [Windows.DependencyObject]) { Get-GuideText $child }
+            }
+        }
+        $title = 'Safe drilling and light revs'
+        $bindings = ConvertFrom-StringData (Get-Content -LiteralPath "$PSScriptRoot\..\bindings.ini" -Raw)
+        $english = @{}
+        $rt = $bindings.LightRT
+        $keys = $rt, "$rt + $($bindings.RTLess) / $($bindings.RTMore)",
+            "$($bindings.LightLT) + $($bindings.LTLess) / $($bindings.LTMore)", $bindings.FullRT, 'F10'
+        foreach ($lang in @('English') + @($LangShow.Keys | Where-Object { $_ -ne 'English' })) {
+            $s.Language = $lang
+            Show-ControlsGuide
+            $text = @(Get-GuideText $script:capturedDialog.Body)
+            $script:capturedDialog.Win.Close()
+            $heading = TL "g.$title" $title
+            Assert-Ui ($lang -eq 'English' -or $heading -ne $title) "Untranslated light trigger heading in $lang"
+            $start = [array]::IndexOf($text, $heading)
+            Assert-Ui ($start -ge 0) "Missing light trigger guide in $lang"
+            for ($i = 0; $i -lt $keys.Count; $i++) {
+                $key = $text[$start + 1 + 2 * $i]
+                $action = $text[$start + 2 + 2 * $i]
+                Assert-Ui ($key -eq $keys[$i] -and $action) "Wrong trigger key or action for $($keys[$i]) in $lang"
+                if ($lang -eq 'English') { $english[$key] = $action }
+                else { Assert-Ui ($action -ne $english[$key]) "Untranslated trigger action for $key in $lang" }
+            }
+        }
+    }
     "PASS Turkish launcher $Mode"
     foreach ($job in $script:uiReads.Values) {try {$job.Ps.Stop(); $job.Ps.Dispose()} catch {}}
 } finally {

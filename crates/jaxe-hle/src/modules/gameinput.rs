@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ops::Deref;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -271,7 +271,8 @@ const RIGHT_SHOULDER: u32 = 0x800;
 const LEFT_STICK: u32 = 0x1000;
 const RIGHT_STICK: u32 = 0x2000;
 
-/// Devices: host pad slots, the keyboard's stand-in pad, the keyboard.
+/// Keep the device IDs. The joined host pads use device zero, followed
+/// by the reserved host slots, the keyboard's stand-in pad and the keyboard.
 const PADS: usize = 4;
 const FALLBACK: usize = PADS;
 const KEYBOARD: usize = PADS + 1;
@@ -448,12 +449,13 @@ fn fallback(keys: &[KeyState]) -> PadState {
 /// The host's pads as one, in the first slot: every button held on any, each trigger its furthest press, each stick
 /// the one pushed furthest (how the title itself joins one player's devices). Nothing connected: none.
 fn joined(pads: [Option<PadState>; PADS]) -> [Option<PadState>; PADS] {
-    if pads.iter().flatten().count() < 2 {
-        return pads;
-    }
+    // Keep the title's device even when only a later host slot survives.
+    let mut pads = pads.into_iter().flatten();
+    let Some(mut all) = pads.next() else {
+        return [None; PADS];
+    };
     let reach = |x: f32, y: f32| x * x + y * y;
-    let mut all = PadState::default();
-    for pad in pads.iter().flatten() {
+    for pad in pads {
         all.buttons |= pad.buttons;
         all.left_trigger = all.left_trigger.max(pad.left_trigger);
         all.right_trigger = all.right_trigger.max(pad.right_trigger);
@@ -467,6 +469,128 @@ fn joined(pads: [Option<PadState>; PADS]) -> [Option<PadState>; PADS] {
     let mut out = [None; PADS];
     out[0] = Some(all);
     out
+}
+
+#[cfg(test)]
+mod joined_tests {
+    use super::*;
+
+    #[test]
+    fn reconnect_announces_the_physical_pad_after_retiring_the_stand_in() {
+        extern "system" fn observe(
+            _: u64,
+            _: *mut c_void,
+            _: *const Device,
+            _: u64,
+            _: u32,
+            _: u32,
+        ) {
+        }
+        let devices = std::array::from_fn(Device::new);
+        let mut state = State {
+            slots: Default::default(),
+            callbacks: vec![Registration {
+                token: 1,
+                device: 0,
+                kind: GAMEPAD_KIND,
+                status: STATUS_CONNECTED,
+                context: 0,
+                callback: observe,
+            }],
+            pending: Vec::new(),
+            running: Vec::new(),
+        };
+        let mut changes = |pads| {
+            state
+                .poll(&devices, joined(pads), Vec::new(), Default::default())
+                .into_iter()
+                .map(|e| (e.device, e.current))
+                .collect::<Vec<_>>()
+        };
+        let pad = Some(PadState::default());
+        assert_eq!(changes([pad, None, None, None]), [(0, STATUS_CONNECTED)]);
+        assert_eq!(
+            changes([None; PADS]),
+            [(0, 0), (FALLBACK, STATUS_CONNECTED)]
+        );
+        assert_eq!(
+            changes([None, None, pad, None]),
+            [(FALLBACK, 0), (0, STATUS_CONNECTED)]
+        );
+        assert!(changes([pad, None, pad, None]).is_empty());
+        assert!(changes([None, None, pad, None]).is_empty());
+    }
+
+    #[test]
+    fn removing_an_idle_pad_keeps_the_driving_pad_in_the_first_slot() {
+        let driving = PadState {
+            left_x: -0.75,
+            right_x: 0.5,
+            right_trigger: 0.875,
+            ..Default::default()
+        };
+        let mut pads = [None; PADS];
+        pads[0] = Some(PadState::default());
+        pads[2] = Some(driving);
+        let expected = [Some(driving), None, None, None];
+        assert_eq!(joined(pads), expected);
+        pads[0] = None;
+        assert_eq!(joined(pads), expected);
+        pads[2] = None;
+        assert_eq!(joined(pads), [None; PADS]);
+        pads[3] = Some(driving);
+        assert_eq!(joined(pads), expected);
+    }
+
+    #[test]
+    fn a_single_pad_in_a_later_slot_keeps_even_small_movements() {
+        let pad = PadState {
+            left_y: 0.1,
+            left_trigger: 0.05,
+            ..Default::default()
+        };
+        assert_eq!(
+            joined([None, Some(pad), None, None]),
+            [Some(pad), None, None, None]
+        );
+    }
+
+    #[test]
+    fn vibration_follows_the_first_connected_slot_and_stops_the_old_one() {
+        static SENT: Mutex<Vec<(usize, u16, u16)>> = Mutex::new(Vec::new());
+        struct Host;
+        impl Source for Host {
+            fn playstation(&self, _: usize) -> bool {
+                false
+            }
+            fn pad(&mut self, _: usize) -> Option<PadState> {
+                None
+            }
+            fn keys(&mut self) -> Vec<KeyState> {
+                Vec::new()
+            }
+            fn rumbler(&self) -> Rumbler {
+                Box::new(|slot, low, high| lock(&SENT).push((slot, low, high)))
+            }
+        }
+        let hub = Hub::new(Box::new(Host));
+        let pad = Some(PadState::default());
+        hub.route_rumble(&[None, None, pad, None]);
+        let old = hub.active_motors().unwrap();
+        old.store(RUMBLE_SET | 1 << 16 | 2, Ordering::Relaxed);
+        hub.rumble();
+        hub.route_rumble(&[pad, None, pad, None]);
+        // Simulate an in-flight write that arrives after the automatic stop.
+        old.store(RUMBLE_SET | 3, Ordering::Relaxed);
+        hub.active_motors()
+            .unwrap()
+            .store(RUMBLE_SET | 4, Ordering::Relaxed);
+        hub.rumble();
+        hub.route_rumble(&[None; PADS]);
+        assert!(hub.active_motors().is_none());
+        hub.rumble();
+        assert_eq!(*lock(&SENT), [(2, 1, 2), (0, 0, 4), (2, 0, 0), (0, 0, 0)]);
+    }
 }
 
 /// A pad with the keyboard's stand-in state on top: its buttons added, and
@@ -484,7 +608,7 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
-/// The performance panel's key, F9 (`jaxe_gpu::overlay::perf`): full panel, frame rate only, off; with Ctrl held it
+/// F9 cycles through the performance panels (`jaxe_gpu::overlay::perf`). With Ctrl held it
 /// drops a mark in the performance log instead (`jaxe_gpu::perflog::mark`: where a bench run begins). F3 is left to
 /// the title and to mods (the multiplayer mod uses F3 and F4). Shift+2 copies the frame shown, panels included, to the
 /// clipboard (`jaxe_gpu::screenshot`). The title is given none of these keys.
@@ -934,6 +1058,8 @@ pub struct Hub {
     source: Mutex<(Box<dyn Source>, prompts::Activity)>,
     /// Sets motor speeds on the host; taken by the rumble thread alone.
     rumbler: Mutex<Rumbler>,
+    /// Physical recipient of the joined gamepad's feedback. PADS means none.
+    rumble_slot: AtomicUsize,
     /// The motor levels the title asked for last on each pad and the rumble
     /// thread has not set yet: [`RUMBLE_SET`], the low motor's level << 16,
     /// the high's.
@@ -969,6 +1095,7 @@ impl Hub {
             },
             devices: std::array::from_fn(Device::new),
             rumbler: Mutex::new(source.rumbler()),
+            rumble_slot: AtomicUsize::new(PADS),
             rumble: [const { AtomicU64::new(0) }; PADS],
             source: Mutex::new((source, prompts::Activity::default())),
             state: Mutex::new(State {
@@ -1013,12 +1140,35 @@ impl Hub {
         hub
     }
 
+    /// The poll thread alone changes the route. Stop the previous motors
+    /// even if the title sees no device change and never sends a stop.
+    fn route_rumble(&self, pads: &[Option<PadState>; PADS]) {
+        let next = pads.iter().position(Option::is_some).unwrap_or(PADS);
+        let previous = self.rumble_slot.load(Ordering::Relaxed);
+        if next != previous {
+            self.rumble_slot.store(next, Ordering::Release);
+            if let Some(old) = self.rumble.get(previous) {
+                old.store(RUMBLE_SET, Ordering::Release);
+            }
+        }
+    }
+
+    fn active_motors(&self) -> Option<&AtomicU64> {
+        self.rumble.get(self.rumble_slot.load(Ordering::Acquire))
+    }
+
     /// Sets on the host the motor levels the title asked for since the last
     /// time, the newest per pad.
     fn rumble(&self) {
         for (slot, wanted) in self.rumble.iter().enumerate() {
-            let wanted = wanted.swap(0, Ordering::Relaxed);
+            let wanted = wanted.swap(0, Ordering::Acquire);
             if wanted & RUMBLE_SET != 0 {
+                // A request already in flight can arrive after the route changed.
+                let wanted = if slot == self.rumble_slot.load(Ordering::Acquire) {
+                    wanted
+                } else {
+                    0
+                };
                 (lock(&self.rumbler))(slot, (wanted >> 16) as u16, wanted as u16);
             }
         }
@@ -1067,6 +1217,7 @@ impl Hub {
         // F10 > Pad: the buttons as the player bound them, the sticks past its dead zone (after the menu, which reads
         // the pad as it is).
         let pads = padcfg::apply(pads);
+        self.route_rumble(&pads);
         // Every host pad joined into the first: the title's one player gets any of them (a second pad-like device,
         // a wheel or a remapper's virtual pad no longer leaves the real one unseen).
         let pads = joined(pads);
@@ -1131,7 +1282,8 @@ impl State {
     ) -> Vec<Event> {
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
-        let any_pad = pads.iter().any(Option::is_some);
+        // joined() leaves at most one physical gamepad, always in slot zero.
+        let host = pads[0];
         let mnk_active = mnk::enabled() || native_mouse::native_mouse_enabled();
         let mut overlay = overlay;
         let mut typed = if crate::settings::menu_open() || jaxe_gpu::pipeline::holding_input() {
@@ -1154,55 +1306,39 @@ impl State {
             mnk_active && native_mouse::camera_key_held(&keys)
                 && !super::lifecycle::foreground_receives_key_messages(),
         );
-        let confirm_filter = |mut pad: PadState| {
-            if confirm {
-                pad.buttons |= A;
-            }
-            pad
+        let mut pad = match host {
+            Some(p) if mnk_active => native_mouse::merged(p, typed),
+            Some(p) => with_keys(p, &typed),
+            None => typed,
         };
-        let mut first_merged = false;
-        for (slot, pad) in pads.into_iter().enumerate() {
-            let pad = pad.map(|p| {
-                if mnk_active {
-                    if !first_merged {
-                        first_merged = true;
-                        native_mouse::apply_trigger_overrides(
-                            native_mouse::merged(native_mouse::merged(p, typed), overlay.pad),
-                            overlay.lt_override,
-                            overlay.rt_override,
-                        )
-                    } else {
-                        p
-                    }
-                } else {
-                    with_keys(p, &typed)
-                }
-            });
-            let pad = pad.map(confirm_filter);
-            self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
+        if mnk_active {
+            pad = native_mouse::apply_trigger_overrides(
+                native_mouse::merged(pad, overlay.pad),
+                overlay.lt_override,
+                overlay.rt_override,
+            );
         }
-        let fallback = (!any_pad).then(|| {
-            Value::Pad(confirm_filter(if mnk_active {
-                native_mouse::apply_trigger_overrides(
-                    native_mouse::merged(typed, overlay.pad),
-                    overlay.lt_override,
-                    overlay.rt_override,
-                )
-            } else {
-                typed
-            }))
-        });
-        self.update(devices, FALLBACK, fallback, now, &mut events);
+        if confirm {
+            pad.buttons |= A;
+        }
+        // Retire the outgoing gamepad first. Reconnecting a controller must
+        // not end with a disconnect callback for the keyboard's stand-in.
+        let (outgoing, active) = if host.is_some() {
+            (FALLBACK, 0)
+        } else {
+            (0, FALLBACK)
+        };
+        self.update(devices, outgoing, None, now, &mut events);
+        self.update(devices, active, Some(Value::Pad(pad)), now, &mut events);
         // The title's own keyboard support takes the keyboard as the device in use beside the pad and then drives
         // vehicles from it (RT did nothing, a car crept forward, a bicycle only reversed). Controller only: never
         // given; otherwise withheld while the pad is in use, and reconnected with the next key press.
         static LAST_PAD: AtomicU64 = AtomicU64::new(0);
         static LAST_KEY: AtomicU64 = AtomicU64::new(0);
-        let pad_pressed = pads.iter().flatten().any(PadState::pressed);
         let keyboard = keyboard_value(
             mouse::controls_mode(),
-            any_pad,
-            pad_pressed,
+            host.is_some(),
+            host.as_ref().is_some_and(PadState::pressed),
             now,
             keys,
             &LAST_PAD,
@@ -1720,7 +1856,9 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // source's lock it held up the readings as well.
     let asked = Instant::now();
     let wanted = RUMBLE_SET | u64::from(speed(low)) << 16 | u64::from(speed(high));
-    device.hub().rumble[device.index].store(wanted, Ordering::Relaxed);
+    if let Some(motors) = device.hub().active_motors() {
+        motors.store(wanted, Ordering::Relaxed);
+    }
     stats::rumble(asked.elapsed());
 }
 
@@ -1729,13 +1867,16 @@ const RUMBLE_SET: u64 = 1 << 32;
 /// F10 > Pad's vibration test: half a second on the first pad at the strength picked, then still.
 pub fn test_rumble() {
     let hub: &'static Hub = *HUB;
+    let Some(motors) = hub.active_motors() else {
+        return;
+    };
     let speed = u64::from((padcfg::scaled(0.6).clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16);
-    hub.rumble[0].store(RUMBLE_SET | speed << 16 | speed, Ordering::Relaxed);
+    motors.store(RUMBLE_SET | speed << 16 | speed, Ordering::Relaxed);
     let _ = std::thread::Builder::new()
         .name("gameinput: rumble test".to_owned())
         .spawn(move || {
             std::thread::sleep(Duration::from_millis(500));
-            hub.rumble[0].store(RUMBLE_SET, Ordering::Relaxed);
+            motors.store(RUMBLE_SET, Ordering::Relaxed);
         });
 }
 extern "system" fn unsupported<const SLOT: usize>(_: *const c_void) -> HRESULT {

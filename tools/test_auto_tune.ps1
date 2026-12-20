@@ -11,6 +11,7 @@ $functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-
     'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
     'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets','Set-StoryQuicksave','Read-ViseMenuProfile'
+$functions += 'Get-ViseInfo','Get-ViseMenuKey','Get-Sha256'
 foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true)) {
     . ([scriptblock]::Create($fn.Extent.Text))
 }
@@ -26,7 +27,7 @@ function Get-Process {}
 function Start-Sleep {}
 function Use-Engine {}
 function Remove-OldMods {}
-function Set-Vise {}
+function Set-Vise($on) { $on -and $script:viseAvailable }
 function Set-Sixm {}
 function Set-Kerosene {}
 function Get-Agility { $true }
@@ -341,8 +342,27 @@ try {
         if ($env:JAXE_QUICKSAVE) { throw 'Multiplayer inherited story hotkeys' }
         $warned = [bool]($script:messages -match 'VISE.*[Mm]ultiplayer')
         if ($warned -ne ($menu -eq 'On')) { throw "Missing or unexpected VISE warning for $menu" }
+        $status = if ($menu -eq 'On') { 'left out (multiplayer is on)' } else { 'off' }
+        if ($runs[-1] -notcontains "vise: $status") { throw "Unexpected VISE log for $menu in multiplayer" }
         if ($mp.ModMenu -ne $menu -or $mp.Multiplayer -ne 'On') { throw 'Saved multiplayer choices changed' }
     }
+    # Inspect the actual settings file at process start, including a failed deployment with a stale profile.
+    $mp.Multiplayer = 'Off'
+    $ViseDir = Join-Path $Root 'vise'
+    [void][IO.Directory]::CreateDirectory($ViseDir)
+    [void][IO.Directory]::CreateDirectory("$Bin\plugins")
+    [IO.File]::WriteAllText("$ViseDir\version.txt", 'v0.9.0')
+    $menuFile = "$Bin\plugins\vise-menu-settings.json"
+    [IO.File]::WriteAllText($menuFile, '{"ui":{"toggle_vk":117,"theme":1}}')
+    $script:viseAvailable = $true
+    $p = Start-Game $mp $hw
+    if (!($runs[-1] -match '^vise: .*menu key: Insert \(saved F6\)') -or $env:JAXE_QUICKSAVE) { throw 'Wrong VISE fallback or quickload collision' }
+    [IO.File]::WriteAllText($menuFile, '{"ui":{"toggle_vk":119}}')
+    $p = Start-Game $mp $hw
+    if (!($runs[-1] -match '^vise: .*menu key: F8') -or !$env:JAXE_QUICKSAVE) { throw 'Wrong custom menu key or missing story hotkeys' }
+    $script:viseAvailable = $false
+    $p = Start-Game $mp $hw
+    if (!($runs[-1] -match '^vise: .*deployment failed') -or ($runs[-1] -match '^vise: .*menu key:')) { throw 'Failed VISE deployment advertised a stale key' }
     $script:uiReadyForMsg = $false
 
     # Command-line -Tune runs before the window and Show-Tier exist.

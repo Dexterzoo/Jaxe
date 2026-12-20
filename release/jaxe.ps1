@@ -207,6 +207,12 @@ function Initialize-TitleData($id) {
                     }
                 }
             }
+            # F10 saves pad and HUD choices separately, even without settings.ini.
+            foreach ($name in 'pad.ini','hud.ini') {
+                if (Test-Path -LiteralPath "$target\$name" -PathType Leaf -ErrorAction Stop) {
+                    [IO.File]::Copy("$target\$name", "$stage\$name", $true)
+                }
+            }
             # Another install may have populated the shared folder during the copy.
             if ((Test-HasSaves "$target\saves") -or !(Test-HasSaves "$stage\saves")) { return }
             $backup = "$target-empty-" + [guid]::NewGuid()
@@ -385,6 +391,7 @@ function Get-Hardware {
 }
 
 $Defaults = [ordered]@{
+    ShaderOptimizer = 'Auto'
     UploadMode = 'Auto'; DirectObjects = 'Auto'; DirectPieces = 'Off'; UploadReserve = 'Off'
     LensEffects = 'Native'; StarburstStrength = '100%'; GhostStrength = '100%'
     LensBloom = 'Native'; LensPrecision = 'Default'; LensExposure = 'Default'
@@ -592,7 +599,7 @@ function Get-ProfileDisplay($hw, $s, $bounds = [System.Windows.Forms.Screen]::Pr
 # Get-Launch resolves them after the GPU check and on later hardware changes.
 function Reset-AutoSettings($s) {
     foreach ($key in 'ProfileRules','Profile','Console','Resolution','Upscaler','UpscaleQuality','Taa','FsrVersion',
-        'FrameRate','FrameGen','AmdNrFgMode','AntiLag','Compile','CrashFix','CrashData','Window','StreamBudget') {
+        'FrameRate','FrameGen','AmdNrFgMode','AntiLag','Compile','ShaderOptimizer','CrashFix','CrashData','Window','StreamBudget') {
         $s[$key] = $Defaults[$key]
     }
     foreach ($key in @($s.Keys)) { if ($key -like 'D_*') { $s[$key] = 'Profile' } }
@@ -1030,11 +1037,17 @@ function Get-RebarDetails($result, $system) {
     $tip = @($result.Tip, $os, "Windows boot mode: $($system.Boot)")
     $driver = Get-RebarDriver $result $hw
     $tip += $driver.Text
+    if ($result.Pci) {
+        $tip += "DirectX PCI vendor/device: $($result.Pci)"
+        if ($driver.Name -and $driver.Name -ne $result.Gpu) {
+            $tip += "Windows name for this PCI device: $($driver.Name)"
+        }
+    }
     $notice = @()
     if ($hw.Gpu -and $result.Gpu -and $hw.Gpu -ne $result.Gpu -and $hw.Gpu -ne $driver.Name) {
         $notice += "Jaxe uses $($result.Gpu)"
         $tip += "Launcher profile GPU: $($hw.Gpu). DirectX selected a different adapter."
-    } elseif ($hw.VideoControllers.Count -gt 1) {
+    } elseif ($hw.VideoControllers.Count -gt 1 -or ($result.Pci -and !$driver.Name)) {
         $others = $hw.VideoControllers | Where-Object { $_.Name -notin $result.Gpu,$driver.Name } | ForEach-Object { $_.Name }
         if ($others) { $tip += 'Also detected by Windows: ' + ($others -join ', ') }
     }
@@ -1772,6 +1785,16 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # Native half multiply-add on current RX 7000 builds. Keep the RX 6000
     # mask intact. The engine checks native 16-bit support before lowering.
     if ($rdna -and $hw.Gen -eq 'RDNA3') { $e.JAXE_SHADER_OPT = $e.JAXE_SHADER_OPT -bor 0x1000000 }
+    # Extra still wins below. These passes affect only the screen probe shader.
+    if (!$oldEngine) {
+        $e.JAXE_PROBE_OPT = switch ([string]$s.ShaderOptimizer) {
+            'Original'    { 'base' }
+            'Split Joins' { 'split' }
+            'PLACE'       { 'place' }
+            'Combined'    { 'both' }
+            default       { 'auto' }
+        }
+    }
     Set-UploadPolicy $s $e
     # The automatic frame reset after loads (flicker cure) only with 12 GB+: it makes the renderer's resources again,
     # and on 8 GB cards testers saw the frame rate fall after such a change.
@@ -2493,6 +2516,7 @@ function Update-ViseNow {
         Show-Msg "VISE could not be updated: $($script:viseWhy)" 'OK' 'Warning' | Out-Null
         return
     }
+    if ($script:uiReadyForMsg) { Update-ViseMenuLabel }
     Show-Msg "$($script:viseNote)." | Out-Null
 }
 # VISE stores the menu key beside vise-menu.asi, independently of the downloaded bundle.
@@ -2511,6 +2535,33 @@ function Read-ViseMenuProfile($path) {
     # profile can contain an intentional F5 binding and must stay byte-for-byte intact.
     [pscustomobject]@{ Text = $text; Nested = $nested; Toggle = $ui.PSObject.Properties['toggle_vk']
         OldDefault = $text -ceq '{"ui":{"toggle_vk":116}}' }
+}
+
+function Get-ViseMenuKey([switch]$ForLog) {
+    try { $menu = Read-ViseMenuProfile (Join-Path $Bin 'plugins\vise-menu-settings.json') }
+    catch { if ($ForLog) { return 'unknown' } else { return 'Insert' } }
+    # Before Play, preview the migration. The run log must describe what survived the write.
+    if (!$ForLog -and (!$menu.Toggle -or $menu.OldDefault)) { return 'Insert' }
+    $vk = $menu.Toggle.Value
+    if (($vk -isnot [int] -and $vk -isnot [long]) -or $vk -lt 1 -or $vk -gt 254) {
+        if ($ForLog) { return 'unknown' }
+        return 'Insert'
+    }
+    $name = @{ '45'='Insert'; '115'='F4'; '116'='F5'; '119'='F8'; '120'='F9'; '36'='Home' }[[string]$vk]
+    if ($name) { return $name }
+
+    $saved = if ($vk -eq 117) { 'F6' } else { "VK $vk" }
+    # VISE's sanitize_menu_settings resets all other keys to Insert in these releases.
+    # Preserve the profile and let unknown versions keep displaying the saved binding.
+    try {
+        $tag = [IO.FileInfo]::new((Join-Path $ViseDir 'version.txt'))
+        if ($tag.Exists -and $tag.Length -le 128 -and !($tag.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+            [IO.File]::ReadAllText($tag.FullName).Trim() -in 'v0.9.0','v0.9.1') {
+            if ($ForLog) { return "Insert (saved $saved)" }
+            return 'Insert'
+        }
+    } catch { Write-Verbose 'Could not read the VISE release tag.' }
+    $saved
 }
 
 function Initialize-ViseMenuKey {
@@ -2657,11 +2708,12 @@ function Set-Vise($on) {
 }
 # One line for the run's settings file: which VISE the game was started with (its release, and the first digits of the
 # hash of the core and the menu in bin\), and what the launcher's check for a newer one found.
-function Get-ViseInfo {
+function Get-ViseInfo($deployed) {
     # (a file that cannot be read, one the previous game or an antivirus tool holds, is said, not thrown: this line is
     # made while the game is being started)
     $h = { param($p) try { $x = Get-Sha256 $p; if ($x) { $x.Substring(0, 12) } else { 'missing' } } catch { 'unreadable' } }
-    "vise: $($script:viseNote); in bin\: vise_core.dll $(& $h (Join-Path $Bin 'vise_core.dll')), vise-menu.asi $(& $h (Join-Path $Bin 'plugins\vise-menu.asi')); its own log is bin\vise.log"
+    $status = if ($deployed) { "menu key: $(Get-ViseMenuKey -ForLog)" } else { 'deployment failed' }
+    "vise: $($script:viseNote); $status; in bin\: vise_core.dll $(& $h (Join-Path $Bin 'vise_core.dll')), vise-menu.asi $(& $h (Join-Path $Bin 'plugins\vise-menu.asi')); its own log is bin\vise.log"
 }
 
 # sixm (GPL-3.0; github.com/traidy2222/sixm): online multiplayer with servers and a server browser (F7). It replaces
@@ -4332,7 +4384,8 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     $viseOn = $s.ModMenu -eq 'On' -and ($s.Multiplayer -ne 'On' -or $viseFixed)
     $script:viseWhy = 'it is not available (offline?).'
     # (the window closed while it waited for the mod menu's download: nothing is said, and below no game is started)
-    if ($viseOn -and -not (Set-Vise $true) -and -not $script:closing) { Show-Msg "The mod menu (VISE) could not be used: $($script:viseWhy)`nThe game starts without it." | Out-Null }
+    $viseDeployed = $viseOn -and (Set-Vise $true)
+    if ($viseOn -and !$viseDeployed -and -not $script:closing) { Show-Msg "The mod menu (VISE) could not be used: $($script:viseWhy)`nThe game starts without it." | Out-Null }
     if (-not $viseOn) {
         [void](Set-Vise $false)
         if ($s.ModMenu -eq 'On' -and $script:uiReadyForMsg -and !$script:closing) {
@@ -4527,7 +4580,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
             elseif ($TuneInput -and $_.Name -eq 'JAXE_INPUT_SCRIPT') { "JAXE_INPUT_SCRIPT=$TuneInput" }
             else { Protect-ReportSecrets "$($_.Name)=$($_.Value)" }
         }) +
-        @($(if ($viseOn) { Get-ViseInfo } elseif ($s.ModMenu -eq 'On') { 'vise: left out (multiplayer is on)' } else { 'vise: off' })) |
+        @($(if ($viseOn) { Get-ViseInfo $viseDeployed } elseif ($s.ModMenu -eq 'On') { 'vise: left out (multiplayer is on)' } else { 'vise: off' })) |
         Set-Content -LiteralPath "$Root\logs\settings-$stamp.txt"
     # Keep snapshots outside the six recent files and the automatic report upload. No GUI means no choice list.
     if ($choices) {
@@ -5278,11 +5331,13 @@ function Import-LauncherSettings($settings, [string]$path) {
         $pick = $choices[$key] | Where-Object { $_ -eq $value -or (Remove-Star $_) -eq (Remove-Star $value) } | Select-Object -First 1
         if ($null -ne $pick) { $accepted[$key] = $pick }
     }
-    # Older complete exports predate the selector. A partial import must not
-    # switch profiles just because the file contains unrelated settings.
-    if (!$accepted.Contains('ProfileRules') -and $accepted.Contains('Resolution') -and
-        $accepted.Contains('UpscaleQuality') -and $accepted.Contains('FrameRate')) {
-        $settings.ProfileRules = 'Classic'
+    # Earlier full exports predate these selectors. Partial imports leave
+    # unrelated choices intact.
+    if ($accepted.Contains('Resolution') -and $accepted.Contains('UpscaleQuality') -and $accepted.Contains('FrameRate')) {
+        if (!$accepted.Contains('ProfileRules')) { $settings.ProfileRules = 'Classic' }
+        if ($accepted.Contains('Compile') -and !$accepted.Contains('ShaderOptimizer')) {
+            $settings.ShaderOptimizer = $Defaults.ShaderOptimizer
+        }
     }
     foreach ($key in $accepted.Keys) { $settings[$key] = $accepted[$key] }
     $accepted.Count
@@ -5689,8 +5744,9 @@ function Save-Logs([string]$Desktop = [Environment]::GetFolderPath('Desktop')) {
             $ErrorActionPreference = 'Stop'
             $choices = $s
             foreach ($name in $definitions.Keys) { Set-Item "Function:\$name" ([scriptblock]::Create($definitions[$name])) }
+            if (!$session.BeforeUtc) { $session = $null }
             Export-LogFiles $desktop $session
-        } @($definitions, $Root, $DataRoot, $TitleId, $picked, $Desktop, $script:deferredCrash) 900
+        } @($definitions, $Root, $DataRoot, $TitleId, $picked, $Desktop, $script:crashSession) 900
     } finally { Set-UiBusy $false }
     if ($script:closing) { return }
     if (!$result) { Show-Msg 'Could not save logs. Check free disk space and desktop access, then try Tools > Save Logs again.' 'OK' 'Warning' | Out-Null; return }
@@ -5738,11 +5794,27 @@ function Get-CrashHeadline($Session) {
     }
     if (-not $line -and $TitleId) {
         $history = Join-Path $DataRoot "$TitleId\crashes.log"
-        $record = Get-Item -LiteralPath $history -ErrorAction SilentlyContinue
-        if ($record -and (!$Session -or ($record.LastWriteTimeUtc -lt $Session.BeforeUtc -and
-            (!$Session.Started -or $record.LastWriteTimeUtc -ge $Session.Started.ToUniversalTime().AddSeconds(-2))))) {
-            $match = $pattern.Match((Read-ReportTail $history 400000))
-            while ($match.Success) { $line = $match.Value; $match = $match.NextMatch() }
+        # With neither a run log nor an observed process, the history could
+        # belong to a different launch entirely. Leave that report ungrouped.
+        if (($err -or $Session.Started -or $Session.ProcessId) -and (Test-Path -LiteralPath $history -PathType Leaf)) {
+            # The loader appends records, including recoverable GPU waits. The file's
+            # modification time says nothing about when an earlier exception occurred.
+            $started = $Session.Started
+            if (!$started -and $err) { $started = $err.CreationTimeUtc }
+            $first = if ($started) { ([DateTimeOffset]$started).ToUnixTimeSeconds() }
+            $before = if ($Session.BeforeUtc) { ([DateTimeOffset]$Session.BeforeUtc).ToUnixTimeSeconds() }
+            $records = [regex]::Matches((Read-ReportTail $history 400000),
+                '(?m)^unix time ([0-9]{1,12}), process ([0-9]{1,10})(?:\r?\n([^\r\n]*)|\z)')
+            for ($i = $records.Count - 1; $i -ge 0; $i--) {
+                $fields = $records[$i].Groups
+                $time = [long]$fields[1].Value
+                if (($first -and $time -lt $first) -or ($before -and $time -ge $before)) { continue }
+                if ($Session.ProcessId -and [long]$fields[2].Value -ne $Session.ProcessId) { continue }
+                # Only the first line is the failure. A wait, stack or quoted title
+                # output must never send us looking for an older terminal record.
+                $line = $pattern.Match($fields[3].Value).Value
+                break
+            }
         }
     }
     $line = ([string]$line).Trim() -replace '\x1b\[[0-9;]*m', ''
@@ -5817,7 +5889,7 @@ function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $tr
         $ErrorActionPreference = 'Stop'
         Invoke-ReportUpload $kind $message $withLogs $session $exitSummary $withoutLogs
     } @($kind, $message, $withLogs, $Root, $TitleId, $DataRoot, $settings, $choices, $hw, $Version,
-        $ReportUrl, $BuiltinReportUrl, $script:deferredCrash, $script:crashExitSummary, $script:crashWithoutLogs) 600 -Functions $helpers
+        $ReportUrl, $BuiltinReportUrl, $script:crashSession, $script:crashExitSummary, $script:crashWithoutLogs) 600 -Functions $helpers
     if ($result) { return $result }
     [pscustomobject]@{ Ok = $false; Error = 'prepare' }
 }
@@ -5838,6 +5910,8 @@ function Invoke-ReportUpload($kind, $message, $withLogs, $session, $exitSummary,
             signature = $head.Signature; summary = $head.Summary; message = (Protect-ReportText $message)
         }
         if ($withLogs) {
+            # Only deferred sessions need a restricted set of ZIP entries.
+            if (!$session.BeforeUtc) { $session = $null }
             foreach ($cap in 400000, 120000, 30000) {
                 $zip = New-LogBundle $cap -Session $session
                 if (-not $zip -or (Get-Item -LiteralPath $zip).Length -le 1900KB) { break }
@@ -5915,7 +5989,7 @@ function Get-ReportResultText($r) {
 }
 
 # Use only fixed messages and validated build identifiers in the dialog.
-function Get-LaunchDiagnosis([string]$tail) {
+function Get-LaunchDiagnosis([string]$tail, [string]$commitPrefix = '') {
     $diagnosis = ''
     if ($tail -match '(?im)no table of the pieces'' functions for this build \(pieces\): streamed buffers cannot be bound(?: \(build ([a-f0-9]{16})\))?') {
         $build = $Matches[1]
@@ -5933,9 +6007,37 @@ function Get-LaunchDiagnosis([string]$tail) {
     } elseif ($tail -match '(?im)^Error: Jaxe could not initialize Direct3D 12 \(0x887E0003\)\.\s*$' -or
               ($tail -match '(?i)\b0x887E0003\b' -and $tail -match '(?im)^Error: no D3D12 device\s*$')) {
         $diagnosis = TL 'msg.d3dRuntime' 'The D3D12 runtime does not match the engine. Restore the bin\D3D12 folder from the same release ZIP as jaxe.exe.'
-    } elseif ($tail -match '(?im)^\s*memory allocation of \d+ bytes failed\s*$' -and
-              $tail -match '(?im)^(?=[^\r\n]*\b(?:os error |win32_error=)1455\b)[^\r\n]*the host refused to commit pages of the arena') {
+    } elseif ($tail.IndexOf('memory allocation of ', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        $failure = [regex]::Match($tail, '(?im)^[ \t]*memory allocation of ([0-9]{1,20}) bytes failed[ \t]*\r?$')
+        if (!$failure.Success) { return '' }
+        # Only the pager evidence can come from the start of this run. Keep the
+        # refusal, its size and its system commit sample on the same line.
+        $before = $commitPrefix + $tail.Substring(0, $failure.Index)
+        $marker = 'the host refused to commit pages of the arena'
+        $breaks = [char[]]"`r`n"
+        $from = 0
+        while ($true) {
+            $at = $before.IndexOf($marker, $from, [StringComparison]::OrdinalIgnoreCase)
+            if ($at -lt 0) { return '' }
+            $start = $before.LastIndexOfAny($breaks, $at) + 1
+            $end = $before.IndexOfAny($breaks, $at)
+            if ($end -lt 0) { $end = $before.Length }
+            $refusal = $before.Substring($start, $end - $start) -replace '\x1b\[[0-9;]*m', ''
+            if ($refusal -match '\b(?:os error |win32_error=)1455\b') { break }
+            $from = $end
+        }
         $diagnosis = TL 'msg.commitLimit' 'Windows reached its memory commit limit (error 1455). Close other applications and check available disk space and paging file settings before retrying.'
+        if ($refusal -match '\blen=0x([a-f0-9]{1,15})\b') {
+            $size = [Convert]::ToInt64($Matches[1], 16)
+            $request = TL 'msg.commitRequest' 'Windows refused {0} bytes for streamed data. A later allocation of {1} bytes failed.'
+            $diagnosis += "`n" + ($request -f $size, $failure.Groups[1].Value)
+        }
+        $used = if ($refusal -match '\bsystem_committed_bytes=([0-9]{1,18})\b') { [long]$Matches[1] }
+        if ($used -and $refusal -match '\bsystem_commit_limit_bytes=([0-9]{1,18})\b') {
+            $limit = [long]$Matches[1]
+            $sample = TL 'msg.commitSample' 'System commit near the refusal was {0:F1} of {1:F1} MiB.'
+            $diagnosis += "`n" + ($sample -f ($used / 1MB), ($limit / 1MB))
+        }
     }
     $diagnosis
 }
@@ -6040,7 +6142,9 @@ function Start-Compile {
     if ($exit -ne 0) {
         $detail = if ($redirect.Count) {
             $errFile = Get-Item -LiteralPath "$prefix.err" -ErrorAction SilentlyContinue
-            Get-LaunchDiagnosis (Read-CrashRunTail $errFile)
+            $commitPrefix = ''
+            $tail = Read-CrashRunTail $errFile ([ref]$commitPrefix)
+            Get-LaunchDiagnosis $tail $commitPrefix
         }
         if (!$detail) { $detail = 'Use Tools > Save Logs and include the ZIP in your bug report.' }
         Show-Msg "Compiling stopped with an error (code $exit).`n`n$detail" 'OK' 'Warning' | Out-Null
@@ -6060,6 +6164,50 @@ function Initialize-ProfileHardware {
         $script:classicHardware.VramGB = $script:classicHardware.ClassicVramGB
     }
     if ($s.ProfileRules -eq 'Classic') { $script:hw = $script:classicHardware }
+}
+
+# A timer can keep raising ERROR_NOT_ENOUGH_QUOTA while its first dialog is
+# still running the dispatcher. Wait for 30 quiet seconds before warning again.
+function Show-LauncherQuotaError($exception) {
+    $line = 'unknown'
+    for ($ex = $exception; $ex; $ex = $ex.InnerException) {
+        $record = $ex.ErrorRecord
+        if ($record.InvocationInfo.ScriptLineNumber) { $line = $record.InvocationInfo.ScriptLineNumber }
+        if ($ex.NativeErrorCode -eq 1816 -or $ex.HResult -eq 0x80070718) { break }
+        if ($record.Exception.NativeErrorCode -eq 1816 -or $record.Exception.HResult -eq 0x80070718) {
+            $ex = $record.Exception
+            break
+        }
+    }
+    if (!$ex) { return $false }
+    if ($script:quotaPromptOpen) { return $true }
+    if ($script:quotaQuiet -and $script:quotaQuiet.Elapsed.TotalSeconds -lt 30) {
+        $script:quotaQuiet.Restart()
+        return $true
+    }
+    $script:quotaPromptOpen = $true
+    try {
+        $details = "window win32=1816 type=$($ex.GetType().FullName) line=$line PowerShell=$($PSVersionTable.PSVersion)"
+        try {
+            # Keep method names only. Raw stacks and messages can contain local paths.
+            $stack = [Diagnostics.StackTrace]::new($ex, $false)
+            if (!$stack.FrameCount -and $ex -ne $exception) { $stack = [Diagnostics.StackTrace]::new($exception, $false) }
+            $frames = for ($i = 0; $i -lt [Math]::Min(10, $stack.FrameCount); $i++) {
+                $method = $stack.GetFrame($i).GetMethod()
+                if ($method.DeclaringType) { "$($method.DeclaringType.FullName).$($method.Name)" }
+            }
+            $dir = [IO.Directory]::CreateDirectory((Join-Path $Root 'logs\launcher'))
+            $log = "$([DateTime]::UtcNow.ToString('o')) $details`n" + ($frames -join "`n")
+            [IO.File]::WriteAllText((Join-Path $dir.FullName 'last-error.txt'), $log)
+        } catch { Write-Verbose 'Could not save launcher diagnostics' }
+        $hint = 'Windows reached a resource limit. Wait a moment and try again. If it keeps happening, restart the launcher and report what you were doing.'
+        if ($script:i18n -and $s) { $hint = TL 'msg.quotaError' $hint }
+        try { Show-Msg "$hint`n`n$details" 'OK' 'Error' | Out-Null } catch { }
+    } finally {
+        $script:quotaPromptOpen = $false
+        $script:quotaQuiet = [Diagnostics.Stopwatch]::StartNew()
+    }
+    return $true
 }
 
 # PowerShell's localized exception text can include the entire command and path.
@@ -6170,6 +6318,11 @@ $i18n['English'] = @{
     'footer.launchWith' = 'LAUNCH WITH'; 'footer.tweak' = 'custom tweak'; 'footer.tweaks' = 'custom tweaks'
     'search.placeholder' = 'Search settings...'
     'slot.Load' = 'Load'; 'slot.Save' = 'Save'; 'slot.word' = 'Slot'
+    'slot.rename' = 'Rename setup'
+    'slot.hint' = 'Double-click or press F2 to rename.'
+    'slot.reset' = 'Leave the name blank to show {0}.'
+    'slot.cancel' = 'Cancel'
+    'msg.slotInvalid' = 'Invalid profiles.json'
     'slot.load3' = 'Load Slot 3'; 'slot.save3' = 'Save Slot 3'; 'slot.load4' = 'Load Slot 4'; 'slot.save4' = 'Save Slot 4'
     'play.gameFolder' = 'Game folder'; 'play.browse' = 'Browse...'; 'play.openGame' = 'Open Game Folder'; 'play.openSaves' = 'Open Saves/Data'
     'play.profile' = 'Profile'; 'play.detect' = 'Detect best settings for this PC'; 'play.tune' = 'Tune for this fps (runs the game)'
@@ -6209,6 +6362,11 @@ search.found.many|{0} ajustes encontrados en Gr\u00e1ficos, Detalle y Sistema. L
 slot.Load|Cargar
 slot.Save|Guardar
 slot.word|Ranura
+slot.rename|Cambiar nombre de la configuraci\u00f3n
+slot.hint|Haz doble clic o pulsa F2 para cambiar el nombre.
+slot.reset|Deja el nombre en blanco para mostrar {0}.
+slot.cancel|Cancelar
+msg.slotInvalid|El archivo profiles.json no es v\u00e1lido.
 slot.load3|Cargar Ranura 3
 slot.save3|Guardar Ranura 3
 slot.load4|Cargar Ranura 4
@@ -6229,6 +6387,8 @@ ui.profileReset|Elegir una tarjeta restablece los ajustes del perfil. Las correc
 lbl.ProfileRules|Perfiles autom\u00e1ticos
 opt.Classic|Cl\u00e1sico
 opt.Updated|Actualizado
+opt.Original|Original
+opt.Combined|Combinado
 help.ProfileRules|El modo cl\u00e1sico conserva los ajustes autom\u00e1ticos anteriores. El actualizado usa la GPU del motor y ajusta detalle, resoluci\u00f3n, escala y l\u00edmite de FPS. Puedes volver al modo cl\u00e1sico sin perder tus ajustes manuales.
 ui.confirmDetect|\u00bfRestablecer gr\u00e1ficos, detalle, l\u00edmite de FPS y generaci\u00f3n de fotogramas con el perfil actualizado? Para conservar tus ajustes, usa Gr\u00e1ficos > Perfiles autom\u00e1ticos.
 play.prof.High end|Gama alta \u2014 Series X\nDetalle completo y trazado de rayos, 1080p, FSR 4 nativo (solo antialiasing), tope de 60 fps. Para tarjetas de 12 GB+ y 24 GB+ de RAM.
@@ -6292,6 +6452,7 @@ lbl.FirstPerson|Vista en primera persona
 lbl.Overlay|Panel F9 al iniciar
 lbl.Compile|Compilar shaders al jugar
 lbl.CompileThreads|Hilos de compilaci\u00f3n
+lbl.ShaderOptimizer|Optimizador de shaders
 lbl.ModMenu|Men\u00fa de mods (VISE, F5)
 lbl.Intro|Pantallas de inicio
 lbl.Ultimate|Edici\u00f3n Ultimate
@@ -6308,8 +6469,11 @@ help.FrameGen|Fotogramas extra generados entre los del juego: movimiento m\u00e1
 help.AntiLag|AMD Radeon Anti-Lag 2: menos retardo entre tu entrada y la imagen.\nSolo tarjetas AMD con controlador de 2024 o posterior (RX 6000 en adelante). Funciona con Frame generation Off o FSR 2x (para 60 estables: frame rate '30 game, 60 shown' con Frame generation FSR 2x); no con XeSS, ANR ni la generaci\u00f3n de fotogramas de OptiScaler.
 help.CrashFix|Correcci\u00f3n para tarjetas AMD que se cierran con 'device removed' unos segundos despu\u00e9s de entrar al mundo (sobre todo RX 6000; tambi\u00e9n ayud\u00f3 a una RX 9000 en la tienda de armas).\nAuto: activada en RX 6000. On: en toda tarjeta AMD: el\u00edgela si el juego se cierra en la tienda de armas, al bucear o en el campo de tiro (puede hacer parpadear las sombras en RX 9000). El primer inicio tras un cambio reconstruye los shaders. Off: solo si da problemas. Sin efecto en NVIDIA o Intel.
 help.CompileThreads|Elige cu\u00e1ntos hilos de CPU se usan al compilar shaders y al jugar. Auto se adapta a la CPU y la GPU. Max usa hasta 32 hilos, Fewer cerca de la mitad y Few una cuarta parte. La memoria y el controlador pueden limitar el uso. Si la compilaci\u00f3n falla, prueba Few.
+help.ShaderOptimizer|Auto aplica PLACE al shader de sondas de luz en las RX 6000. El resto de las GPU conserva sus ajustes habituales. Original omite las funciones experimentales. Combinado aplica PLACE y despu\u00e9s Split Joins.
+probe.newest|Requiere el motor actual.
+probe.override|JAXE_PROBE_OPT en los ajustes avanzados controla esta opci\u00f3n.
 help.DepthOfField|La profundidad de campo del juego (el fondo o el primer plano se desenfocan alrededor de lo enfocado, al apuntar, en escenas y en la c\u00e1mara del tel\u00e9fono). Desactivada por defecto: todo n\u00edtido. Cambiarla reconstruye unos pocos shaders una vez (segundos).
-help.Window|Borderless: llena la pantalla sin cambiar el modo de pantalla (lo mejor con Alt+Tab). Fullscreen: toma la pantalla. Windowed: una ventana normal.\nBorderless (No Signal fix): solo para monitores de 240Hz+ que se quedan en negro ('No Signal') en el juego: hace que Windows siga componiendo la imagen (algo menos fluido).
+help.Window|Fullscreen usa Borderless.\nWindowed muestra una ventana con marco. Alt+Enter alterna entre ventana y pantalla completa.\nSi un monitor de 240 Hz o m\u00e1s pierde la se\u00f1al, prueba Borderless (No Signal fix). Deja un p\u00edxel libre abajo y puede mostrar la barra de tareas.
 help.Controls|Auto: rat\u00f3n y teclado con apuntado 1:1 hasta que se use un mando. Mouse and keyboard: siempre. Controller only: rat\u00f3n y teclado desactivados.\nF10 > Controls reasigna teclas en el juego.
 help.Overlay|Muestra el panel de rendimiento F9 desde el inicio (fps, escalador, generaci\u00f3n de fotogramas, RT, Anti-Lag, memoria). F9 lo activa o desactiva en el juego de todos modos.
 nr.native|Native Mochi (experimental)
@@ -6403,9 +6567,13 @@ msg.resetAll|\u00bfDevolver todos los ajustes del launcher a sus valores predete
 msg.resetAllDone|Todos los ajustes del launcher han vuelto a sus valores predeterminados.
 msg.slotSaved|Opciones actuales guardadas en la ranura {0}.
 msg.slotLoaded|Ranura {0} cargada.
+msg.commitLimit|Windows alcanz\u00f3 el l\u00edmite de memoria comprometida (error 1455). Cierra otras aplicaciones y comprueba el espacio libre en disco y la configuraci\u00f3n del archivo de paginaci\u00f3n antes de volver a intentarlo.
+msg.commitRequest|Windows rechaz\u00f3 una solicitud de {0} bytes para la carga de datos. Despu\u00e9s fall\u00f3 otra asignaci\u00f3n de {1} bytes.
+msg.commitSample|En ese momento, la memoria comprometida del sistema era de {0:F1} de {1:F1} MiB.
 msg.slotEmpty|La ranura {0} est\u00e1 vac\u00eda. Configura todo a tu gusto y pulsa antes Guardar ranura {0}.
 msg.slotFail|No se pudo guardar la ranura: {0}
 msg.parameterError|PowerShell no pudo ejecutar un comando del lanzador. Comprueba que la unidad est\u00e9 disponible. Extrae el ZIP completo de Jaxe en una carpeta nueva con permiso de escritura y vuelve a intentarlo. Si se repite, incluye estos datos en tu informe.
+msg.quotaError|Windows ha alcanzado un l\u00edmite de recursos. Espera un momento y vuelve a intentarlo. Si se repite, reinicia el lanzador e indica qu\u00e9 estabas haciendo al informar del error.
 ui.close|Cerrar
 ctl.title|Controles - teclado, rat\u00f3n y atajos
 ctl.note|Distribuci\u00f3n predeterminada (v2026.12.09.2) para la disposici\u00f3n de mando 1/3. Reasigna en vivo en el juego con F10 -> Controls (F10 -> Controls -> Reset restaura los valores predeterminados) o edita bin\\bindings.ini (teclas separadas por comas).
@@ -6431,6 +6599,12 @@ sw.genUnknown|generaci\u00f3n desconocida
 g.On foot|A pie
 g.In a vehicle|En veh\u00edculo
 g.Everywhere|En todas partes
+g.Safe drilling and light revs|Taladrar cajas fuertes y acelerar suavemente
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|A pie, suelta el acelerador. Mant\u00e9n pulsada la letra O para usar RT al 50 %.
+g.Keep holding O. Press 9 for less or 0 for more.|Sin soltar O, pulsa 9 para reducir o 0 para aumentar la presi\u00f3n.
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|Mant\u00e9n U para usar LT al 50 %. Pulsa 7 para reducir o 8 para aumentar la presi\u00f3n.
+g.Full RT to hook the cable when the drill is detected.|RT al m\u00e1ximo para enganchar el cable cuando se detecta el taladro.
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|Revisa Light RT y Light LT en Controles. En configuraciones antiguas puede haber teclas sin asignar.
 g.jaxe keys|Teclas de jaxe
 g.Launcher hotkeys|Atajos del launcher
 g.W A S D / Mouse|W A S D / Rat\u00f3n
@@ -6470,7 +6644,7 @@ g.Accept / Back|Aceptar / Atr\u00e1s
 g.Mouse moves the right stick (lockpicking, carjacking, fishing)|El rat\u00f3n mueve el stick derecho (ganz\u00faa, robo de coches, pesca)
 g.Right stick by keys|Stick derecho con teclas
 g.In-game settings and key rebinding|Ajustes del juego y reasignaci\u00f3n de teclas
-g.Performance panel (Full -> FPS only -> Off)|Panel de rendimiento (Completo -> Solo FPS -> Off)
+g.Performance panel (Compact -> Full -> FPS only -> Strip -> Off)|Panel de rendimiento (Compacto -> Completo -> Solo FPS -> Barra -> Oculto)
 g.Copy the current frame (panel included) to the clipboard|Copia el fotograma actual (con el panel) al portapapeles
 g.FasterMP server browser (when enabled)|Servidores de FasterMP (si est\u00e1 activado)
 g.Mouse capture toggle|Alterna la captura del rat\u00f3n
@@ -6551,6 +6725,11 @@ search.found.many|{0} r\u00e9glages trouv\u00e9s dans Graphismes, D\u00e9tails e
 slot.Load|Charger
 slot.Save|Enregistrer
 slot.word|Empl.
+slot.rename|Renommer la configuration
+slot.hint|Double-cliquez ou appuyez sur F2 pour renommer.
+slot.reset|Laissez le nom vide pour afficher {0}.
+slot.cancel|Annuler
+msg.slotInvalid|Le fichier profiles.json est invalide.
 slot.load3|Charger Empl. 3
 slot.save3|Enregistrer Empl. 3
 slot.load4|Charger Empl. 4
@@ -6571,6 +6750,8 @@ ui.profileReset|Choisir une carte r\u00e9initialise les r\u00e9glages du profil.
 lbl.ProfileRules|Profils automatiques
 opt.Classic|Classique
 opt.Updated|Actualis\u00e9
+opt.Original|Original
+opt.Combined|Combin\u00e9
 help.ProfileRules|Le mode classique conserve les anciens r\u00e9glages automatiques. Le mode actualis\u00e9 utilise le GPU du moteur et ajuste les d\u00e9tails, la r\u00e9solution, l\u2019\u00e9chelle et la limite d\u2019images par seconde. Vos choix manuels sont conserv\u00e9s.
 ui.confirmDetect|R\u00e9initialiser les graphismes, les d\u00e9tails, la limite d\u2019images par seconde et la g\u00e9n\u00e9ration d\u2019images avec le profil actualis\u00e9 ? Pour conserver vos choix, utilisez Graphismes > Profils automatiques.
 play.prof.High end|Haut de gamme \u2014 Series X\nD\u00e9tail complet et ray tracing, 1080p, FSR 4 en taille native (anti-aliasing seul), limite de 60 FPS. Pour cartes de 12 Go+ et 24 Go+ de RAM.
@@ -6634,6 +6815,7 @@ lbl.FirstPerson|Vue premi\u00e8re personne
 lbl.Overlay|Panneau F9 au lancement
 lbl.Compile|Compiler shaders en jeu
 lbl.CompileThreads|Threads de compilation
+lbl.ShaderOptimizer|Optimiseur de shaders
 lbl.ModMenu|Menu de mods (VISE, F5)
 lbl.Intro|\u00c9crans de d\u00e9marrage
 lbl.Ultimate|\u00c9dition Ultimate
@@ -6650,8 +6832,11 @@ help.FrameGen|Images suppl\u00e9mentaires g\u00e9n\u00e9r\u00e9es entre celles d
 help.AntiLag|AMD Radeon Anti-Lag 2 : moins de d\u00e9lai entre votre commande et l'image.\nCartes AMD avec pilote 2024 ou plus r\u00e9cent uniquement (RX 6000 et plus). Fonctionne avec Frame generation Off ou FSR 2x (pour 60 affich\u00e9s stables : cadence '30 game, 60 shown' avec Frame generation FSR 2x) ; pas avec XeSS, ANR ni la g\u00e9n\u00e9ration d'images d'OptiScaler.
 help.CrashFix|Correctif pour les cartes AMD qui plantent avec 'device removed' quelques secondes apr\u00e8s l'entr\u00e9e dans le monde (surtout RX 6000 ; a aussi aid\u00e9 une RX 9000 \u00e0 l'armurerie).\nAuto : activ\u00e9 sur RX 6000. On : toute carte AMD : \u00e0 choisir si le jeu plante \u00e0 l'armurerie, en plong\u00e9e ou au stand de tir (peut faire scintiller les ombres sur RX 9000). Le premier lancement apr\u00e8s un changement reconstruit les shaders. Off : seulement en cas de probl\u00e8me. Sans effet sur NVIDIA ou Intel.
 help.CompileThreads|R\u00e8gle le nombre de threads CPU pour la compilation des shaders et le jeu. Auto s\u2019adapte au CPU et au GPU. Max utilise jusqu\u2019\u00e0 32 threads, Fewer environ la moiti\u00e9 et Few un quart. La m\u00e9moire et le pilote peuvent limiter la compilation. En cas de plantage, essayez Few.
+help.ShaderOptimizer|Auto applique PLACE au shader des sondes de lumi\u00e8re sur les RX 6000. Les autres GPU gardent leurs r\u00e9glages habituels. Original d\u00e9sactive les passes exp\u00e9rimentales. Combin\u00e9 applique PLACE puis Split Joins.
+probe.newest|N\u00e9cessite le moteur actuel.
+probe.override|JAXE_PROBE_OPT dans les options avanc\u00e9es contr\u00f4le ce r\u00e9glage.
 help.DepthOfField|La profondeur de champ du jeu (l'arri\u00e8re-plan ou le premier plan flous autour de ce qui est net, en vis\u00e9e, en cin\u00e9matique et avec l'appareil photo du t\u00e9l\u00e9phone). D\u00e9sactiv\u00e9e par d\u00e9faut : tout est net. La changer reconstruit quelques shaders une fois (quelques secondes).
-help.Window|Borderless : remplit l'\u00e9cran sans changer le mode d'affichage (id\u00e9al avec Alt+Tab). Fullscreen : prend l'affichage. Windowed : une fen\u00eatre normale.\nBorderless (No Signal fix) : seulement pour les \u00e9crans 240Hz+ qui passent au noir ('No Signal') en jeu : Windows continue de composer l'image (un peu moins fluide).
+help.Window|Fullscreen utilise Borderless.\nWindowed affiche une fen\u00eatre avec bordure. Alt+Enter permet de passer du mode fen\u00eatr\u00e9 au plein \u00e9cran.\nEn cas de perte de signal \u00e0 240 Hz ou plus, essayez Borderless (No Signal fix). La fen\u00eatre est r\u00e9duite d'un pixel en hauteur et la barre des t\u00e2ches peut rester visible.
 help.Controls|Auto : souris et clavier avec vis\u00e9e 1:1 jusqu'\u00e0 l'usage d'une manette. Mouse and keyboard : toujours. Controller only : souris et clavier d\u00e9sactiv\u00e9s.\nF10 > Controls r\u00e9assigne les touches en jeu.
 help.Overlay|Affiche le panneau de performance F9 d\u00e8s le d\u00e9but (FPS, upscaler, g\u00e9n\u00e9ration d'images, RT, Anti-Lag, m\u00e9moire). F9 l'active ou le d\u00e9sactive de toute fa\u00e7on en jeu.
 nr.native|Native Mochi (exp\u00e9rimental)
@@ -6745,9 +6930,13 @@ msg.resetAll|Remettre tous les r\u00e9glages du launcher par d\u00e9faut ? (Le d
 msg.resetAllDone|Tous les r\u00e9glages du launcher sont revenus par d\u00e9faut.
 msg.slotSaved|Choix actuels enregistr\u00e9s dans l'emplacement {0}.
 msg.slotLoaded|Emplacement {0} charg\u00e9.
+msg.commitLimit|Windows a atteint sa limite de m\u00e9moire engag\u00e9e (erreur 1455). Fermez les autres applications et v\u00e9rifiez l\u2019espace disque libre et les param\u00e8tres du fichier d\u2019\u00e9change avant de r\u00e9essayer.
+msg.commitRequest|Windows a refus\u00e9 une demande de {0} octets pour le chargement de donn\u00e9es. Une allocation ult\u00e9rieure de {1} octets a \u00e9chou\u00e9.
+msg.commitSample|Au moment du refus, le syst\u00e8me avait engag\u00e9 environ {0:F1} sur {1:F1} Mio.
 msg.slotEmpty|L'emplacement {0} est vide. R\u00e9glez tout \u00e0 votre go\u00fbt, puis cliquez d'abord sur Enregistrer l'emplacement {0}.
 msg.slotFail|Impossible d'enregistrer l'emplacement : {0}
 msg.parameterError|PowerShell n\u2019a pas pu ex\u00e9cuter une commande du lanceur. V\u00e9rifiez que le lecteur est accessible. Extrayez tout le ZIP de Jaxe dans un nouveau dossier accessible en \u00e9criture et r\u00e9essayez. Si le probl\u00e8me persiste, joignez les d\u00e9tails ci-dessous \u00e0 votre rapport.
+msg.quotaError|Windows a atteint une limite de ressources. Patientez un instant et r\u00e9essayez. Si le probl\u00e8me persiste, red\u00e9marrez le lanceur et indiquez dans votre rapport ce que vous faisiez au moment de l\u2019erreur.
 ui.close|Fermer
 ctl.title|Commandes - clavier, souris et raccourcis
 ctl.note|Disposition par d\u00e9faut (v2026.12.09.2) pour la disposition de manette 1/3. R\u00e9assignez en direct en jeu via F10 -> Controls (F10 -> Controls -> Reset r\u00e9tablit les valeurs par d\u00e9faut) ou modifiez bin\\bindings.ini (touches s\u00e9par\u00e9es par des virgules).
@@ -6773,6 +6962,12 @@ sw.genUnknown|g\u00e9n\u00e9ration inconnue
 g.On foot|\u00c0 pied
 g.In a vehicle|En v\u00e9hicule
 g.Everywhere|Partout
+g.Safe drilling and light revs|Per\u00e7age de coffres et acc\u00e9l\u00e9ration l\u00e9g\u00e8re
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|\u00c0 pied, rel\u00e2chez l\u2019acc\u00e9l\u00e9rateur. Maintenez la lettre O pour enfoncer RT \u00e0 50 %.
+g.Keep holding O. Press 9 for less or 0 for more.|Gardez O enfonc\u00e9. Appuyez sur 9 pour r\u00e9duire la pression ou sur 0 pour l\u2019augmenter.
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|Maintenez U pour enfoncer LT \u00e0 50 %. R\u00e9duisez la pression avec 7 ou augmentez-la avec 8.
+g.Full RT to hook the cable when the drill is detected.|RT \u00e0 fond pour accrocher le c\u00e2ble quand la perceuse est d\u00e9tect\u00e9e.
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|V\u00e9rifiez Light RT et Light LT dans Commandes. Certaines touches peuvent \u00eatre libres sur les anciennes configurations.
 g.jaxe keys|Touches jaxe
 g.Launcher hotkeys|Raccourcis du launcher
 g.W A S D / Mouse|W A S D / Souris
@@ -6812,7 +7007,7 @@ g.Accept / Back|Valider / Retour
 g.Mouse moves the right stick (lockpicking, carjacking, fishing)|La souris d\u00e9place le stick droit (crochetage, vol de voiture, p\u00eache)
 g.Right stick by keys|Stick droit au clavier
 g.In-game settings and key rebinding|R\u00e9glages du jeu et r\u00e9assignation des touches
-g.Performance panel (Full -> FPS only -> Off)|Panneau de performance (Complet -> FPS seul -> Off)
+g.Performance panel (Compact -> Full -> FPS only -> Strip -> Off)|Panneau de performances (Compact -> Complet -> FPS seuls -> Bandeau -> Masqu\u00e9)
 g.Copy the current frame (panel included) to the clipboard|Copie l'image actuelle (panneau inclus) dans le presse-papiers
 g.FasterMP server browser (when enabled)|Serveurs FasterMP (si activ\u00e9)
 g.Mouse capture toggle|Bascule la capture de la souris
@@ -6892,6 +7087,11 @@ search.found.many|{0} ajustes encontrados em Gr\u00e1ficos, Detalhe e Sistema. A
 slot.Load|Carregar
 slot.Save|Salvar
 slot.word|Slot
+slot.rename|Renomear configura\u00e7\u00e3o
+slot.hint|Clique duas vezes ou pressione F2 para renomear.
+slot.reset|Deixe o nome em branco para mostrar {0}.
+slot.cancel|Cancelar
+msg.slotInvalid|O arquivo profiles.json \u00e9 inv\u00e1lido.
 slot.load3|Carregar Slot 3
 slot.save3|Salvar Slot 3
 slot.load4|Carregar Slot 4
@@ -6912,6 +7112,8 @@ ui.profileReset|Selecionar uma placa restaura os ajustes do perfil. As corre\u00
 lbl.ProfileRules|Perfis autom\u00e1ticos
 opt.Classic|Cl\u00e1ssico
 opt.Updated|Atualizado
+opt.Original|Original
+opt.Combined|Combinado
 help.ProfileRules|O modo cl\u00e1ssico mant\u00e9m os ajustes autom\u00e1ticos anteriores. O atualizado usa a GPU do motor e ajusta detalhes, resolu\u00e7\u00e3o, escala e limite de FPS. Suas escolhas manuais s\u00e3o mantidas.
 ui.confirmDetect|Redefinir gr\u00e1ficos, detalhes, limite de FPS e gera\u00e7\u00e3o de quadros com o perfil atualizado? Para manter suas escolhas, use Gr\u00e1ficos > Perfis autom\u00e1ticos.
 play.prof.High end|Alto desempenho \u2014 Series X\nDetalhe total e ray tracing, 1080p, FSR 4 em tamanho nativo (s\u00f3 antialiasing), limite de 60 FPS. Para placas de 12 GB+ e 24 GB+ de RAM.
@@ -6975,6 +7177,7 @@ lbl.FirstPerson|Primeira pessoa
 lbl.Overlay|Painel F9 ao iniciar
 lbl.Compile|Compila\u00e7\u00e3o de shaders
 lbl.CompileThreads|Threads de shaders
+lbl.ShaderOptimizer|Otimizador de shaders
 lbl.ModMenu|Menu de mods (VISE, F5)
 lbl.Intro|Telas de inicializa\u00e7\u00e3o
 lbl.Ultimate|Edi\u00e7\u00e3o Ultimate
@@ -6991,8 +7194,11 @@ help.FrameGen|Quadros extras gerados entre os do jogo: movimento mais fluido, n\
 help.AntiLag|AMD Radeon Anti-Lag 2: menos atraso entre o seu comando e a imagem.\nS\u00f3 placas AMD com driver de 2024 ou mais novo (RX 6000 em diante). Funciona com Frame generation Off ou FSR 2x (para 60 est\u00e1veis: frame rate '30 game, 60 shown' com Frame generation FSR 2x); n\u00e3o funciona com XeSS, ANR nem com a gera\u00e7\u00e3o de quadros do OptiScaler.
 help.CrashFix|Corre\u00e7\u00e3o para placas AMD que fecham com 'device removed' alguns segundos depois de entrar no mundo (principalmente RX 6000; tamb\u00e9m ajudou uma RX 9000 na loja de armas).\nAuto: ligada nas RX 6000. On: em toda placa AMD: escolha se o jogo fecha na loja de armas, ao mergulhar ou no estande de tiro (pode fazer sombras piscarem na RX 9000). A primeira inicializa\u00e7\u00e3o ap\u00f3s a troca refaz os shaders. Off: s\u00f3 se der problema. Sem efeito em NVIDIA ou Intel.
 help.CompileThreads|Define quantas threads da CPU s\u00e3o usadas para compilar shaders e jogar. Auto se adapta \u00e0 CPU e \u00e0 GPU. Max usa at\u00e9 32 threads, Fewer cerca de metade e Few um quarto. A mem\u00f3ria e o driver podem limitar o uso. Se a compila\u00e7\u00e3o falhar, tente Few.
+help.ShaderOptimizer|Auto aplica PLACE ao shader das sondas de luz nas RX 6000. Outras GPUs mant\u00eam os ajustes habituais. Original desativa as etapas experimentais. Combinado aplica PLACE e depois Split Joins.
+probe.newest|Requer o motor atual.
+probe.override|JAXE_PROBE_OPT nas op\u00e7\u00f5es avan\u00e7adas controla este ajuste.
 help.DepthOfField|A profundidade de campo do jogo (o fundo ou o primeiro plano ficam desfocados ao redor do que est\u00e1 em foco, ao mirar, em cenas e na c\u00e2mera do celular). Desligada por padr\u00e3o: tudo n\u00edtido. Mudar isso refaz alguns shaders uma vez (segundos).
-help.Window|Borderless: preenche a tela sem trocar o modo de v\u00eddeo (melhor com Alt+Tab). Fullscreen: assume a tela. Windowed: uma janela normal.\nBorderless (No Signal fix): s\u00f3 para monitores de 240Hz+ que ficam pretos ('No Signal') no jogo: mant\u00e9m o Windows compondo a imagem (um pouco menos fluido).
+help.Window|Fullscreen usa Borderless.\nWindowed abre uma janela com bordas. Alt+Enter alterna entre janela e tela cheia.\nSe um monitor de 240 Hz ou mais perder o sinal, experimente Borderless (No Signal fix). A janela fica um pixel mais baixa e a barra de tarefas pode aparecer.
 help.Controls|Auto: mouse e teclado com mira 1:1 at\u00e9 usar um controle. Mouse and keyboard: sempre. Controller only: mouse e teclado desligados.\nF10 > Controls reatribui as teclas no jogo.
 help.Overlay|Mostra o painel de desempenho F9 desde o in\u00edcio (FPS, upscaler, gera\u00e7\u00e3o de quadros, RT, Anti-Lag, mem\u00f3ria). O F9 liga e desliga no jogo de qualquer forma.
 nr.native|Native Mochi (experimental)
@@ -7086,9 +7292,13 @@ msg.resetAll|Voltar todos os ajustes do launcher ao padr\u00e3o? (A pasta do jog
 msg.resetAllDone|Todos os ajustes do launcher voltaram ao padr\u00e3o.
 msg.slotSaved|Escolhas atuais salvas no Slot {0}.
 msg.slotLoaded|Slot {0} carregado.
+msg.commitLimit|O Windows atingiu o limite de mem\u00f3ria comprometida (erro 1455). Feche outros aplicativos e verifique o espa\u00e7o livre em disco e as configura\u00e7\u00f5es do arquivo de pagina\u00e7\u00e3o antes de tentar novamente.
+msg.commitRequest|O Windows recusou uma solicita\u00e7\u00e3o de {0} bytes para carregar dados. Depois, uma aloca\u00e7\u00e3o de {1} bytes falhou.
+msg.commitSample|Perto do momento da recusa, o sistema tinha {0:F1} de {1:F1} MiB de mem\u00f3ria comprometida.
 msg.slotEmpty|O Slot {0} est\u00e1 vazio. Configure tudo do seu jeito e clique antes em Salvar Slot {0}.
 msg.slotFail|N\u00e3o foi poss\u00edvel salvar o slot: {0}
 msg.parameterError|O PowerShell n\u00e3o conseguiu executar um comando do inicializador. Verifique se a unidade est\u00e1 dispon\u00edvel. Extraia todo o ZIP do Jaxe em uma nova pasta com permiss\u00e3o de grava\u00e7\u00e3o e tente novamente. Se o erro persistir, inclua os dados abaixo no relat\u00f3rio.
+msg.quotaError|O Windows atingiu um limite de recursos. Aguarde um momento e tente novamente. Se o problema persistir, reinicie o inicializador e informe o que estava fazendo ao relatar o erro.
 ui.close|Fechar
 ctl.title|Controles - teclado, mouse e atalhos
 ctl.note|Layout padr\u00e3o (v2026.12.09.2) para o layout de controle 1/3. Reatribua ao vivo no jogo com F10 -> Controls (F10 -> Controls -> Reset restaura o padr\u00e3o) ou edite bin\\bindings.ini (teclas separadas por v\u00edrgula).
@@ -7114,6 +7324,12 @@ sw.genUnknown|gera\u00e7\u00e3o desconhecida
 g.On foot|A p\u00e9
 g.In a vehicle|Em ve\u00edculo
 g.Everywhere|Em qualquer lugar
+g.Safe drilling and light revs|Furar cofres e acelerar de leve
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|A p\u00e9, solte o acelerador. Segure a letra O para usar RT a 50%.
+g.Keep holding O. Press 9 for less or 0 for more.|Continue segurando O. Pressione 9 para diminuir ou 0 para aumentar a press\u00e3o.
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|Segure U para usar LT a 50%. Pressione 7 para diminuir ou 8 para aumentar a press\u00e3o.
+g.Full RT to hook the cable when the drill is detected.|RT at\u00e9 o fim para prender o cabo quando a furadeira for detectada.
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|Confira Light RT e Light LT em Controles. Perfis antigos podem ter teclas sem atribui\u00e7\u00e3o.
 g.jaxe keys|Teclas do jaxe
 g.Launcher hotkeys|Atalhos do launcher
 g.W A S D / Mouse|W A S D / Mouse
@@ -7153,7 +7369,7 @@ g.Accept / Back|Aceitar / Voltar
 g.Mouse moves the right stick (lockpicking, carjacking, fishing)|O mouse move o anal\u00f3gico direito (arrombar, roubar carros, pescar)
 g.Right stick by keys|Anal\u00f3gico direito pelas teclas
 g.In-game settings and key rebinding|Ajustes do jogo e reatribui\u00e7\u00e3o de teclas
-g.Performance panel (Full -> FPS only -> Off)|Painel de desempenho (Completo -> S\u00f3 FPS -> Off)
+g.Performance panel (Compact -> Full -> FPS only -> Strip -> Off)|Painel de desempenho (Compacto -> Completo -> S\u00f3 FPS -> Barra -> Oculto)
 g.Copy the current frame (panel included) to the clipboard|Copia o quadro atual (com o painel) para a \u00e1rea de transfer\u00eancia
 g.FasterMP server browser (when enabled)|Servidores do FasterMP (quando ativado)
 g.Mouse capture toggle|Alterna a captura do mouse
@@ -7233,6 +7449,11 @@ search.found.many|\u5728\u56fe\u5f62\u3001\u7ec6\u8282\u548c\u7cfb\u7edf\u4e2d\u
 slot.Load|\u8bfb\u53d6
 slot.Save|\u4fdd\u5b58
 slot.word|\u5b58\u6863\u69fd
+slot.rename|\u91cd\u547d\u540d\u914d\u7f6e
+slot.hint|\u53cc\u51fb\u6216\u6309 F2 \u91cd\u547d\u540d\u3002
+slot.reset|\u5c06\u540d\u79f0\u7559\u7a7a\u5373\u53ef\u663e\u793a\u201c{0}\u201d\u3002
+slot.cancel|\u53d6\u6d88
+msg.slotInvalid|profiles.json \u65e0\u6548\u3002
 slot.load3|\u8bfb\u53d6 \u5b58\u6863\u69fd 3
 slot.save3|\u4fdd\u5b58 \u5b58\u6863\u69fd 3
 slot.load4|\u8bfb\u53d6 \u5b58\u6863\u69fd 4
@@ -7253,6 +7474,8 @@ ui.profileReset|\u9009\u62e9\u663e\u5361\u4f1a\u91cd\u7f6e\u914d\u7f6e\u6587\u4e
 lbl.ProfileRules|\u81ea\u52a8\u914d\u7f6e
 opt.Classic|\u7ecf\u5178
 opt.Updated|\u65b0\u7248
+opt.Original|\u539f\u59cb
+opt.Combined|\u7ec4\u5408
 help.ProfileRules|\u7ecf\u5178\u6a21\u5f0f\u4fdd\u7559\u539f\u6765\u7684\u81ea\u52a8\u8bbe\u7f6e\u3002\u65b0\u7248\u4f7f\u7528\u5f15\u64ce\u9009\u4e2d\u7684 GPU\uff0c\u8c03\u6574\u7ec6\u8282\u3001\u5206\u8fa8\u7387\u3001\u6e32\u67d3\u6bd4\u4f8b\u548c\u5e27\u7387\u4e0a\u9650\u3002\u624b\u52a8\u9009\u62e9\u7684\u8bbe\u7f6e\u4f1a\u4fdd\u7559\u3002
 ui.confirmDetect|\u4f7f\u7528\u65b0\u7248\u914d\u7f6e\u91cd\u7f6e\u56fe\u5f62\u3001\u7ec6\u8282\u3001\u5e27\u7387\u4e0a\u9650\u548c\u5e27\u751f\u6210\u8bbe\u7f6e\uff1f\u5982\u9700\u4fdd\u7559\u624b\u52a8\u9009\u62e9\uff0c\u8bf7\u4f7f\u7528\u201c\u56fe\u5f62 > \u81ea\u52a8\u914d\u7f6e\u201d\u3002
 play.prof.High end|\u9ad8\u7aef \u2014 Series X\n\u6e38\u620f\u5b8c\u6574\u7ec6\u8282\u4e0e\u5149\u7ebf\u8ffd\u8e2a\uff0c1080p\uff0cFSR 4 \u539f\u751f\u5c3a\u5bf8\uff08\u4ec5\u6297\u952f\u9f7f\uff09\uff0c60 fps \u4e0a\u9650\u3002\u9002\u7528\u4e8e 12 GB+ \u663e\u5361\u300124 GB+ \u5185\u5b58\u3002
@@ -7315,6 +7538,7 @@ lbl.FirstPerson|\u7b2c\u4e00\u4eba\u79f0\u89c6\u89d2
 lbl.Overlay|\u542f\u52a8\u65f6\u663e\u793a F9 \u9762\u677f
 lbl.Compile|\u6e38\u620f\u4e2d\u7f16\u8bd1\u7740\u8272\u5668
 lbl.CompileThreads|\u7740\u8272\u5668\u7f16\u8bd1\u7ebf\u7a0b\u6570
+lbl.ShaderOptimizer|\u7740\u8272\u5668\u4f18\u5316\u5668
 lbl.ModMenu|Mod \u83dc\u5355 (VISE, F5)
 lbl.Intro|\u542f\u52a8\u753b\u9762
 lbl.Ultimate|\u7ec8\u6781\u7248
@@ -7326,9 +7550,13 @@ msg.resetAll|\u5c06\u6240\u6709\u542f\u52a8\u5668\u8bbe\u7f6e\u6062\u590d\u4e3a\
 msg.resetAllDone|\u6240\u6709\u542f\u52a8\u5668\u8bbe\u7f6e\u5df2\u6062\u590d\u4e3a\u9ed8\u8ba4\u503c\u3002
 msg.slotSaved|\u5df2\u5c06\u5f53\u524d\u9009\u62e9\u4fdd\u5b58\u5230\u5b58\u6863\u69fd {0}\u3002
 msg.slotLoaded|\u5df2\u8bfb\u53d6\u5b58\u6863\u69fd {0}\u3002
+msg.commitLimit|Windows \u5df2\u8fbe\u5230\u5185\u5b58\u63d0\u4ea4\u4e0a\u9650\uff08\u9519\u8bef 1455\uff09\u3002\u8bf7\u5173\u95ed\u5176\u4ed6\u5e94\u7528\uff0c\u68c0\u67e5\u78c1\u76d8\u53ef\u7528\u7a7a\u95f4\u548c\u5206\u9875\u6587\u4ef6\u8bbe\u7f6e\uff0c\u7136\u540e\u91cd\u8bd5\u3002
+msg.commitRequest|Windows \u62d2\u7edd\u4e86\u6d41\u5f0f\u52a0\u8f7d\u6570\u636e\u6240\u9700\u7684 {0} \u5b57\u8282\u5185\u5b58\u8bf7\u6c42\u3002\u968f\u540e\u5206\u914d {1} \u5b57\u8282\u5185\u5b58\u5931\u8d25\u3002
+msg.commitSample|\u8bf7\u6c42\u88ab\u62d2\u65f6\uff0c\u7cfb\u7edf\u5df2\u63d0\u4ea4\u7ea6 {0:F1} MiB\uff0c\u4e0a\u9650\u4e3a {1:F1} MiB\u3002
 msg.slotEmpty|\u5b58\u6863\u69fd {0} \u4e3a\u7a7a\u3002\u8bf7\u5148\u6309\u559c\u597d\u8bbe\u7f6e\u597d\uff0c\u518d\u70b9\u51fb\u201c\u4fdd\u5b58 \u5b58\u6863\u69fd {0}\u201d\u3002
 msg.slotFail|\u65e0\u6cd5\u4fdd\u5b58\u5b58\u6863\u69fd\uff1a{0}
 msg.parameterError|PowerShell \u65e0\u6cd5\u6267\u884c\u542f\u52a8\u5668\u547d\u4ee4\u3002\u8bf7\u68c0\u67e5\u9a71\u52a8\u5668\u662f\u5426\u53ef\u7528\u3002\u5c06 Jaxe ZIP \u538b\u7f29\u5305\u5b8c\u6574\u89e3\u538b\u5230\u4e00\u4e2a\u65b0\u7684\u53ef\u5199\u6587\u4ef6\u5939\uff0c\u7136\u540e\u91cd\u8bd5\u3002\u5982\u679c\u95ee\u9898\u518d\u6b21\u51fa\u73b0\uff0c\u8bf7\u5728\u62a5\u544a\u4e2d\u9644\u4e0a\u4ee5\u4e0b\u4fe1\u606f\u3002
+msg.quotaError|Windows \u5df2\u8fbe\u5230\u8d44\u6e90\u9650\u5236\u3002\u8bf7\u7a0d\u5019\u518d\u8bd5\u3002\u5982\u679c\u95ee\u9898\u53cd\u590d\u51fa\u73b0\uff0c\u8bf7\u91cd\u542f\u542f\u52a8\u5668\uff0c\u5e76\u5728\u62a5\u544a\u95ee\u9898\u65f6\u8bf4\u660e\u5f53\u65f6\u6b63\u5728\u6267\u884c\u7684\u64cd\u4f5c\u3002
 ui.close|\u5173\u95ed
 ctl.title|\u64cd\u4f5c - \u952e\u76d8\u3001\u9f20\u6807\u4e0e\u5feb\u6377\u952e
 ctl.open|\u6253\u5f00 bindings.ini
@@ -7346,8 +7574,11 @@ help.FrameGen|\u5728\u6e38\u620f\u81ea\u8eab\u7684\u5e27\u4e4b\u95f4\u63d2\u5165
 help.AntiLag|AMD Radeon Anti-Lag 2\uff1a\u964d\u4f4e\u8f93\u5165\u5230\u753b\u9762\u4e4b\u95f4\u7684\u5ef6\u8fdf\u3002\n\u4ec5\u9650\u9a71\u52a8\u4e3a 2024 \u5e74\u6216\u66f4\u65b0\u7248\u672c\u7684 AMD \u663e\u5361\uff08RX 6000 \u53ca\u4ee5\u4e0a\uff09\u3002\u53ef\u4e0e\u5e27\u751f\u6210 Off \u6216 FSR 2x \u642d\u914d\uff08\u8981\u7a33\u5b9a\u663e\u793a 60\uff1a\u5e27\u7387\u9009 '30 game, 60 shown' \u5e76\u642d\u914d\u5e27\u751f\u6210 FSR 2x\uff09\uff1b\u4e0d\u9002\u7528\u4e8e XeSS\u3001ANR \u6216 OptiScaler \u5e27\u751f\u6210\u3002
 help.CrashFix|\u4fee\u590d\u90e8\u5206 AMD \u663e\u5361\u8fdb\u5165\u6e38\u620f\u4e16\u754c\u51e0\u79d2\u540e\u51fa\u73b0 'device removed' \u5d29\u6e83\u7684\u95ee\u9898\uff08\u4e3b\u8981\u662f RX 6000\uff1bRX 9000 \u5728\u67aa\u5e97\u5904\u4e5f\u6709\u6539\u5584\uff09\u3002\nAuto\uff1aRX 6000 \u5f00\u542f\u3002On\uff1a\u6240\u6709 AMD \u663e\u5361\uff1a\u5982\u679c\u6e38\u620f\u5728\u67aa\u5e97\u3001\u6f5c\u6c34\u6216\u9776\u573a\u5d29\u6e83\u5c31\u9009\u5b83\uff08\u5728 RX 9000 \u4e0a\u53ef\u80fd\u5bfc\u81f4\u9634\u5f71\u95ea\u70c1\uff09\u3002\u66f4\u6539\u540e\u7684\u9996\u6b21\u542f\u52a8\u4f1a\u91cd\u65b0\u6784\u5efa\u7740\u8272\u5668\u3002Off\uff1a\u4ec5\u5728\u5b83\u5f15\u53d1\u95ee\u9898\u65f6\u4f7f\u7528\u3002\u5bf9 NVIDIA \u548c Intel \u65e0\u6548\u3002
 help.CompileThreads|\u8bbe\u7f6e\u9884\u7f16\u8bd1\u548c\u6e38\u620f\u4e2d\u7f16\u8bd1\u7740\u8272\u5668\u65f6\u4f7f\u7528\u7684 CPU \u7ebf\u7a0b\u6570\u3002Auto \u6839\u636e CPU \u548c GPU \u81ea\u52a8\u8c03\u6574\u3002Max \u6700\u591a\u4f7f\u7528 32 \u4e2a\u7ebf\u7a0b\uff0cFewer \u4f7f\u7528\u7ea6\u4e00\u534a\uff0cFew \u4f7f\u7528\u7ea6\u56db\u5206\u4e4b\u4e00\u3002\u5b9e\u9645\u6570\u91cf\u53d7\u5185\u5b58\u548c\u9a71\u52a8\u7a0b\u5e8f\u9650\u5236\u3002\u5982\u679c\u7f16\u8bd1\u65f6\u5d29\u6e83\uff0c\u8bf7\u5c1d\u8bd5 Few\u3002
+help.ShaderOptimizer|Auto \u5728 RX 6000 \u7cfb\u5217\u4e0a\u4e3a\u5149\u7167\u63a2\u9488\u7740\u8272\u5668\u542f\u7528 PLACE\u3002\n\u5176\u4ed6 GPU \u4fdd\u6301\u539f\u6709\u8bbe\u7f6e\u3002\u539f\u59cb\u6a21\u5f0f\u7981\u7528\u5b9e\u9a8c\u6027\u4f18\u5316\u3002\u7ec4\u5408\u6a21\u5f0f\u5148\u5e94\u7528 PLACE\uff0c\u518d\u5e94\u7528 Split Joins\u3002
+probe.newest|\u9700\u8981\u4f7f\u7528\u5f53\u524d\u7248\u672c\u7684\u5f15\u64ce\u3002
+probe.override|\u9ad8\u7ea7\u5f00\u5173\u4e2d\u7684 JAXE_PROBE_OPT \u63a7\u5236\u6b64\u8bbe\u7f6e\u3002
 help.DepthOfField|\u6e38\u620f\u7684\u666f\u6df1\u6548\u679c\uff08\u5728\u7784\u51c6\u3001\u8fc7\u573a\u52a8\u753b\u548c\u624b\u673a\u76f8\u673a\u4e2d\uff0c\u5bf9\u7126\u7269\u4f53\u5468\u56f4\u7684\u80cc\u666f\u6216\u524d\u666f\u4f1a\u88ab\u865a\u5316\uff09\u3002\u9ed8\u8ba4 Off\uff1a\u4e00\u5207\u90fd\u6e05\u6670\u3002\u66f4\u6539\u4f1a\u4e00\u6b21\u6027\u91cd\u65b0\u6784\u5efa\u5c11\u91cf\u7740\u8272\u5668\uff08\u51e0\u79d2\u949f\uff09\u3002
-help.Window|Borderless\uff1a\u94fa\u6ee1\u5c4f\u5e55\u4e14\u4e0d\u6539\u53d8\u663e\u793a\u6a21\u5f0f\uff08\u6700\u9002\u5408 Alt+Tab\uff09\u3002Fullscreen\uff1a\u72ec\u5360\u663e\u793a\u5668\u3002Windowed\uff1a\u666e\u901a\u7a97\u53e3\u3002\nBorderless (No Signal fix)\uff1a\u4ec5\u7528\u4e8e\u5728\u6e38\u620f\u4e2d\u4f1a\u9ed1\u5c4f\uff08'No Signal'\uff09\u7684 240Hz+ \u663e\u793a\u5668\uff1a\u8ba9 Windows \u6301\u7eed\u5408\u6210\u753b\u9762\uff08\u7565\u4e0d\u6d41\u7545\uff09\u3002
+help.Window|Fullscreen \u4f7f\u7528 Borderless \u6a21\u5f0f\u3002\nWindowed \u4f7f\u7528\u5e26\u8fb9\u6846\u7684\u7a97\u53e3\u3002\u6309 Alt+Enter \u53ef\u5728\u7a97\u53e3\u548c\u5168\u5c4f\u4e4b\u95f4\u5207\u6362\u3002\n\u5982\u679c 240 Hz \u6216\u66f4\u9ad8\u5237\u65b0\u7387\u7684\u663e\u793a\u5668\u4e22\u5931\u4fe1\u53f7\uff0c\u8bf7\u5c1d\u8bd5 Borderless (No Signal fix)\u3002\u7a97\u53e3\u9ad8\u5ea6\u4f1a\u51cf\u5c11 1 \u50cf\u7d20\uff0c\u4efb\u52a1\u680f\u53ef\u80fd\u4ecd\u7136\u53ef\u89c1\u3002
 help.Controls|Auto\uff1a\u9f20\u6807\u952e\u76d8 1:1 \u7784\u51c6\uff0c\u76f4\u5230\u4f7f\u7528\u624b\u67c4\u4e3a\u6b62\u3002Mouse and keyboard\uff1a\u59cb\u7ec8\u4f7f\u7528\u9f20\u6807\u952e\u76d8\u3002Controller only\uff1a\u5173\u95ed\u9f20\u6807\u952e\u76d8\u3002\nF10 > Controls \u53ef\u5728\u6e38\u620f\u4e2d\u91cd\u65b0\u7ed1\u5b9a\u6309\u952e\u3002
 help.Overlay|\u542f\u52a8\u65f6\u5c31\u663e\u793a F9 \u6027\u80fd\u9762\u677f\uff08\u5e27\u7387\u3001\u653e\u5927\u5668\u3001\u5e27\u751f\u6210\u3001RT\u3001Anti-Lag\u3001\u5185\u5b58\uff09\u3002\u65e0\u8bba\u5982\u4f55\uff0c\u6e38\u620f\u4e2d\u90fd\u53ef\u7528 F9 \u5207\u6362\u3002
 nr.native|Native Mochi (\u5b9e\u9a8c\u6027)
@@ -7440,6 +7671,12 @@ tooldesc.Check Updates|\u67e5\u627e\u66f4\u65b0\u7684\u7248\u672c\u3002\u4f60\u7
 g.On foot|\u6b65\u884c
 g.In a vehicle|\u9a7e\u9a76\u8f7d\u5177
 g.Everywhere|\u901a\u7528
+g.Safe drilling and light revs|\u94bb\u4fdd\u9669\u7bb1\u4e0e\u8f7b\u8e29\u6cb9\u95e8
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|\u6b65\u884c\u65f6\u677e\u5f00\u6cb9\u95e8\u3002\u6309\u4f4f\u5b57\u6bcd O \u5c06 RT \u6309\u5230 50%\u3002
+g.Keep holding O. Press 9 for less or 0 for more.|\u6309\u4f4f O \u4e0d\u653e\u3002\u6309 9 \u51cf\u5c0f\u529b\u5ea6\uff0c\u6309 0 \u589e\u5927\u529b\u5ea6\u3002
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|\u6309\u4f4f U \u5c06 LT \u6309\u5230 50%\u3002\u6309 7 \u51cf\u5c0f\u529b\u5ea6\uff0c\u6309 8 \u589e\u5927\u529b\u5ea6\u3002
+g.Full RT to hook the cable when the drill is detected.|\u68c0\u6d4b\u5230\u7535\u94bb\u65f6\uff0c\u5c06 RT \u6309\u5230\u5e95\u4ee5\u6302\u4e0a\u7f06\u7ef3\u3002
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|\u5728\u63a7\u5236\u8bbe\u7f6e\u4e2d\u67e5\u770b Light RT \u548c Light LT\u3002\u65e7\u914d\u7f6e\u4e2d\u53ef\u80fd\u6709\u672a\u7ed1\u5b9a\u7684\u6309\u952e\u3002
 g.jaxe keys|jaxe \u6309\u952e
 g.Launcher hotkeys|\u542f\u52a8\u5668\u5feb\u6377\u952e
 g.W A S D / Mouse|W A S D / \u9f20\u6807
@@ -7479,7 +7716,7 @@ g.Accept / Back|\u786e\u8ba4 / \u8fd4\u56de
 g.Mouse moves the right stick (lockpicking, carjacking, fishing)|\u9f20\u6807\u63a7\u5236\u53f3\u6447\u6746\uff08\u64ac\u9501\u3001\u52ab\u8f66\u3001\u9493\u9c7c\uff09
 g.Right stick by keys|\u7528\u6309\u952e\u4ee3\u66ff\u53f3\u6447\u6746
 g.In-game settings and key rebinding|\u6e38\u620f\u5185\u8bbe\u7f6e\u4e0e\u6309\u952e\u91cd\u7ed1\u5b9a
-g.Performance panel (Full -> FPS only -> Off)|\u6027\u80fd\u9762\u677f\uff08\u5b8c\u6574 -> \u4ec5 FPS -> \u5173\u95ed\uff09
+g.Performance panel (Compact -> Full -> FPS only -> Strip -> Off)|\u6027\u80fd\u9762\u677f\uff08\u7d27\u51d1 -> \u5b8c\u6574 -> \u4ec5\u5e27\u7387 -> \u6a2a\u6761 -> \u9690\u85cf\uff09
 g.Copy the current frame (panel included) to the clipboard|\u628a\u5f53\u524d\u753b\u9762\uff08\u542b\u9762\u677f\uff09\u590d\u5236\u5230\u526a\u8d34\u677f
 g.FasterMP server browser (when enabled)|FasterMP \u670d\u52a1\u5668\u6d4f\u89c8\u5668\uff08\u542f\u7528\u65f6\uff09
 g.Mouse capture toggle|\u5207\u6362\u9f20\u6807\u6355\u83b7
@@ -7577,6 +7814,11 @@ search.found.many|\u5728\u5716\u5f62\u3001\u7d30\u7bc0\u548c\u7cfb\u7d71\u4e2d\u
 slot.Load|\u8b80\u53d6
 slot.Save|\u5132\u5b58
 slot.word|\u5b58\u6a94\u69fd
+slot.rename|\u91cd\u65b0\u547d\u540d\u8a2d\u5b9a
+slot.hint|\u6309\u5169\u4e0b\u6216\u6309 F2 \u91cd\u65b0\u547d\u540d\u3002
+slot.reset|\u5c07\u540d\u7a31\u7559\u7a7a\u5373\u53ef\u986f\u793a\u300c{0}\u300d\u3002
+slot.cancel|\u53d6\u6d88
+msg.slotInvalid|profiles.json \u7121\u6548\u3002
 slot.load3|\u8b80\u53d6 \u5b58\u6a94\u69fd 3
 slot.save3|\u5132\u5b58 \u5b58\u6a94\u69fd 3
 slot.load4|\u8b80\u53d6 \u5b58\u6a94\u69fd 4
@@ -7597,6 +7839,8 @@ ui.profileReset|\u9078\u64c7\u986f\u793a\u5361\u6703\u91cd\u8a2d\u8a2d\u5b9a\u6a
 lbl.ProfileRules|\u81ea\u52d5\u8a2d\u5b9a\u6a94
 opt.Classic|\u7d93\u5178
 opt.Updated|\u65b0\u7248
+opt.Original|\u539f\u59cb
+opt.Combined|\u7d44\u5408
 help.ProfileRules|\u7d93\u5178\u6a21\u5f0f\u4fdd\u7559\u5148\u524d\u7684\u81ea\u52d5\u8a2d\u5b9a\u3002\u65b0\u7248\u4f7f\u7528\u5f15\u64ce\u9078\u53d6\u7684 GPU\uff0c\u8abf\u6574\u7d30\u7bc0\u3001\u89e3\u6790\u5ea6\u3001\u6e32\u67d3\u6bd4\u4f8b\u548c\u5e40\u7387\u4e0a\u9650\u3002\u624b\u52d5\u9078\u64c7\u7684\u8a2d\u5b9a\u6703\u4fdd\u7559\u3002
 ui.confirmDetect|\u4f7f\u7528\u65b0\u7248\u8a2d\u5b9a\u6a94\u91cd\u8a2d\u5716\u5f62\u3001\u7d30\u7bc0\u3001\u5e40\u7387\u4e0a\u9650\u548c\u5f71\u683c\u751f\u6210\u8a2d\u5b9a\u55ce\uff1f\u82e5\u8981\u4fdd\u7559\u624b\u52d5\u9078\u64c7\uff0c\u8acb\u4f7f\u7528\u300c\u5716\u5f62 > \u81ea\u52d5\u8a2d\u5b9a\u6a94\u300d\u3002
 play.prof.High end|\u9ad8\u968e \u2014 Series X\n\u904a\u6232\u5b8c\u6574\u7d30\u7bc0\u8207\u5149\u7dda\u8ffd\u8e64\uff0c1080p\uff0cFSR 4 \u539f\u751f\u5c3a\u5bf8\uff08\u50c5\u6297\u92f8\u9f52\uff09\uff0c60 fps \u4e0a\u9650\u3002\u9069\u7528\u65bc 12 GB+ \u986f\u793a\u5361\u300124 GB+ \u8a18\u61b6\u9ad4\u3002
@@ -7659,6 +7903,7 @@ lbl.FirstPerson|\u7b2c\u4e00\u4eba\u7a31\u8996\u89d2
 lbl.Overlay|\u555f\u52d5\u6642\u986f\u793a F9 \u9762\u677f
 lbl.Compile|\u904a\u6232\u4e2d\u7de8\u8b6f\u8457\u8272\u5668
 lbl.CompileThreads|\u8457\u8272\u5668\u7de8\u8b6f\u57f7\u884c\u7dd2\u6578
+lbl.ShaderOptimizer|\u8457\u8272\u5668\u6700\u4f73\u5316\u5de5\u5177
 lbl.ModMenu|Mod \u9078\u55ae (VISE, F5)
 lbl.Intro|\u555f\u52d5\u756b\u9762
 lbl.Ultimate|\u7d42\u6975\u7248
@@ -7670,9 +7915,13 @@ msg.resetAll|\u5c07\u6240\u6709\u555f\u52d5\u5668\u8a2d\u5b9a\u6062\u5fa9\u70ba\
 msg.resetAllDone|\u6240\u6709\u555f\u52d5\u5668\u8a2d\u5b9a\u5df2\u6062\u5fa9\u70ba\u9810\u8a2d\u503c\u3002
 msg.slotSaved|\u5df2\u5c07\u76ee\u524d\u7684\u9078\u64c7\u5132\u5b58\u5230\u5b58\u6a94\u69fd {0}\u3002
 msg.slotLoaded|\u5df2\u8b80\u53d6\u5b58\u6a94\u69fd {0}\u3002
+msg.commitLimit|Windows \u5df2\u9054\u8a18\u61b6\u9ad4\u8a8d\u53ef\u4e0a\u9650\uff08\u932f\u8aa4 1455\uff09\u3002\u8acb\u95dc\u9589\u5176\u4ed6\u61c9\u7528\u7a0b\u5f0f\uff0c\u6aa2\u67e5\u53ef\u7528\u78c1\u789f\u7a7a\u9593\u548c\u5206\u9801\u6a94\u8a2d\u5b9a\uff0c\u7136\u5f8c\u91cd\u8a66\u3002
+msg.commitRequest|Windows \u62d2\u7d55\u4e86\u4e32\u6d41\u8f09\u5165\u8cc7\u6599\u6240\u9700\u7684 {0} \u4f4d\u5143\u7d44\u8a18\u61b6\u9ad4\u8981\u6c42\u3002\u4e4b\u5f8c\u914d\u7f6e {1} \u4f4d\u5143\u7d44\u8a18\u61b6\u9ad4\u5931\u6557\u3002
+msg.commitSample|\u8981\u6c42\u906d\u62d2\u6642\uff0c\u7cfb\u7d71\u5df2\u8a8d\u53ef\u7d04 {0:F1} MiB\uff0c\u4e0a\u9650\u70ba {1:F1} MiB\u3002
 msg.slotEmpty|\u5b58\u6a94\u69fd {0} \u662f\u7a7a\u7684\u3002\u8acb\u5148\u4f9d\u559c\u597d\u8a2d\u5b9a\u597d\uff0c\u518d\u9ede\u64ca\u300c\u5132\u5b58 \u5b58\u6a94\u69fd {0}\u300d\u3002
 msg.slotFail|\u7121\u6cd5\u5132\u5b58\u5b58\u6a94\u69fd\uff1a{0}
 msg.parameterError|PowerShell \u7121\u6cd5\u57f7\u884c\u555f\u52d5\u5668\u547d\u4ee4\u3002\u8acb\u78ba\u8a8d\u78c1\u789f\u6a5f\u53ef\u7528\u3002\u5c07 Jaxe ZIP \u58d3\u7e2e\u6a94\u5b8c\u6574\u89e3\u58d3\u7e2e\u5230\u65b0\u7684\u53ef\u5beb\u5165\u8cc7\u6599\u593e\u5f8c\u518d\u8a66\u4e00\u6b21\u3002\u5982\u679c\u554f\u984c\u518d\u6b21\u767c\u751f\uff0c\u8acb\u5728\u56de\u5831\u6642\u9644\u4e0a\u4e0b\u5217\u8cc7\u8a0a\u3002
+msg.quotaError|Windows \u5df2\u9054\u8cc7\u6e90\u4e0a\u9650\u3002\u8acb\u7a0d\u5019\u518d\u8a66\u3002\u5982\u679c\u554f\u984c\u6301\u7e8c\u767c\u751f\uff0c\u8acb\u91cd\u65b0\u555f\u52d5\u555f\u52d5\u5668\uff0c\u4e26\u5728\u56de\u5831\u554f\u984c\u6642\u8aaa\u660e\u7576\u6642\u6b63\u5728\u57f7\u884c\u7684\u64cd\u4f5c\u3002
 ui.close|\u95dc\u9589
 ctl.title|\u64cd\u4f5c - \u9375\u76e4\u3001\u6ed1\u9f20\u8207\u5feb\u901f\u9375
 ctl.open|\u958b\u555f bindings.ini
@@ -7690,8 +7939,11 @@ help.FrameGen|\u5728\u904a\u6232\u81ea\u8eab\u7684\u5e40\u4e4b\u9593\u63d2\u5165
 help.AntiLag|AMD Radeon Anti-Lag 2\uff1a\u964d\u4f4e\u8f38\u5165\u5230\u756b\u9762\u4e4b\u9593\u7684\u5ef6\u9072\u3002\n\u50c5\u9650\u9a45\u52d5\u7a0b\u5f0f\u70ba 2024 \u5e74\u6216\u66f4\u65b0\u7248\u672c\u7684 AMD \u986f\u793a\u5361\uff08RX 6000 \u53ca\u4ee5\u4e0a\uff09\u3002\u53ef\u8207\u5e40\u751f\u6210 Off \u6216 FSR 2x \u642d\u914d\uff08\u8981\u7a69\u5b9a\u986f\u793a 60\uff1a\u5e40\u7387\u9078 '30 game, 60 shown' \u4e26\u642d\u914d\u5e40\u751f\u6210 FSR 2x\uff09\uff1b\u4e0d\u9069\u7528\u65bc XeSS\u3001ANR \u6216 OptiScaler \u5e40\u751f\u6210\u3002
 help.CrashFix|\u4fee\u5fa9\u90e8\u5206 AMD \u986f\u793a\u5361\u9032\u5165\u904a\u6232\u4e16\u754c\u5e7e\u79d2\u5f8c\u51fa\u73fe 'device removed' \u5d29\u6f70\u7684\u554f\u984c\uff08\u4e3b\u8981\u662f RX 6000\uff1bRX 9000 \u5728\u69cd\u5e97\u8655\u4e5f\u6709\u6539\u5584\uff09\u3002\nAuto\uff1aRX 6000 \u958b\u555f\u3002On\uff1a\u6240\u6709 AMD \u986f\u793a\u5361\uff1a\u5982\u679c\u904a\u6232\u5728\u69cd\u5e97\u3001\u6f5b\u6c34\u6216\u9776\u5834\u5d29\u6f70\u5c31\u9078\u5b83\uff08\u5728 RX 9000 \u4e0a\u53ef\u80fd\u5c0e\u81f4\u9670\u5f71\u9583\u720d\uff09\u3002\u8b8a\u66f4\u5f8c\u7684\u9996\u6b21\u555f\u52d5\u6703\u91cd\u65b0\u7de8\u8b6f\u8457\u8272\u5668\u3002Off\uff1a\u50c5\u5728\u5b83\u5f15\u767c\u554f\u984c\u6642\u4f7f\u7528\u3002\u5c0d NVIDIA \u548c Intel \u7121\u6548\u3002
 help.CompileThreads|\u8a2d\u5b9a\u9810\u5148\u7de8\u8b6f\u53ca\u904a\u6232\u4e2d\u7de8\u8b6f\u8457\u8272\u5668\u6642\u4f7f\u7528\u7684 CPU \u57f7\u884c\u7dd2\u6578\u3002Auto \u6703\u4f9d CPU \u548c GPU \u81ea\u52d5\u8abf\u6574\u3002Max \u6700\u591a\u4f7f\u7528 32 \u500b\u57f7\u884c\u7dd2\uff0cFewer \u7d04\u7528\u4e00\u534a\uff0cFew \u7d04\u7528\u56db\u5206\u4e4b\u4e00\u3002\u5be6\u969b\u6578\u91cf\u53d7\u8a18\u61b6\u9ad4\u548c\u9a45\u52d5\u7a0b\u5f0f\u9650\u5236\u3002\u82e5\u7de8\u8b6f\u6642\u7576\u6a5f\uff0c\u8acb\u8a66\u7528 Few\u3002
+help.ShaderOptimizer|Auto \u5728 RX 6000 \u7cfb\u5217\u4e0a\u70ba\u5149\u7167\u63a2\u91dd\u8457\u8272\u5668\u555f\u7528 PLACE\u3002\n\u5176\u4ed6 GPU \u7dad\u6301\u539f\u6709\u8a2d\u5b9a\u3002\u539f\u59cb\u6a21\u5f0f\u505c\u7528\u5be6\u9a57\u6027\u6700\u4f73\u5316\u3002\u7d44\u5408\u6a21\u5f0f\u5148\u5957\u7528 PLACE\uff0c\u518d\u5957\u7528 Split Joins\u3002
+probe.newest|\u9700\u8981\u4f7f\u7528\u76ee\u524d\u7248\u672c\u7684\u5f15\u64ce\u3002
+probe.override|\u9032\u968e\u958b\u95dc\u4e2d\u7684 JAXE_PROBE_OPT \u63a7\u5236\u6b64\u8a2d\u5b9a\u3002
 help.DepthOfField|\u904a\u6232\u7684\u666f\u6df1\u6548\u679c\uff08\u5728\u7784\u6e96\u3001\u904e\u5834\u52d5\u756b\u548c\u624b\u6a5f\u76f8\u6a5f\u4e2d\uff0c\u5c0d\u7126\u7269\u4ef6\u5468\u570d\u7684\u80cc\u666f\u6216\u524d\u666f\u6703\u88ab\u865b\u5316\uff09\u3002\u9810\u8a2d Off\uff1a\u4e00\u5207\u90fd\u6e05\u6670\u3002\u8b8a\u66f4\u6703\u4e00\u6b21\u6027\u91cd\u65b0\u7de8\u8b6f\u5c11\u91cf\u8457\u8272\u5668\uff08\u5e7e\u79d2\u9418\uff09\u3002
-help.Window|Borderless\uff1a\u92ea\u6eff\u87a2\u5e55\u4e14\u4e0d\u6539\u8b8a\u986f\u793a\u6a21\u5f0f\uff08\u6700\u9069\u5408 Alt+Tab\uff09\u3002Fullscreen\uff1a\u7368\u4f54\u87a2\u5e55\u3002Windowed\uff1a\u666e\u901a\u8996\u7a97\u3002\nBorderless (No Signal fix)\uff1a\u50c5\u7528\u65bc\u5728\u904a\u6232\u4e2d\u6703\u9ed1\u756b\u9762\uff08'No Signal'\uff09\u7684 240Hz+ \u87a2\u5e55\uff1a\u8b93 Windows \u6301\u7e8c\u5408\u6210\u756b\u9762\uff08\u7565\u4e0d\u6d41\u66a2\uff09\u3002
+help.Window|Fullscreen \u4f7f\u7528 Borderless \u6a21\u5f0f\u3002\nWindowed \u4f7f\u7528\u6709\u908a\u6846\u7684\u8996\u7a97\u3002\u6309 Alt+Enter \u53ef\u5728\u8996\u7a97\u548c\u5168\u87a2\u5e55\u4e4b\u9593\u5207\u63db\u3002\n\u82e5 240 Hz \u4ee5\u4e0a\u7684\u87a2\u5e55\u5931\u53bb\u8a0a\u865f\uff0c\u8acb\u8a66\u7528 Borderless (No Signal fix)\u3002\u8996\u7a97\u9ad8\u5ea6\u6703\u6e1b\u5c11 1 \u50cf\u7d20\uff0c\u5de5\u4f5c\u5217\u53ef\u80fd\u4ecd\u6703\u986f\u793a\u3002
 help.Controls|Auto\uff1a\u6ed1\u9f20\u9375\u76e4 1:1 \u7784\u6e96\uff0c\u76f4\u5230\u4f7f\u7528\u63a7\u5236\u5668\u70ba\u6b62\u3002Mouse and keyboard\uff1a\u59cb\u7d42\u4f7f\u7528\u6ed1\u9f20\u9375\u76e4\u3002Controller only\uff1a\u95dc\u9589\u6ed1\u9f20\u9375\u76e4\u3002\nF10 > Controls \u53ef\u5728\u904a\u6232\u4e2d\u91cd\u65b0\u7d81\u5b9a\u6309\u9375\u3002
 help.Overlay|\u555f\u52d5\u6642\u5c31\u986f\u793a F9 \u6548\u80fd\u9762\u677f\uff08\u5e40\u7387\u3001\u653e\u5927\u5668\u3001\u5e40\u751f\u6210\u3001RT\u3001Anti-Lag\u3001\u8a18\u61b6\u9ad4\uff09\u3002\u7121\u8ad6\u5982\u4f55\uff0c\u904a\u6232\u4e2d\u90fd\u53ef\u7528 F9 \u5207\u63db\u3002
 nr.native|Native Mochi (\u5be6\u9a57\u6027)
@@ -7784,6 +8036,12 @@ tooldesc.Check Updates|\u67e5\u8a62\u66f4\u65b0\u7684\u7248\u672c\u3002\u4f60\u7
 g.On foot|\u6b65\u884c
 g.In a vehicle|\u99d5\u99db\u8f09\u5177
 g.Everywhere|\u901a\u7528
+g.Safe drilling and light revs|\u947d\u4fdd\u96aa\u7bb1\u8207\u8f15\u8e29\u6cb9\u9580
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|\u6b65\u884c\u6642\u653e\u958b\u6cb9\u9580\u3002\u6309\u4f4f\u5b57\u6bcd O \u5c07 RT \u6309\u5230 50%\u3002
+g.Keep holding O. Press 9 for less or 0 for more.|\u6309\u4f4f O \u4e0d\u653e\u3002\u6309 9 \u6e1b\u8f15\u529b\u9053\uff0c\u6309 0 \u52a0\u91cd\u529b\u9053\u3002
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|\u6309\u4f4f U \u5c07 LT \u6309\u5230 50%\u3002\u6309 7 \u6e1b\u8f15\u529b\u9053\uff0c\u6309 8 \u52a0\u91cd\u529b\u9053\u3002
+g.Full RT to hook the cable when the drill is detected.|\u5075\u6e2c\u5230\u96fb\u947d\u6642\uff0c\u5c07 RT \u6309\u5230\u5e95\u4ee5\u639b\u4e0a\u7e9c\u7e69\u3002
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|\u5728\u63a7\u5236\u8a2d\u5b9a\u4e2d\u67e5\u770b Light RT \u548c Light LT\u3002\u820a\u8a2d\u5b9a\u4e2d\u53ef\u80fd\u6709\u672a\u7d81\u5b9a\u7684\u6309\u9375\u3002
 g.jaxe keys|jaxe \u6309\u9375
 g.Launcher hotkeys|\u555f\u52d5\u5668\u5feb\u6377\u9375
 g.W A S D / Mouse|W A S D / \u6ed1\u9f20
@@ -7823,7 +8081,7 @@ g.Accept / Back|\u78ba\u8a8d / \u8fd4\u56de
 g.Mouse moves the right stick (lockpicking, carjacking, fishing)|\u6ed1\u9f20\u63a7\u5236\u53f3\u6416\u687f\uff08\u64ac\u9396\u3001\u52ab\u8eca\u3001\u91e3\u9b5a\uff09
 g.Right stick by keys|\u7528\u6309\u9375\u4ee3\u66ff\u53f3\u6416\u687f
 g.In-game settings and key rebinding|\u904a\u6232\u5167\u8a2d\u5b9a\u8207\u6309\u9375\u91cd\u7d81\u5b9a
-g.Performance panel (Full -> FPS only -> Off)|\u6548\u80fd\u9762\u677f\uff08\u5b8c\u6574 -> \u50c5 FPS -> \u95dc\u9589\uff09
+g.Performance panel (Compact -> Full -> FPS only -> Strip -> Off)|\u6548\u80fd\u9762\u677f\uff08\u7cbe\u7c21 -> \u5b8c\u6574 -> \u50c5\u5e40\u7387 -> \u6a6b\u689d -> \u96b1\u85cf\uff09
 g.Copy the current frame (panel included) to the clipboard|\u628a\u76ee\u524d\u756b\u9762\uff08\u542b\u9762\u677f\uff09\u8907\u88fd\u5230\u526a\u8cbc\u7c3f
 g.FasterMP server browser (when enabled)|FasterMP \u4f3a\u670d\u5668\u700f\u89bd\u5668\uff08\u555f\u7528\u6642\uff09
 g.Mouse capture toggle|\u5207\u63db\u6ed1\u9f20\u9396\u5b9a
@@ -7922,6 +8180,11 @@ search.found.many|\uadf8\ub798\ud53d, \ub514\ud14c\uc77c, \uc2dc\uc2a4\ud15c\uc5
 slot.Load|\ubd88\ub7ec\uc624\uae30
 slot.Save|\uc800\uc7a5
 slot.word|\uc2ac\ub86f
+slot.rename|\uc124\uc815 \uc774\ub984 \ubcc0\uacbd
+slot.hint|\ub450 \ubc88 \ud074\ub9ad\ud558\uac70\ub098 F2 \ud0a4\ub97c \ub20c\ub7ec \uc774\ub984\uc744 \ubcc0\uacbd\ud558\uc138\uc694.
+slot.reset|\uc774\ub984\uc744 \ube44\uc6cc \ub450\uba74 {0}(\uc73c)\ub85c \ud45c\uc2dc\ub429\ub2c8\ub2e4.
+slot.cancel|\ucde8\uc18c
+msg.slotInvalid|profiles.json \ud30c\uc77c\uc774 \uc62c\ubc14\ub974\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4.
 slot.load3|\ubd88\ub7ec\uc624\uae30 \uc2ac\ub86f 3
 slot.save3|\uc800\uc7a5 \uc2ac\ub86f 3
 slot.load4|\ubd88\ub7ec\uc624\uae30 \uc2ac\ub86f 4
@@ -7942,6 +8205,8 @@ ui.profileReset|\uce74\ub4dc\ub97c \uc120\ud0dd\ud558\uba74 \ud504\ub85c\ud544 \
 lbl.ProfileRules|\uc790\ub3d9 \ud504\ub85c\ud544
 opt.Classic|\uae30\uc874
 opt.Updated|\uc2e0\uaddc
+opt.Original|\uae30\ubcf8
+opt.Combined|\uc870\ud569
 help.ProfileRules|\uae30\uc874 \ubaa8\ub4dc\ub294 \uc774\uc804 \uc790\ub3d9 \uc124\uc815\uc744 \uc720\uc9c0\ud569\ub2c8\ub2e4. \uc2e0\uaddc \ubaa8\ub4dc\ub294 \uc5d4\uc9c4\uc774 \uc120\ud0dd\ud55c GPU\ub97c \uc0ac\uc6a9\ud558\uace0 \uc138\ubd80 \ubb18\uc0ac, \ud574\uc0c1\ub3c4, \ub80c\ub354\ub9c1 \ubc30\uc728 \ubc0f \ud504\ub808\uc784 \uc81c\ud55c\uc744 \uc870\uc815\ud569\ub2c8\ub2e4. \uc218\ub3d9 \uc124\uc815\uc740 \uc720\uc9c0\ub429\ub2c8\ub2e4.
 ui.confirmDetect|\uc2e0\uaddc \ud504\ub85c\ud544\ub85c \uadf8\ub798\ud53d, \uc138\ubd80 \ubb18\uc0ac, \ud504\ub808\uc784 \uc81c\ud55c \ubc0f \ud504\ub808\uc784 \uc0dd\uc131 \uc124\uc815\uc744 \ucd08\uae30\ud654\ud560\uae4c\uc694? \uc218\ub3d9 \uc124\uc815\uc744 \uc720\uc9c0\ud558\ub824\uba74 \uadf8\ub798\ud53d > \uc790\ub3d9 \ud504\ub85c\ud544\uc744 \uc0ac\uc6a9\ud558\uc138\uc694.
 play.prof.High end|\ud558\uc774\uc5d4\ub4dc \u2014 Series X\n\uac8c\uc784\uc758 \uc804\uccb4 \ub514\ud14c\uc77c\uacfc \ub808\uc774 \ud2b8\ub808\uc774\uc2f1, 1080p, FSR 4 \ub124\uc774\ud2f0\ube0c \ud06c\uae30(\uc548\ud2f0\uc568\ub9ac\uc5b4\uc2f1\ub9cc), 60 fps \uc81c\ud55c. VRAM 12 GB+ \uadf8\ub798\ud53d\uce74\ub4dc, RAM 24 GB+ \ub300\uc0c1.
@@ -8004,6 +8269,7 @@ lbl.FirstPerson|1\uc778\uce6d \uc2dc\uc810
 lbl.Overlay|\uc2dc\uc791 \uc2dc F9 \uc624\ubc84\ub808\uc774
 lbl.Compile|\ud50c\ub808\uc774 \uc911 \uc170\uc774\ub354 \ucef4\ud30c\uc77c
 lbl.CompileThreads|\uc170\uc774\ub354 \ube4c\ub4dc \uc2a4\ub808\ub4dc
+lbl.ShaderOptimizer|\uc170\uc774\ub354 \ucd5c\uc801\ud654
 lbl.ModMenu|\ubaa8\ub4dc \uba54\ub274 (VISE, F5)
 lbl.Intro|\uc2dc\uc791 \ud654\uba74
 lbl.Ultimate|\uc5bc\ud2f0\ubc0b \uc5d0\ub514\uc158
@@ -8015,9 +8281,13 @@ msg.resetAll|\ubaa8\ub4e0 \ub7f0\ucc98 \uc124\uc815\uc744 \uae30\ubcf8\uac12\uc7
 msg.resetAllDone|\ubaa8\ub4e0 \ub7f0\ucc98 \uc124\uc815\uc774 \uae30\ubcf8\uac12\uc73c\ub85c \ub3cc\uc544\uac14\uc2b5\ub2c8\ub2e4.
 msg.slotSaved|\ud604\uc7ac \uc120\ud0dd\uc744 \uc2ac\ub86f {0}\uc5d0 \uc800\uc7a5\ud588\uc2b5\ub2c8\ub2e4.
 msg.slotLoaded|\uc2ac\ub86f {0}\uc744(\ub97c) \ubd88\ub7ec\uc654\uc2b5\ub2c8\ub2e4.
+msg.commitLimit|Windows\uc758 \uba54\ubaa8\ub9ac \ucee4\ubc0b \ud55c\ub3c4\uc5d0 \ub3c4\ub2ec\ud588\uc2b5\ub2c8\ub2e4(\uc624\ub958 1455). \ub2e4\ub978 \uc571\uc744 \ub2eb\uace0 \ub514\uc2a4\ud06c \uc5ec\uc720 \uacf5\uac04\uacfc \ud398\uc774\uc9d5 \ud30c\uc77c \uc124\uc815\uc744 \ud655\uc778\ud55c \ud6c4 \ub2e4\uc2dc \uc2dc\ub3c4\ud558\uc138\uc694.
+msg.commitRequest|Windows\uac00 \ub370\uc774\ud130 \uc2a4\ud2b8\ub9ac\ubc0d\uc6a9 \uba54\ubaa8\ub9ac {0}\ubc14\uc774\ud2b8 \uc694\uccad\uc744 \uac70\ubd80\ud588\uc2b5\ub2c8\ub2e4. \uc774\ud6c4 {1}\ubc14\uc774\ud2b8 \ud560\ub2f9\uc5d0 \uc2e4\ud328\ud588\uc2b5\ub2c8\ub2e4.
+msg.commitSample|\uc694\uccad\uc774 \uac70\ubd80\ub41c \uc2dc\uc810\uc758 \uc2dc\uc2a4\ud15c \ucee4\ubc0b\uc740 \ud55c\ub3c4 {1:F1} MiB \uc911 \uc57d {0:F1} MiB\uc600\uc2b5\ub2c8\ub2e4.
 msg.slotEmpty|\uc2ac\ub86f {0}\uc774(\uac00) \ube44\uc5b4 \uc788\uc2b5\ub2c8\ub2e4. \uc6d0\ud558\ub294 \ub300\ub85c \uc124\uc815\ud55c \ub4a4 \uba3c\uc800 \u201c\uc800\uc7a5 \uc2ac\ub86f {0}\u201d\uc744(\ub97c) \ud074\ub9ad\ud558\uc138\uc694.
 msg.slotFail|\uc2ac\ub86f\uc744 \uc800\uc7a5\ud558\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4: {0}
 msg.parameterError|PowerShell\uc5d0\uc11c \ub7f0\ucc98 \uba85\ub839\uc744 \uc2e4\ud589\ud560 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4. \ub4dc\ub77c\uc774\ube0c\ub97c \uc0ac\uc6a9\ud560 \uc218 \uc788\ub294\uc9c0 \ud655\uc778\ud558\uc138\uc694. \uc4f0\uae30 \uad8c\ud55c\uc774 \uc788\ub294 \uc0c8 \ud3f4\ub354\uc5d0 Jaxe ZIP \ud30c\uc77c \uc804\uccb4\ub97c \uc555\ucd95 \ud574\uc81c\ud55c \ud6c4 \ub2e4\uc2dc \uc2dc\ub3c4\ud558\uc138\uc694. \ubb38\uc81c\uac00 \ubc18\ubcf5\ub418\uba74 \uc544\ub798 \uc815\ubcf4\ub97c \ucca8\ubd80\ud574 \uc2e0\uace0\ud574 \uc8fc\uc138\uc694.
+msg.quotaError|Windows \ub9ac\uc18c\uc2a4\uac00 \ud55c\ub3c4\uc5d0 \ub3c4\ub2ec\ud588\uc2b5\ub2c8\ub2e4. \uc7a0\uc2dc \ud6c4 \ub2e4\uc2dc \uc2dc\ub3c4\ud558\uc138\uc694. \ubb38\uc81c\uac00 \uacc4\uc18d\ub418\uba74 \ub7f0\ucc98\ub97c \ub2e4\uc2dc \uc2dc\uc791\ud558\uace0 \uc624\ub958\uac00 \ubc1c\uc0dd\ud588\uc744 \ub54c \ubb34\uc5c7\uc744 \ud558\uace0 \uc788\uc5c8\ub294\uc9c0 \uc54c\ub824 \uc8fc\uc138\uc694.
 ui.close|\ub2eb\uae30
 ctl.title|\uc870\uc791 - \ud0a4\ubcf4\ub4dc, \ub9c8\uc6b0\uc2a4, \ub2e8\ucd95\ud0a4
 ctl.open|bindings.ini \uc5f4\uae30
@@ -8035,8 +8305,11 @@ help.FrameGen|\uac8c\uc784 \uace0\uc720 \ud504\ub808\uc784 \uc0ac\uc774\uc5d0 \u
 help.AntiLag|AMD Radeon Anti-Lag 2: \uc785\ub825\ubd80\ud130 \ud654\uba74\uc5d0 \ubc18\uc601\ub418\uae30\uae4c\uc9c0\uc758 \uc9c0\uc5f0\uc744 \uc904\uc785\ub2c8\ub2e4.\n2024\ub144 \uc774\ud6c4 \ub4dc\ub77c\uc774\ubc84\ub97c \uc4f0\ub294 AMD \uadf8\ub798\ud53d\uce74\ub4dc(RX 6000 \uc774\uc0c1)\uc5d0\uc11c\ub9cc \ub3d9\uc791\ud569\ub2c8\ub2e4. \ud504\ub808\uc784 \uc0dd\uc131 Off \ub610\ub294 FSR 2x\uc640 \ud568\uaed8 \uc4f8 \uc218 \uc788\uc2b5\ub2c8\ub2e4(60\uc744 \uc548\uc815\uc801\uc73c\ub85c \ud45c\uc2dc\ud558\ub824\uba74 \ud504\ub808\uc784 \ub808\uc774\ud2b8\ub97c '30 game, 60 shown', \ud504\ub808\uc784 \uc0dd\uc131\uc744 FSR 2x\ub85c \uc124\uc815). XeSS, ANR, OptiScaler \ud504\ub808\uc784 \uc0dd\uc131\uacfc\ub294 \ud568\uaed8 \uc4f8 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4.
 help.CrashFix|\uc6d4\ub4dc\uc5d0 \ub4e4\uc5b4\uac00\uace0 \uba87 \ucd08 \ub4a4 'device removed'\ub85c \ud06c\ub798\uc2dc\ud558\ub294 AMD \uadf8\ub798\ud53d\uce74\ub4dc\ub97c \uc704\ud55c \uc218\uc815\uc785\ub2c8\ub2e4(\uc8fc\ub85c RX 6000. RX 9000\uc5d0\uc11c\ub3c4 \ucd1d\ud3ec\uc0c1\uc5d0\uc11c \ub3c4\uc6c0\uc774 \ub41c \uc0ac\ub840\uac00 \uc788\uc2b5\ub2c8\ub2e4).\nAuto: RX 6000\uc5d0\uc11c \ucf1c\uc9d0. On: \ubaa8\ub4e0 AMD \uadf8\ub798\ud53d\uce74\ub4dc. \ucd1d\ud3ec\uc0c1, \ub2e4\uc774\ube59, \uc0ac\uaca9\uc7a5\uc5d0\uc11c \ud06c\ub798\uc2dc\uac00 \ub098\uba74 \uc120\ud0dd\ud558\uc138\uc694(RX 9000\uc5d0\uc11c\ub294 \uadf8\ub9bc\uc790\uac00 \uae5c\ube61\uc77c \uc218 \uc788\uc74c). \ubcc0\uacbd \ud6c4 \uccab \uc2e4\ud589\uc5d0\uc11c \uc170\uc774\ub354\ub97c \ub2e4\uc2dc \ube4c\ub4dc\ud569\ub2c8\ub2e4. Off: \uc774 \uc635\uc158 \ub54c\ubb38\uc5d0 \ubb38\uc81c\uac00 \uc0dd\uae38 \ub54c\ub9cc. NVIDIA\uc640 Intel\uc5d0\ub294 \uc601\ud5a5\uc774 \uc5c6\uc2b5\ub2c8\ub2e4.
 help.CompileThreads|\uc170\uc774\ub354 \uc0ac\uc804 \ucef4\ud30c\uc77c\uacfc \uac8c\uc784 \uc911 \ucef4\ud30c\uc77c\uc5d0 \uc0ac\uc6a9\ud560 CPU \uc2a4\ub808\ub4dc \uc218\ub97c \uc815\ud569\ub2c8\ub2e4. Auto\ub294 CPU\uc640 GPU\uc5d0 \ub9de\ucdb0 \uc870\uc808\ud569\ub2c8\ub2e4. Max\ub294 \ucd5c\ub300 32\uac1c, Fewer\ub294 \uc57d \uc808\ubc18, Few\ub294 \uc57d 4\ubd84\uc758 1\uc744 \uc0ac\uc6a9\ud569\ub2c8\ub2e4. \uba54\ubaa8\ub9ac\uc640 \ub4dc\ub77c\uc774\ubc84\uc5d0 \ub530\ub77c \uc81c\ud55c\ub420 \uc218 \uc788\uc2b5\ub2c8\ub2e4. \ucef4\ud30c\uc77c \uc911 \uac8c\uc784\uc774 \uc885\ub8cc\ub418\uba74 Few\ub97c \uc0ac\uc6a9\ud574 \ubcf4\uc138\uc694.
+help.ShaderOptimizer|Auto\ub294 RX 6000 \uc2dc\ub9ac\uc988\uc5d0\uc11c \uc870\uba85 \ud504\ub85c\ube0c \uc170\uc774\ub354\uc5d0 PLACE\ub97c \uc801\uc6a9\ud569\ub2c8\ub2e4. \ub2e4\ub978 GPU\ub294 \uae30\uc874 \uc124\uc815\uc744 \uc720\uc9c0\ud569\ub2c8\ub2e4. \uae30\ubcf8\uc740 \uc2e4\ud5d8\uc801 \ucd5c\uc801\ud654\ub97c \ub055\ub2c8\ub2e4. \uc870\ud569\uc740 PLACE \ub2e4\uc74c\uc5d0 Split Joins\ub97c \uc801\uc6a9\ud569\ub2c8\ub2e4.
+probe.newest|\ud604\uc7ac \ubc84\uc804\uc758 \uc5d4\uc9c4\uc774 \ud544\uc694\ud569\ub2c8\ub2e4.
+probe.override|\uace0\uae09 \uc2a4\uc704\uce58\uc758 JAXE_PROBE_OPT\uac00 \uc774 \uc124\uc815\uc744 \uc81c\uc5b4\ud569\ub2c8\ub2e4.
 help.DepthOfField|\uac8c\uc784\uc758 \ud53c\uc0ac\uacc4 \uc2ec\ub3c4\uc785\ub2c8\ub2e4(\uc870\uc900, \ucef7\uc2e0, \ud3f0 \uce74\uba54\ub77c\uc5d0\uc11c \ucd08\uc810\uc774 \ub9de\uc740 \ub300\uc0c1 \uc8fc\ubcc0\uc758 \ubc30\uacbd\uc774\ub098 \uc804\uacbd\uc774 \ud750\ub824\uc9c0\ub294 \ud6a8\uacfc). \uae30\ubcf8\uac12\uc740 Off\ub85c, \ubaa8\ub4e0 \uac83\uc774 \ub610\ub837\ud558\uac8c \ubcf4\uc785\ub2c8\ub2e4. \ubcc0\uacbd\ud558\uba74 \uc170\uc774\ub354 \uba87 \uac1c\ub97c \ud55c \ubc88 \ub2e4\uc2dc \ube4c\ub4dc\ud569\ub2c8\ub2e4(\uba87 \ucd08).
-help.Window|Borderless: \ub514\uc2a4\ud50c\ub808\uc774 \ubaa8\ub4dc\ub97c \ubc14\uafb8\uc9c0 \uc54a\uace0 \ud654\uba74\uc744 \uac00\ub4dd \ucc44\uc6c1\ub2c8\ub2e4(Alt+Tab\uc5d0 \uac00\uc7a5 \uc801\ud569). Fullscreen: \ub514\uc2a4\ud50c\ub808\uc774\ub97c \ub3c5\uc810\ud569\ub2c8\ub2e4. Windowed: \uc77c\ubc18 \ucc3d.\nBorderless (No Signal fix): \uac8c\uc784\uc5d0\uc11c \ud654\uba74\uc774 \uae4c\ub9e3\uac8c \ub418\ub294('No Signal') 240Hz+ \ubaa8\ub2c8\ud130 \uc804\uc6a9\uc785\ub2c8\ub2e4. Windows\uac00 \uacc4\uc18d \ud654\uba74\uc744 \ud569\uc131\ud558\uac8c \ud569\ub2c8\ub2e4(\uc57d\uac04 \ub35c \ubd80\ub4dc\ub7ec\uc6c0).
+help.Window|Fullscreen\uc740 Borderless\uc640 \uac19\uc2b5\ub2c8\ub2e4.\nWindowed\ub294 \ud14c\ub450\ub9ac\uac00 \uc788\ub294 \ucc3d\uc73c\ub85c \ud45c\uc2dc\ud569\ub2c8\ub2e4. Alt+Enter\ub85c \ucc3d \ubaa8\ub4dc\uc640 \uc804\uccb4 \ud654\uba74\uc744 \uc804\ud658\ud569\ub2c8\ub2e4.\n240 Hz \uc774\uc0c1 \ubaa8\ub2c8\ud130\uc5d0\uc11c \uc2e0\ud638\uac00 \ub04a\uae30\uba74 Borderless (No Signal fix)\ub97c \uc0ac\uc6a9\ud574 \ubcf4\uc138\uc694. \ucc3d \ub192\uc774\uac00 1\ud53d\uc140 \uc904\uc5b4\ub4e4\uc5b4 \uc791\uc5c5 \ud45c\uc2dc\uc904\uc774 \ubcf4\uc77c \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 help.Controls|Auto: \ucee8\ud2b8\ub864\ub7ec\ub97c \uc0ac\uc6a9\ud558\uae30 \uc804\uae4c\uc9c0\ub294 \ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc\ub85c 1:1 \uc870\uc900\ud569\ub2c8\ub2e4. Mouse and keyboard: \ud56d\uc0c1 \ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc. Controller only: \ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc \ub054.\n\uac8c\uc784\uc5d0\uc11c F10 > Controls\ub85c \ud0a4\ub97c \ub2e4\uc2dc \uc9c0\uc815\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 help.Overlay|\uc2dc\uc791\ud560 \ub54c\ubd80\ud130 F9 \uc131\ub2a5 \uc624\ubc84\ub808\uc774\ub97c \ud45c\uc2dc\ud569\ub2c8\ub2e4(\ud504\ub808\uc784 \ub808\uc774\ud2b8, \uc5c5\uc2a4\ucf00\uc77c\ub7ec, \ud504\ub808\uc784 \uc0dd\uc131, RT, Anti-Lag, \uba54\ubaa8\ub9ac). \uc5b4\ub290 \ucabd\uc774\ub4e0 \uac8c\uc784 \uc911 F9\uc73c\ub85c \ucf1c\uace0 \ub04c \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 nr.native|Native Mochi (\uc2e4\ud5d8\uc801)
@@ -8189,6 +8462,12 @@ ctl.noBindings|bindings.ini\uac00 \uc544\uc9c1 \ub9cc\ub4e4\uc5b4\uc9c0\uc9c0 \u
 g.On foot|\ub3c4\ubcf4
 g.In a vehicle|\ucc28\ub7c9 \ud0d1\uc2b9 \uc911
 g.Everywhere|\uacf5\ud1b5
+g.Safe drilling and light revs|\uae08\uace0 \ub6ab\uae30\uc640 \uac00\ubccd\uac8c \uac00\uc18d\ud558\uae30
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|\ub3c4\ubcf4 \uc0c1\ud0dc\uc5d0\uc11c \uac00\uc18d \ud0a4\ub97c \ub193\uc73c\uc138\uc694. \uc601\ubb38 O\ub97c \ub204\ub974\uace0 \uc788\uc73c\uba74 RT\uac00 50% \ub20c\ub9bd\ub2c8\ub2e4.
+g.Keep holding O. Press 9 for less or 0 for more.|O\ub97c \ub204\ub978 \ucc44 9\ub85c \uac15\ub3c4\ub97c \ub0ae\ucd94\uac70\ub098 0\uc73c\ub85c \ub192\uc774\uc138\uc694.
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|U\ub97c \uae38\uac8c \ub204\ub974\uba74 LT\uac00 50% \ub20c\ub9bd\ub2c8\ub2e4. 7\ub85c \uac15\ub3c4\ub97c \ub0ae\ucd94\uac70\ub098 8\ub85c \ub192\uc774\uc138\uc694.
+g.Full RT to hook the cable when the drill is detected.|\ub4dc\ub9b4\uc774 \uac10\uc9c0\ub418\uba74 RT\ub97c \ub05d\uae4c\uc9c0 \ub20c\ub7ec \ucf00\uc774\ube14\uc744 \uac81\ub2c8\ub2e4.
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|\uc870\uc791 \uc124\uc815\uc5d0\uc11c Light RT\uc640 Light LT\ub97c \ud655\uc778\ud558\uc138\uc694. \uc774\uc804 \uc124\uc815\uc5d0\ub294 \ud0a4\uac00 \uc9c0\uc815\ub418\uc9c0 \uc54a\uc558\uc744 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 g.jaxe keys|jaxe \ud0a4
 g.Launcher hotkeys|\ub7f0\ucc98 \ub2e8\ucd95\ud0a4
 g.W A S D / Mouse|W A S D / \ub9c8\uc6b0\uc2a4
@@ -8228,7 +8507,7 @@ g.Accept / Back|\ud655\uc778 / \ub4a4\ub85c
 g.Mouse moves the right stick (lockpicking, carjacking, fishing)|\ub9c8\uc6b0\uc2a4\uac00 \uc624\ub978\ucabd \uc2a4\ud2f1\uc744 \ub300\uc2e0\ud569\ub2c8\ub2e4 (\uc790\ubb3c\uc1e0 \ub530\uae30, \ucc28\ub7c9 \ud0c8\ucde8, \ub09a\uc2dc)
 g.Right stick by keys|\ud0a4\ub85c \uc624\ub978\ucabd \uc2a4\ud2f1 \uc870\uc791
 g.In-game settings and key rebinding|\uac8c\uc784 \ub0b4 \uc124\uc815 \ubc0f \ud0a4 \uc7ac\uc9c0\uc815
-g.Performance panel (Full -> FPS only -> Off)|\uc131\ub2a5 \ud328\ub110 (\uc804\uccb4 -> FPS\ub9cc -> \ub054)
+g.Performance panel (Compact -> Full -> FPS only -> Strip -> Off)|\uc131\ub2a5 \ud328\ub110 (\uac04\ub7b5\ud788 -> \uc804\uccb4 -> FPS\ub9cc -> \uac00\ub85c \ub9c9\ub300 -> \uc228\uae30\uae30)
 g.Copy the current frame (panel included) to the clipboard|\ud604\uc7ac \ud654\uba74(\ud328\ub110 \ud3ec\ud568)\uc744 \ud074\ub9bd\ubcf4\ub4dc\uc5d0 \ubcf5\uc0ac
 g.FasterMP server browser (when enabled)|FasterMP \uc11c\ubc84 \ubaa9\ub85d (\ud65c\uc131\ud654 \uc2dc)
 g.Mouse capture toggle|\ub9c8\uc6b0\uc2a4 \ucea1\ucc98 \uc804\ud658
@@ -8266,6 +8545,11 @@ search.found.many|\u30b0\u30e9\u30d5\u30a3\u30c3\u30af\u3001\u8a73\u7d30\u3001\u
 slot.Load|\u30ed\u30fc\u30c9
 slot.Save|\u30bb\u30fc\u30d6
 slot.word|\u30b9\u30ed\u30c3\u30c8
+slot.rename|\u8a2d\u5b9a\u540d\u3092\u5909\u66f4
+slot.hint|\u30c0\u30d6\u30eb\u30af\u30ea\u30c3\u30af\u307e\u305f\u306f F2 \u30ad\u30fc\u3067\u540d\u524d\u3092\u5909\u66f4\u3057\u307e\u3059\u3002
+slot.reset|\u540d\u524d\u3092\u7a7a\u6b04\u306b\u3059\u308b\u3068\u300c{0}\u300d\u3068\u8868\u793a\u3055\u308c\u307e\u3059\u3002
+slot.cancel|\u30ad\u30e3\u30f3\u30bb\u30eb
+msg.slotInvalid|profiles.json \u304c\u7121\u52b9\u3067\u3059\u3002
 slot.load3|\u30ed\u30fc\u30c9 \u30b9\u30ed\u30c3\u30c8 3
 slot.save3|\u30bb\u30fc\u30d6 \u30b9\u30ed\u30c3\u30c8 3
 slot.load4|\u30ed\u30fc\u30c9 \u30b9\u30ed\u30c3\u30c8 4
@@ -8286,6 +8570,8 @@ ui.profileReset|\u30ab\u30fc\u30c9\u3092\u9078\u3076\u3068\u30d7\u30ed\u30d5\u30
 lbl.ProfileRules|\u81ea\u52d5\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb
 opt.Classic|\u5f93\u6765\u7248
 opt.Updated|\u65b0\u7248
+opt.Original|\u6a19\u6e96
+opt.Combined|\u4f75\u7528
 help.ProfileRules|\u5f93\u6765\u7248\u306f\u4ee5\u524d\u306e\u81ea\u52d5\u8a2d\u5b9a\u3092\u7dad\u6301\u3057\u307e\u3059\u3002\u65b0\u7248\u306f\u30a8\u30f3\u30b8\u30f3\u304c\u9078\u3093\u3060 GPU \u3092\u4f7f\u3044\u3001\u8a73\u7d30\u5ea6\u3001\u89e3\u50cf\u5ea6\u3001\u63cf\u753b\u500d\u7387\u3001FPS \u4e0a\u9650\u3092\u8abf\u6574\u3057\u307e\u3059\u3002\u624b\u52d5\u8a2d\u5b9a\u306f\u4fdd\u6301\u3055\u308c\u307e\u3059\u3002
 ui.confirmDetect|\u65b0\u7248\u306e\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u3067\u30b0\u30e9\u30d5\u30a3\u30c3\u30af\u3001\u8a73\u7d30\u5ea6\u3001FPS \u4e0a\u9650\u3001\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u306e\u8a2d\u5b9a\u3092\u30ea\u30bb\u30c3\u30c8\u3057\u307e\u3059\u304b\uff1f\u624b\u52d5\u8a2d\u5b9a\u3092\u6b8b\u3059\u306b\u306f\u300c\u30b0\u30e9\u30d5\u30a3\u30c3\u30af > \u81ea\u52d5\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u300d\u3092\u4f7f\u3063\u3066\u304f\u3060\u3055\u3044\u3002
 play.prof.High end|\u30cf\u30a4\u30a8\u30f3\u30c9 \u2014 Series X\n\u30b2\u30fc\u30e0\u672c\u6765\u306e\u30d5\u30eb\u30c7\u30a3\u30c6\u30fc\u30eb\u3068\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30f3\u30b0\u30011080p\u3001FSR 4 \u30cd\u30a4\u30c6\u30a3\u30d6\u30b5\u30a4\u30ba\uff08\u30a2\u30f3\u30c1\u30a8\u30a4\u30ea\u30a2\u30b9\u306e\u307f\uff09\u300160 fps \u4e0a\u9650\u3002VRAM 12 GB+ \u306e\u30ab\u30fc\u30c9\u3001RAM 24 GB+ \u5411\u3051\u3002
@@ -8348,6 +8634,7 @@ lbl.FirstPerson|\u4e00\u4eba\u79f0\u8996\u70b9
 lbl.Overlay|\u8d77\u52d5\u6642\u306eF9\u30aa\u30fc\u30d0\u30fc\u30ec\u30a4
 lbl.Compile|\u30d7\u30ec\u30a4\u4e2d\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u30b3\u30f3\u30d1\u30a4\u30eb
 lbl.CompileThreads|\u30b7\u30a7\u30fc\u30c0\u30fc\u30d3\u30eb\u30c9\u30b9\u30ec\u30c3\u30c9
+lbl.ShaderOptimizer|\u30b7\u30a7\u30fc\u30c0\u30fc\u6700\u9069\u5316
 lbl.ModMenu|Mod\u30e1\u30cb\u30e5\u30fc (VISE, F5)
 lbl.Intro|\u8d77\u52d5\u753b\u9762
 lbl.Ultimate|\u30a2\u30eb\u30c6\u30a3\u30e1\u30c3\u30c8\u7248
@@ -8359,9 +8646,13 @@ msg.resetAll|\u30e9\u30f3\u30c1\u30e3\u30fc\u306e\u5168\u8a2d\u5b9a\u3092\u521d\
 msg.resetAllDone|\u30e9\u30f3\u30c1\u30e3\u30fc\u306e\u5168\u8a2d\u5b9a\u3092\u521d\u671f\u5024\u306b\u623b\u3057\u307e\u3057\u305f\u3002
 msg.slotSaved|\u73fe\u5728\u306e\u9078\u629e\u3092\u30b9\u30ed\u30c3\u30c8 {0} \u306b\u4fdd\u5b58\u3057\u307e\u3057\u305f\u3002
 msg.slotLoaded|\u30b9\u30ed\u30c3\u30c8 {0} \u3092\u8aad\u307f\u8fbc\u307f\u307e\u3057\u305f\u3002
+msg.commitLimit|Windows \u306e\u30e1\u30e2\u30ea\u306e\u30b3\u30df\u30c3\u30c8\u4e0a\u9650\u306b\u9054\u3057\u307e\u3057\u305f\uff08\u30a8\u30e9\u30fc 1455\uff09\u3002\u4ed6\u306e\u30a2\u30d7\u30ea\u3092\u9589\u3058\u3001\u30c7\u30a3\u30b9\u30af\u306e\u7a7a\u304d\u5bb9\u91cf\u3068\u30da\u30fc\u30b8\u30f3\u30b0\u30d5\u30a1\u30a4\u30eb\u306e\u8a2d\u5b9a\u3092\u78ba\u8a8d\u3057\u3066\u304b\u3089\u518d\u8a66\u884c\u3057\u3066\u304f\u3060\u3055\u3044\u3002
+msg.commitRequest|Windows \u304c\u30c7\u30fc\u30bf\u306e\u8aad\u307f\u8fbc\u307f\u306b\u5fc5\u8981\u306a {0} \u30d0\u30a4\u30c8\u306e\u8981\u6c42\u3092\u62d2\u5426\u3057\u307e\u3057\u305f\u3002\u305d\u306e\u5f8c\u3001{1} \u30d0\u30a4\u30c8\u306e\u5272\u308a\u5f53\u3066\u306b\u5931\u6557\u3057\u307e\u3057\u305f\u3002
+msg.commitSample|\u8981\u6c42\u304c\u62d2\u5426\u3055\u308c\u305f\u9803\u306e\u30b7\u30b9\u30c6\u30e0\u306e\u30b3\u30df\u30c3\u30c8\u91cf\u306f\u7d04 {0:F1} MiB\u3001\u4e0a\u9650\u306f {1:F1} MiB \u3067\u3057\u305f\u3002
 msg.slotEmpty|\u30b9\u30ed\u30c3\u30c8 {0} \u306f\u7a7a\u3067\u3059\u3002\u597d\u307f\u306b\u8a2d\u5b9a\u3057\u3066\u304b\u3089\u3001\u5148\u306b\u300c\u30bb\u30fc\u30d6 \u30b9\u30ed\u30c3\u30c8 {0}\u300d\u3092\u30af\u30ea\u30c3\u30af\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 msg.slotFail|\u30b9\u30ed\u30c3\u30c8\u3092\u4fdd\u5b58\u3067\u304d\u307e\u305b\u3093\u3067\u3057\u305f: {0}
 msg.parameterError|PowerShell \u3067\u30e9\u30f3\u30c1\u30e3\u30fc\u306e\u30b3\u30de\u30f3\u30c9\u3092\u5b9f\u884c\u3067\u304d\u307e\u305b\u3093\u3067\u3057\u305f\u3002\u30c9\u30e9\u30a4\u30d6\u304c\u5229\u7528\u53ef\u80fd\u304b\u78ba\u8a8d\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u66f8\u304d\u8fbc\u307f\u53ef\u80fd\u306a\u65b0\u3057\u3044\u30d5\u30a9\u30eb\u30c0\u30fc\u306b Jaxe \u306e ZIP \u30d5\u30a1\u30a4\u30eb\u3092\u3059\u3079\u3066\u5c55\u958b\u3057\u3001\u518d\u8a66\u884c\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u518d\u767a\u3059\u308b\u5834\u5408\u306f\u3001\u4ee5\u4e0b\u306e\u60c5\u5831\u3092\u6dfb\u3048\u3066\u5831\u544a\u3057\u3066\u304f\u3060\u3055\u3044\u3002
+msg.quotaError|Windows \u306e\u30ea\u30bd\u30fc\u30b9\u304c\u4e0a\u9650\u306b\u9054\u3057\u307e\u3057\u305f\u3002\u5c11\u3057\u5f85\u3063\u3066\u304b\u3089\u3082\u3046\u4e00\u5ea6\u304a\u8a66\u3057\u304f\u3060\u3055\u3044\u3002\u554f\u984c\u304c\u7d9a\u304f\u5834\u5408\u306f\u30e9\u30f3\u30c1\u30e3\u30fc\u3092\u518d\u8d77\u52d5\u3057\u3001\u767a\u751f\u6642\u306b\u4f55\u3092\u3057\u3066\u3044\u305f\u304b\u3092\u6dfb\u3048\u3066\u3054\u5831\u544a\u304f\u3060\u3055\u3044\u3002
 ui.close|\u9589\u3058\u308b
 ctl.title|\u64cd\u4f5c - \u30ad\u30fc\u30dc\u30fc\u30c9\u3001\u30de\u30a6\u30b9\u3001\u30db\u30c3\u30c8\u30ad\u30fc
 ctl.open|bindings.ini \u3092\u958b\u304f
@@ -8379,8 +8670,11 @@ help.FrameGen|\u30b2\u30fc\u30e0\u672c\u6765\u306e\u30d5\u30ec\u30fc\u30e0\u306e
 help.AntiLag|AMD Radeon Anti-Lag 2: \u5165\u529b\u304b\u3089\u6620\u50cf\u306b\u53cd\u6620\u3055\u308c\u308b\u307e\u3067\u306e\u9045\u5ef6\u3092\u6e1b\u3089\u3057\u307e\u3059\u3002\n2024\u5e74\u4ee5\u964d\u306e\u30c9\u30e9\u30a4\u30d0\u30fc\u3092\u4f7f\u3046 AMD \u30ab\u30fc\u30c9\uff08RX 6000 \u4ee5\u4e0a\uff09\u306e\u307f\u5bfe\u5fdc\u3002\u30d5\u30ec\u30fc\u30e0\u751f\u6210 Off \u307e\u305f\u306f FSR 2x \u3068\u4f75\u7528\u3067\u304d\u307e\u3059\uff0860\u3092\u5b89\u5b9a\u3057\u3066\u8868\u793a\u3059\u308b\u306b\u306f\u3001\u30d5\u30ec\u30fc\u30e0\u30ec\u30fc\u30c8\u3092 '30 game, 60 shown'\u3001\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3092 FSR 2x \u306b\u8a2d\u5b9a\uff09\u3002XeSS\u3001ANR\u3001OptiScaler \u306e\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3068\u306f\u4f75\u7528\u3067\u304d\u307e\u305b\u3093\u3002
 help.CrashFix|\u30ef\u30fc\u30eb\u30c9\u306b\u5165\u3063\u3066\u6570\u79d2\u5f8c\u306b 'device removed' \u3067\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308b AMD \u30ab\u30fc\u30c9\u5411\u3051\u306e\u4fee\u6b63\u3067\u3059\uff08\u4e3b\u306b RX 6000\u3002RX 9000 \u3067\u3082\u9283\u7832\u5e97\u3067\u6539\u5584\u3057\u305f\u4f8b\u304c\u3042\u308a\u307e\u3059\uff09\u3002\nAuto: RX 6000 \u3067\u30aa\u30f3\u3002On: \u3059\u3079\u3066\u306e AMD \u30ab\u30fc\u30c9\u3002\u9283\u7832\u5e97\u3001\u30c0\u30a4\u30d3\u30f3\u30b0\u3001\u5c04\u6483\u5834\u3067\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308b\u5834\u5408\u306b\u9078\u3093\u3067\u304f\u3060\u3055\u3044\uff08RX 9000 \u3067\u306f\u5f71\u304c\u3061\u3089\u3064\u304f\u3053\u3068\u304c\u3042\u308a\u307e\u3059\uff09\u3002\u5909\u66f4\u5f8c\u306e\u521d\u56de\u8d77\u52d5\u3067\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u518d\u30d3\u30eb\u30c9\u3057\u307e\u3059\u3002Off: \u3053\u306e\u8a2d\u5b9a\u304c\u554f\u984c\u3092\u8d77\u3053\u3059\u5834\u5408\u306e\u307f\u3002NVIDIA \u3068 Intel \u306b\u306f\u5f71\u97ff\u3057\u307e\u305b\u3093\u3002
 help.CompileThreads|\u4e8b\u524d\u30b3\u30f3\u30d1\u30a4\u30eb\u3068\u30d7\u30ec\u30a4\u4e2d\u306e\u30b3\u30f3\u30d1\u30a4\u30eb\u306b\u4f7f\u3046 CPU \u30b9\u30ec\u30c3\u30c9\u6570\u3092\u8a2d\u5b9a\u3057\u307e\u3059\u3002Auto \u306f CPU \u3068 GPU \u306b\u5fdc\u3058\u3066\u8abf\u6574\u3057\u307e\u3059\u3002Max \u306f\u6700\u5927 32\u3001Fewer \u306f\u7d04\u534a\u6570\u3001Few \u306f\u7d04 4 \u5206\u306e 1 \u3067\u3059\u3002\u30e1\u30e2\u30ea\u3084\u30c9\u30e9\u30a4\u30d0\u30fc\u306b\u3088\u308b\u5236\u9650\u3082\u3042\u308a\u307e\u3059\u3002\u30b3\u30f3\u30d1\u30a4\u30eb\u4e2d\u306b\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308b\u5834\u5408\u306f Few \u3092\u8a66\u3057\u3066\u304f\u3060\u3055\u3044\u3002
+help.ShaderOptimizer|Auto \u306f RX 6000 \u30b7\u30ea\u30fc\u30ba\u3067\u30e9\u30a4\u30c8\u30d7\u30ed\u30fc\u30d6\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u306b PLACE \u3092\u9069\u7528\u3057\u307e\u3059\u3002\n\u307b\u304b\u306e GPU \u3067\u306f\u5f93\u6765\u306e\u8a2d\u5b9a\u3092\u4f7f\u3044\u307e\u3059\u3002\u6a19\u6e96\u306f\u5b9f\u9a13\u7684\u306a\u6700\u9069\u5316\u3092\u7121\u52b9\u306b\u3057\u307e\u3059\u3002\u4f75\u7528\u306f PLACE \u306e\u5f8c\u306b Split Joins \u3092\u9069\u7528\u3057\u307e\u3059\u3002
+probe.newest|\u73fe\u884c\u306e\u30a8\u30f3\u30b8\u30f3\u304c\u5fc5\u8981\u3067\u3059\u3002
+probe.override|\u8a73\u7d30\u30b9\u30a4\u30c3\u30c1\u306e JAXE_PROBE_OPT \u304c\u3053\u306e\u8a2d\u5b9a\u306b\u512a\u5148\u3057\u307e\u3059\u3002
 help.DepthOfField|\u30b2\u30fc\u30e0\u306e\u88ab\u5199\u754c\u6df1\u5ea6\u3067\u3059\uff08\u7167\u6e96\u3001\u30ab\u30c3\u30c8\u30b7\u30fc\u30f3\u3001\u30b9\u30de\u30db\u30ab\u30e1\u30e9\u3067\u3001\u30d4\u30f3\u30c8\u306e\u5408\u3063\u305f\u5bfe\u8c61\u306e\u524d\u5f8c\u304c\u307c\u3051\u308b\u52b9\u679c\uff09\u3002\u65e2\u5b9a\u306f Off \u3067\u3001\u3059\u3079\u3066\u304c\u304f\u3063\u304d\u308a\u898b\u3048\u307e\u3059\u3002\u5909\u66f4\u3059\u308b\u3068\u4e00\u90e8\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u4e00\u5ea6\u3060\u3051\u518d\u30d3\u30eb\u30c9\u3057\u307e\u3059\uff08\u6570\u79d2\uff09\u3002
-help.Window|Borderless: \u30c7\u30a3\u30b9\u30d7\u30ec\u30a4\u30e2\u30fc\u30c9\u3092\u5909\u3048\u305a\u306b\u753b\u9762\u5168\u4f53\u306b\u8868\u793a\u3057\u307e\u3059\uff08Alt+Tab \u306b\u6700\u9069\uff09\u3002Fullscreen: \u30c7\u30a3\u30b9\u30d7\u30ec\u30a4\u3092\u5360\u6709\u3057\u307e\u3059\u3002Windowed: \u901a\u5e38\u306e\u30a6\u30a3\u30f3\u30c9\u30a6\u3002\nBorderless (No Signal fix): \u30b2\u30fc\u30e0\u4e2d\u306b\u753b\u9762\u304c\u771f\u3063\u6697\u306b\u306a\u308b\uff08'No Signal'\uff09240Hz+ \u30e2\u30cb\u30bf\u30fc\u5c02\u7528\u3067\u3059\u3002Windows \u306b\u5408\u6210\u3092\u7d9a\u3051\u3055\u305b\u307e\u3059\uff08\u5c11\u3057\u6ed1\u3089\u304b\u3055\u304c\u843d\u3061\u307e\u3059\uff09\u3002
+help.Window|Fullscreen \u306f Borderless \u3068\u540c\u3058\u3067\u3059\u3002\nWindowed \u306f\u67a0\u4ed8\u304d\u306e\u30a6\u30a3\u30f3\u30c9\u30a6\u3067\u8868\u793a\u3057\u307e\u3059\u3002Alt+Enter \u3067\u30a6\u30a3\u30f3\u30c9\u30a6\u3068\u5168\u753b\u9762\u3092\u5207\u308a\u66ff\u3048\u307e\u3059\u3002\n240 Hz \u4ee5\u4e0a\u306e\u30e2\u30cb\u30bf\u30fc\u3067\u4fe1\u53f7\u304c\u9014\u5207\u308c\u308b\u5834\u5408\u306f Borderless (No Signal fix) \u3092\u304a\u8a66\u3057\u304f\u3060\u3055\u3044\u3002\u30a6\u30a3\u30f3\u30c9\u30a6\u306e\u9ad8\u3055\u304c 1 \u30d4\u30af\u30bb\u30eb\u6e1b\u308a\u3001\u30bf\u30b9\u30af\u30d0\u30fc\u304c\u8868\u793a\u3055\u308c\u308b\u3053\u3068\u304c\u3042\u308a\u307e\u3059\u3002
 help.Controls|Auto: \u30b3\u30f3\u30c8\u30ed\u30fc\u30e9\u30fc\u3092\u4f7f\u3046\u307e\u3067\u306f\u3001\u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\u3067 1:1 \u30a8\u30a4\u30e0\u3002Mouse and keyboard: \u5e38\u306b\u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\u3002Controller only: \u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\u3092\u30aa\u30d5\u3002\n\u30b2\u30fc\u30e0\u5185\u306e F10 > Controls \u3067\u30ad\u30fc\u5272\u308a\u5f53\u3066\u3092\u5909\u66f4\u3067\u304d\u307e\u3059\u3002
 help.Overlay|\u8d77\u52d5\u6642\u304b\u3089 F9 \u30d1\u30d5\u30a9\u30fc\u30de\u30f3\u30b9\u30aa\u30fc\u30d0\u30fc\u30ec\u30a4\u3092\u8868\u793a\u3057\u307e\u3059\uff08\u30d5\u30ec\u30fc\u30e0\u30ec\u30fc\u30c8\u3001\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30e9\u30fc\u3001\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3001RT\u3001Anti-Lag\u3001\u30e1\u30e2\u30ea\uff09\u3002\u3069\u3061\u3089\u306e\u8a2d\u5b9a\u3067\u3082\u3001\u30b2\u30fc\u30e0\u4e2d\u306f F9 \u3067\u5207\u308a\u66ff\u3048\u3089\u308c\u307e\u3059\u3002
 nr.native|Native Mochi (\u8a66\u9a13\u7248)
@@ -8533,6 +8827,12 @@ ctl.noBindings|bindings.ini \u306f\u307e\u3060\u4f5c\u6210\u3055\u308c\u3066\u30
 g.On foot|\u5f92\u6b69
 g.In a vehicle|\u4e57\u308a\u7269\u306b\u4e57\u3063\u3066\u3044\u308b\u3068\u304d
 g.Everywhere|\u5171\u901a
+g.Safe drilling and light revs|\u91d1\u5eab\u306e\u7a74\u958b\u3051\u3068\u8efd\u3044\u7a7a\u3076\u304b\u3057
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|\u5f92\u6b69\u6642\u306b\u30a2\u30af\u30bb\u30eb\u3092\u96e2\u3057\u3001\u82f1\u5b57\u306e O \u3092\u62bc\u3057\u7d9a\u3051\u308b\u3068 RT \u304c 50% \u307e\u3067\u5165\u308a\u307e\u3059\u3002
+g.Keep holding O. Press 9 for less or 0 for more.|O \u3092\u62bc\u3057\u305f\u307e\u307e\u30019 \u3067\u5f31\u3081\u30010 \u3067\u5f37\u3081\u307e\u3059\u3002
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|U \u3092\u62bc\u3057\u7d9a\u3051\u308b\u3068 LT \u304c 50% \u307e\u3067\u5165\u308a\u307e\u3059\u30027 \u3067\u5f31\u3081\u30018 \u3067\u5f37\u3081\u307e\u3059\u3002
+g.Full RT to hook the cable when the drill is detected.|\u30c9\u30ea\u30eb\u691c\u51fa\u6642\u306b RT \u3092\u6700\u5927\u307e\u3067\u62bc\u3057\u8fbc\u3093\u3067\u30b1\u30fc\u30d6\u30eb\u3092\u639b\u3051\u307e\u3059\u3002
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|\u64cd\u4f5c\u8a2d\u5b9a\u3067 Light RT \u3068 Light LT \u3092\u78ba\u8a8d\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u53e4\u3044\u8a2d\u5b9a\u3067\u306f\u30ad\u30fc\u304c\u672a\u5272\u308a\u5f53\u3066\u306e\u5834\u5408\u304c\u3042\u308a\u307e\u3059\u3002
 g.jaxe keys|jaxe \u30ad\u30fc
 g.Launcher hotkeys|\u30e9\u30f3\u30c1\u30e3\u30fc\u306e\u30db\u30c3\u30c8\u30ad\u30fc
 g.W A S D / Mouse|W A S D / \u30de\u30a6\u30b9
@@ -8572,7 +8872,7 @@ g.Accept / Back|\u6c7a\u5b9a / \u623b\u308b
 g.Mouse moves the right stick (lockpicking, carjacking, fishing)|\u30de\u30a6\u30b9\u304c\u53f3\u30b9\u30c6\u30a3\u30c3\u30af\u306e\u4ee3\u308f\u308a\u306b\u306a\u308a\u307e\u3059\uff08\u30d4\u30c3\u30ad\u30f3\u30b0\u3001\u8eca\u306e\u5f37\u596a\u3001\u91e3\u308a\uff09
 g.Right stick by keys|\u30ad\u30fc\u3067\u53f3\u30b9\u30c6\u30a3\u30c3\u30af\u64cd\u4f5c
 g.In-game settings and key rebinding|\u30b2\u30fc\u30e0\u5185\u8a2d\u5b9a\u3068\u30ad\u30fc\u5272\u308a\u5f53\u3066\u5909\u66f4
-g.Performance panel (Full -> FPS only -> Off)|\u30d1\u30d5\u30a9\u30fc\u30de\u30f3\u30b9\u30d1\u30cd\u30eb\uff08\u30d5\u30eb -> FPS\u306e\u307f -> \u30aa\u30d5\uff09
+g.Performance panel (Compact -> Full -> FPS only -> Strip -> Off)|\u30d1\u30d5\u30a9\u30fc\u30de\u30f3\u30b9\u8868\u793a\uff08\u7c21\u6613 -> \u8a73\u7d30 -> FPS \u306e\u307f -> \u6a2a\u4e00\u5217 -> \u975e\u8868\u793a\uff09
 g.Copy the current frame (panel included) to the clipboard|\u73fe\u5728\u306e\u753b\u9762\uff08\u30d1\u30cd\u30eb\u8fbc\u307f\uff09\u3092\u30af\u30ea\u30c3\u30d7\u30dc\u30fc\u30c9\u306b\u30b3\u30d4\u30fc
 g.FasterMP server browser (when enabled)|FasterMP \u30b5\u30fc\u30d0\u30fc\u4e00\u89a7\uff08\u6709\u52b9\u6642\uff09
 g.Mouse capture toggle|\u30de\u30a6\u30b9\u30ad\u30e3\u30d7\u30c1\u30e3\u306e\u5207\u308a\u66ff\u3048
@@ -8611,6 +8911,11 @@ search.found.many|\u041d\u0430\u0439\u0434\u0435\u043d\u043e \u043d\u0430\u0441\
 slot.Load|\u0417\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c
 slot.Save|\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c
 slot.word|\u0441\u043b\u043e\u0442
+slot.rename|\u041f\u0435\u0440\u0435\u0438\u043c\u0435\u043d\u043e\u0432\u0430\u0442\u044c \u043d\u0430\u0431\u043e\u0440 \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043a
+slot.hint|\u0414\u0432\u0430\u0436\u0434\u044b \u0449\u0451\u043b\u043a\u043d\u0438\u0442\u0435 \u0438\u043b\u0438 \u043d\u0430\u0436\u043c\u0438\u0442\u0435 F2, \u0447\u0442\u043e\u0431\u044b \u043f\u0435\u0440\u0435\u0438\u043c\u0435\u043d\u043e\u0432\u0430\u0442\u044c.
+slot.reset|\u041e\u0441\u0442\u0430\u0432\u044c\u0442\u0435 \u043f\u043e\u043b\u0435 \u043f\u0443\u0441\u0442\u044b\u043c, \u0447\u0442\u043e\u0431\u044b \u043e\u0442\u043e\u0431\u0440\u0430\u0436\u0430\u043b\u043e\u0441\u044c \u00ab{0}\u00bb.
+slot.cancel|\u041e\u0442\u043c\u0435\u043d\u0430
+msg.slotInvalid|\u041d\u0435\u043a\u043e\u0440\u0440\u0435\u043a\u0442\u043d\u044b\u0439 \u0444\u0430\u0439\u043b profiles.json.
 slot.load3|\u0417\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u0441\u043b\u043e\u0442 3
 slot.save3|\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u043b\u043e\u0442 3
 slot.load4|\u0417\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u0441\u043b\u043e\u0442 4
@@ -8631,6 +8936,8 @@ ui.profileReset|\u0412\u044b\u0431\u043e\u0440 \u043a\u0430\u0440\u0442\u044b \u
 lbl.ProfileRules|\u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438\u0435 \u043f\u0440\u043e\u0444\u0438\u043b\u0438
 opt.Classic|\u041a\u043b\u0430\u0441\u0441\u0438\u0447\u0435\u0441\u043a\u0438\u0439
 opt.Updated|\u041e\u0431\u043d\u043e\u0432\u043b\u0451\u043d\u043d\u044b\u0439
+opt.Original|\u0418\u0441\u0445\u043e\u0434\u043d\u044b\u0439
+opt.Combined|\u041e\u0431\u0430
 help.ProfileRules|\u041a\u043b\u0430\u0441\u0441\u0438\u0447\u0435\u0441\u043a\u0438\u0439 \u0440\u0435\u0436\u0438\u043c \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u0442 \u043f\u0440\u0435\u0436\u043d\u0438\u0435 \u0430\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438. \u041e\u0431\u043d\u043e\u0432\u043b\u0451\u043d\u043d\u044b\u0439 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0443, \u0432\u044b\u0431\u0440\u0430\u043d\u043d\u0443\u044e \u0434\u0432\u0438\u0436\u043a\u043e\u043c, \u0438 \u043f\u043e\u0434\u0431\u0438\u0440\u0430\u0435\u0442 \u0434\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044e, \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0435, \u043c\u0430\u0441\u0448\u0442\u0430\u0431 \u0440\u0435\u043d\u0434\u0435\u0440\u0438\u043d\u0433\u0430 \u0438 \u043b\u0438\u043c\u0438\u0442 FPS. \u0420\u0443\u0447\u043d\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u044e\u0442\u0441\u044f.
 ui.confirmDetect|\u0421\u0431\u0440\u043e\u0441\u0438\u0442\u044c \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0433\u0440\u0430\u0444\u0438\u043a\u0438, \u0434\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u0438, \u043b\u0438\u043c\u0438\u0442\u0430 FPS \u0438 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0438 \u043a\u0430\u0434\u0440\u043e\u0432 \u043f\u043e \u043e\u0431\u043d\u043e\u0432\u043b\u0451\u043d\u043d\u043e\u043c\u0443 \u043f\u0440\u043e\u0444\u0438\u043b\u044e? \u0427\u0442\u043e\u0431\u044b \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u0432\u043e\u0438 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438, \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u00ab\u0413\u0440\u0430\u0444\u0438\u043a\u0430 > \u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438\u0435 \u043f\u0440\u043e\u0444\u0438\u043b\u0438\u00bb.
 play.prof.High end|\u0422\u043e\u043f-\u0443\u0440\u043e\u0432\u0435\u043d\u044c \u2014 Series X\n\u041f\u043e\u043b\u043d\u0430\u044f \u0434\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f \u0438 \u0442\u0440\u0430\u0441\u0441\u0438\u0440\u043e\u0432\u043a\u0430 \u043b\u0443\u0447\u0435\u0439, 1080p, FSR 4 Quality, 60 fps. \u041e\u0442 12 \u0413\u0411 VRAM \u0438 24 \u0413\u0411 \u041e\u0417\u0423.
@@ -8693,6 +9000,7 @@ lbl.FirstPerson|\u0412\u0438\u0434 \u043e\u0442 \u043f\u0435\u0440\u0432\u043e\u
 lbl.Overlay|\u041e\u0432\u0435\u0440\u043b\u0435\u0439 F9 \u043f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435
 lbl.Compile|\u0428\u0435\u0439\u0434\u0435\u0440\u044b \u0432 \u0438\u0433\u0440\u0435
 lbl.CompileThreads|\u041f\u043e\u0442\u043e\u043a\u0438 \u0441\u0431\u043e\u0440\u043a\u0438 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432
+lbl.ShaderOptimizer|\u041e\u043f\u0442\u0438\u043c\u0438\u0437\u0430\u0442\u043e\u0440 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432
 lbl.ModMenu|\u041c\u043e\u0434-\u043c\u0435\u043d\u044e (VISE, F5)
 lbl.Intro|\u042d\u043a\u0440\u0430\u043d\u044b \u043f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435
 lbl.Ultimate|Ultimate-\u0438\u0437\u0434\u0430\u043d\u0438\u0435
@@ -8704,9 +9012,13 @@ msg.resetAll|\u0421\u0431\u0440\u043e\u0441\u0438\u0442\u044c \u0432\u0441\u0435
 msg.resetAllDone|\u0412\u0441\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430 \u0441\u0431\u0440\u043e\u0448\u0435\u043d\u044b \u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e.
 msg.slotSaved|\u0422\u0435\u043a\u0443\u0449\u0438\u0439 \u0432\u044b\u0431\u043e\u0440 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d \u0432 \u0441\u043b\u043e\u0442 {0}.
 msg.slotLoaded|\u0421\u043b\u043e\u0442 {0} \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d.
+msg.commitLimit|\u0414\u043e\u0441\u0442\u0438\u0433\u043d\u0443\u0442 \u043f\u0440\u0435\u0434\u0435\u043b \u0432\u044b\u0434\u0435\u043b\u0435\u043d\u0438\u044f \u043f\u0430\u043c\u044f\u0442\u0438 Windows (\u043e\u0448\u0438\u0431\u043a\u0430 1455). \u0417\u0430\u043a\u0440\u043e\u0439\u0442\u0435 \u0434\u0440\u0443\u0433\u0438\u0435 \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u044f, \u043f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0441\u0432\u043e\u0431\u043e\u0434\u043d\u043e\u0435 \u043c\u0435\u0441\u0442\u043e \u043d\u0430 \u0434\u0438\u0441\u043a\u0435 \u0438 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0444\u0430\u0439\u043b\u0430 \u043f\u043e\u0434\u043a\u0430\u0447\u043a\u0438, \u0437\u0430\u0442\u0435\u043c \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435 \u043f\u043e\u043f\u044b\u0442\u043a\u0443.
+msg.commitRequest|Windows \u043e\u0442\u043a\u043b\u043e\u043d\u0438\u043b\u0430 \u0437\u0430\u043f\u0440\u043e\u0441 \u043d\u0430 {0} \u0431\u0430\u0439\u0442 \u0434\u043b\u044f \u043f\u043e\u0434\u0433\u0440\u0443\u0437\u043a\u0438 \u0434\u0430\u043d\u043d\u044b\u0445. \u041f\u043e\u0437\u0436\u0435 \u043d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0432\u044b\u0434\u0435\u043b\u0438\u0442\u044c {1} \u0431\u0430\u0439\u0442.
+msg.commitSample|\u041d\u0430 \u043c\u043e\u043c\u0435\u043d\u0442 \u043e\u0442\u043a\u0430\u0437\u0430 \u0441\u0438\u0441\u0442\u0435\u043c\u0430 \u0432\u044b\u0434\u0435\u043b\u0438\u043b\u0430 \u043e\u043a\u043e\u043b\u043e {0:F1} \u0438\u0437 {1:F1} \u041c\u0438\u0411.
 msg.slotEmpty|\u0421\u043b\u043e\u0442 {0} \u043f\u0443\u0441\u0442. \u041d\u0430\u0441\u0442\u0440\u043e\u0439\u0442\u0435 \u0432\u0441\u0451 \u043a\u0430\u043a \u043d\u0443\u0436\u043d\u043e, \u0437\u0430\u0442\u0435\u043c \u0441\u043d\u0430\u0447\u0430\u043b\u0430 \u043d\u0430\u0436\u043c\u0438\u0442\u0435 \u00ab\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u043b\u043e\u0442 {0}\u00bb.
 msg.slotFail|\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u043b\u043e\u0442: {0}
 msg.parameterError|PowerShell \u043d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0432\u044b\u043f\u043e\u043b\u043d\u0438\u0442\u044c \u043a\u043e\u043c\u0430\u043d\u0434\u0443 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430. \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e\u0441\u0442\u044c \u0434\u0438\u0441\u043a\u0430. \u041f\u043e\u043b\u043d\u043e\u0441\u0442\u044c\u044e \u0440\u0430\u0441\u043f\u0430\u043a\u0443\u0439\u0442\u0435 ZIP-\u0430\u0440\u0445\u0438\u0432 Jaxe \u0432 \u043d\u043e\u0432\u0443\u044e \u043f\u0430\u043f\u043a\u0443 \u0441 \u043f\u0440\u0430\u0432\u043e\u043c \u0437\u0430\u043f\u0438\u0441\u0438 \u0438 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435 \u043f\u043e\u043f\u044b\u0442\u043a\u0443. \u0415\u0441\u043b\u0438 \u043e\u0448\u0438\u0431\u043a\u0430 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0441\u044f, \u043f\u0440\u0438\u043b\u043e\u0436\u0438\u0442\u0435 \u043a \u043e\u0442\u0447\u0451\u0442\u0443 \u0441\u0432\u0435\u0434\u0435\u043d\u0438\u044f \u043d\u0438\u0436\u0435.
+msg.quotaError|\u0414\u043e\u0441\u0442\u0438\u0433\u043d\u0443\u0442 \u043b\u0438\u043c\u0438\u0442 \u0440\u0435\u0441\u0443\u0440\u0441\u043e\u0432 Windows. \u041d\u0435\u043c\u043d\u043e\u0433\u043e \u043f\u043e\u0434\u043e\u0436\u0434\u0438\u0442\u0435 \u0438 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435 \u043f\u043e\u043f\u044b\u0442\u043a\u0443. \u0415\u0441\u043b\u0438 \u043e\u0448\u0438\u0431\u043a\u0430 \u043f\u043e\u0432\u0442\u043e\u0440\u044f\u0435\u0442\u0441\u044f, \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u043b\u0430\u0443\u043d\u0447\u0435\u0440 \u0438 \u0441\u043e\u043e\u0431\u0449\u0438\u0442\u0435, \u0447\u0442\u043e \u0432\u044b \u0434\u0435\u043b\u0430\u043b\u0438 \u0432 \u043c\u043e\u043c\u0435\u043d\u0442 \u0441\u0431\u043e\u044f.
 ui.close|\u0417\u0430\u043a\u0440\u044b\u0442\u044c
 ctl.title|\u0423\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u0435 - \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0430, \u043c\u044b\u0448\u044c \u0438 \u0433\u043e\u0440\u044f\u0447\u0438\u0435 \u043a\u043b\u0430\u0432\u0438\u0448\u0438
 ctl.open|\u041e\u0442\u043a\u0440\u044b\u0442\u044c bindings.ini
@@ -8725,8 +9037,11 @@ help.FrameGen|\u0414\u043e\u043f\u043e\u043b\u043d\u0438\u0442\u0435\u043b\u044c
 help.AntiLag|AMD Radeon Anti-Lag 2: \u043c\u0435\u043d\u044c\u0448\u0435 \u0437\u0430\u0434\u0435\u0440\u0436\u043a\u0430 \u043c\u0435\u0436\u0434\u0443 \u0432\u0430\u0448\u0438\u043c \u0432\u0432\u043e\u0434\u043e\u043c \u0438 \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u043e\u0439.\n\u0422\u043e\u043b\u044c\u043a\u043e \u043a\u0430\u0440\u0442\u044b AMD \u0441 \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u043e\u043c 2024 \u0433\u043e\u0434\u0430 \u0438\u043b\u0438 \u043d\u043e\u0432\u0435\u0435 (RX 6000 \u0438 \u0432\u044b\u0448\u0435). \u0420\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u043f\u0440\u0438 Frame generation Off \u0438\u043b\u0438 FSR 2x (\u0434\u043b\u044f \u0441\u0442\u0430\u0431\u0438\u043b\u044c\u043d\u044b\u0445 60 \u043d\u0430 \u044d\u043a\u0440\u0430\u043d\u0435: \u0447\u0430\u0441\u0442\u043e\u0442\u0430 '30 game, 60 shown' \u0441 Frame generation FSR 2x); \u043d\u0435 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u0441 XeSS, ANR \u0438 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0435\u0439 \u043a\u0430\u0434\u0440\u043e\u0432 OptiScaler.
 help.CrashFix|\u0418\u0441\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u0435 \u0434\u043b\u044f \u043a\u0430\u0440\u0442 AMD, \u043a\u043e\u0442\u043e\u0440\u044b\u0435 \u0432\u044b\u043b\u0435\u0442\u0430\u044e\u0442 \u0441 'device removed' \u0447\u0435\u0440\u0435\u0437 \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u0441\u0435\u043a\u0443\u043d\u0434 \u043f\u043e\u0441\u043b\u0435 \u0432\u0445\u043e\u0434\u0430 \u0432 \u043c\u0438\u0440 (\u0432 \u043e\u0441\u043d\u043e\u0432\u043d\u043e\u043c RX 6000; \u043f\u043e\u043c\u043e\u0433\u043b\u043e \u0438 RX 9000 \u0432 \u043e\u0440\u0443\u0436\u0435\u0439\u043d\u043e\u043c \u043c\u0430\u0433\u0430\u0437\u0438\u043d\u0435).\nAuto: \u0432\u043a\u043b\u044e\u0447\u0435\u043d\u043e \u0434\u043b\u044f RX 6000. On: \u0434\u043b\u044f \u0432\u0441\u0435\u0445 \u043a\u0430\u0440\u0442 AMD \u2014 \u0432\u044b\u0431\u0438\u0440\u0430\u0439\u0442\u0435, \u0435\u0441\u043b\u0438 \u0438\u0433\u0440\u0430 \u0432\u044b\u043b\u0435\u0442\u0430\u0435\u0442 \u0432 \u043e\u0440\u0443\u0436\u0435\u0439\u043d\u043e\u043c \u043c\u0430\u0433\u0430\u0437\u0438\u043d\u0435, \u043f\u0440\u0438 \u043d\u044b\u0440\u044f\u043d\u0438\u0438 \u0438\u043b\u0438 \u0432 \u0442\u0438\u0440\u0435 (\u043d\u0430 RX 9000 \u043c\u043e\u0436\u0435\u0442 \u0432\u044b\u0437\u044b\u0432\u0430\u0442\u044c \u043c\u0435\u0440\u0446\u0430\u043d\u0438\u0435 \u0442\u0435\u043d\u0435\u0439). \u041f\u0435\u0440\u0432\u044b\u0439 \u0437\u0430\u043f\u0443\u0441\u043a \u043f\u043e\u0441\u043b\u0435 \u0441\u043c\u0435\u043d\u044b \u043f\u0435\u0440\u0435\u0441\u043e\u0431\u0438\u0440\u0430\u0435\u0442 \u0448\u0435\u0439\u0434\u0435\u0440\u044b. Off: \u0442\u043e\u043b\u044c\u043a\u043e \u0435\u0441\u043b\u0438 \u0432\u044b\u0437\u044b\u0432\u0430\u0435\u0442 \u043f\u0440\u043e\u0431\u043b\u0435\u043c\u044b. \u041d\u0435 \u0432\u043b\u0438\u044f\u0435\u0442 \u043d\u0430 NVIDIA \u0438 Intel.
 help.CompileThreads|\u0427\u0438\u0441\u043b\u043e \u043f\u043e\u0442\u043e\u043a\u043e\u0432 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u043e\u0440\u0430 \u0434\u043b\u044f \u043a\u043e\u043c\u043f\u0438\u043b\u044f\u0446\u0438\u0438 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 \u0434\u043e \u0437\u0430\u043f\u0443\u0441\u043a\u0430 \u0438 \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u0438\u0433\u0440\u044b. Auto \u0443\u0447\u0438\u0442\u044b\u0432\u0430\u0435\u0442 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u043e\u0440 \u0438 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0443. Max \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 \u0434\u043e 32 \u043f\u043e\u0442\u043e\u043a\u043e\u0432, Fewer \u2014 \u043f\u0440\u0438\u043c\u0435\u0440\u043d\u043e \u043f\u043e\u043b\u043e\u0432\u0438\u043d\u0443, Few \u2014 \u0447\u0435\u0442\u0432\u0435\u0440\u0442\u044c. \u0414\u0435\u0439\u0441\u0442\u0432\u0443\u044e\u0442 \u043e\u0433\u0440\u0430\u043d\u0438\u0447\u0435\u043d\u0438\u044f \u043f\u0430\u043c\u044f\u0442\u0438 \u0438 \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u0430. \u041f\u0440\u0438 \u0432\u044b\u043b\u0435\u0442\u0430\u0445 \u043f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 Few.
+help.ShaderOptimizer|Auto \u0432\u043a\u043b\u044e\u0447\u0430\u0435\u0442 PLACE \u0434\u043b\u044f \u0448\u0435\u0439\u0434\u0435\u0440\u0430 \u0441\u0432\u0435\u0442\u043e\u0432\u044b\u0445 \u043f\u0440\u043e\u0431 \u043d\u0430 RX 6000. \u041d\u0430 \u0434\u0440\u0443\u0433\u0438\u0445 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0430\u0445 \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u044e\u0442\u0441\u044f \u043e\u0431\u044b\u0447\u043d\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438. \u00ab\u0418\u0441\u0445\u043e\u0434\u043d\u044b\u0439\u00bb \u043e\u0442\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u044d\u043a\u0441\u043f\u0435\u0440\u0438\u043c\u0435\u043d\u0442\u0430\u043b\u044c\u043d\u044b\u0435 \u043e\u043f\u0442\u0438\u043c\u0438\u0437\u0430\u0446\u0438\u0438. \u00ab\u041e\u0431\u0430\u00bb \u043f\u0440\u0438\u043c\u0435\u043d\u044f\u0435\u0442 \u0441\u043d\u0430\u0447\u0430\u043b\u0430 PLACE, \u0437\u0430\u0442\u0435\u043c Split Joins.
+probe.newest|\u0422\u0440\u0435\u0431\u0443\u0435\u0442\u0441\u044f \u0442\u0435\u043a\u0443\u0449\u0430\u044f \u0432\u0435\u0440\u0441\u0438\u044f \u0434\u0432\u0438\u0436\u043a\u0430.
+probe.override|\u042d\u0442\u043e\u0439 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u043e\u0439 \u0443\u043f\u0440\u0430\u0432\u043b\u044f\u0435\u0442 JAXE_PROBE_OPT \u0432 \u0434\u043e\u043f\u043e\u043b\u043d\u0438\u0442\u0435\u043b\u044c\u043d\u044b\u0445 \u043f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u0430\u0445.
 help.DepthOfField|\u0413\u043b\u0443\u0431\u0438\u043d\u0430 \u0440\u0435\u0437\u043a\u043e\u0441\u0442\u0438 \u0438\u0433\u0440\u044b (\u0444\u043e\u043d \u0438\u043b\u0438 \u043f\u0435\u0440\u0435\u0434\u043d\u0438\u0439 \u043f\u043b\u0430\u043d \u0440\u0430\u0437\u043c\u044b\u0432\u0430\u044e\u0442\u0441\u044f \u0432\u043e\u043a\u0440\u0443\u0433 \u043f\u0440\u0435\u0434\u043c\u0435\u0442\u0430 \u0432 \u0444\u043e\u043a\u0443\u0441\u0435: \u043f\u0440\u0438 \u043f\u0440\u0438\u0446\u0435\u043b\u0438\u0432\u0430\u043d\u0438\u0438, \u0432 \u043a\u0430\u0442\u0441\u0446\u0435\u043d\u0430\u0445 \u0438 \u0432 \u043a\u0430\u043c\u0435\u0440\u0435 \u0442\u0435\u043b\u0435\u0444\u043e\u043d\u0430). \u041f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e Off: \u0432\u0441\u0451 \u0447\u0451\u0442\u043a\u043e. \u0421\u043c\u0435\u043d\u0430 \u043e\u0434\u0438\u043d \u0440\u0430\u0437 \u043f\u0435\u0440\u0435\u0441\u043e\u0431\u0438\u0440\u0430\u0435\u0442 \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 (\u0441\u0435\u043a\u0443\u043d\u0434\u044b).
-help.Window|Borderless: \u0437\u0430\u043f\u043e\u043b\u043d\u044f\u0435\u0442 \u044d\u043a\u0440\u0430\u043d \u0431\u0435\u0437 \u0441\u043c\u0435\u043d\u044b \u0440\u0435\u0436\u0438\u043c\u0430 \u0434\u0438\u0441\u043f\u043b\u0435\u044f (\u043b\u0443\u0447\u0448\u0435 \u0432\u0441\u0435\u0433\u043e \u0434\u043b\u044f Alt+Tab). Fullscreen: \u0437\u0430\u043d\u0438\u043c\u0430\u0435\u0442 \u0434\u0438\u0441\u043f\u043b\u0435\u0439. Windowed: \u043e\u0431\u044b\u0447\u043d\u043e\u0435 \u043e\u043a\u043d\u043e.\nBorderless (No Signal fix): \u0442\u043e\u043b\u044c\u043a\u043e \u0434\u043b\u044f \u043c\u043e\u043d\u0438\u0442\u043e\u0440\u043e\u0432 240 \u0413\u0446+, \u0443 \u043a\u043e\u0442\u043e\u0440\u044b\u0445 \u0432 \u0438\u0433\u0440\u0435 \u043f\u0440\u043e\u043f\u0430\u0434\u0430\u0435\u0442 \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430 ('No Signal'): Windows \u043f\u0440\u043e\u0434\u043e\u043b\u0436\u0430\u0435\u0442 \u043a\u043e\u043c\u043f\u043e\u043d\u043e\u0432\u0430\u0442\u044c \u0438\u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u0438\u0435 (\u0447\u0443\u0442\u044c \u043c\u0435\u043d\u0435\u0435 \u043f\u043b\u0430\u0432\u043d\u043e).
+help.Window|Fullscreen \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u043a\u0430\u043a Borderless.\nWindowed \u043e\u0442\u043a\u0440\u044b\u0432\u0430\u0435\u0442 \u043e\u043a\u043d\u043e \u0441 \u0440\u0430\u043c\u043a\u043e\u0439. Alt+Enter \u043f\u0435\u0440\u0435\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u043e\u043a\u043e\u043d\u043d\u044b\u0439 \u0438 \u043f\u043e\u043b\u043d\u043e\u044d\u043a\u0440\u0430\u043d\u043d\u044b\u0439 \u0440\u0435\u0436\u0438\u043c\u044b.\n\u0415\u0441\u043b\u0438 \u043c\u043e\u043d\u0438\u0442\u043e\u0440 \u0441 \u0447\u0430\u0441\u0442\u043e\u0442\u043e\u0439 \u043e\u0442 240 \u0413\u0446 \u0442\u0435\u0440\u044f\u0435\u0442 \u0441\u0438\u0433\u043d\u0430\u043b, \u043f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 Borderless (No Signal fix). \u0412\u044b\u0441\u043e\u0442\u0430 \u043e\u043a\u043d\u0430 \u0443\u043c\u0435\u043d\u044c\u0448\u0438\u0442\u0441\u044f \u043d\u0430 \u043e\u0434\u0438\u043d \u043f\u0438\u043a\u0441\u0435\u043b\u044c, \u0438 \u043c\u043e\u0436\u0435\u0442 \u043f\u043e\u044f\u0432\u0438\u0442\u044c\u0441\u044f \u043f\u0430\u043d\u0435\u043b\u044c \u0437\u0430\u0434\u0430\u0447.
 help.Controls|Auto: \u043c\u044b\u0448\u044c \u0438 \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0430 \u0441 \u043f\u0440\u0438\u0446\u0435\u043b\u043e\u043c 1:1, \u043f\u043e\u043a\u0430 \u043d\u0435 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442\u0441\u044f \u0433\u0435\u0439\u043c\u043f\u0430\u0434. Mouse and keyboard: \u0432\u0441\u0435\u0433\u0434\u0430. Controller only: \u043c\u044b\u0448\u044c \u0438 \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0430 \u043e\u0442\u043a\u043b\u044e\u0447\u0435\u043d\u044b.\nF10 > Controls \u043f\u0435\u0440\u0435\u043d\u0430\u0437\u043d\u0430\u0447\u0430\u0435\u0442 \u043a\u043b\u0430\u0432\u0438\u0448\u0438 \u0432 \u0438\u0433\u0440\u0435.
 help.Overlay|\u041f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0435\u0442 \u043e\u0432\u0435\u0440\u043b\u0435\u0439 \u043f\u0440\u043e\u0438\u0437\u0432\u043e\u0434\u0438\u0442\u0435\u043b\u044c\u043d\u043e\u0441\u0442\u0438 F9 \u0441 \u0441\u0430\u043c\u043e\u0433\u043e \u043d\u0430\u0447\u0430\u043b\u0430 (\u0447\u0430\u0441\u0442\u043e\u0442\u0430 \u043a\u0430\u0434\u0440\u043e\u0432, \u0430\u043f\u0441\u043a\u0435\u0439\u043b\u0435\u0440, \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u044f \u043a\u0430\u0434\u0440\u043e\u0432, RT, Anti-Lag, \u043f\u0430\u043c\u044f\u0442\u044c). \u0412 \u0438\u0433\u0440\u0435 F9 \u0432\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u0438 \u0432\u044b\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u0435\u0433\u043e \u0432 \u043b\u044e\u0431\u043e\u043c \u0441\u043b\u0443\u0447\u0430\u0435.
 nr.native|Native Mochi (\u044d\u043a\u0441\u043f\u0435\u0440\u0438\u043c\u0435\u043d\u0442\u0430\u043b\u044c\u043d\u043e)
@@ -8837,6 +9152,12 @@ sw.genUnknown|\u043d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043d\u043e\u0435
 g.On foot|\u041f\u0435\u0448\u043a\u043e\u043c
 g.In a vehicle|\u0412 \u0442\u0440\u0430\u043d\u0441\u043f\u043e\u0440\u0442\u0435
 g.Everywhere|\u0412\u0435\u0437\u0434\u0435
+g.Safe drilling and light revs|\u0421\u0432\u0435\u0440\u043b\u0435\u043d\u0438\u0435 \u0441\u0435\u0439\u0444\u0430 \u0438 \u043b\u0451\u0433\u043a\u0430\u044f \u043f\u043e\u0434\u0433\u0430\u0437\u043e\u0432\u043a\u0430
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|\u041f\u0435\u0448\u043a\u043e\u043c \u043e\u0442\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0433\u0430\u0437. \u0423\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u0439\u0442\u0435 \u043b\u0430\u0442\u0438\u043d\u0441\u043a\u0443\u044e \u0431\u0443\u043a\u0432\u0443 O, \u0447\u0442\u043e\u0431\u044b \u043d\u0430\u0436\u0430\u0442\u044c RT \u043d\u0430 50%.
+g.Keep holding O. Press 9 for less or 0 for more.|\u0423\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u044f O, \u043d\u0430\u0436\u043c\u0438\u0442\u0435 9, \u0447\u0442\u043e\u0431\u044b \u043e\u0441\u043b\u0430\u0431\u0438\u0442\u044c \u043d\u0430\u0436\u0430\u0442\u0438\u0435, \u0438\u043b\u0438 0, \u0447\u0442\u043e\u0431\u044b \u0443\u0441\u0438\u043b\u0438\u0442\u044c.
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|\u0423\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u0439\u0442\u0435 U \u0434\u043b\u044f \u043d\u0430\u0436\u0430\u0442\u0438\u044f LT \u043d\u0430 50%. \u041a\u043b\u0430\u0432\u0438\u0448\u0430 7 \u043e\u0441\u043b\u0430\u0431\u043b\u044f\u0435\u0442 \u043d\u0430\u0436\u0430\u0442\u0438\u0435, \u0430 8 \u0443\u0441\u0438\u043b\u0438\u0432\u0430\u0435\u0442.
+g.Full RT to hook the cable when the drill is detected.|\u041f\u043e\u043b\u043d\u043e\u0435 \u043d\u0430\u0436\u0430\u0442\u0438\u0435 RT \u0434\u043b\u044f \u043a\u0440\u0435\u043f\u043b\u0435\u043d\u0438\u044f \u0442\u0440\u043e\u0441\u0430, \u043a\u043e\u0433\u0434\u0430 Jaxe \u0440\u0430\u0441\u043f\u043e\u0437\u043d\u0430\u0451\u0442 \u0441\u0432\u0435\u0440\u043b\u0435\u043d\u0438\u0435.
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|\u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 Light RT \u0438 Light LT \u0432 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430\u0445 \u0443\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u044f. \u0412 \u0441\u0442\u0430\u0440\u044b\u0445 \u043f\u0440\u043e\u0444\u0438\u043b\u044f\u0445 \u043a\u043b\u0430\u0432\u0438\u0448\u0438 \u043c\u043e\u0433\u0443\u0442 \u0431\u044b\u0442\u044c \u043d\u0435 \u043d\u0430\u0437\u043d\u0430\u0447\u0435\u043d\u044b.
 g.jaxe keys|\u041a\u043b\u0430\u0432\u0438\u0448\u0438 jaxe
 g.Launcher hotkeys|\u0413\u043e\u0440\u044f\u0447\u0438\u0435 \u043a\u043b\u0430\u0432\u0438\u0448\u0438 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430
 g.W A S D / Mouse|W A S D / \u041c\u044b\u0448\u044c
@@ -8876,7 +9197,7 @@ g.Accept / Back|\u041f\u0440\u0438\u043d\u044f\u0442\u044c / \u041d\u0430\u0437\
 g.Mouse moves the right stick (lockpicking, carjacking, fishing)|\u041c\u044b\u0448\u044c \u0434\u0432\u0438\u0433\u0430\u0435\u0442 \u043f\u0440\u0430\u0432\u044b\u0439 \u0441\u0442\u0438\u043a (\u0432\u0437\u043b\u043e\u043c \u0437\u0430\u043c\u043a\u043e\u0432, \u0443\u0433\u043e\u043d \u043c\u0430\u0448\u0438\u043d, \u0440\u044b\u0431\u0430\u043b\u043a\u0430)
 g.Right stick by keys|\u041f\u0440\u0430\u0432\u044b\u0439 \u0441\u0442\u0438\u043a \u043d\u0430 \u043a\u043b\u0430\u0432\u0438\u0448\u0430\u0445
 g.In-game settings and key rebinding|\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0438\u0433\u0440\u044b \u0438 \u043f\u0435\u0440\u0435\u043d\u0430\u0437\u043d\u0430\u0447\u0435\u043d\u0438\u0435 \u043a\u043b\u0430\u0432\u0438\u0448
-g.Performance panel (Full -> FPS only -> Off)|\u041f\u0430\u043d\u0435\u043b\u044c \u043f\u0440\u043e\u0438\u0437\u0432\u043e\u0434\u0438\u0442\u0435\u043b\u044c\u043d\u043e\u0441\u0442\u0438 (\u041f\u043e\u043b\u043d\u0430\u044f -> \u0422\u043e\u043b\u044c\u043a\u043e FPS -> \u0412\u044b\u043a\u043b.)
+g.Performance panel (Compact -> Full -> FPS only -> Strip -> Off)|\u041f\u0430\u043d\u0435\u043b\u044c \u043f\u0440\u043e\u0438\u0437\u0432\u043e\u0434\u0438\u0442\u0435\u043b\u044c\u043d\u043e\u0441\u0442\u0438 (\u041a\u0440\u0430\u0442\u043a\u043e -> \u041f\u043e\u0434\u0440\u043e\u0431\u043d\u043e -> \u0422\u043e\u043b\u044c\u043a\u043e FPS -> \u0421\u0442\u0440\u043e\u043a\u0430 -> \u0421\u043a\u0440\u044b\u0442\u044c)
 g.Copy the current frame (panel included) to the clipboard|\u041a\u043e\u043f\u0438\u0440\u043e\u0432\u0430\u0442\u044c \u0442\u0435\u043a\u0443\u0449\u0438\u0439 \u043a\u0430\u0434\u0440 (\u0432\u043c\u0435\u0441\u0442\u0435 \u0441 \u043f\u0430\u043d\u0435\u043b\u044c\u044e) \u0432 \u0431\u0443\u0444\u0435\u0440 \u043e\u0431\u043c\u0435\u043d\u0430
 g.FasterMP server browser (when enabled)|\u0421\u043f\u0438\u0441\u043e\u043a \u0441\u0435\u0440\u0432\u0435\u0440\u043e\u0432 FasterMP (\u0435\u0441\u043b\u0438 \u0432\u043a\u043b\u044e\u0447\u0435\u043d\u043e)
 g.Mouse capture toggle|\u0417\u0430\u0445\u0432\u0430\u0442 \u043c\u044b\u0448\u0438 \u0432\u043a\u043b/\u0432\u044b\u043a\u043b
@@ -8955,6 +9276,11 @@ search.found.many|{0} Einstellungen in Grafik, Details und System gefunden. \u00
 slot.Load|Laden
 slot.Save|Speichern
 slot.word|Slot
+slot.rename|Konfiguration umbenennen
+slot.hint|Zum Umbenennen doppelklicken oder F2 dr\u00fccken.
+slot.reset|Bei leerem Namen wird \u201e{0}\u201c angezeigt.
+slot.cancel|Abbrechen
+msg.slotInvalid|Ung\u00fcltige Datei profiles.json.
 slot.load3|Laden Slot 3
 slot.save3|Speichern Slot 3
 slot.load4|Laden Slot 4
@@ -8975,6 +9301,8 @@ ui.profileReset|Die Kartenauswahl setzt Profileinstellungen zur\u00fcck. GPU-Kor
 lbl.ProfileRules|Automatische Profile
 opt.Classic|Klassisch
 opt.Updated|Aktualisiert
+opt.Original|Original
+opt.Combined|Kombiniert
 help.ProfileRules|Klassisch beh\u00e4lt die bisherigen automatischen Einstellungen. Aktualisiert nutzt die vom Spiel gew\u00e4hlte GPU und passt Details, Aufl\u00f6sung, Skalierung und FPS-Limit an. Manuelle Einstellungen bleiben erhalten.
 ui.confirmDetect|Grafik, Details, FPS-Limit und Frame Generation auf das aktualisierte Profil zur\u00fccksetzen? Unter Grafik > Automatische Profile kannst du wechseln und deine Einstellungen behalten.
 play.prof.High end|High End \u2014 Series X\nVolle Spieldetails und Raytracing, 1080p, FSR 4 in nativer Gr\u00f6\u00dfe (nur Kantengl\u00e4ttung), 60-fps-Limit. F\u00fcr Karten ab 12 GB, ab 24 GB RAM.
@@ -9037,6 +9365,7 @@ lbl.FirstPerson|Ego-Perspektive
 lbl.Overlay|F9-Overlay beim Start
 lbl.Compile|Shader live kompilieren
 lbl.CompileThreads|Shader-Build-Threads
+lbl.ShaderOptimizer|Shader-Optimierer
 lbl.ModMenu|Mod-Men\u00fc (VISE, F5)
 lbl.Intro|Startbildschirme
 lbl.Ultimate|Ultimate Edition
@@ -9048,9 +9377,13 @@ msg.resetAll|Alle Launcher-Einstellungen auf Standard zur\u00fccksetzen? (Spielo
 msg.resetAllDone|Alle Launcher-Einstellungen sind wieder auf Standard.
 msg.slotSaved|Aktuelle Auswahl in Slot {0} gespeichert.
 msg.slotLoaded|Slot {0} geladen.
+msg.commitLimit|Windows hat das Limit f\u00fcr zugesicherten Speicher erreicht (Fehler 1455). Schlie\u00dfe andere Anwendungen und pr\u00fcfe den freien Speicherplatz und die Einstellungen der Auslagerungsdatei vor dem n\u00e4chsten Versuch.
+msg.commitRequest|Windows hat eine Anforderung von {0} Byte zum Nachladen von Daten abgelehnt. Sp\u00e4ter schlug die Zuweisung von {1} Byte fehl.
+msg.commitSample|Zum Zeitpunkt der Ablehnung waren etwa {0:F1} von {1:F1} MiB zugesichert.
 msg.slotEmpty|Slot {0} ist leer. Stell alles nach Wunsch ein und klicke zuerst auf \u201eSpeichern Slot {0}\u201c.
 msg.slotFail|Slot konnte nicht gespeichert werden: {0}
 msg.parameterError|PowerShell konnte einen Launcher-Befehl nicht ausf\u00fchren. Pr\u00fcfe, ob das Laufwerk verf\u00fcgbar ist. Entpacke die gesamte ZIP-Datei von Jaxe in einen neuen Ordner mit Schreibzugriff und versuche es erneut. Wenn der Fehler erneut auftritt, melde ihn mit den folgenden Angaben.
+msg.quotaError|Windows hat ein Ressourcenlimit erreicht. Warte kurz und versuche es erneut. Wenn das Problem weiterhin auftritt, starte den Launcher neu und beschreibe im Fehlerbericht, was du gerade gemacht hast.
 ui.close|Schlie\u00dfen
 ctl.title|Steuerung - Tastatur, Maus und Hotkeys
 ctl.open|bindings.ini \u00f6ffnen
@@ -9069,8 +9402,11 @@ help.FrameGen|Zus\u00e4tzlich erzeugte Bilder zwischen den eigenen des Spiels: f
 help.AntiLag|AMD Radeon Anti-Lag 2: weniger Verz\u00f6gerung zwischen deiner Eingabe und dem Bild.\nNur AMD-Karten mit Treiber von 2024 oder neuer (RX 6000 und h\u00f6her). Funktioniert mit Frame Generation Off oder FSR 2x (f\u00fcr stabile 60 angezeigte: Bildrate '30 game, 60 shown' mit Frame Generation FSR 2x); nicht mit XeSS, ANR oder der Frame Generation von OptiScaler.
 help.CrashFix|Fix f\u00fcr AMD-Karten, die wenige Sekunden nach dem Betreten der Welt mit 'device removed' abst\u00fcrzen (meist RX 6000; half auch einer RX 9000 im Waffenladen).\nAuto: an f\u00fcr RX 6000. On: jede AMD-Karte \u2014 w\u00e4hle es, wenn das Spiel im Waffenladen, beim Tauchen oder auf dem Schie\u00dfstand abst\u00fcrzt (auf RX 9000 kann es Schatten flackern lassen). Der erste Start nach einer \u00c4nderung baut die Shader neu. Off: nur, wenn es Probleme macht. Keine Wirkung auf NVIDIA oder Intel.
 help.CompileThreads|Legt die CPU-Threads f\u00fcr die Shader-Kompilierung vor und w\u00e4hrend des Spiels fest. Auto richtet sich nach CPU und GPU. Max nutzt bis zu 32 Threads, Fewer etwa die H\u00e4lfte und Few ein Viertel. Speicher und Treiber k\u00f6nnen die Anzahl begrenzen. Bei Abst\u00fcrzen hilft eventuell Few.
+help.ShaderOptimizer|Auto nutzt PLACE auf RX 6000 f\u00fcr den Shader f\u00fcr Lichtsonden. Andere GPUs behalten ihre bisherigen Einstellungen. Original deaktiviert experimentelle Optimierungen. Kombiniert wendet zuerst PLACE und dann Split Joins an.
+probe.newest|Erfordert die aktuelle Engine.
+probe.override|JAXE_PROBE_OPT in den erweiterten Optionen steuert diese Einstellung.
 help.DepthOfField|Die Tiefensch\u00e4rfe des Spiels (Hintergrund oder Vordergrund werden um das Fokussierte unscharf, beim Zielen, in Zwischensequenzen und in der Handykamera). Standardm\u00e4\u00dfig Off: alles scharf. Eine \u00c4nderung baut einmalig ein paar Shader neu (Sekunden).
-help.Window|Borderless: f\u00fcllt den Bildschirm, ohne den Anzeigemodus zu \u00e4ndern (am besten mit Alt+Tab). Fullscreen: \u00fcbernimmt die Anzeige. Windowed: ein normales Fenster.\nBorderless (No Signal fix): nur f\u00fcr 240-Hz+-Monitore, die im Spiel schwarz werden ('No Signal'): Windows setzt das Bild weiter zusammen (etwas weniger fl\u00fcssig).
+help.Window|Fullscreen nutzt Borderless.\nWindowed \u00f6ffnet ein Fenster mit Rahmen. Alt+Enter wechselt zwischen Fenster und Vollbild.\nBei Signalverlust auf Monitoren ab 240 Hz hilft eventuell Borderless (No Signal fix). Das Fenster ist einen Pixel niedriger und die Taskleiste kann sichtbar bleiben.
 help.Controls|Auto: Maus und Tastatur mit 1:1-Zielen, bis ein Controller benutzt wird. Mouse and keyboard: immer. Controller only: Maus und Tastatur aus.\nF10 > Controls belegt Tasten im Spiel neu.
 help.Overlay|Zeigt das F9-Leistungs-Overlay von Anfang an (Bildrate, Upscaler, Frame Generation, RT, Anti-Lag, Speicher). F9 schaltet es im Spiel in jedem Fall um.
 nr.native|Native Mochi (experimentell)
@@ -9181,6 +9517,12 @@ sw.genUnknown|Generation unbekannt
 g.On foot|Zu Fu\u00df
 g.In a vehicle|Im Fahrzeug
 g.Everywhere|\u00dcberall
+g.Safe drilling and light revs|Tresorbohren und leichtes Gasgeben
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|Lass zu Fu\u00df die Gastaste los. Halte den Buchstaben O f\u00fcr 50 % RT gedr\u00fcckt.
+g.Keep holding O. Press 9 for less or 0 for more.|Halte O gedr\u00fcckt. Mit 9 verringerst du den Druck, mit 0 erh\u00f6hst du ihn.
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|Halte U f\u00fcr 50 % LT gedr\u00fcckt. Mit 7 verringerst du den Druck, mit 8 erh\u00f6hst du ihn.
+g.Full RT to hook the cable when the drill is detected.|Volles RT zum Einhaken des Kabels, wenn der Bohrer erkannt wird.
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|Pr\u00fcfe Light RT und Light LT unter Steuerung. In \u00e4lteren Profilen k\u00f6nnen Tasten unbelegt sein.
 g.jaxe keys|jaxe-Tasten
 g.Launcher hotkeys|Launcher-Hotkeys
 g.W A S D / Mouse|W A S D / Maus
@@ -9220,7 +9562,7 @@ g.Accept / Back|Best\u00e4tigen / Zur\u00fcck
 g.Mouse moves the right stick (lockpicking, carjacking, fishing)|Die Maus bewegt den rechten Stick (Schlossknacken, Autoklau, Angeln)
 g.Right stick by keys|Rechter Stick per Tasten
 g.In-game settings and key rebinding|Spieleinstellungen und Tastenbelegung
-g.Performance panel (Full -> FPS only -> Off)|Leistungspanel (Voll -> Nur FPS -> Aus)
+g.Performance panel (Compact -> Full -> FPS only -> Strip -> Off)|Leistungsanzeige (Kompakt -> Voll -> Nur FPS -> Leiste -> Aus)
 g.Copy the current frame (panel included) to the clipboard|Aktuelles Bild (samt Panel) in die Zwischenablage kopieren
 g.FasterMP server browser (when enabled)|FasterMP-Serverliste (wenn aktiviert)
 g.Mouse capture toggle|Mausfang umschalten
@@ -9300,6 +9642,11 @@ search.found.many|{0} ayar Grafik, Ayr\u0131nt\u0131 ve Sistem sayfalar\u0131nda
 slot.Load|Y\u00fckle
 slot.Save|Kaydet
 slot.word|Yuva
+slot.rename|Kurulumu yeniden adland\u0131r
+slot.hint|Yeniden adland\u0131rmak i\u00e7in \u00e7ift t\u0131kla veya F2\u2019ye bas.
+slot.reset|{0} g\u00f6r\u00fcnmesi i\u00e7in ad\u0131 bo\u015f b\u0131rak.
+slot.cancel|\u0130ptal
+msg.slotInvalid|profiles.json ge\u00e7ersiz.
 slot.load3|Y\u00fckle Yuva 3
 slot.save3|Kaydet Yuva 3
 slot.load4|Y\u00fckle Yuva 4
@@ -9320,6 +9667,8 @@ ui.profileReset|Kart se\u00e7imi profil ayarlar\u0131n\u0131 s\u0131f\u0131rlar.
 lbl.ProfileRules|Otomatik profiller
 opt.Classic|Klasik
 opt.Updated|G\u00fcncel
+opt.Original|Orijinal
+opt.Combined|Birle\u015fik
 help.ProfileRules|Klasik mod \u00f6nceki otomatik ayarlar\u0131 korur. G\u00fcncel mod motorun se\u00e7ti\u011fi GPU\u2019yu kullan\u0131r ve ayr\u0131nt\u0131, \u00e7\u00f6z\u00fcn\u00fcrl\u00fck, i\u015fleme \u00f6l\u00e7e\u011fi ve FPS s\u0131n\u0131r\u0131n\u0131 ayarlar. Elle yapt\u0131\u011f\u0131n\u0131z se\u00e7imler korunur.
 ui.confirmDetect|Grafik, ayr\u0131nt\u0131, FPS s\u0131n\u0131r\u0131 ve kare \u00fcretimi ayarlar\u0131 g\u00fcncel profile s\u0131f\u0131rlans\u0131n m\u0131? Se\u00e7imlerinizi korumak i\u00e7in Grafik > Otomatik profiller se\u00e7ene\u011fini kullan\u0131n.
 play.prof.High end|\u00dcst Seviye \u2014 Series X\nTam ayr\u0131nt\u0131 ve \u0131\u015f\u0131n izleme, 1080p, yerel FSR 4 (yaln\u0131zca anti-aliasing), 60 fps s\u0131n\u0131r\u0131. 12 GB+ ekran kartlar\u0131 ve 24 GB+ RAM i\u00e7in.
@@ -9382,6 +9731,7 @@ lbl.FirstPerson|Birinci \u015fah\u0131s g\u00f6r\u00fcn\u00fcm\u00fc
 lbl.Overlay|Ba\u015flang\u0131\u00e7ta F9 paneli
 lbl.Compile|Oynarken shader derle
 lbl.CompileThreads|Derleme i\u015f par\u00e7ac\u0131klar\u0131
+lbl.ShaderOptimizer|Shader iyile\u015ftirici
 lbl.ModMenu|Mod men\u00fcs\u00fc (VISE, F5)
 lbl.Intro|Ba\u015flang\u0131\u00e7 ekranlar\u0131
 lbl.Ultimate|Ultimate s\u00fcr\u00fcm
@@ -9402,8 +9752,11 @@ help.FrameGen|Oyunun kendi kareleri aras\u0131na \u00fcretilen ek kareler: daha 
 help.AntiLag|AMD Radeon Anti-Lag 2: girdin ile g\u00f6r\u00fcnt\u00fc aras\u0131ndaki gecikmeyi azalt\u0131r.\nYaln\u0131zca 2024 veya daha yeni s\u00fcr\u00fcc\u00fcl\u00fc AMD kartlar (RX 6000 ve \u00fczeri). Kare \u00fcretimi Off veya FSR 2x ile \u00e7al\u0131\u015f\u0131r (sabit 60 g\u00f6rmek i\u00e7in: kare h\u0131z\u0131 '30 game, 60 shown' ve kare \u00fcretimi FSR 2x); XeSS, ANR veya OptiScaler kare \u00fcretimiyle \u00e7al\u0131\u015fmaz.
 help.CrashFix|D\u00fcnyaya girdikten birka\u00e7 saniye sonra 'device removed' ile \u00e7\u00f6ken AMD kartlar i\u00e7in d\u00fczeltme (\u00e7o\u011funlukla RX 6000; silah d\u00fckk\u00e2n\u0131nda bir RX 9000'e de yard\u0131mc\u0131 oldu).\nAuto: RX 6000'de a\u00e7\u0131k. On: her AMD kart: oyun silah d\u00fckk\u00e2n\u0131nda, dal\u0131\u015fta veya at\u0131\u015f poligonunda \u00e7\u00f6k\u00fcyorsa bunu se\u00e7 (RX 9000'de g\u00f6lgelerin titremesine yol a\u00e7abilir). De\u011fi\u015fiklikten sonraki ilk a\u00e7\u0131l\u0131\u015f shader'lar\u0131 yeniden derler. Off: yaln\u0131zca sorun \u00e7\u0131kar\u0131rsa. NVIDIA veya Intel'de etkisi yoktur.
 help.CompileThreads|Oyundan \u00f6nce ve oyun s\u0131ras\u0131nda shader derlemek i\u00e7in kullan\u0131lacak CPU i\u015f par\u00e7ac\u0131\u011f\u0131 say\u0131s\u0131. Otomatik, CPU ve GPU\u2019ya g\u00f6re ayarlar. Maks en fazla 32, Daha az yakla\u015f\u0131k yar\u0131s\u0131n\u0131, Az ise d\u00f6rtte birini kullan\u0131r. Bellek ve s\u00fcr\u00fcc\u00fc s\u0131n\u0131rlar\u0131 ge\u00e7erlidir. Derleme s\u0131ras\u0131nda \u00e7\u00f6kme olursa Az se\u00e7ene\u011fini deneyin.
+help.ShaderOptimizer|Otomatik, RX 6000 serisinde \u0131\u015f\u0131k probu shader\u2019\u0131na PLACE uygular. Di\u011fer ekran kartlar\u0131nda mevcut ayarlar korunur. Orijinal, deneysel iyile\u015ftirmeleri kapat\u0131r. Birle\u015fik, \u00f6nce PLACE sonra Split Joins uygular.
+probe.newest|G\u00fcncel motor gerekir.
+probe.override|Geli\u015fmi\u015f se\u00e7eneklerdeki JAXE_PROBE_OPT bu ayar\u0131 kontrol eder.
 help.DepthOfField|Oyunun alan derinli\u011fi (odaktaki \u015feyin \u00e7evresinde bulan\u0131kla\u015fan arka veya \u00f6n plan; ni\u015fan al\u0131rken, ara sahnelerde ve telefon kameras\u0131nda). Varsay\u0131lan olarak kapal\u0131: her \u015fey net. De\u011fi\u015ftirmek birka\u00e7 shader'\u0131 bir kez yeniden derler (saniyeler).
-help.Window|Borderless: g\u00f6r\u00fcnt\u00fc modunu de\u011fi\u015ftirmeden ekran\u0131 doldurur (Alt+Tab i\u00e7in en iyisi). Fullscreen: ekran\u0131 devral\u0131r. Windowed: normal pencere.\nBorderless (No Signal fix): yaln\u0131zca oyunda kararan ('No Signal') 240Hz+ monit\u00f6rler i\u00e7in: Windows'un g\u00f6r\u00fcnt\u00fcy\u00fc birle\u015ftirmesini s\u00fcrd\u00fcr\u00fcr (biraz daha az ak\u0131c\u0131).
+help.Window|Fullscreen, Borderless ile ayn\u0131d\u0131r.\nWindowed \u00e7er\u00e7eveli bir pencere a\u00e7ar. Alt+Enter ile pencere ve tam ekran aras\u0131nda ge\u00e7i\u015f yapabilirsiniz.\n240 Hz ve \u00fczeri monit\u00f6rlerde sinyal kesilirse Borderless (No Signal fix) se\u00e7ene\u011fini deneyin. Pencere y\u00fcksekli\u011fi bir piksel azal\u0131r ve g\u00f6rev \u00e7ubu\u011fu g\u00f6r\u00fcnebilir.
 help.Controls|Otomatik: kumanda kullan\u0131lana kadar 1:1 ni\u015fanl\u0131 fare ve klavye. Fare ve klavye: her zaman. Yaln\u0131zca kumanda: fare ve klavye kapal\u0131. Steam Kumanda Deste\u011fi: kumanday\u0131 Steam Input \u00fczerinden okur (Steam Controller, Steam Deck ve Steam'in tan\u0131d\u0131\u011f\u0131 t\u00fcm kumandalar; Steam \u00e7al\u0131\u015f\u0131yor olmal\u0131). Steam Input yoksa normal kumanda deste\u011fine d\u00f6ner; RX 6000 motorunda \u00e7al\u0131\u015fmaz.\nF10 > Kontroller oyunda tu\u015flar\u0131 yeniden atar.
 help.Overlay|F9 performans katman\u0131n\u0131 ba\u015ftan g\u00f6sterir (kare h\u0131z\u0131, upscaler, kare \u00fcretimi, RT, Anti-Lag, bellek). F9 oyunda her durumda a\u00e7\u0131p kapat\u0131r.
 nr.native|Native Mochi (deneysel)
@@ -9500,9 +9853,12 @@ msg.resetAll|Her ba\u015flat\u0131c\u0131 ayar\u0131 varsay\u0131lana d\u00f6nd\
 msg.resetAllDone|T\u00fcm ba\u015flat\u0131c\u0131 ayarlar\u0131 varsay\u0131lana d\u00f6nd\u00fc.
 msg.slotSaved|Ge\u00e7erli se\u00e7imler Yuva {0}'a kaydedildi.
 msg.slotLoaded|Yuva {0} y\u00fcklendi.
+msg.commitRequest|Windows veri ak\u0131\u015f\u0131 i\u00e7in {0} baytl\u0131k iste\u011fi reddetti. Ard\u0131ndan {1} baytl\u0131k bellek ay\u0131rma i\u015flemi ba\u015far\u0131s\u0131z oldu.
+msg.commitSample|\u0130ste\u011fin reddedildi\u011fi s\u0131rada sistem {1:F1} MiB s\u0131n\u0131r\u0131n\u0131n yakla\u015f\u0131k {0:F1} MiB kadar\u0131n\u0131 kullan\u0131yordu.
 msg.slotEmpty|Yuva {0} bo\u015f. Ayarlar\u0131 istedi\u011fin gibi yap, sonra \u00f6nce Yuva {0}'\u0131 Kaydet'e t\u0131kla.
 msg.slotFail|Yuva kaydedilemedi: {0}
 msg.parameterError|PowerShell bir ba\u015flat\u0131c\u0131 komutunu \u00e7al\u0131\u015ft\u0131ramad\u0131. S\u00fcr\u00fcc\u00fcn\u00fcn eri\u015filebilir oldu\u011funu kontrol edin. Jaxe ZIP dosyas\u0131n\u0131n tamam\u0131n\u0131 yazma izniniz olan yeni bir klas\u00f6re \u00e7\u0131kar\u0131p yeniden deneyin. Sorun tekrarlan\u0131rsa raporunuza a\u015fa\u011f\u0131daki bilgileri ekleyin.
+msg.quotaError|Windows bir kaynak s\u0131n\u0131r\u0131na ula\u015ft\u0131. Biraz bekleyip yeniden deneyin. Sorun devam ederse ba\u015flat\u0131c\u0131y\u0131 yeniden ba\u015flat\u0131n ve hatay\u0131 bildirirken o s\u0131rada ne yapt\u0131\u011f\u0131n\u0131z\u0131 belirtin.
 ctl.note|Kumanda d\u00fczeni 1/3 i\u00e7in varsay\u0131lan d\u00fczen (v2026.12.09.2). Oyun i\u00e7inde F10 -> Controls ile canl\u0131 yeniden ata (F10 -> Controls -> Reset varsay\u0131lanlar\u0131 geri getirir) veya bin\\bindings.ini dosyas\u0131n\u0131 d\u00fczenle (virg\u00fclle ayr\u0131lm\u0131\u015f tu\u015flar).
 ctl.noBindings|bindings.ini hen\u00fcz olu\u015fturulmad\u0131. Oyunda bir tu\u015fu de\u011fi\u015ftirdi\u011finde (F10 > Controls) ya da bu s\u00fcr\u00fcmle oyunun ilk a\u00e7\u0131l\u0131\u015f\u0131ndan sonra bin klas\u00f6r\u00fcnde belirir.
 sw.title|Anahtarlar - JAXE_ ba\u015fvurusu
@@ -9525,6 +9881,12 @@ sw.genUnknown|bilinmeyen nesil
 g.On foot|Y\u00fcr\u00fcyerek
 g.In a vehicle|Ara\u00e7ta
 g.Everywhere|Her yerde
+g.Safe drilling and light revs|Kasa delme ve hafif gaz verme
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|Yayayken gaz tu\u015funu b\u0131rak\u0131n. RT i\u00e7in O harfini bas\u0131l\u0131 tutarak %50 bas\u0131n\u00e7 uygulay\u0131n.
+g.Keep holding O. Press 9 for less or 0 for more.|O tu\u015funu bas\u0131l\u0131 tutun. Bas\u0131nc\u0131 azaltmak i\u00e7in 9, art\u0131rmak i\u00e7in 0 tu\u015funa bas\u0131n.
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|LT i\u00e7in U tu\u015funu bas\u0131l\u0131 tutarak %50 bas\u0131n\u00e7 uygulay\u0131n. 7 ile azalt\u0131n, 8 ile art\u0131r\u0131n.
+g.Full RT to hook the cable when the drill is detected.|Matkap alg\u0131land\u0131\u011f\u0131nda kabloyu takmak i\u00e7in RT sonuna kadar bas\u0131l\u0131r.
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|Kontrollerde Light RT ve Light LT atamalar\u0131n\u0131 kontrol edin. Eski profillerde baz\u0131 tu\u015flar atanmam\u0131\u015f olabilir.
 g.jaxe keys|jaxe tu\u015flar\u0131
 g.Launcher hotkeys|Ba\u015flat\u0131c\u0131 k\u0131sayollar\u0131
 g.W A S D / Mouse|W A S D / Fare
@@ -9564,7 +9926,7 @@ g.Accept / Back|Kabul / Geri
 g.Mouse moves the right stick (lockpicking, carjacking, fishing)|Fare sa\u011f \u00e7ubu\u011fu hareket ettirir (maymuncuk, ara\u00e7 gasb\u0131, bal\u0131k tutma)
 g.Right stick by keys|Sa\u011f \u00e7ubuk tu\u015flarla
 g.In-game settings and key rebinding|Oyun i\u00e7i ayarlar ve tu\u015f atama
-g.Performance panel (Full -> FPS only -> Off)|Performans paneli (Tam -> Yaln\u0131zca FPS -> Kapal\u0131)
+g.Performance panel (Compact -> Full -> FPS only -> Strip -> Off)|Performans paneli (Kompakt -> Tam -> Yaln\u0131zca FPS -> \u015eerit -> Gizli)
 g.Copy the current frame (panel included) to the clipboard|Ge\u00e7erli kareyi (panel dahil) panoya kopyala
 g.FasterMP server browser (when enabled)|FasterMP sunucu listesi (etkinse)
 g.Mouse capture toggle|Fare yakalama ge\u00e7i\u015fi
@@ -10263,11 +10625,12 @@ $help = @{
     MeshGuard      = "Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this on RX 6700M, 6700 XT, 7900 XT and 7900 XTX. Off by default: a tester lost about half the frame rate with it; turn it on only if your card hangs."
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
     CompileThreads = "Controls CPU threads for both Compile Shaders and Play. Auto adapts to your CPU and GPU. Max uses up to 32 threads, Fewer about half your CPU threads and Few about a quarter.`nMemory and driver limits still apply. If compilation crashes, try Few."
+    ShaderOptimizer = "Auto applies PLACE to the screen probe lighting shader on RX 6000. Other GPUs keep their usual settings. Original skips experimental passes. Combined applies PLACE followed by Split Joins."
     WaveWidth      = "Advanced. How many lanes each shader wave uses on your card (Radeon runs 32 or 64, NVIDIA and Intel only 32).`nAuto: the widest your card runs (64 on Radeon), what every build has used so far. 32: shaders translated for 32-lane waves; on some Radeon cards and drivers this changes speed or fixes shader glitches (flicker, blocky reflections), on others it is slower.`nWARNING: changing this rebuilds every shader once (the first start after it takes as long as a fresh install), and again when you change it back. Leave it on Auto unless you are testing a shader problem."
     Multiplayer    = "FasterMP online multiplayer (formerly sixm; jaxe's own build with story-mode traffic, people and police shared; GPL-3.0; downloaded from the jaxe release). On: in free roam its server browser opens by itself, or press F7 (controller: RB + d-pad up). Up/Down choose, Enter joins, R refreshes. F8 opens its console (it also toggles the car camera's auto-center). Story missions are off while it is on (console: story on). The mod menu (VISE) is not loaded while it is on (the two together crash at start).`nTools > Update Multiplayer gets its newest version. Turn on Mods (mods folder) on the Mods page. Off: not loaded."
     DepthOfField   = "The game's depth of field (the background or foreground blurred around what is in focus, in aiming, cutscenes and the phone camera). Off by default: everything sharp. Changing it rebuilds a few shaders once (seconds)."
     HeatHaze       = "The shimmer over hot roads and engines (heat haze). On by default, as the game has it. Off takes the game's own no-haze path: the picture and the sky stay as they were, without the wobble. Changing it rebuilds a few shaders once (seconds). Ported from VODKA (skuza)."
-    Window         = "Borderless: fills the screen without changing the display mode (best with Alt+Tab). Fullscreen: takes the display. Windowed: a normal window.`nBorderless (No Signal fix): only for 240Hz+ monitors that go black ('No Signal') in the game: keeps Windows composing the picture (a little less smooth)."
+    Window         = "Fullscreen uses Borderless.`nWindowed opens a framed window. Alt+Enter switches between windowed and full screen.`nIf a 240 Hz or faster monitor loses signal, try Borderless (No Signal fix). It makes the window one pixel shorter and the taskbar may stay visible."
     Controls       = "Auto: mouse and keyboard with 1:1 aim until a controller is used. Mouse and keyboard: always. Controller only: mouse and keyboard off. Steam Controller Support: reads the controller through Steam Input (Steam Controller, Steam Deck, any pad Steam knows; Steam must be running; Steam shows you as playing Spacewar). Falls back to the normal controller support if Steam Input is not there; not on the RX 6000 engine.`nF10 > Controls rebinds keys in the game."
     Overlay        = "Shows the F9 performance overlay from the start (frame rate, upscaler, frame generation, RT, Anti-Lag, memory). F9 toggles it in the game either way."
     OverlayCorner  = "Which corner of the screen the F9 performance overlay sits in."
@@ -12111,15 +12474,15 @@ function Show-Msg($text, $buttons = 'OK', $icon = 'Information', $buttonText = $
 }
 
 # ---- ? Controls: the keyboard and mouse layout and the hotkeys ----
-function New-GuideCard([string]$title, $pairs) {
+function New-GuideCard([string]$title, $pairs, [int]$keyWidth = 170) {
     $card = New-Card '20,18'; $card.Margin = '0,0,0,14'
     $sp = New-Stack
     $h = New-Tb (TL ('g.' + $title) $title) 13 'AccentBrush' 'Bold'; $h.Margin = '0,0,0,12'
     [void]$sp.Children.Add($h)
     foreach ($pr in $pairs) {
-        $r = New-Grid @('170', '*'); $r.Margin = '0,0,0,9'
+        $r = New-Grid @($keyWidth, '*'); $r.Margin = '0,0,0,9'
         $kc = New-Keycap (TL ('g.' + $pr[0]) ([string]$pr[0])); $kc.HorizontalAlignment = 'Left'; $kc.VerticalAlignment = 'Top'
-        $kc.Child.TextWrapping = 'Wrap'; $kc.MaxWidth = 160
+        $kc.Child.TextWrapping = 'Wrap'; $kc.MaxWidth = $keyWidth - 10
         $a = New-Tb (TL ('g.' + $pr[1]) ([string]$pr[1])) 13 'MutedBrush' -Wrap; $a.Margin = '12,2,0,0'
         [void]$r.Children.Add($kc); [void]$r.Children.Add((Set-Cell $a 1))
         [void]$sp.Children.Add($r)
@@ -12157,23 +12520,29 @@ function New-RebarButton {
 }
 
 function Set-RebarStatus($result, $system = (Get-RebarSystem), [string]$Failure = 'The GPU check did not return a result.') {
+    # Only a new probe may change the hardware used by Updated profiles.
+    if ($result -and $script:ready -and !$script:Rx6700Test -and (Update-ProfileAdapter $script:updatedHardware $result) -and
+        $s.ProfileRules -eq 'Updated') {
+        Update-ProfileHardware
+        Update-NeuralChoices
+        Show-Tier -FromEdit
+    }
+    $script:barSnapshot = @{ Result=$result; System=$system; Failure=$Failure }
+    Update-RebarDisplay
+}
+
+function Update-RebarDisplay {
+    $result = $script:barSnapshot.Result
     # A missing engine, timeout or failed driver query cannot establish that ReBAR is off.
     if (!$result) {
-        $tip = $Failure
+        $tip = $script:barSnapshot.Failure
         if ($hw.Gpu) { $tip += [Environment]::NewLine + "Launcher GPU: $($hw.Gpu) (DirectX selection unverified)" }
         $result = [pscustomobject]@{
             Label='ReBAR: Check failed'; Tip=$tip; Color='TextBrush'
             State='unknown'; Gpu=$hw.Gpu; Upload='unknown'
         }
     }
-    # Refresh the active hardware without rewriting any saved choices.
-    if ($script:ready -and !$script:Rx6700Test -and (Update-ProfileAdapter $script:updatedHardware $result) -and
-        $s.ProfileRules -eq 'Updated') {
-        Update-ProfileHardware
-        Update-NeuralChoices
-        Show-Tier -FromEdit
-    }
-    $result = Get-RebarDetails $result $system
+    $result = Get-RebarDetails $result $script:barSnapshot.System
     $button = $script:barChip
     $button.Tag = $result
     $button.Label.Text = $result.Label
@@ -12320,11 +12689,17 @@ function Show-ControlsGuide {
         @('W / S / A D', 'Gas / Brake-Reverse / Steer'), @('Space', 'Handbrake'), @('F', 'Leave vehicle'), @('H', 'Horn'),
         @('Z', 'Radio (Left Arrow or 3 too)'), @('Left / Right Mouse', 'Vehicle weapons (bumpers)'), @('Shift / Ctrl', 'Lean forward / back'),
         @('Backspace', 'B button (vehicle action)'), @('Aircraft', 'W A S D stick, Shift throttle, Ctrl brake'))
+    $triggers = @(
+        @('O', 'On foot, release the accelerator. Hold the letter O for 50% RT.'),
+        @('O + 9 / 0', 'Keep holding O. Press 9 for less or 0 for more.'),
+        @('U + 7 / 8', 'Hold U for 50% LT. Press 7 for less or 8 for more.'),
+        @('G', 'Full RT to hook the cable when the drill is detected.'),
+        @('F10', 'Check Light RT and Light LT in Controls. Older setups may have unbound keys.'))
     $every = @(
         @('Esc / M', 'Pause menu / Map'), @('Up Arrow / 1', 'Phone'), @('Down Arrow / 2', 'D-pad down'), @('Right Arrow / E / 4', 'D-pad right'),
         @('Enter / Backspace', 'Accept / Back'), @('Alt (hold)', 'Mouse moves the right stick (lockpicking, carjacking, fishing)'), @('I J K L', 'Right stick by keys'))
     $jk = @(
-        @('F10', 'In-game settings and key rebinding'), @('F9', 'Performance panel (Compact -> Full -> FPS only -> Off)'),
+        @('F10', 'In-game settings and key rebinding'), @('F9', 'Performance panel (Compact -> Full -> FPS only -> Strip -> Off)'),
         @('Shift + 2', 'Copy the current frame (panel included) to the clipboard'), @('F7', 'FasterMP server browser (when enabled)'),
         @('F11', 'Mouse capture toggle'), @('Alt + Enter', 'Fullscreen / Window'))
     $lk = @(
@@ -12335,7 +12710,8 @@ function Show-ControlsGuide {
     [void]$outer.Children.Add($note)
     $cols = New-Grid @('*', '16', '*')
     $c1 = Add-Kids (New-Stack) @((New-GuideCard 'On foot' $foot), (New-GuideCard 'In a vehicle' $veh))
-    $c2 = Add-Kids (New-Stack) @((New-GuideCard 'Everywhere' $every), (New-GuideCard 'jaxe keys' $jk), (New-GuideCard 'Launcher hotkeys' $lk))
+    $c2 = Add-Kids (New-Stack) @((New-GuideCard 'Everywhere' $every), (New-GuideCard 'Safe drilling and light revs' $triggers -KeyWidth 100),
+        (New-GuideCard 'jaxe keys' $jk), (New-GuideCard 'Launcher hotkeys' $lk))
     [void]$cols.Children.Add($c1); [void]$cols.Children.Add((Set-Cell $c2 2))
     $sv = New-Object Windows.Controls.ScrollViewer; $sv.VerticalScrollBarVisibility = 'Auto'; $sv.Content = $cols; $sv.Padding = '0,0,6,0'
     [void]$outer.Children.Add((Set-Cell $sv 0 1))
@@ -13066,6 +13442,15 @@ function New-UiSection($pg, [string]$title) {
     $sec
 }
 # The short line under a setting's name: the first sentence of its help.
+function Update-ShaderOptimizerView($engine) {
+    $row = $script:uiRows['ShaderOptimizer']
+    if (!$row.Ctl) { return }
+    $override = $s.Extra -match '(^|;)\s*JAXE_PROBE_OPT='
+    $row.Ctl.IsEnabled = $engine -ne $ExeRx6000 -and !$override
+    $row.Hint.Text = if ($engine -eq $ExeRx6000) { TL 'probe.newest' 'Requires the current engine.' }
+        elseif ($override) { TL 'probe.override' 'JAXE_PROBE_OPT in Advanced switches controls this setting.' }
+        else { Get-HelpHint 'ShaderOptimizer' }
+}
 function Get-HelpHint([string]$key) {
     $h = [string]$help[$key]
     if (-not $h) { return '' }
@@ -13169,6 +13554,7 @@ function Initialize-SettingRow($rec) {
     if ($rec.Kind -eq 'choice') { New-ChoiceControl $rec }
     elseif ($rec.Kind -eq 'slider') { New-SliderControl $rec }
     if ($key -eq 'UpscaleQuality') { $rec.Ctl.IsEnabled = $s.Upscaler -notin 'Off','Game' }
+    if ($key -eq 'ShaderOptimizer') { Update-ShaderOptimizerView (Select-PlayEngine $hw $s) }
     if ($key -eq 'LensEffects') { Update-LensEffectsView }
     if ($script:autoHideApplied) { Set-RowHelp $rec $true }
 }
@@ -14000,14 +14386,52 @@ $uiSlotNote = New-Tb '' 12 'MutedBrush'; $uiSlotNote.Margin = '0,0,4,10'; $uiSlo
 $slCard = New-Card '0'; $slGrid = New-Object Windows.Controls.Primitives.UniformGrid; $slGrid.Columns = 1; $slCard.Child = $slGrid
 [void]$slCol.Children.Add((Set-Cell $slCard 0 1))
 function Get-ProfileSlots {
-    $slots = @{ Slot1 = $null; Slot2 = $null; Slot3 = $null; Slot4 = $null; Slot5 = $null }
-    try {
-        if (Test-Path -LiteralPath $ProfFile) {
-            $o = Get-Content -LiteralPath $ProfFile -Raw | ConvertFrom-Json
-            foreach ($nm in 'Slot1', 'Slot2', 'Slot3', 'Slot4', 'Slot5') { if ($o.$nm -and $o.$nm.Settings) { $slots[$nm] = $o.$nm } }
-        }
-    } catch { }
+    if (![IO.File]::Exists($ProfFile)) { return [pscustomobject]@{} }
+    # Keep ISO-looking names as strings on PowerShell versions that support DateKind.
+    $options = @{}
+    if ($PSVersionTable.PSVersion -ge [version]'7.5') { $options.DateKind = 'String' }
+    $slots = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($ProfFile)) @options
+    if ($slots -isnot [pscustomobject]) { throw (TL 'msg.slotInvalid' 'Invalid profiles.json') }
     $slots
+}
+function Write-ProfileSlots($slots) {
+    # Replace the complete file only after the new copy is on disk.
+    $tmp = "$ProfFile.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [IO.File]::WriteAllText($tmp, ($slots | ConvertTo-Json -Depth 5), [Text.Encoding]::UTF8)
+        if ([IO.File]::Exists($ProfFile)) { [IO.File]::Replace($tmp, $ProfFile, [NullString]::Value) }
+        else { [IO.File]::Move($tmp, $ProfFile) }
+    } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
+    Update-SlotButtons
+}
+function Rename-ProfileSlot([int]$num) {
+    $key = "Slot$num"
+    try {
+        $slot = (Get-ProfileSlots).$key
+        if (!$slot.Settings) { return }
+        $dlg = New-UiDialog (T 'slot.rename') 460
+        $panel = New-Stack
+        $box = New-Object Windows.Controls.TextBox
+        $box.Text = [string]$slot.Name; $box.MaxLength = 64
+        [Windows.Automation.AutomationProperties]::SetName($box, $dlg.Win.Title)
+        $hint = New-Tb ((T 'slot.reset') -f "$(T 'slot.word') $num") 13 'MutedBrush' -Wrap
+        $hint.Margin = '0,8,0,0'
+        [void]$dlg.Body.Children.Add((Add-Kids $panel @($box, $hint)))
+        $dlg.Win.Tag = $box
+        $dlg.Win.Add_ContentRendered({ [void]$this.Tag.Focus(); $this.Tag.SelectAll() })
+        [void](Add-DialogButton $dlg (T 'slot.cancel') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+        $save = Add-DialogButton $dlg (T 'slot.Save') 'BtnAccent' { [Windows.Window]::GetWindow($this).DialogResult = $true }
+        $save.IsDefault = $true
+        if (!$dlg.Win.ShowDialog()) { return }
+        $name = $box.Text.Trim()
+        if ($name -ceq [string]$slot.Name) { return }
+        # A second launcher may have saved another setup while the dialog was open.
+        $slots = Get-ProfileSlots
+        if (!$slots.$key.Settings) { Update-SlotButtons; return }
+        if ($name) { $slots.$key | Add-Member -NotePropertyName Name -NotePropertyValue $name -Force }
+        else { $slots.$key.PSObject.Properties.Remove('Name') }
+        Write-ProfileSlots $slots
+    } catch { Show-Msg ((TL 'msg.slotFail' 'Could not save the slot: {0}') -f $_.Exception.Message) 'OK' 'Warning' | Out-Null }
 }
 $script:uiSlots = @()
 for ($k = 1; $k -le 5; $k++) {
@@ -14016,6 +14440,13 @@ for ($k = 1; $k -le 5; $k++) {
     $dotE = New-Object Windows.Shapes.Ellipse; $dotE.Width = 8; $dotE.Height = 8; $dotE.VerticalAlignment = 'Center'; $dotE.Margin = '0,0,14,0'
     $cs = New-Stack; $cs.VerticalAlignment = 'Center'
     $nm = New-Tb '' 14 'TextBrush' 'SemiBold'
+    $nm.Tag = $k; $nm.TextTrimming = 'CharacterEllipsis'; $nm.FocusVisualStyle = Sty 'FocusRing'
+    $nm.Add_MouseLeftButtonDown({ param($sender, $ev)
+        if ($sender.Focusable -and $ev.ClickCount -eq 2) { $ev.Handled = $true; Rename-ProfileSlot $sender.Tag }
+    })
+    $nm.Add_KeyDown({ param($sender, $ev)
+        if ($ev.Key -in 'F2','Return') { $ev.Handled = $true; Rename-ProfileSlot $sender.Tag }
+    })
     $st = New-Tb '' 12.5 'MutedBrush'; $st.Margin = '0,2,0,0'; $st.TextTrimming = 'CharacterEllipsis'
     [void](Add-Kids $cs @($nm, $st))
     $bt = New-Stack 'Horizontal'; $bt.VerticalAlignment = 'Center'; $bt.Margin = '12,0,0,0'
@@ -14030,16 +14461,24 @@ for ($k = 1; $k -le 5; $k++) {
     $script:uiSlots += [pscustomobject]@{ Num = $k; Name = $nm; Dot = $dotE; State = $st; Load = $lb; Save = $sb }
 }
 function Update-SlotButtons {
-    $slots = Get-ProfileSlots
+    try { $slots = Get-ProfileSlots } catch { $slots = $null }
     foreach ($u in $script:uiSlots) {
-        $sl = $slots["Slot$($u.Num)"]
-        $u.Name.Text = "$(T 'slot.word') $($u.Num)"
-        if ($sl) {
+        $sl = $slots."Slot$($u.Num)"
+        $fallback = "$(T 'slot.word') $($u.Num)"
+        $u.Name.Text = $fallback
+        $u.Name.Focusable = [bool]$sl.Settings
+        if ($sl.Settings) {
+            if ($sl.Name) { $u.Name.Text = [string]$sl.Name }
+            $u.Name.Cursor = 'Hand'
+            $u.Name.ToolTip = "$($u.Name.Text)`n$(T 'slot.hint')"
+            [Windows.Automation.AutomationProperties]::SetHelpText($u.Name, (T 'slot.hint'))
             $when = ''; try { $when = ([datetime]$sl.Saved).ToString('yyyy-MM-dd  HH:mm') } catch { }
             $u.State.Text = $(if ($when) { (TL 'ui.slotSaved' 'Saved {0}') -f $when } else { TL 'ui.slotFull' 'Saved' })
             $u.State.ToolTip = "$($sl.Profile)"
             Res $u.Dot 'Fill' 'AccentBrush'; $u.Load.IsEnabled = $true
         } else {
+            $u.Name.ToolTip = $null; $u.Name.Cursor = $null
+            [Windows.Automation.AutomationProperties]::SetHelpText($u.Name, '')
             $u.State.Text = TL 'ui.slotEmpty' 'Empty'
             $u.State.ToolTip = $null
             Res $u.Dot 'Fill' 'Surface3Brush'; $u.Load.IsEnabled = $false
@@ -14051,22 +14490,27 @@ function Save-ProfileSlot($num) {
     $set = [ordered]@{}
     foreach ($k in ($choices.Keys | Where-Object { $_ -ne 'Theme' -and $_ -ne 'Language' -and $_ -ne 'AutoHideHelp' } | Sort-Object)) { $set[$k] = [string]$s[$k] }
     if ($set.CrashData -eq 'Next game') { $set.Remove('CrashData') }
-    $slots = Get-ProfileSlots
-    $all = [ordered]@{}
-    foreach ($nm in 'Slot1', 'Slot2', 'Slot3', 'Slot4', 'Slot5') { if ($slots[$nm]) { $all[$nm] = $slots[$nm] } }
     $extra = Get-UserSwitches $xt.Text
-    $all["Slot$num"] = [ordered]@{ Profile = [string]$s.Profile; Extra = $extra; Settings = $set; Saved = (Get-Date -Format s) }
-    try { $all | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ProfFile -Encoding UTF8 }
-    catch { Show-Msg ((TL 'msg.slotFail' 'Could not save the slot: {0}') -f $_.Exception.Message) 'OK' 'Warning' | Out-Null; return }
-    Update-SlotButtons
+    try {
+        $slots = Get-ProfileSlots
+        $slot = [ordered]@{ Profile = [string]$s.Profile; Extra = $extra; Settings = $set; Saved = (Get-Date -Format s) }
+        if ($slots."Slot$num".Name) { $slot.Name = $slots."Slot$num".Name }
+        $slots | Add-Member -NotePropertyName "Slot$num" -NotePropertyValue $slot -Force
+        Write-ProfileSlots $slots
+    } catch { Show-Msg ((TL 'msg.slotFail' 'Could not save the slot: {0}') -f $_.Exception.Message) 'OK' 'Warning' | Out-Null; return }
     $uiSlotNote.Text = (TL 'msg.slotSaved' 'Saved the current choices to Slot {0}.') -f $num
     Show-Toast $uiSlotNote.Text 'E74E'
 }
 function Restore-ProfileSlot($num) {
-    $slot = (Get-ProfileSlots)["Slot$num"]
-    if (-not $slot) { Show-Msg ((TL 'msg.slotEmpty' 'Slot {0} is empty. Set things up the way you like, then click Save Slot {0} first.') -f $num) | Out-Null; return }
+    try { $slot = (Get-ProfileSlots)."Slot$num" } catch { $slot = $null }
+    if (-not $slot.Settings) { Show-Msg ((TL 'msg.slotEmpty' 'Slot {0} is empty. Set things up the way you like, then click Save Slot {0} first.') -f $num) | Out-Null; return }
     $script:ready = $false
     try {
+        # A slot from before the selector must not inherit a manual experiment.
+        if ($slot.Settings.ShaderOptimizer -notin $choices.ShaderOptimizer) {
+            $s.ShaderOptimizer = $Defaults.ShaderOptimizer
+            Set-Val 'ShaderOptimizer'
+        }
         # Slots from earlier launchers predate the profile selector.
         if ($slot.Settings.ProfileRules -notin 'Classic','Updated') {
             $s.ProfileRules = 'Classic'
@@ -14505,15 +14949,7 @@ Add-Choice $sec 'First-person view' 'FirstPerson' @('Off', 'On')
 
 # Keep the existing Mods row and help in sync with any key picked inside VISE.
 function Update-ViseMenuLabel {
-    $key = 'Insert'
-    try {
-        $menu = Read-ViseMenuProfile (Join-Path $Bin 'plugins\vise-menu-settings.json')
-        if ($menu.Toggle -and !$menu.OldDefault) {
-            $saved = @{ '45'='Insert'; '115'='F4'; '116'='F5'; '117'='F6'; '119'='F8'; '120'='F9'; '36'='Home' }[[string]$menu.Toggle.Value]
-            if ($saved) { $key = $saved }
-            elseif ($menu.Toggle.Value -as [int]) { $key = "VK $([int]$menu.Toggle.Value)" }
-        }
-    } catch { Write-Verbose 'Could not read the VISE menu key.' }
+    $key = Get-ViseMenuKey
     # Localized captions include a historical key. Always render the active one.
     $labels.ModMenu = (T 'lbl.ModMenu') -replace '\(VISE, [^)]+\)', "(VISE, $key)"
     $help.ModMenu = (T 'help.ModMenu').Replace('Insert', $key)
@@ -14550,6 +14986,7 @@ Add-Choice $sec 'Startup screens' 'Intro' @('Skip', 'Play')
 $sec = New-UiSection $pSy 'Shaders'
 Add-Choice $sec 'Shader compiles in play' 'Compile' @('Complete', 'Smooth')
 Add-Choice $sec 'Shader build threads' 'CompileThreads' @('Auto', 'Max', 'Fewer', 'Few')
+Add-Choice $sec 'Shader optimizer' 'ShaderOptimizer' @('Auto', 'Original', 'Split Joins', 'PLACE', 'Combined') -Combo
 Add-Choice $sec 'Shader wave width' 'WaveWidth' @('Auto', '32', '64')
 $sec = New-UiSection $pSy 'Diagnostics'
 Add-Choice $sec 'Crash data' 'CrashData' @('Off', 'Next game', 'On')
@@ -15388,7 +15825,7 @@ function Update-GameRunning {
             Write-CrashDecision 'skip: launcher restart'
         } else {
             $script:crashChecks.Enqueue([pscustomobject]@{
-                Path = $ended.JaxeRunLog; Code = $code; Started = $started; BeforeUtc = $null
+                Path = $ended.JaxeRunLog; Code = $code; Started = $started; BeforeUtc = $null; ProcessId = $ended.Id
                 Attempts = 0; Startup = $false; Handled = $false; Sending = $false; Retry = $false
             })
         }
@@ -15451,6 +15888,8 @@ function Show-Tier([switch]$FromEdit) {
         $script:hw = $active
         Update-ProfileHardware
         Update-NeuralChoices
+        # A retry clears Tag until the new check finishes.
+        if ($script:barChip.Tag -and $script:barSnapshot) { Update-RebarDisplay }
     }
     if ($script:editTimer.IsEnabled) { $script:editTimer.Stop() }
     if ($script:fixExtra -ne $s.Extra) { Update-FixRows }
@@ -15472,6 +15911,7 @@ function Show-Tier([switch]$FromEdit) {
     $script:uiProfNote.Visibility = $(if ($low) { 'Visible' } else { 'Collapsed' })
     if ($boxes['UpscaleQuality']) { $boxes['UpscaleQuality'].IsEnabled = $s.Upscaler -notin 'Off','Game' }
     $selectedEngine = Select-PlayEngine $hw $s
+    Update-ShaderOptimizerView $selectedEngine
     if ($boxes['D_global_illumination_quality']) { Set-Val 'D_global_illumination_quality' }
     $script:flareVisible = $s.Engine -ne 'RX 6000 build' -and (Test-FlareEngine $selectedEngine)
     if (!$script:searchActive) { Update-LensEffectsView }
@@ -15932,18 +16372,35 @@ function Sync-DiscordPresence {
 
 # =============================== start ===============================
 # Check the end of the newest run without scanning a multi-GB debug log on exit.
-function Read-CrashRunTail($run) {
+function Read-CrashRunTail($run, [ref]$commitPrefix) {
+    if ($commitPrefix) { $commitPrefix.Value = '' }
     if (-not $run) { return '' }
     try {
         $stream = [IO.File]::Open($run.FullName, 'Open', 'Read', [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
         $reader = [IO.StreamReader]::new($stream)
         try {
-            if ($reader.BaseStream.Length -gt 1MB) {
+            $length = $reader.BaseStream.Length
+            if ($length -gt 1MB) {
                 [void]$reader.Peek() # Detect a BOM before seeking.
                 [void]$reader.BaseStream.Seek(-1MB, [IO.SeekOrigin]::End)
                 $reader.DiscardBufferedData()
             }
-            $reader.ReadToEnd()
+            $tail = $reader.ReadToEnd()
+            if ($commitPrefix -and $length -gt 1MB -and
+                $tail.IndexOf('memory allocation of ', [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+                $tail -match '(?im)^[ \t]*memory allocation of [0-9]{1,20} bytes failed[ \t]*\r?$') {
+                # Bound the extra read to the first MiB on the same open stream.
+                # Never join fragments across a gap in a larger log.
+                try {
+                    $bytes = [byte[]]::new([Math]::Min([long]1MB, $length - 1MB))
+                    [void]$stream.Seek(0, [IO.SeekOrigin]::Begin)
+                    $count = $stream.Read($bytes, 0, $bytes.Length)
+                    $head = $reader.CurrentEncoding.GetString($bytes, 0, $count)
+                    if ($count -lt $length - 1MB) { $head = $head.Substring(0, $head.LastIndexOf([char]10) + 1) }
+                    $commitPrefix.Value = $head
+                } catch [IO.IOException] { Write-Verbose 'Only the end of the run log was available' }
+            }
+            $tail
         } finally { $reader.Dispose() }
     } catch [IO.IOException], [UnauthorizedAccessException] { return $null }
 }
@@ -16013,7 +16470,7 @@ function Ask-CrashUpload {
     } finally {
         if (!$check.Retry) { [void]$script:crashChecks.Dequeue() }
         $script:crashChecking = $false
-        $script:deferredCrash = $null
+        $script:crashSession = $null
         $script:crashExitSummary = $null
         $script:crashWithoutLogs = $false
     }
@@ -16047,12 +16504,13 @@ function Invoke-CrashCheck($check) {
     if (!$abnormal -and !$last -and $run -and $run.LastWriteTimeUtc.Ticks -le $seen) {
         Write-CrashDecision "skip: already handled, exit $code"; return
     }
-    $tail = Read-CrashRunTail $run
+    $commitPrefix = ''
+    $tail = Read-CrashRunTail $run ([ref]$commitPrefix)
     # Only terminal messages count on their own. First-chance exceptions,
     # temporary GPU stalls and the ordinary device-removal diagnostics do not.
     $fatal = $tail -match '(?im)^(?:jaxe: (?:host GPU failure:|unhandled exception\b|panic on thread\b)|host abort \(the process exits with code 3\)|thread .+ panicked at )' -or
         $tail -match '(?im)(?:copies back: |mips: the title''s branch )[^\r\n]*; stopping\s*$|title: (?:aborts|calls terminate|passed an invalid parameter)\b|host GPU device removed (?:after|while)\b'
-    $diagnosis = Get-LaunchDiagnosis $tail
+    $diagnosis = Get-LaunchDiagnosis $tail $commitPrefix
     if ($diagnosis) { $fatal = $true }
     $clean = $tail -match 'title: suspending \((window closed|quit)'
     $freshTitleCrash = $check.Started -and $last -and $last.Name -like '*.crash.log' -and $last.LastWriteTimeUtc -ge $check.Started.ToUniversalTime()
@@ -16080,8 +16538,8 @@ function Invoke-CrashCheck($check) {
         $script:crashExitSummary = "Game exited unexpectedly ($code)"
         $script:crashWithoutLogs = !$run -or $null -eq $tail
     }
-    if ($check.BeforeUtc) {
-        $script:deferredCrash = [pscustomobject]@{ Path=$run.FullName; BeforeUtc=$check.BeforeUtc; Started=$check.Started }
+    $script:crashSession = [pscustomobject]@{
+        Path = $run.FullName; Started = $check.Started; BeforeUtc = $check.BeforeUtc; ProcessId = $check.ProcessId
     }
     foreach ($key in 'CrashReports','CrashData','DebugMode') {
         if ($boxes -and $boxes.Contains($key)) { $s[$key] = Get-Val $boxes[$key] }
@@ -16214,6 +16672,7 @@ $script:uiWin.Add_ContentRendered({
 $script:uiApp.Add_DispatcherUnhandledException({
     param($snd, $ev)
     $ev.Handled = $true
+    if (Show-LauncherQuotaError $ev.Exception) { return }
     $hint = Get-LauncherParameterError $ev.Exception $null 'window'
     if (!$hint) {
         $ex = $ev.Exception; while ($ex.InnerException -and $ex -is [Management.Automation.MethodInvocationException]) { $ex = $ex.InnerException }

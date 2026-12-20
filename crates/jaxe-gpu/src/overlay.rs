@@ -72,6 +72,10 @@ pub enum Band {
     /// size (each of its characters takes two columns); the other spans
     /// stand on its baseline.
     Head,
+    /// FPS-only counter, laid out like a head but copied without a background.
+    Counter,
+    /// One line of performance figures with a narrow margin.
+    Strip,
     /// A thin bar across the row, `thick` pixels high before scaling, a
     /// pixel below the row's top: a dim track, the parts laid on it from
     /// the left (each's length in 65,535ths of the track, and its colour),
@@ -274,7 +278,7 @@ struct Look {
     row: u32,
     /// A line around the panel.
     border: bool,
-    /// No panel behind the text: drawn on black, and only the text's pixels are copied out (F3's fps-only mode).
+    /// Only the text pixels are copied out in F9's FPS-only mode.
     bare: bool,
 }
 
@@ -299,6 +303,18 @@ impl Look {
             border: false,
             bare: false,
         }
+    }
+
+    // The F9 mode can change after the sampler publishes a panel. Style
+    // the rows being drawn, even if a newer mode has been requested.
+    fn performance(scale: f32, panel: &Panel) -> Look {
+        let mut look = Self::corner(scale);
+        match panel.rows.first().map(|row| &row.band) {
+            Some(Band::Counter) => look.bare = true,
+            Some(Band::Strip) => look.margin = 6,
+            _ => {}
+        }
+        look
     }
 
     /// A length before scaling, in the picture's pixels.
@@ -453,9 +469,9 @@ fn row_height(band: &Band, look: &Look) -> u32 {
     match band {
         Band::Title => TITLE_H,
         Band::Rule => RULE_H,
-        Band::Bars(_) | Band::Head => 2 * look.row,
+        Band::Bars(_) | Band::Head | Band::Counter => 2 * look.row,
         Band::Meter { thick, .. } => u32::from(*thick) + 3,
-        Band::Plain | Band::Selected => look.row,
+        Band::Plain | Band::Selected | Band::Strip => look.row,
     }
 }
 
@@ -595,12 +611,12 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 y += rh;
                 continue;
             }
-            Band::Plain | Band::Head => {}
+            Band::Plain | Band::Head | Band::Counter | Band::Strip => {}
         }
         // Glyphs sit in the middle of their row. In a head row the first
         // span's are twice the size and the others stand on its baseline (a
         // glyph's is 14 of its 18 rows down).
-        let head = row.band == Band::Head;
+        let head = matches!(row.band, Band::Head | Band::Counter);
         let first = y + rh.saturating_sub(GLYPH_H * if head { 2 } else { 1 }) / 2;
         for (n, span) in row.spans.iter().enumerate() {
             let (big, at) = match (head, n) {
@@ -619,6 +635,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         y += rh;
     }
     let is_zh_tw = jaxe_core::i18n::language() == "zh-TW";
+    let system_font = look.bare || panel.rows.first().is_some_and(|r| r.band == Band::Strip);
     for (column, top, big, text, colour) in texts {
         let mut col = column;
         for c in text.chars() {
@@ -638,7 +655,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 let (x0, y0) = (px(left), px(top));
                 let x1 = px(left + 2 * font::WIDTH as u32 * big).min(width);
                 let y1 = px(top + GLYPH_H * big).min(height);
-                let shape = glyph_cover(c, k);
+                let shape = glyph_cover(c, k, system_font);
                 for y in y0..y1 {
                     for x in x0..x1 {
                         let cover = shape.at((x - x0) as usize, (y - y0) as usize);
@@ -683,6 +700,23 @@ fn raster(panel: &Panel, look: Look) -> Picture {
             col += cw;
         }
     }
+    if look.bare {
+        // Black pixels are skipped by the copy. A one-pixel near-black edge
+        // keeps the counter readable over bright scenery.
+        let stride = width as usize;
+        for y in 1..height as usize - 1 {
+            for x in 1..stride - 1 {
+                let i = y * stride + x;
+                if pixels[i].iter().any(|&v| v >= 64) {
+                    for j in [i - 1, i + 1, i - stride, i + stride] {
+                        if pixels[j] == [0; 3] {
+                            pixels[j] = [1; 3];
+                        }
+                    }
+                }
+            }
+        }
+    }
     Picture {
         width,
         height,
@@ -706,20 +740,39 @@ impl Cover {
     }
 }
 
-/// The coverage of ASCII `c`'s smoothed glyph over the pixels from its corner, `k` picture pixels to one of
-/// the glyph's, kept per character and scale: the same sums the drawing made per pixel before.
-fn glyph_cover(c: char, k: f32) -> std::sync::Arc<Cover> {
+/// Cache both fonts by character and scale. The built-in glyph is also the fallback
+/// when Windows cannot supply a usable mask.
+fn glyph_cover(c: char, k: f32, system: bool) -> std::sync::Arc<Cover> {
     use std::collections::HashMap;
     use std::sync::{Arc, OnceLock};
-    static SHAPES: OnceLock<Mutex<HashMap<(char, u32), Arc<Cover>>>> = OnceLock::new();
+    static SHAPES: OnceLock<Mutex<HashMap<(char, u32, bool), Arc<Cover>>>> = OnceLock::new();
     let shapes = SHAPES.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = shapes
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&(c, k.to_bits()))
-    {
+    let key = (c, k.to_bits(), system);
+    if let Some(hit) = shapes.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return hit.clone();
     }
+    let width = (2.0 * font::WIDTH as f32 * k).round() as u32;
+    let height = (GLYPH_H as f32 * k).round() as u32;
+    let shape = if system
+        && let Some(mask) = font::rasterize_unicode(c, width, height, false)
+        && mask.iter().any(|&v| v != 0)
+    {
+        Cover {
+            width: width as usize,
+            cells: mask.into_iter().map(|v| f32::from(v) / 255.0).collect(),
+        }
+    } else {
+        bitmap_cover(c, k)
+    };
+    let shape = Arc::new(shape);
+    shapes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, shape.clone());
+    shape
+}
+
+fn bitmap_cover(c: char, k: f32) -> Cover {
     let glyph = font::glyph(c);
     let width = (glyph[0].len() as f32 * k).ceil() as usize + 1;
     let height = (glyph.len() as f32 * k).ceil() as usize + 1;
@@ -740,12 +793,7 @@ fn glyph_cover(c: char, k: f32) -> std::sync::Arc<Cover> {
             cells[y * width + x] = (cover / ((u1 - u0) * (v1 - v0))).clamp(0.0, 1.0);
         }
     }
-    let shape = Arc::new(Cover { width, cells });
-    shapes
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert((c, k.to_bits()), shape.clone());
-    shape
+    Cover { width, cells }
 }
 
 /// How a back buffer's texel is laid out.
@@ -906,6 +954,7 @@ mod copy {
 
     /// Between the corner's panel and the output's edges, before scaling.
     const CORNER_INSET: u32 = 16;
+    const MIN_CORNER_SCALE: f32 = 0.5;
 
     /// The scale the corner's panel is drawn at: the monitor's scale for
     /// text (its DPI over 96) times how much the picture is stretched into
@@ -921,7 +970,86 @@ mod copy {
         } else {
             1.0
         };
-        ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(0.5, 4.0)
+        ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(MIN_CORNER_SCALE, 4.0)
+    }
+
+    // The full F9 panel grows as pools cross the reporting threshold. Use
+    // the largest scale that fits, in the same eighths as corner_scale.
+    fn fit_corner(
+        place: Place,
+        panel: &Panel,
+        mut look: Look,
+        width: u32,
+        height: u32,
+    ) -> Option<Look> {
+        let (w, h) = size(panel, &look);
+        while look.px(w + 2 * CORNER_INSET) > width || look.px(h + 2 * CORNER_INSET) > height {
+            if place != Place::Corner || look.scale <= MIN_CORNER_SCALE {
+                return None;
+            }
+            look.scale -= 0.125;
+        }
+        Some(look)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::overlay::{Band, Row, corner_at};
+
+        fn full_panel(pools: usize) -> Panel {
+            let row = |band| Row {
+                band,
+                spans: Vec::new(),
+            };
+            let mut rows = vec![row(Band::Plain); 34];
+            for _ in 0..pools {
+                rows.push(row(Band::Plain));
+                rows.push(row(Band::Meter {
+                    parts: Vec::new(),
+                    mark: None,
+                    thick: 2,
+                }));
+            }
+            Panel { columns: 38, rows }
+        }
+
+        #[test]
+        fn adding_pool_rows_keeps_the_full_panel_inside_every_corner() {
+            let panel = full_panel(12);
+            for (width, height, scale, expected) in [
+                (1920, 1080, 1.125, 0.875),
+                (3440, 1440, 1.5, 1.25),
+                (1280, 720, 0.75, 0.625),
+                (384, 1080, 1.0, 0.75),
+            ] {
+                let look = fit_corner(Place::Corner, &panel, Look::corner(scale), width, height)
+                    .expect("full F9 with VRAM by pool");
+                assert_eq!(look.scale, expected);
+                let (w, h) = size(&panel, &look);
+                let (w, h) = (look.px(w), look.px(h));
+                let inset = look.px(CORNER_INSET);
+                for right in [false, true] {
+                    for bottom in [false, true] {
+                        let (x, y) = corner_at((right, bottom), [width, height], [w, h], inset);
+                        assert!(x >= inset && x + w + inset <= width);
+                        assert!(y >= inset && y + h + inset <= height);
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn fitting_panels_keep_their_scale_and_notices_keep_their_limit() {
+            let preferred = Look::corner(1.125);
+            assert_eq!(
+                fit_corner(Place::Corner, &full_panel(0), preferred, 1920, 1080),
+                Some(preferred)
+            );
+            let panel = full_panel(12);
+            assert!(fit_corner(Place::Top, &panel, preferred, 1920, 1080).is_none());
+            assert!(fit_corner(Place::Corner, &panel, preferred, 160, 90).is_none());
+        }
     }
 
     static DRAWN: [Mutex<Option<Drawn>>; 3] = [const { Mutex::new(None) }; 3];
@@ -1001,13 +1129,18 @@ mod copy {
                 (s > 0).then(|| Look::menu(s))
             }
             Place::Corner | Place::Top => {
-                let look = Look {
-                    bare: place == Place::Corner && super::perf::fps_only(),
-                    ..Look::corner(corner_scale(height))
+                let scale = corner_scale(height);
+                let look = if place == Place::Corner {
+                    Look::performance(scale, panel)
+                } else {
+                    Look::corner(scale)
                 };
-                let (w, h) = size(panel, &look);
-                (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height)
-                    .then_some(look)
+                let fit = fit_corner(place, panel, look, width, height);
+                if fit.is_none() && place == Place::Corner {
+                    // This is a new panel. Never replay a smaller, stale F9 reading.
+                    d.buffer = None;
+                }
+                fit
             }
         };
         if let Some((number, picture, look)) = picture(place, d.number, look_of) {

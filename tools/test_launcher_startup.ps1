@@ -88,7 +88,7 @@ if ($errors) { throw $errors[0] }
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
     $n.Name -in 'Read-TitleInfo','Set-Title','Get-Hardware','Get-GpuGeneration','Get-CpuLayout','Get-SeriesProfile','Get-Series','Save-Settings',
-        'Get-LauncherParameterError','TL'
+        'Get-LauncherParameterError','Show-LauncherQuotaError','TL'
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
 
 # A wildcard match can either miss the file or silently use a sibling install.
@@ -149,8 +149,42 @@ foreach ($node in $ast.FindAll({param($n)
         if ($text -notmatch '^Localized advice' -or $text -notmatch 'startup.*Set-Content.*Encoding') {
             throw 'Lost localized startup advice or wrapped binding details'
         }
+        # A modal WPF dialog can dispatch another failure before the first OK.
+        $script:i18n.Test['msg.quotaError'] = 'Localized quota advice'
+        $script:prompts = 0
+        function Show-Msg($text) {
+            $script:prompts++
+            $script:dialog = $text
+            if ($script:prompts -eq 1) {
+                $script:firstLog = [IO.File]::ReadAllText($file)
+                & $onError $null $eventArgs
+            }
+        }
+        $native = [ComponentModel.Win32Exception]::new(1816, 'private-folder')
+        try { [Runtime.ExceptionServices.ExceptionDispatchInfo]::Capture($native).Throw() }
+        catch { $eventArgs.Exception = $_.Exception }
+        $eventArgs.Handled = $false
+        & $onError $null $eventArgs
+        $eventArgs.Exception = [IO.IOException]::new('private-folder', 0x80070718)
+        for ($i = 0; $i -lt 28; $i++) { & $onError $null $eventArgs }
+        if ($prompts -ne 1 -or !$eventArgs.Handled) { throw "Expected one quota prompt, got $prompts" }
+        if ($dialog -notmatch '^Localized quota advice' -or $dialog -notmatch '1816' -or
+            $firstLog -notmatch '1816.*Win32Exception' -or $firstLog -notmatch 'ExceptionDispatchInfo.Throw' -or
+            $firstLog -cne [IO.File]::ReadAllText($file) -or "$dialog $firstLog" -match 'private-folder|[A-Za-z]:\\') {
+            throw 'Lost first quota diagnostic or exposed private details'
+        }
+        $eventArgs.Exception = [Exception]::new('unrelated 1816')
+        & $onError $null $eventArgs
+        if ($prompts -ne 2 -or $dialog -notmatch 'unrelated 1816') { throw 'Suppressed an unrelated failure' }
         # A read-only installation must still show the recovery message.
         $Root = "$neighbor\jaxe.ini"
+        $script:quotaQuiet = @{ Elapsed = [TimeSpan]::FromMinutes(1) }
+        $eventArgs.Exception = [IO.IOException]::new('private-folder', 0x80070718)
+        & $onError $null $eventArgs
+        if ($prompts -ne 3 -or $dialog -notmatch '^Localized quota advice' -or $dialog -match 'private-folder') {
+            throw 'A later quota failure needs fresh advice even without a writable log'
+        }
+        'PASS quota burst, nested dispatch, safe diagnostic and later retry'
         $text = Get-LauncherParameterError ([ComponentModel.Win32Exception]::new(87)) $null 'window'
         if ($text -notmatch 'win32=87') { throw 'Lost invalid parameter with unavailable log directory' }
         $text = Get-LauncherParameterError ([IO.IOException]::new('private-folder', -2147024809)) $null 'window'

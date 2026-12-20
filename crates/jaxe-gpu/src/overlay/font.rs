@@ -174,7 +174,7 @@ pub(crate) fn glyph(c: char) -> [[bool; 2 * WIDTH]; 2 * HEIGHT] {
     out
 }
 
-/// Rasterises a non-ASCII Unicode character into a `width_px` x `height_px`
+/// Rasterises a character into a `width_px` x `height_px`
 /// greyscale coverage mask (0..=255) using Windows GDI, cached per character
 /// and size. Returns `None` on non-Windows targets or if GDI setup fails.
 pub(super) fn rasterize_unicode(
@@ -368,8 +368,12 @@ mod windows_gdi {
         let units = c.encode_utf16(&mut utf16);
         let count = units.len() as i32;
 
-        // Font height slightly below cell height so ascenders/descenders fit cleanly.
-        let font_px = ((height_px as f32 * 0.88).round() as i32).max(8);
+        // The F9 counter uses the full cell. Leave room for accents in localized text.
+        let font_px = if c.is_ascii() {
+            height_px as i32
+        } else {
+            ((height_px as f32 * 0.88).round() as i32).max(8)
+        };
 
         let info = BitmapInfo {
             header: BitmapInfoHeader {

@@ -78,10 +78,11 @@ fn hud_rows() -> Vec<HudRow> {
 }
 
 /// The F9 panel's states in the order the HUD tab offers them (`perf::state`'s numbers) and their names' keys.
-const HUD_MODES: [(u32, &str); 4] = [
+const HUD_MODES: [(u32, &str); 5] = [
     (1, "menu.hud.mode.compact"),
     (2, "menu.hud.mode.full"),
     (3, "menu.hud.mode.fps"),
+    (4, "menu.hud.mode.strip"),
     (0, "menu.hud.mode.hidden"),
 ];
 
@@ -1651,6 +1652,31 @@ fn hud_note(name: &str, value: &str) -> String {
         Ok(file) => jaxe_core::i18n::format("menu.hud.note.saved", &[&name, &value, &file]),
         Err(why) => jaxe_core::i18n::format("menu.hud.note.not_saved", &[&name, &value, &why]),
     }
+}
+
+#[test]
+fn hud_mode_applies_the_frame_strip_only_on_confirm() {
+    let mut s = State {
+        path: Default::default(),
+        file: file::File::parse(""),
+        menu: Menu::default(),
+        opts: Vec::new(),
+        manager: None,
+        live: false,
+        applied: false,
+        ultrawide_output: None,
+    };
+    s.menu.page = TAB_HUD;
+    let original = perf::state();
+    perf::set_state(3);
+    for action in [BACK, CONFIRM] {
+        act_on_hud(&mut s, CONFIRM);
+        act_on_hud(&mut s, RIGHT);
+        assert_eq!(perf::state(), 3);
+        act_on_hud(&mut s, action);
+    }
+    assert_eq!(perf::state(), 4);
+    perf::set_state(original);
 }
 
 fn act_on_hud(s: &mut State, act: u32) {

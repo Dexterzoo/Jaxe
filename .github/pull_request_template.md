@@ -23,8 +23,12 @@
 
 ## Performance
 
-<!-- Remove this section if unrelated. Otherwise give the workload, hardware, settings, frame times,
-     hitches, memory and visual checks. Identify any missing evidence. -->
+<!-- Required before merging engine, rendering, CPU, GPU, memory, streaming or scheduling
+     changes, including fixes. Compare the current target and integrated result. Give both
+     revisions, build hashes, hardware, settings, workloads and run counts. Report FPS,
+     p95/p99/p99.9 frame times, hitches, freezes, VRAM, dropped draws, stability and
+     visual checks. Identify missing measurements and hold the merge until verified.
+     See .agents/skills/jaxe-performance/SKILL.md#before-merging. Omit if unrelated. -->
 
 ## Risks and rollback
 

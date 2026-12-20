@@ -20,8 +20,7 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-/// Toggles of the panel so far, odd while it shows; [`UNREAD`] until the
-/// environment was read.
+/// Toggles of the panel so far, or [`UNREAD`] until the environment was read.
 static TOGGLES: AtomicU32 = AtomicU32::new(UNREAD);
 const UNREAD: u32 = u32::MAX;
 
@@ -36,10 +35,11 @@ fn toggles() -> u32 {
     TOGGLES.load(Ordering::Acquire)
 }
 
-/// The panel's states, [`TOGGLES`] modulo this: 0 hidden, 1 compact, 2 full, 3 frame rate only.
-const STATES: u32 = 4;
+/// The panel's states, [`TOGGLES`] modulo this (see [`state`]).
+const STATES: u32 = 5;
+const STRIP: u32 = 4;
 
-/// F9: the compact panel, then the full one, then the frame rate alone, then nothing, and around again.
+/// F9 cycles through compact, full, frame rate only, strip and hidden.
 /// [`TOGGLES`] counts the presses (the panel's state is its count modulo [`STATES`]; a sampler is made again at each
 /// change of count).
 pub fn toggle() {
@@ -60,21 +60,11 @@ fn off(sampler: &mut Option<sampler::Sampler>) {
     super::hide_corner();
 }
 
-/// The panel shows the frame rate alone.
-pub(super) fn fps_only() -> bool {
-    TOGGLES.load(Ordering::Acquire) % STATES == 3
-}
-
-/// The panel shows its compact form: frame rate, lows, stutters, CPU, GPU with its temperature, memory, errors.
-fn compact() -> bool {
-    TOGGLES.load(Ordering::Acquire) % STATES == 1
-}
-
 pub(super) fn with_cpu() -> bool {
     matches!(state(), 1 | 2) && on(CPU)
 }
 
-/// What the panel shows now: 0 hidden, 1 compact, 2 full, 3 frame rate only (the F10 menu's HUD tab).
+/// F10 HUD mode: 0 hidden, 1 compact, 2 full, 3 frame rate only, 4 strip.
 pub fn state() -> u32 {
     toggles() % STATES
 }
@@ -336,6 +326,54 @@ mod sampler {
             s.presents.pop_front();
         }
         super::super::show_in_corner(s.panel());
+    }
+
+    /// One row from existing frame and GPU counters. OUT counts all presents,
+    /// including generated frames. Milliseconds always refer to game frames.
+    fn frame_strip(n: u32, sum: f32, shown: Option<f64>, busy: f32, mask: u32) -> Panel {
+        let mut spans = Vec::new();
+        let mut column = 0;
+        let mut push = |text: String, tone, gap| {
+            let width = jaxe_core::i18n::display_width(&text) as u16;
+            spans.push(span(column, text, tone));
+            column += width + gap;
+        };
+        if mask & FPS != 0 {
+            let valid = n > 0 && sum > 0.0 && sum.is_finite();
+            let shown = shown.filter(|v| valid && v.is_finite());
+            if shown.is_some() {
+                push("GAME".into(), Tone::Value, 1);
+            }
+            if valid {
+                let ms = sum / n as f32;
+                push(format!("{:>3.0} FPS", 1000.0 / ms), Tone::Rgb(WHITE), 1);
+                push(format!("{ms:>5.1} ms"), Tone::Value, 2);
+            } else {
+                push(" -- FPS    -- ms".into(), Tone::Dim, 2);
+            }
+            if let Some(rate) = shown {
+                push(format!("OUT {rate:>3.0} FPS"), Tone::Rgb(GENERATED), 2);
+            }
+        }
+        if mask & GPU != 0 {
+            push("GPU".into(), Tone::Value, 1);
+            if busy.is_finite() {
+                push(format!("{busy:>3.0}%"), Tone::Rgb(WHITE), 0);
+            } else {
+                push(" --%".into(), Tone::Dim, 0);
+            }
+        }
+        if spans.is_empty() {
+            spans.push(span(0, "F10 > HUD", Tone::Dim));
+        }
+        let last = spans.last().unwrap();
+        Panel {
+            columns: last.column + jaxe_core::i18n::display_width(&last.text) as u16,
+            rows: vec![Row {
+                band: Band::Strip,
+                spans,
+            }],
+        }
     }
 
     fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
@@ -1053,6 +1091,14 @@ mod sampler {
                 }
                 (n, sum) = (n + 1, sum + ms);
             }
+            let mode = self.toggles % STATES;
+            if mode == super::STRIP {
+                let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
+                return frame_strip(n, sum, shown, busy, super::items());
+            }
+            if mode == 1 {
+                return self.compact_panel(n, sum, shown);
+            }
             let longest = self.times.iter().copied().fold(0.0f32, f32::max);
             let mut head = Vec::new();
             if n > 0 {
@@ -1071,7 +1117,7 @@ mod sampler {
                 head.push(span(0, "-", Tone::Dim));
                 head.push(span(3, "fps", Tone::Dim));
             }
-            if super::fps_only() {
+            if mode == 3 {
                 // The number and "fps" only: no frame time, sized to the text (drawn with nothing behind it).
                 head.retain(|s| !s.text.ends_with(" ms"));
                 let columns = head
@@ -1082,13 +1128,10 @@ mod sampler {
                 return Panel {
                     columns,
                     rows: vec![Row {
-                        band: Band::Head,
+                        band: Band::Counter,
                         spans: head,
                     }],
                 };
-            }
-            if super::compact() {
-                return self.compact_panel(n, sum, shown);
             }
             let mut rows = Vec::new();
             // jaxe F9 layout: names in cyan with their figures in orange, then the FPS line in pink and white.
@@ -1487,6 +1530,86 @@ mod sampler {
     mod tests {
         use super::super::{ALL_ITEMS, ITEMS};
         use super::*;
+
+        #[test]
+        fn f9_reaches_the_frame_strip_after_fps_only_and_then_hides() {
+            use crate::overlay::{self, Place, perf};
+
+            let original = perf::state();
+            perf::set_state(0);
+            for mode in [1, 2, 3, 4] {
+                perf::toggle();
+                assert_eq!(perf::state(), mode);
+            }
+            frame();
+            let slot = &overlay::SLOTS[Place::Corner as usize];
+            assert!(slot.shown.load(Ordering::Acquire));
+            {
+                let held = slot.panel.lock().unwrap();
+                let (_, panel) = held.as_ref().unwrap();
+                assert_eq!(panel.rows.len(), 1);
+                let row = &panel.rows[0];
+                assert!(row.spans.iter().any(|s| s.text.contains("FPS")));
+                assert!(row.spans.iter().any(|s| s.text.contains("ms")));
+            }
+            perf::toggle();
+            assert_eq!(perf::state(), 0);
+            assert!(!slot.shown.load(Ordering::Acquire));
+            assert!(lock().is_none());
+            perf::set_state(original);
+        }
+
+        #[test]
+        fn frame_strip_separates_game_time_from_output_and_respects_hud_choices() {
+            use crate::overlay::{Look, raster};
+
+            let panel = frame_strip(60, 1000.0, Some(120.0), 97.0, ALL_ITEMS);
+            let row = &panel.rows[0];
+            assert_eq!(row.band, Band::Strip);
+            let labels: Vec<_> = row.spans.iter().map(|s| s.text.trim()).collect();
+            assert_eq!(
+                labels,
+                ["GAME", "60 FPS", "16.7 ms", "OUT 120 FPS", "GPU", "97%"]
+            );
+            assert_ne!(row.spans[1].tone, row.spans[3].tone);
+            for pair in row.spans.windows(2) {
+                assert!(pair[0].column + (pair[0].text.len() as u16) < pair[1].column);
+            }
+            for scale in [0.75, 1.0] {
+                let picture = raster(&panel, Look::performance(scale, &panel));
+                assert!(picture.height <= 36);
+                assert!(picture.pixels.iter().any(|&p| p != picture.pixels[0]));
+            }
+            let fps = frame_strip(60, 1000.0, None, 97.0, FPS);
+            assert_eq!(fps.rows[0].spans.len(), 2);
+            assert_eq!(fps.rows[0].spans[0].text.trim(), "60 FPS");
+            let gpu = frame_strip(60, 1000.0, Some(120.0), 97.0, GPU);
+            assert_eq!(gpu.rows[0].spans.len(), 2);
+            assert_eq!(gpu.rows[0].spans[0].text, "GPU");
+            let empty = frame_strip(0, 0.0, None, f32::NAN, 0);
+            assert_eq!(empty.rows[0].spans[0].text, "F10 > HUD");
+        }
+
+        #[test]
+        fn fps_counter_keeps_a_dark_edge_and_a_transparent_background() {
+            use crate::overlay::{Look, raster};
+
+            let panel = Panel {
+                columns: 4,
+                rows: vec![Row {
+                    band: Band::Counter,
+                    spans: vec![span(0, "60", Tone::Heading)],
+                }],
+            };
+            for scale in [0.75, 1.0] {
+                let look = Look::performance(scale, &panel);
+                assert!(look.bare);
+                let picture = raster(&panel, look);
+                assert_eq!(picture.pixels[0], [0; 3]);
+                assert!(picture.pixels.contains(&[1; 3]));
+                assert!(picture.pixels.iter().any(|p| p.iter().any(|&v| v > 100)));
+            }
+        }
 
         #[test]
         fn hud_choices_have_unique_bits_and_defaults() {

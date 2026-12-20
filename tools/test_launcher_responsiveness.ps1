@@ -121,6 +121,19 @@ try {
     [IO.File]::WriteAllText($menuFile, '{"ui":{"toggle_vk":222}}')
     Update-ViseMenuLabel
     Assert-Ui ($script:uiRows.ModMenu.Label.Text -match 'VK 222') 'Unknown key must not display Insert'
+    [void][IO.Directory]::CreateDirectory($ViseDir)
+    foreach ($tag in 'v0.9.0','v0.9.1') {
+        [IO.File]::WriteAllText("$ViseDir\version.txt", $tag)
+        foreach ($json in '{"toggle_vk":222}', '{"ui":{"toggle_vk":117,"theme":1}}') {
+            [IO.File]::WriteAllText($menuFile, $json)
+            Update-ViseMenuLabel
+            Assert-Ui ($script:uiRows.ModMenu.Label.Text -match 'VISE, Insert' -and $help.ModMenu -match 'Insert') "VISE $tag falls back to Insert for $json"
+            Assert-Ui ([IO.File]::ReadAllText($menuFile) -ceq $json) 'Display must leave an unsupported key intact'
+        }
+    }
+    [IO.File]::WriteAllText($menuFile, '{"ui":{"toggle_vk":116,"theme":1}}')
+    Update-ViseMenuLabel
+    Assert-Ui ($script:uiRows.ModMenu.Label.Text -match 'VISE, F5' -and $help.ModMenu -match 'F5') 'Custom F5 remains valid'
     [IO.File]::WriteAllText($menuFile, '{"ui":{"toggle_vk":119}}')
     Update-ViseMenuLabel
     Assert-Ui ($script:uiRows.ModMenu.Label.Text -match 'F8' -and $help.ModMenu -match 'F8') 'Saved VISE key on the Mods row and in help'
@@ -170,7 +183,7 @@ try {
     # Capture the uploaded session without touching a network endpoint.
     [IO.File]::WriteAllText("$Root\logs\settings-20260101-120000.txt", 'paired settings')
     [IO.File]::WriteAllText("$Root\logs\run-20260101-120001.log.err", 'later session')
-    $script:deferredCrash = @{Path="$Root\logs\run-20260101-120000.log.err"}
+    $script:crashSession = @{Path="$Root\logs\run-20260101-120000.log.err";BeforeUtc=[DateTime]::UtcNow}
     $script:crashExitSummary = 'test exit'
     $script:crashWithoutLogs = $true
     function Invoke-ReportUpload($kind, $message, $withLogs, $session, $exitSummary, $withoutLogs) {

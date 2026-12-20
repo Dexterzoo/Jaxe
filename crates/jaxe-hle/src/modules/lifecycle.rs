@@ -596,3 +596,102 @@ pub(crate) fn module() -> HleModule {
         ],
     }
 }
+
+#[test]
+fn menu_release_on_input_thread_restores_window_cursor() {
+    use super::gameinput;
+    use std::ptr::{null, null_mut};
+
+    // Keep global capture, the settings menu and the bindings file out of other tests.
+    if std::env::var_os("JAXE_TEST_CURSOR_CHILD").is_none() {
+        let file = std::env::temp_dir().join(format!("jaxe-cursor-{}.ini", std::process::id()));
+        std::fs::File::create_new(&file).unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "modules::lifecycle::menu_release_on_input_thread_restores_window_cursor",
+            ])
+            .env("JAXE_TEST_CURSOR_CHILD", "1")
+            .env("JAXE_MNK_BINDINGS", &file)
+            .env("JAXE_MNK", "1")
+            .env("JAXE_NATIVE_MOUSE", "1")
+            .output()
+            .unwrap();
+        std::fs::remove_file(file).unwrap();
+        let output = String::from_utf8_lossy(&result.stdout);
+        let errors = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            result.status.success() && output.contains("1 passed"),
+            "{output}{errors}"
+        );
+        return;
+    }
+
+    fn count() -> i32 {
+        // SAFETY: balanced probe of this thread's display count.
+        unsafe {
+            wm::ShowCursor(1);
+            wm::ShowCursor(0)
+        }
+    }
+    fn deliver_cursor(hwnd: HWND) -> wm::HCURSOR {
+        let mut msg = wm::MSG::default();
+        // SAFETY: the live message-only window belongs to this thread.
+        unsafe {
+            assert_ne!(
+                wm::PeekMessageW(
+                    &mut msg,
+                    hwnd,
+                    wm::WM_SETCURSOR,
+                    wm::WM_SETCURSOR,
+                    wm::PM_REMOVE
+                ),
+                0
+            );
+            assert_eq!(window_proc(hwnd, msg.message, msg.wParam, msg.lParam), 1);
+            wm::GetCursor()
+        }
+    }
+    // SAFETY: system class, invisible message-only window on this thread.
+    let hwnd = unsafe {
+        wm::CreateWindowExW(
+            0,
+            w!("STATIC"),
+            null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            wm::HWND_MESSAGE,
+            null_mut(),
+            null_mut(),
+            null(),
+        )
+    };
+    assert!(!hwnd.is_null());
+    // SAFETY: shared system cursor.
+    let arrow = unsafe { wm::LoadCursorW(null_mut(), wm::IDC_ARROW) };
+    assert!(!arrow.is_null());
+    let initial = count();
+    for polled in [false, true, true] {
+        crate::settings::set_menu_open(false);
+        assert!(gameinput::on_client_lbutton_down(hwnd, 0, 0, None));
+        assert!(deliver_cursor(hwnd).is_null());
+        crate::settings::set_menu_open(true);
+        let release = || gameinput::apply_effective_capture(null_mut(), false, false);
+        if polled {
+            std::thread::spawn(release).join().unwrap();
+        } else {
+            release();
+        }
+        assert_eq!(deliver_cursor(hwnd), arrow);
+        assert_eq!(
+            count(),
+            initial,
+            "window cursor display count, polled={polled}"
+        );
+    }
+    // SAFETY: created above, owned by this thread.
+    unsafe { wm::DestroyWindow(hwnd) };
+}

@@ -732,7 +732,7 @@ impl Module {
     }
 
     /// Every read is of a value made above it (debug builds).
-    fn reads_are_made(&self) -> bool {
+    pub(super) fn reads_are_made(&self) -> bool {
         let (rpo, _, idom) = self.analyze();
         let mut at = vec![(NONE, 0usize); self.insts.len()];
         for &b in &rpo {

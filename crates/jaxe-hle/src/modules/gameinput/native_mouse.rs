@@ -1744,32 +1744,27 @@ pub fn apply_effective_capture(
         SWALLOW_RMB.store(sw_rmb, Ordering::Relaxed);
         SWALLOW_MMB.store(sw_mmb, Ordering::Relaxed);
         lock(&UI_STATE).reset();
-        refresh_cursor_clip(target_hwnd);
-        notify_window_cursor(target_hwnd);
-        // The pointer hidden by the display count as well, not only by the window's cursor (that one is set
-        // again only when the pointer moves over the window, so a still pointer stayed visible).
-        // SAFETY: plain cursor calls.
-        unsafe {
-            use windows_sys::Win32::UI::WindowsAndMessaging::ShowCursor;
-            while ShowCursor(0) >= 0 {}
+        // A message-only test window must never confine the desktop pointer.
+        if !cfg!(test) {
+            refresh_cursor_clip(target_hwnd);
         }
         tracing::info!("native mouse capture ACTIVE");
     } else {
-        // SAFETY: plain cursor calls.
-        unsafe {
-            use windows_sys::Win32::UI::WindowsAndMessaging::ShowCursor;
-            while ShowCursor(1) < 0 {}
-        }
         SWALLOW_LMB.store(false, Ordering::Relaxed);
         SWALLOW_RMB.store(false, Ordering::Relaxed);
         SWALLOW_MMB.store(false, Ordering::Relaxed);
         *lock(&WHEEL_STATE) = WheelState::default();
         lock(&UI_STATE).reset();
-        // SAFETY: releases desktop cursor clip immediately.
-        unsafe { ClipCursor(std::ptr::null()) };
-        notify_window_cursor(target_hwnd);
+        if !cfg!(test) {
+            // SAFETY: releases desktop cursor clip immediately.
+            unsafe { ClipCursor(std::ptr::null()) };
+        }
         tracing::info!("native mouse capture RELEASED");
     }
+    // Clicks and F11 can capture on the window thread while polling releases on another.
+    // ShowCursor counts are per input queue. Let WM_SETCURSOR set the shape on the
+    // window thread even when the pointer hasn't moved.
+    notify_window_cursor(target_hwnd);
 }
 
 pub fn on_client_lbutton_down(
