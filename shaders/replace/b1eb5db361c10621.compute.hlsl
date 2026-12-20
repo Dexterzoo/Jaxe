@@ -97,8 +97,6 @@
 //
 // Departures from the console code (by DexterZoo):
 // - the atlas the lighting reads (table 1 +0x120) gets lit_byte of the title's byte: shadow_atlas_byte.hlsli says why.
-// - the lanes of 0x2240 store the root of the mean of their nine values. The console stores the root of the sum, up to
-//   9, whose 6 bits overflow into the class: grain.
 
 #include "shadow_atlas_byte.hlsli"
 
@@ -1554,8 +1552,8 @@ void comp_main()
         _5309 = xch[_5305];
     }
     precise float _5347 = asfloat(_5309) + asfloat(_5303);
-    // The mean of the nine, not their sum ("Departures").
-    uint _5349 = _4913 ? asuint(_5347 * 0.111111111f) : _4852;
+    // Keep the existing nine-sample mean before packing the lighting byte.
+    uint _5349 = _4913 ? asuint(_5347 * (1.0f / 9.0f)) : _4852;
     precise float _5355 = 0.5f + asfloat(_1102 ? (_4850 ? _1074 : (_1102 ? asuint((_4837 || (_4843 == 0.0f)) ? 0.0f : _4844) : _4805)) : _4805);
     uint _5369 = _1102 ? ((_925 ? false : (0.0f == asfloat(_4824))) ? 0u : (_1102 ? uint(asfloat(_1102 ? asuint(_5355) : _5349)) : _5349)) : _5349;
     uint _5377 = lit_byte(((_1102 ? ((3u < _5369) ? 3u : _5369) : _5349) << 6u) | (_1102 ? uint(asfloat(_1102 ? asuint(mad(63.0f, asfloat(_1102 ? asuint(sqrt(asfloat(_5349))) : _5303), 0.5f)) : _5303)) : _5303));

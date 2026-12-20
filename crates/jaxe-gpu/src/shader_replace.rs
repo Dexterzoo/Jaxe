@@ -154,7 +154,8 @@ struct File {
 }
 
 /// The usable files of the folder, or why the folder was not read.
-static FOLDER: OnceLock<Result<HashMap<(String, &'static str), File>, String>> = OnceLock::new();
+type Files = HashMap<(String, &'static str), File>;
+static FOLDER: OnceLock<Result<Files, String>> = OnceLock::new();
 
 /// Programs replaced; files refused (when the folder was read, or at a
 /// program's first use); files whose program does not translate.
@@ -195,7 +196,12 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
 /// which names the folders looked for.
 pub fn open() -> Result<(), String> {
     FOLDER
-        .get_or_init(|| folder().and_then(|dir| read(&dir)))
+        .get_or_init(|| {
+            let (files, lit_atlas) = read(&folder()?)?;
+            // Both the translated stores and their cache keys must agree with the selected pack.
+            jaxe_shader::native::set_lit_shadow_atlas(lit_atlas);
+            Ok(files)
+        })
         .as_ref()
         .map(|_| ())
         .map_err(Clone::clone)
@@ -424,9 +430,7 @@ fn rx6000_shader_update(dir: &Path, file: &File) -> Option<File> {
         return None;
     }
     let name = file.path.file_name()?;
-    const SHADOW: &str = "07c93bfb77fecebb.compute.dxil";
     let expected = match name.to_str()? {
-        SHADOW => "8e6719f791fe636e",
         "306e8053bb5c7b83.compute.dxil" => "b5318b7c45b68319",
         "3592426e3e9142d8.compute.dxil" => "2cf46ca1407b8af9",
         "36f04a4ed0ad1d9b.compute.dxil" => "5b6fe596f2d6e89f",
@@ -445,20 +449,67 @@ fn rx6000_shader_update(dir: &Path, file: &File) -> Option<File> {
         return None;
     }
     let main = dir.with_file_name("shader-replace").join(name);
-    // The RX pack still supplies the declarations. Full shadows also
-    // have an explicit interface. Require the same bindings and sidecars.
-    for extension in ["views", "interface"] {
-        if extension == "interface" && name != SHADOW {
-            continue;
-        }
-        if std::fs::read(file.path.with_extension(extension)).ok()?
-            != std::fs::read(main.with_extension(extension)).ok()?
-        {
-            return None;
-        }
+    if std::fs::read(file.path.with_extension("views")).ok()?
+        != std::fs::read(main.with_extension("views")).ok()?
+    {
+        return None;
     }
     let (_, updated) = load(&main).ok()?;
     (updated.bindings == file.bindings && updated.bytes != file.bytes).then_some(updated)
+}
+
+// All seven programs share the byte layout in shadow_atlas_byte.hlsli. Never
+// upgrade just the Full tracer. The last two are denoisers without sidecars.
+// Each row gives the title ID, package 3 DXIL BLAKE3 prefix and whether it is a tracer.
+const RX6000_SHADOWS: &[(&str, &str, bool)] = &[
+    ("002e93a6cc2aa355", "738b4a1cb7204b99", true),
+    ("07c93bfb77fecebb", "8e6719f791fe636e", true),
+    ("0e64f14fae060d04", "5f224817d7556a14", true),
+    ("96ccb14ef981fd85", "6a29c12eb20d504a", true),
+    ("dbdbf36298727135", "d2c20ff676acd5c5", true),
+    ("b1eb5db361c10621", "0b3ea8f838fd51ab", false),
+    ("c07823591d4c66c0", "fa485cd3ac288e2b", false),
+];
+
+fn rx6000_shadow_set(dir: &Path, files: &mut Files) -> Option<()> {
+    let main = dir.with_file_name("shader-replace");
+    let mut updates = Vec::with_capacity(RX6000_SHADOWS.len());
+    for &(hash, expected, tracer) in RX6000_SHADOWS {
+        let key = (hash.to_owned(), "compute");
+        let old = files.get(&key)?;
+        let name = format!("{hash}.compute.dxil");
+        if old.path != dir.join(&name) || &blake3::hash(&old.bytes).to_hex()[..16] != expected {
+            return None;
+        }
+        let path = main.join(name);
+        for ext in ["views", "interface"] {
+            let rx = old.path.with_extension(ext);
+            let standard = path.with_extension(ext);
+            if tracer {
+                if std::fs::read(rx).ok()? != std::fs::read(standard).ok()? {
+                    return None;
+                }
+            } else if rx.try_exists().ok()? || standard.try_exists().ok()? {
+                return None;
+            }
+        }
+        let (_, new) = load(&path).ok()?;
+        if old.bindings != new.bindings
+            || old.bytes == new.bytes
+            || (tracer && (old.views.is_empty() || old.interface.is_none()))
+        {
+            return None;
+        }
+        updates.push((key, new));
+    }
+    // Keep the validated RX declarations. No file changes until all seven pass.
+    for (key, new) in updates {
+        let file = files.get_mut(&key).unwrap();
+        file.path = new.path;
+        file.bytes = new.bytes;
+        file.digest_set = new.digest_set;
+    }
+    Some(())
 }
 
 #[test]
@@ -467,8 +518,21 @@ fn rx6000_package_3_uses_only_the_ray_and_shadow_fixes_from_the_main_pack() {
     let root = PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_PACK").unwrap());
     let rx = root.join("shader-replace-rx6000");
     let main = root.join("shader-replace");
-    let files = read(&rx).unwrap();
+    let (files, lit_atlas) = read(&rx).unwrap();
+    assert!(lit_atlas);
     assert_eq!(files.len(), 86);
+    for hash in [
+        "002e93a6cc2aa355",
+        "07c93bfb77fecebb",
+        "0e64f14fae060d04",
+        "96ccb14ef981fd85",
+        "b1eb5db361c10621",
+        "c07823591d4c66c0",
+        "dbdbf36298727135",
+    ] {
+        let file = &files[&(hash.to_owned(), "compute")];
+        assert_eq!(file.path, main.join(format!("{hash}.compute.dxil")), "{hash}");
+    }
     let mut borrowed = 0;
     for ((hash, stage), file) in &files {
         let name = format!("{hash}.{stage}.dxil");
@@ -482,10 +546,54 @@ fn rx6000_package_3_uses_only_the_ray_and_shadow_fixes_from_the_main_pack() {
             assert_eq!(file.path, rx.join(name));
         }
     }
-    assert_eq!(borrowed, 13);
+    assert_eq!(borrowed, 19);
 }
 
-fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
+#[test]
+#[ignore = "requires JAXE_TEST_SHADER_PACK with sibling standard and original RX 6000 package 3 folders"]
+fn rx6000_incomplete_or_custom_shadows_keep_the_entire_original_set() {
+    let root = PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_PACK").unwrap());
+    let temp = std::env::temp_dir().join(format!("jaxe-shadows-{}", std::process::id()));
+    std::fs::create_dir(&temp).unwrap();
+    let rx = temp.join("shader-replace-rx6000");
+    let main = temp.join("shader-replace");
+    for folder in [&rx, &main] {
+        std::fs::create_dir(folder).unwrap();
+        let src = root.join(folder.file_name().unwrap());
+        for &(hash, _, tracer) in RX6000_SHADOWS {
+            for ext in ["dxil", "views", "interface"] {
+                if tracer || ext == "dxil" {
+                    let name = format!("{hash}.compute.{ext}");
+                    std::fs::copy(src.join(&name), folder.join(name)).unwrap();
+                }
+            }
+        }
+    }
+    let check_originals = || {
+        let (files, lit_atlas) = read(&rx).unwrap();
+        assert!(!lit_atlas);
+        assert_eq!(files.len(), 7);
+        assert!(files.values().all(|f| f.path.parent() == Some(&rx)));
+    };
+    assert!(read(&rx).unwrap().1);
+    // Fail on the last candidate, after validating all five tracers.
+    let last = "c07823591d4c66c0.compute.dxil";
+    let bytes = std::fs::read(main.join(last)).unwrap();
+    std::fs::remove_file(main.join(last)).unwrap();
+    check_originals();
+    std::fs::write(main.join(last), bytes).unwrap();
+    let views = main.join("07c93bfb77fecebb.compute.views");
+    let original = std::fs::read(&views).unwrap();
+    std::fs::write(&views, b"# different declarations").unwrap();
+    check_originals();
+    std::fs::write(views, original).unwrap();
+    // A valid but different shader in the RX folder belongs to the user.
+    std::fs::copy(rx.join("b1eb5db361c10621.compute.dxil"), rx.join(last)).unwrap();
+    check_originals();
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
+fn read(dir: &Path) -> Result<(Files, bool), String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
     let entries = std::fs::read_dir(dir).map_err(|e| {
@@ -738,6 +846,13 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
             tracing::warn!(file = %path.display(), "shader replacement interface refused: {why}");
         }
     }
+    let lit_atlas = if dir.file_name().is_some_and(|s| s == "shader-replace-rx6000") {
+        let updated = rx6000_shadow_set(dir, &mut files).is_some();
+        tracing::info!(updated, "RX 6000 local shadow atlas selection");
+        updated
+    } else {
+        true
+    };
     if crate::lighting_probe::stats::configured() || crate::lighting_probe::guard::enabled() {
         for ((hash, stage), file) in &mut files {
             if *stage != "compute" || !crate::lighting_probe::stats::supported(hash) { continue; }
@@ -777,7 +892,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         refused,
         "shader replacements: folder read"
     );
-    Ok(files)
+    Ok((files, lit_atlas))
 }
 
 /// The (hash, stage name, stage) a file of the folder is for, by its name:

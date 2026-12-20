@@ -436,6 +436,7 @@ fn lit_shadow_bytes_of(h: u64) -> &'static [usize] {
     LIT_SHADOW_BYTES
         .iter()
         .find(|e| e.0 == h)
+        .filter(|_| crate::native::lit_shadow_atlas())
         .map_or(&[], |e| e.1)
 }
 
@@ -710,7 +711,7 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     }
     let lit = lit_shadow_bytes_of(h);
     if !lit.is_empty() {
-        f.u64(10);
+        f.u64(20); // local shadow stores (10 is already used by optics)
         f.list(lit, |f, &at| f.usize(at));
         any = true;
     }

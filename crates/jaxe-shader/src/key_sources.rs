@@ -43,17 +43,25 @@ const KEPT: &[Kept] = &[
     // cache stays good across the update.
     // 2026-12-20: full-size reflections use the same per-program key. rules_for
     // includes the selected code, LDS sizes and wave rules. Normal mode is unchanged.
+    // The local shadow atlas selection only changes the stores named in LIT_SHADOW_BYTES.
+    // Tag 20 includes those offsets when enabled. The original RX pack keeps its old keys.
     Kept {
         path: "native.rs",
-        ours: 0x175d743fc2c9e123,
+        ours: 0xcd7841d329db3287,
         upstream: include_str!("../key-sources/v2026.12.18.7/native.rs.txt"),
         upstream_fnv: 0xb95622a16e5d0c34,
     },
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0x70a24512fad3e65b,
+        ours: 0xbad3619c09b97d0f,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
+    },
+    Kept {
+        path: "emit/lower.rs",
+        ours: 0x826d50dfb692501c,
+        upstream: include_str!("../key-sources/v2026.12.19.2/emit/lower.rs.txt"),
+        upstream_fnv: 0x2dc134d8b861ba06,
     },
 ];
 
