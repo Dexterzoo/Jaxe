@@ -207,6 +207,12 @@ function Initialize-TitleData($id) {
                     }
                 }
             }
+            # F10 saves pad and HUD choices separately, even without settings.ini.
+            foreach ($name in 'pad.ini','hud.ini') {
+                if (Test-Path -LiteralPath "$target\$name" -PathType Leaf -ErrorAction Stop) {
+                    [IO.File]::Copy("$target\$name", "$stage\$name", $true)
+                }
+            }
             # Another install may have populated the shared folder during the copy.
             if ((Test-HasSaves "$target\saves") -or !(Test-HasSaves "$stage\saves")) { return }
             $backup = "$target-empty-" + [guid]::NewGuid()
