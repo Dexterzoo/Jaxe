@@ -84,6 +84,8 @@ Under **Controls**, choose **Auto** to mix mouse, keyboard and controller, or se
 
 Saved setups and exported settings remember this choice. Older saved setups and complete exports load with **Classic**. Picking a card under **Play** resets settings that offer **Profile**. Hardware fixes still follow the detected GPU. Keep a copy under **Play → Saved setups** or use **Tools → Export Settings** and **Import Settings**.
 
+To name a saved setup, double-click its label under **Play → Saved setups** or tab to the label and press **F2**. Press **Enter** to save or **Esc** to cancel. Saving new settings to that slot keeps the name. Clear the name to bring back the numbered label.
+
 **System → Startup screens** keeps your existing **Intro videos** choice. Choose **Skip** to bypass the movies and, on a fresh profile, the setup menu, photosensitivity warning, privacy notices and terms. You still select your account. Choose **Play** for the game's normal startup.
 
 With the current engine, **Skip** reads missing `Player` and `SettingsProfileSettings` data from `bench\save` in the full release. These read-only defaults work without story progress. Your own profile files take precedence, and the game writes changes to your save folder. If the defaults are missing, the game handles first-time setup normally.
