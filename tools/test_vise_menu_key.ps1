@@ -5,6 +5,7 @@ $ast = [Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $PSScriptRoot '..\release\jaxe.ps1'), [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 $functions = 'Set-Vise','Update-ViseNow','Get-Sha256','Read-ViseMenuProfile','Initialize-ViseMenuKey','Set-StoryQuicksave'
+$functions += 'Get-ViseInfo','Get-ViseMenuKey'
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
@@ -43,7 +44,9 @@ try {
         Assert-Vise ([IO.File]::GetLastWriteTimeUtc($path) -eq $lastWrite) 'Second launch must not rewrite a saved binding'
     }
     [IO.File]::WriteAllText($path, '{"ui":{"toggle_vk":116}}')
+    Assert-Vise ((Get-ViseInfo $true) -match 'menu key: F5;') 'Log the actual key if the old default has not migrated'
     Initialize-ViseMenuKey
+    Assert-Vise ((Get-ViseInfo $true) -match 'menu key: Insert;') 'Log the migrated key after deployment'
     Assert-Vise ((Read-ViseMenuProfile $path).Toggle.Value -eq 45) 'Move the former launcher default from F5 to Insert'
     $settings = @{Mods='On'; Multiplayer='Off'}
     $vars = @{}
@@ -51,6 +54,8 @@ try {
     Assert-Vise (!$vars.JAXE_QUICKSAVE) 'No mod in this package'
     [void][IO.Directory]::CreateDirectory("$Root\mods")
     [IO.File]::WriteAllText("$Root\mods\quicksave.dll", 'fixture')
+    [IO.File]::WriteAllText("$ViseDir\version.txt", 'v0.9.1')
+    $keys = @{36='Home';45='Insert';115='F4';116='F5';117='Insert (saved F6)';119='F8';120='F9';222='Insert (saved VK 222)'}
     foreach ($saved in 36,45,115,116,117,119,120,222) {
         $json = '{"ui":{"toggle_vk":' + $saved + ',"theme":3},"other":[1,2]}'
         [IO.File]::WriteAllText($path, $json)
@@ -58,8 +63,13 @@ try {
         Assert-Vise ([IO.File]::ReadAllText($path) -ceq $json) "Keep saved key $saved"
         $vars = @{JAXE_QUICKSAVE='1'}
         Set-StoryQuicksave $vars $settings $true
+        Assert-Vise ((Get-ViseInfo $true).Contains("menu key: $($keys[$saved]);")) "Logged binding for $saved"
         Assert-Vise (($vars.JAXE_QUICKSAVE -eq '1') -eq ($saved -notin 116,117)) "VISE collision handling for $saved"
     }
+    [IO.File]::WriteAllText("$ViseDir\version.txt", 'v1.2.3')
+    Assert-Vise ((Get-ViseInfo $true) -match 'menu key: VK 222;') 'Do not assume the key list for a different version'
+    [IO.File]::WriteAllText($path, '{"ui":{"toggle_vk":"private"}}')
+    Assert-Vise ((Get-ViseInfo $true) -match 'menu key: unknown;') 'Do not echo arbitrary profile data'
     foreach ($off in 'Mods','Multiplayer','_Bench') {
         $blocked = $settings.Clone()
         $blocked[$off] = if ($off -eq 'Mods') { 'Off' } else { 'On' }
@@ -89,6 +99,7 @@ try {
     $locked = [IO.File]::Open($path, 'Open', 'Read', 'None')
     try {
         Assert-Vise ((Set-Vise $true) -eq $true) 'Locked menu profile must not prevent Play'
+        Assert-Vise ((Get-ViseInfo $true) -match 'menu key: unknown;') 'Do not claim a locked key is Insert'
         $vars = @{}
         Set-StoryQuicksave $vars $settings $true
         Assert-Vise (!$vars.JAXE_QUICKSAVE) 'Unknown menu key must not also trigger a quickload'

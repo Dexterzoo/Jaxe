@@ -2493,6 +2493,7 @@ function Update-ViseNow {
         Show-Msg "VISE could not be updated: $($script:viseWhy)" 'OK' 'Warning' | Out-Null
         return
     }
+    if ($script:uiReadyForMsg) { Update-ViseMenuLabel }
     Show-Msg "$($script:viseNote)." | Out-Null
 }
 # VISE stores the menu key beside vise-menu.asi, independently of the downloaded bundle.
@@ -2511,6 +2512,33 @@ function Read-ViseMenuProfile($path) {
     # profile can contain an intentional F5 binding and must stay byte-for-byte intact.
     [pscustomobject]@{ Text = $text; Nested = $nested; Toggle = $ui.PSObject.Properties['toggle_vk']
         OldDefault = $text -ceq '{"ui":{"toggle_vk":116}}' }
+}
+
+function Get-ViseMenuKey([switch]$ForLog) {
+    try { $menu = Read-ViseMenuProfile (Join-Path $Bin 'plugins\vise-menu-settings.json') }
+    catch { if ($ForLog) { return 'unknown' } else { return 'Insert' } }
+    # Before Play, preview the migration. The run log must describe what survived the write.
+    if (!$ForLog -and (!$menu.Toggle -or $menu.OldDefault)) { return 'Insert' }
+    $vk = $menu.Toggle.Value
+    if (($vk -isnot [int] -and $vk -isnot [long]) -or $vk -lt 1 -or $vk -gt 254) {
+        if ($ForLog) { return 'unknown' }
+        return 'Insert'
+    }
+    $name = @{ '45'='Insert'; '115'='F4'; '116'='F5'; '119'='F8'; '120'='F9'; '36'='Home' }[[string]$vk]
+    if ($name) { return $name }
+
+    $saved = if ($vk -eq 117) { 'F6' } else { "VK $vk" }
+    # VISE's sanitize_menu_settings resets all other keys to Insert in these releases.
+    # Preserve the profile and let unknown versions keep displaying the saved binding.
+    try {
+        $tag = [IO.FileInfo]::new((Join-Path $ViseDir 'version.txt'))
+        if ($tag.Exists -and $tag.Length -le 128 -and !($tag.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+            [IO.File]::ReadAllText($tag.FullName).Trim() -in 'v0.9.0','v0.9.1') {
+            if ($ForLog) { return "Insert (saved $saved)" }
+            return 'Insert'
+        }
+    } catch { Write-Verbose 'Could not read the VISE release tag.' }
+    $saved
 }
 
 function Initialize-ViseMenuKey {
@@ -2657,11 +2685,12 @@ function Set-Vise($on) {
 }
 # One line for the run's settings file: which VISE the game was started with (its release, and the first digits of the
 # hash of the core and the menu in bin\), and what the launcher's check for a newer one found.
-function Get-ViseInfo {
+function Get-ViseInfo($deployed) {
     # (a file that cannot be read, one the previous game or an antivirus tool holds, is said, not thrown: this line is
     # made while the game is being started)
     $h = { param($p) try { $x = Get-Sha256 $p; if ($x) { $x.Substring(0, 12) } else { 'missing' } } catch { 'unreadable' } }
-    "vise: $($script:viseNote); in bin\: vise_core.dll $(& $h (Join-Path $Bin 'vise_core.dll')), vise-menu.asi $(& $h (Join-Path $Bin 'plugins\vise-menu.asi')); its own log is bin\vise.log"
+    $status = if ($deployed) { "menu key: $(Get-ViseMenuKey -ForLog)" } else { 'deployment failed' }
+    "vise: $($script:viseNote); $status; in bin\: vise_core.dll $(& $h (Join-Path $Bin 'vise_core.dll')), vise-menu.asi $(& $h (Join-Path $Bin 'plugins\vise-menu.asi')); its own log is bin\vise.log"
 }
 
 # sixm (GPL-3.0; github.com/traidy2222/sixm): online multiplayer with servers and a server browser (F7). It replaces
@@ -4332,7 +4361,8 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     $viseOn = $s.ModMenu -eq 'On' -and ($s.Multiplayer -ne 'On' -or $viseFixed)
     $script:viseWhy = 'it is not available (offline?).'
     # (the window closed while it waited for the mod menu's download: nothing is said, and below no game is started)
-    if ($viseOn -and -not (Set-Vise $true) -and -not $script:closing) { Show-Msg "The mod menu (VISE) could not be used: $($script:viseWhy)`nThe game starts without it." | Out-Null }
+    $viseDeployed = $viseOn -and (Set-Vise $true)
+    if ($viseOn -and !$viseDeployed -and -not $script:closing) { Show-Msg "The mod menu (VISE) could not be used: $($script:viseWhy)`nThe game starts without it." | Out-Null }
     if (-not $viseOn) {
         [void](Set-Vise $false)
         if ($s.ModMenu -eq 'On' -and $script:uiReadyForMsg -and !$script:closing) {
@@ -4527,7 +4557,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
             elseif ($TuneInput -and $_.Name -eq 'JAXE_INPUT_SCRIPT') { "JAXE_INPUT_SCRIPT=$TuneInput" }
             else { Protect-ReportSecrets "$($_.Name)=$($_.Value)" }
         }) +
-        @($(if ($viseOn) { Get-ViseInfo } elseif ($s.ModMenu -eq 'On') { 'vise: left out (multiplayer is on)' } else { 'vise: off' })) |
+        @($(if ($viseOn) { Get-ViseInfo $viseDeployed } elseif ($s.ModMenu -eq 'On') { 'vise: left out (multiplayer is on)' } else { 'vise: off' })) |
         Set-Content -LiteralPath "$Root\logs\settings-$stamp.txt"
     # Keep snapshots outside the six recent files and the automatic report upload. No GUI means no choice list.
     if ($choices) {
@@ -14505,15 +14535,7 @@ Add-Choice $sec 'First-person view' 'FirstPerson' @('Off', 'On')
 
 # Keep the existing Mods row and help in sync with any key picked inside VISE.
 function Update-ViseMenuLabel {
-    $key = 'Insert'
-    try {
-        $menu = Read-ViseMenuProfile (Join-Path $Bin 'plugins\vise-menu-settings.json')
-        if ($menu.Toggle -and !$menu.OldDefault) {
-            $saved = @{ '45'='Insert'; '115'='F4'; '116'='F5'; '117'='F6'; '119'='F8'; '120'='F9'; '36'='Home' }[[string]$menu.Toggle.Value]
-            if ($saved) { $key = $saved }
-            elseif ($menu.Toggle.Value -as [int]) { $key = "VK $([int]$menu.Toggle.Value)" }
-        }
-    } catch { Write-Verbose 'Could not read the VISE menu key.' }
+    $key = Get-ViseMenuKey
     # Localized captions include a historical key. Always render the active one.
     $labels.ModMenu = (T 'lbl.ModMenu') -replace '\(VISE, [^)]+\)', "(VISE, $key)"
     $help.ModMenu = (T 'help.ModMenu').Replace('Insert', $key)
