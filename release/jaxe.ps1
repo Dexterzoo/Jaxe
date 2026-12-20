@@ -2017,6 +2017,9 @@ $LinkedDisplay = [ordered]@{ 'Windowed' = 'windowed'; 'Borderless' = 'borderless
 function Get-GameDisplay($w) { if ($LinkedDisplay.Contains("$w")) { $LinkedDisplay["$w"] } else { 'borderless' } }
 $LinkedRate = [ordered]@{ 'Uncapped' = '0'; '30' = '30'; '40' = '40'; '45' = '45'; '60' = '60'; '70' = '70'; '75' = '75'; '90' = '90'; '120' = '120'; '240' = '240' }
 $LinkedAntiLag = [ordered]@{ 'Off' = 'off'; 'On' = 'on' }
+$LinkedSharpening = @('off', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1.0')
+# F10 writes the maximum as 1. Its default is off, unlike the launcher profile.
+$LinkedSharpAliases = @{ '1' = '1.0'; '0' = 'off'; '0.0' = 'off'; 'default' = 'off' }
 function Get-GameResolution($res) { if ($LinkedRes.Contains("$res")) { $LinkedRes["$res"] } else { 'default' } }
 function Get-GameUltrawide($v) { if ($LinkedUw.Contains("$v")) { $LinkedUw["$v"] } else { 'off' } }
 function Get-GameQuality($uq) { if ($uq -eq 'Monitor') { 'default' } elseif ($LinkedQuality.Contains("$uq")) { $LinkedQuality["$uq"] } else { 'default' } }
@@ -2032,7 +2035,7 @@ function Set-FrameGenKey($l) {
         elseif ($l.Env.JAXE_FRAME_GENERATION) { 'default' }
         else { 'off' }
 }
-# F10's changes of the three shared settings into the launcher's picks (see above). Returns whether one was taken.
+# F10's changes of shared settings into the launcher's picks (see above). Returns whether one was taken.
 function Sync-FromGame {
     # Never in the way of the launcher or of Play: a file being written by the game, or anything unexpected, leaves
     # the launcher's picks as they are (the next Play writes them, and the next sync tries again).
@@ -2044,19 +2047,22 @@ function Sync-FromGameNow {
     $file = Join-Path $dir 'settings.ini'; $wroteFile = Join-Path $dir 'launcher-wrote.ini'
     if (-not (Test-Path -LiteralPath $file) -or -not (Test-Path -LiteralPath $wroteFile)) { return $false }
     $inFile = @{}; $wrote = @{}
-    foreach ($line in [IO.File]::ReadAllLines($file)) { if ($line -match '^[ \t]*(upscaler_mode|fsr_version|frame_gen|resolution|ultrawide|display_mode|frame_rate|anti_lag|lens_flare_intensity|reflection_quality|full_size_glass|full_size_water)[ \t]*=[ \t]*(.*?)[ \t]*$') { $inFile[$Matches[1]] = $Matches[2] } }
+    foreach ($line in [IO.File]::ReadAllLines($file)) { if ($line -match '^[ \t]*(upscaler_mode|fsr_version|frame_gen|resolution|ultrawide|display_mode|frame_rate|anti_lag|upscaler_sharpening|lens_flare_intensity|reflection_quality|full_size_glass|full_size_water)[ \t]*=[ \t]*(.*?)[ \t]*$') { $inFile[$Matches[1]] = $Matches[2] } }
     foreach ($line in [IO.File]::ReadAllLines($wroteFile)) { if ($line -match '^(\w+)=(.*)$') { $wrote[$Matches[1]] = $Matches[2] } }
     # The launcher's picks as its window shows them (a pick changed there and not yet played counts as changed).
     if ($boxes) { try { Read-Form } catch { } }
     $now = (Get-Launch $hw $s).Game
     $flareMap = @{}
     foreach ($v in $FlareChoices) { if ($v -ne 'Profile') { $flareMap[$v] = $v } }
+    $sharpMap = @{}
+    foreach ($v in $LinkedSharpening) { $sharpMap[$v] = $v }
     $layerMap = @{ Profile = 'default'; off = 'off'; on = 'on' }
     $links = @(
         @{ Key = 'reflection_quality'; Pick = 'D_reflection_quality'
            Map = @{ Profile = 'default'; low = 'low'; medium = 'medium'; high = 'high'; ultra = 'ultra' } },
         @{ Key = 'full_size_glass'; Pick = 'D_full_size_glass'; Map = $layerMap },
         @{ Key = 'full_size_water'; Pick = 'D_full_size_water'; Map = $layerMap },
+        @{ Key = 'upscaler_sharpening'; Pick = 'D_upscaler_sharpening'; Map = $sharpMap },
         @{ Key = 'lens_flare_intensity'; Pick = 'D_lens_flare_intensity'; Map = $flareMap },
         @{ Key = 'upscaler_mode'; Pick = 'UpscaleQuality'; Map = $LinkedQuality },
         @{ Key = 'fsr_version'; Pick = 'FsrVersion'; Map = $LinkedFsr },
@@ -2067,6 +2073,7 @@ function Sync-FromGameNow {
         @{ Key = 'frame_rate'; Pick = 'FrameRate'; Map = $LinkedRate },
         @{ Key = 'anti_lag'; Pick = 'AntiLag'; Map = $LinkedAntiLag })
     $taken = $false
+    $sharpChanged = $false
     foreach ($ln in $links) {
         $k = $ln.Key
         if (-not $inFile.ContainsKey($k) -or -not $wrote.ContainsKey($k)) { continue }
@@ -2079,6 +2086,10 @@ function Sync-FromGameNow {
         # Earlier builds wrote the old profile at 50% without a pick marker.
         if ($k -eq 'lens_flare_intensity' -and !$wrote.ContainsKey($pk) -and $s[$ln.Pick] -eq 'Profile') { $launcherSame = $true }
         if ($f10 -eq $wrote[$k] -or -not $launcherSame) { continue }
+        if ($k -eq 'upscaler_sharpening' -and $LinkedSharpAliases.ContainsKey($f10)) {
+            $f10 = $LinkedSharpAliases[$f10]
+            if ($f10 -eq $wrote[$k]) { continue }
+        }
         # The FSR line sets the upscaler too: off is the game's own (Game), a version is FSR at that version.
         if ($k -eq 'fsr_version') {
             $picks = [ordered]@{}
@@ -2092,10 +2103,22 @@ function Sync-FromGameNow {
             elseif ($k -eq 'resolution' -and $f10 -eq 'default') { 'Game' }
             else { @($ln.Map.Keys | Where-Object { $ln.Map[$_] -eq $f10 })[0] }
         if (-not $pick) { continue }
+        if ($k -eq 'upscaler_sharpening') { $sharpChanged = $true }
         $s[$ln.Pick] = $pick; $taken = $true
         if ($boxes -and $boxes.Contains($ln.Pick)) { Set-Val $ln.Pick }
     }
-    if ($taken) { Save-Settings $s; try { Show-Tier } catch { } }
+    if ($taken) {
+        Save-Settings $s
+        if ($sharpChanged) {
+            # A second F10 edit before Play must compare against the last imported value.
+            # Leave every other setting's last-write markers untouched.
+            $lines = [IO.File]::ReadAllLines($wroteFile) -notmatch '^(pick_D_)?upscaler_sharpening='
+            [IO.File]::WriteAllLines($wroteFile, [string[]](@($lines) + @(
+                "upscaler_sharpening=$($inFile.upscaler_sharpening)"
+                "pick_D_upscaler_sharpening=$($s.D_upscaler_sharpening)")))
+        }
+        try { Show-Tier } catch { }
+    }
     $taken
 }
 
@@ -2140,6 +2163,18 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
             }
             if ($inFile -notin 'on','off') { $take = $false }
         }
+        if ($k -eq 'upscaler_sharpening' -and $null -ne $inFile -and !$TuneStep) {
+            if ($wrote.ContainsKey("pick_$d")) {
+                $take = $s[$d] -eq $wrote["pick_$d"] -and $inFile -ne $wrote[$k]
+            }
+            if ($LinkedSharpAliases.ContainsKey($inFile)) { $inFile = $LinkedSharpAliases[$inFile] }
+            if ($take -and $inFile -in $LinkedSharpening -and $inFile -ne $wrote[$k]) {
+                $s[$d] = $inFile; $game[$k] = $inFile; $taken = $true
+                if ($boxes -and $boxes.Contains($d)) { Set-Val $d }
+            }
+            $write[$k] = $m.Success
+            continue
+        }
         if ($k -eq 'lens_flare_intensity') {
             # Keep manual values on first launch. A deliberate reset to Profile wins over F10.
             $same = if ($wrote.ContainsKey("pick_$d")) { $s[$d] -eq $wrote["pick_$d"] }
@@ -2172,7 +2207,7 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
             $flareStamp = if ($game.Contains('lens_flare_intensity')) { "pick_D_lens_flare_intensity=$($s.D_lens_flare_intensity)" }
                 else { foreach ($k in 'lens_flare_intensity','pick_D_lens_flare_intensity') { if ($wrote.ContainsKey($k)) { "$k=$($wrote[$k])" } } }
             [IO.File]::WriteAllLines($wroteFile, [string[]](@($flareStamp | Where-Object { $_ }) + @($game.Keys | ForEach-Object { "$_=$($game[$_])" }) +
-                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'Window', 'FrameRate', 'AntiLag', 'D_reflection_quality', 'D_full_size_glass', 'D_full_size_water' | ForEach-Object { "pick_$_=$($s[$_])" })))
+                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'Window', 'FrameRate', 'AntiLag', 'D_upscaler_sharpening', 'D_reflection_quality', 'D_full_size_glass', 'D_full_size_water' | ForEach-Object { "pick_$_=$($s[$_])" })))
             break
         } catch { if ($try -eq 5) { throw }; Start-Sleep -Milliseconds 200 }
     }
@@ -6302,7 +6337,7 @@ help.D_rt_directional_shadows|Sombras RT del sol (solo Series X).
 help.D_rt_dynamic_shadows|Sombras RT de objetos en movimiento (solo Series X). Off es m\u00e1s r\u00e1pido.
 help.D_motion_blur|El desenfoque de movimiento del juego. Desactivado por defecto en todo PC (Profile = off); On lo devuelve.
 help.Vignette|Los bordes oscurecidos de la pantalla. Desactivado por defecto en todo PC; On devuelve el del propio juego.
-help.D_upscaler_sharpening|Nitidez tras FSR o XeSS. Arrastra el control en pasos del 10%: 0% es desactivado, 100% el m\u00e1s fuerte. Profile: el del propio perfil.
+help.D_upscaler_sharpening|FSR y DLSS. XeSS y el reescalado del juego ignoran este ajuste. De 0 % (desactivado) a 100 % en pasos del 10 %. Profile usa el valor del perfil.
 help.RayTracing|La iluminaci\u00f3n, los reflejos y las sombras con trazado de rayos del juego. No es una opci\u00f3n del launcher: sin \u00e9l la iluminaci\u00f3n se vuelve negra.\nOn: el del propio juego. Off: ejecuta el perfil Series S, el modo del juego sin trazado de rayos (el m\u00e1s r\u00e1pido, algo menos de detalle).\nProfile: On con High end (Series X), Off con Low end (Series S).
 help.CrashData|Solo cuando el juego se cierra ('device removed'): el controlador guarda lo que hac\u00eda la tarjeta, as\u00ed el registro nombra el shader que fall\u00f3. Un poco m\u00e1s lento. Act\u00edvalo, juega hasta que se cierre y luego Herramientas > Guardar registros y env\u00eda el zip.
 help.Hdr|Imagen HDR10 en un monitor HDR. Activa antes HDR en Windows (Configuraci\u00f3n > Sistema > Pantalla > Usar HDR); sin eso la imagen sigue en SDR.\nMen\u00fas y HUD a 200 nits (Advanced: JAXE_HDR_PAPER_WHITE=80..500). La generaci\u00f3n de fotogramas funciona con \u00e9l.
@@ -6643,7 +6678,7 @@ help.D_rt_directional_shadows|Ombres du soleil en ray tracing (Series X uniqueme
 help.D_rt_dynamic_shadows|Ombres en ray tracing des \u00e9l\u00e9ments mobiles (Series X uniquement). Off est plus rapide.
 help.D_motion_blur|Le flou de mouvement du jeu. D\u00e9sactiv\u00e9 par d\u00e9faut sur tout PC (Profile = off) ; on le r\u00e9tablit.
 help.Vignette|Les bords assombris de l'\u00e9cran. D\u00e9sactiv\u00e9 par d\u00e9faut sur tout PC ; On r\u00e9tablit celui du jeu.
-help.D_upscaler_sharpening|Nettet\u00e9 apr\u00e8s FSR ou XeSS. Faites glisser le curseur par pas de 10 % : 0 % = d\u00e9sactiv\u00e9, 100 % = le plus fort. Profile : celui du profil.
+help.D_upscaler_sharpening|FSR et DLSS. XeSS et la mise \u00e0 l\u2019\u00e9chelle du jeu ignorent ce r\u00e9glage. De 0 % (d\u00e9sactiv\u00e9) \u00e0 100 % par pas de 10 %. Profile utilise la valeur du profil.
 help.RayTracing|L'\u00e9clairage, les reflets et les ombres en ray tracing du jeu. Ce n'est pas un choix du launcher : sans lui, l'\u00e9clairage devient noir.\nOn : celui du jeu. Off : lance le profil Series S, le mode du jeu sans ray tracing (le plus rapide, un peu moins de d\u00e9tail).\nProfile : On avec High end (Series X), Off avec Low end (Series S).
 help.CrashData|Seulement quand le jeu plante ('device removed') : le pilote garde ce que faisait la carte, ainsi le journal nomme le shader fautif. Un peu plus lent. Activez-le, jouez jusqu'au plantage, puis Outils > Enregistrer les journaux et envoyez le zip.
 help.Hdr|Image HDR10 sur un \u00e9cran HDR. Activez d'abord le HDR dans Windows (Param\u00e8tres > Syst\u00e8me > Affichage > Utiliser HDR) ; sans cela, l'image reste SDR.\nMenus et HUD \u00e0 200 nits (Advanced : JAXE_HDR_PAPER_WHITE=80..500). La g\u00e9n\u00e9ration d'images fonctionne avec.
@@ -6983,7 +7018,7 @@ help.D_rt_directional_shadows|Sombras do sol com ray tracing (s\u00f3 Series X).
 help.D_rt_dynamic_shadows|Sombras com ray tracing de coisas em movimento (s\u00f3 Series X). Off \u00e9 mais r\u00e1pido.
 help.D_motion_blur|O desfoque de movimento do jogo. Desligado por padr\u00e3o em todo PC (Profile = off); on o traz de volta.
 help.Vignette|As bordas escurecidas da tela. Desligada por padr\u00e3o em todo PC; On traz a do pr\u00f3prio jogo de volta.
-help.D_upscaler_sharpening|Nitidez ap\u00f3s FSR ou XeSS. Arraste o controle em passos de 10%: 0% \u00e9 desligado, 100% o mais forte. Profile: o do pr\u00f3prio perfil.
+help.D_upscaler_sharpening|FSR e DLSS. O XeSS e o redimensionamento do jogo ignoram este ajuste. De 0% (desativado) a 100% em passos de 10%. Profile usa o valor do perfil.
 help.RayTracing|A ilumina\u00e7\u00e3o, os reflexos e as sombras com ray tracing do jogo. N\u00e3o \u00e9 uma escolha do launcher: sem ele a ilumina\u00e7\u00e3o fica preta.\nOn: o do pr\u00f3prio jogo. Off: roda o perfil Series S, o modo do jogo sem ray tracing (o mais r\u00e1pido, um pouco menos de detalhe).\nProfile: On com High end (Series X), Off com Low end (Series S).
 help.CrashData|S\u00f3 quando o jogo fecha ('device removed'): o driver guarda o que a placa fazia, assim o log nomeia o shader que falhou. Um pouco mais lento. Ligue, jogue at\u00e9 fechar e depois Ferramentas > Salvar logs e envie o zip.
 help.Hdr|Imagem HDR10 em monitor HDR. Ative o HDR no Windows antes (Configura\u00e7\u00f5es > Sistema > V\u00eddeo > Usar HDR); sem isso a imagem continua SDR.\nMenus e HUD a 200 nits (Advanced: JAXE_HDR_PAPER_WHITE=80..500). A gera\u00e7\u00e3o de quadros funciona com ele.
@@ -7338,7 +7373,7 @@ help.D_rt_directional_shadows|\u5149\u7ebf\u8ffd\u8e2a\u7684\u592a\u9633\u9634\u
 help.D_rt_dynamic_shadows|\u79fb\u52a8\u7269\u4f53\u7684\u5149\u7ebf\u8ffd\u8e2a\u9634\u5f71\uff08\u4ec5\u9650 Series X\uff09\u3002Off \u66f4\u5feb\u3002
 help.D_motion_blur|\u6e38\u620f\u7684\u52a8\u6001\u6a21\u7cca\u3002\u6240\u6709\u7535\u8111\u9ed8\u8ba4 Off\uff08Profile = off\uff09\uff1bOn \u4f1a\u6062\u590d\u5b83\u3002
 help.Vignette|\u5c4f\u5e55\u8fb9\u7f18\u53d8\u6697\u7684\u6548\u679c\u3002\u6240\u6709\u7535\u8111\u9ed8\u8ba4 Off\uff1bOn \u4f1a\u6062\u590d\u6e38\u620f\u81ea\u5e26\u7684\u6548\u679c\u3002
-help.D_upscaler_sharpening|FSR \u6216 XeSS \u4e4b\u540e\u7684\u9510\u5316\u3002\u4ee5 10% \u4e3a\u6b65\u957f\u62d6\u52a8\u6ed1\u5757\uff1a0% \u4e3a\u5173\u95ed\uff0c100% \u6700\u5f3a\u3002Profile\uff1a\u4f7f\u7528\u914d\u7f6e\u6863\u81ea\u5e26\u7684\u503c\u3002
+help.D_upscaler_sharpening|\u9002\u7528\u4e8e FSR \u548c DLSS\u3002XeSS \u548c\u6e38\u620f\u81ea\u5e26\u7684\u5347\u9891\u5668\u4f1a\u5ffd\u7565\u6b64\u8bbe\u7f6e\u3002\u4ece 0%\uff08\u5173\u95ed\uff09\u5230 100%\uff0c\u6bcf\u6b21\u8c03\u6574 10%\u3002Profile \u4f7f\u7528\u914d\u7f6e\u6587\u4ef6\u4e2d\u7684\u503c\u3002
 help.RayTracing|\u6e38\u620f\u7684\u5149\u7ebf\u8ffd\u8e2a\u5149\u7167\u3001\u53cd\u5c04\u548c\u9634\u5f71\u3002\u4e0d\u662f\u542f\u52a8\u5668\u7684\u53ef\u9009\u9879\uff1a\u5173\u95ed\u540e\u5149\u7167\u4f1a\u53d8\u9ed1\u3002\nOn\uff1a\u6e38\u620f\u81ea\u8eab\u6a21\u5f0f\u3002Off\uff1a\u8fd0\u884c Series S \u914d\u7f6e\uff0c\u5373\u6e38\u620f\u81ea\u5e26\u7684\u65e0\u5149\u8ffd\u6a21\u5f0f\uff08\u6700\u5feb\uff0c\u7ec6\u8282\u7565\u5c11\uff09\u3002\nProfile\uff1aHigh end (Series X) \u4e3a On\uff0cLow end (Series S) \u4e3a Off\u3002
 help.CrashData|\u4ec5\u5728\u6e38\u620f\u5d29\u6e83\uff08'device removed'\uff09\u65f6\u4f7f\u7528\uff1a\u9a71\u52a8\u4f1a\u8bb0\u5f55\u663e\u5361\u5f53\u65f6\u5728\u505a\u4ec0\u4e48\uff0c\u8ba9\u65e5\u5fd7\u6307\u51fa\u5d29\u6e83\u7684\u7740\u8272\u5668\u3002\u4f1a\u7a0d\u6162\u4e00\u4e9b\u3002\u5f00\u542f\u540e\u4e00\u76f4\u73a9\u5230\u5d29\u6e83\uff0c\u518d\u7528 \u5de5\u5177 > \u4fdd\u5b58\u65e5\u5fd7 \u5e76\u53d1\u9001\u538b\u7f29\u5305\u3002
 help.Hdr|\u5728 HDR \u663e\u793a\u5668\u4e0a\u8f93\u51fa HDR10 \u753b\u9762\u3002\u8bf7\u5148\u5728 Windows \u4e2d\u6253\u5f00 HDR\uff08\u8bbe\u7f6e > \u7cfb\u7edf > \u663e\u793a > HDR\uff09\uff1b\u5426\u5219\u753b\u9762\u4ecd\u4e3a SDR\u3002\n\u83dc\u5355\u548c HUD \u4f4d\u4e8e 200 nits\uff08\u9ad8\u7ea7\uff1aJAXE_HDR_PAPER_WHITE=80..500\uff09\u3002\u53ef\u4e0e\u5e27\u751f\u6210\u914d\u5408\u4f7f\u7528\u3002
@@ -7681,7 +7716,7 @@ help.D_rt_directional_shadows|\u5149\u7dda\u8ffd\u8e64\u7684\u592a\u967d\u9670\u
 help.D_rt_dynamic_shadows|\u79fb\u52d5\u7269\u4ef6\u7684\u5149\u7dda\u8ffd\u8e64\u9670\u5f71\uff08\u50c5\u9650 Series X\uff09\u3002Off \u66f4\u5feb\u3002
 help.D_motion_blur|\u904a\u6232\u7684\u52d5\u614b\u6a21\u7cca\u3002\u6240\u6709\u96fb\u8166\u9810\u8a2d Off\uff08Profile = off\uff09\uff1bOn \u6703\u6062\u5fa9\u5b83\u3002
 help.Vignette|\u87a2\u5e55\u908a\u7de3\u8b8a\u6697\u7684\u6548\u679c\u3002\u6240\u6709\u96fb\u8166\u9810\u8a2d Off\uff1bOn \u6703\u6062\u5fa9\u904a\u6232\u81ea\u5e36\u7684\u6548\u679c\u3002
-help.D_upscaler_sharpening|FSR \u6216 XeSS \u4e4b\u5f8c\u7684\u92b3\u5316\u3002\u4ee5 10% \u70ba\u6b65\u9577\u62d6\u52d5\u6ed1\u584a\uff1a0% \u70ba\u95dc\u9589\uff0c100% \u6700\u5f37\u3002Profile\uff1a\u4f7f\u7528\u8a2d\u5b9a\u6a94\u81ea\u5e36\u7684\u503c\u3002
+help.D_upscaler_sharpening|\u9069\u7528\u65bc FSR \u548c DLSS\u3002XeSS \u548c\u904a\u6232\u5167\u5efa\u7684\u5347\u983b\u5668\u6703\u5ffd\u7565\u6b64\u8a2d\u5b9a\u3002\u5f9e 0%\uff08\u95dc\u9589\uff09\u5230 100%\uff0c\u6bcf\u6b21\u8abf\u6574 10%\u3002Profile \u4f7f\u7528\u8a2d\u5b9a\u6a94\u4e2d\u7684\u503c\u3002
 help.RayTracing|\u904a\u6232\u7684\u5149\u7dda\u8ffd\u8e64\u5149\u7167\u3001\u53cd\u5c04\u548c\u9670\u5f71\u3002\u4e0d\u662f\u555f\u52d5\u5668\u7684\u53ef\u9078\u9805\uff1a\u95dc\u9589\u5f8c\u5149\u7167\u6703\u8b8a\u9ed1\u3002\nOn\uff1a\u904a\u6232\u81ea\u8eab\u6a21\u5f0f\u3002Off\uff1a\u57f7\u884c Series S \u914d\u7f6e\uff0c\u5373\u904a\u6232\u81ea\u5e36\u7684\u7121\u5149\u8ffd\u6a21\u5f0f\uff08\u6700\u5feb\uff0c\u7d30\u7bc0\u7565\u5c11\uff09\u3002\nProfile\uff1aHigh end (Series X) \u70ba On\uff0cLow end (Series S) \u70ba Off\u3002
 help.CrashData|\u50c5\u5728\u904a\u6232\u5d29\u6f70\uff08'device removed'\uff09\u6642\u4f7f\u7528\uff1a\u9a45\u52d5\u7a0b\u5f0f\u6703\u8a18\u9304\u986f\u793a\u5361\u7576\u6642\u5728\u505a\u4ec0\u9ebc\uff0c\u8b93\u8a18\u9304\u6a94\u6307\u51fa\u5d29\u6f70\u7684\u8457\u8272\u5668\u3002\u6703\u7a0d\u6162\u4e00\u4e9b\u3002\u958b\u555f\u5f8c\u4e00\u76f4\u73a9\u5230\u5d29\u6f70\uff0c\u518d\u7528 \u5de5\u5177 > \u5132\u5b58\u8a18\u9304\u6a94 \u4e26\u50b3\u9001\u58d3\u7e2e\u6a94\u3002
 help.Hdr|\u5728 HDR \u87a2\u5e55\u4e0a\u8f38\u51fa HDR10 \u756b\u9762\u3002\u8acb\u5148\u5728 Windows \u4e2d\u958b\u555f HDR\uff08\u8a2d\u5b9a > \u7cfb\u7d71 > \u986f\u793a > HDR\uff09\uff1b\u5426\u5247\u756b\u9762\u4ecd\u70ba SDR\u3002\n\u9078\u55ae\u548c HUD \u4f4d\u65bc 200 nits\uff08\u9032\u968e\uff1aJAXE_HDR_PAPER_WHITE=80..500\uff09\u3002\u53ef\u8207\u5e40\u751f\u6210\u914d\u5408\u4f7f\u7528\u3002
@@ -8025,7 +8060,7 @@ help.D_rt_directional_shadows|\ub808\uc774 \ud2b8\ub808\uc774\uc2f1 \ud0dc\uc591
 help.D_rt_dynamic_shadows|\uc6c0\uc9c1\uc774\ub294 \ub300\uc0c1\uc758 \ub808\uc774 \ud2b8\ub808\uc774\uc2f1 \uadf8\ub9bc\uc790\uc785\ub2c8\ub2e4(Series X \uc804\uc6a9). Off\uac00 \ub354 \ube60\ub985\ub2c8\ub2e4.
 help.D_motion_blur|\uac8c\uc784\uc758 \ubaa8\uc158 \ube14\ub7ec\uc785\ub2c8\ub2e4. \ubaa8\ub4e0 PC\uc5d0\uc11c \uae30\ubcf8\uac12\uc740 Off(Profile = off)\uc774\uba70, On\uc73c\ub85c \ud558\uba74 \ub2e4\uc2dc \ucf1c\uc9d1\ub2c8\ub2e4.
 help.Vignette|\ud654\uba74 \uac00\uc7a5\uc790\ub9ac\ub97c \uc5b4\ub461\uac8c \ud558\ub294 \ud6a8\uacfc\uc785\ub2c8\ub2e4. \ubaa8\ub4e0 PC\uc5d0\uc11c \uae30\ubcf8\uac12\uc740 Off\uc774\uba70, On\uc73c\ub85c \ud558\uba74 \uac8c\uc784 \uace0\uc720\uc758 \ud6a8\uacfc\uac00 \ub3cc\uc544\uc635\ub2c8\ub2e4.
-help.D_upscaler_sharpening|FSR \ub610\ub294 XeSS \uc774\ud6c4\uc5d0 \uc801\uc6a9\ud558\ub294 \uc0e4\ud504\ub2dd\uc785\ub2c8\ub2e4. \uc2ac\ub77c\uc774\ub354\ub97c 10% \ub2e8\uc704\ub85c \ub4dc\ub798\uadf8\ud558\uc138\uc694. 0%\ub294 \ub054, 100%\ub294 \ucd5c\ub300\uc785\ub2c8\ub2e4. Profile: \ud504\ub85c\ud544 \uc790\uccb4 \uac12.
+help.D_upscaler_sharpening|FSR\uacfc DLSS\uc5d0 \uc801\uc6a9\ub429\ub2c8\ub2e4. XeSS\uc640 \uac8c\uc784 \uc790\uccb4 \uc5c5\uc2a4\ucf00\uc77c\ub7ec\ub294 \uc774 \uc124\uc815\uc744 \ubb34\uc2dc\ud569\ub2c8\ub2e4. 0%(\ub044\uae30)\ubd80\ud130 100%\uae4c\uc9c0 10% \ub2e8\uc704\ub85c \uc870\uc808\ud569\ub2c8\ub2e4. Profile\uc740 \ud504\ub85c\ud544 \uac12\uc744 \uc0ac\uc6a9\ud569\ub2c8\ub2e4.
 help.RayTracing|\uac8c\uc784\uc758 \ub808\uc774 \ud2b8\ub808\uc774\uc2f1 \uc870\uba85, \ubc18\uc0ac, \uadf8\ub9bc\uc790\uc785\ub2c8\ub2e4. \ub7f0\ucc98\uc5d0\uc11c \uace0\ub974\ub294 \uc635\uc158\uc774 \uc544\ub2d9\ub2c8\ub2e4. \ub044\uba74 \uc870\uba85\uc774 \uc0c8\uae4c\ub9e3\uac8c \ubcc0\ud569\ub2c8\ub2e4.\nOn: \uac8c\uc784 \uace0\uc720 \ubc29\uc2dd. Off: Series S \ud504\ub85c\ud544\ub85c \uc2e4\ud589\ud569\ub2c8\ub2e4. \uac8c\uc784 \uc790\uccb4\uc758 \ub808\uc774 \ud2b8\ub808\uc774\uc2f1 \uc5c6\ub294 \ubaa8\ub4dc\uc785\ub2c8\ub2e4(\uac00\uc7a5 \ube60\ub974\uc9c0\ub9cc \ub514\ud14c\uc77c\uc774 \uc870\uae08 \uc904\uc5b4\ub4e6).\nProfile: \ud558\uc774\uc5d4\ub4dc(Series X)\ub294 On, \ub85c\uc6b0\uc5d4\ub4dc(Series S)\ub294 Off.
 help.CrashData|\uac8c\uc784\uc774 \ud06c\ub798\uc2dc\ud560 \ub54c('device removed')\ub9cc \uc0ac\uc6a9\ud558\uc138\uc694. \ub4dc\ub77c\uc774\ubc84\uac00 \uadf8\ub798\ud53d\uce74\ub4dc\uc758 \uc791\uc5c5 \ub0b4\uc5ed\uc744 \uae30\ub85d\ud574 \ub85c\uadf8\uc5d0 \ud06c\ub798\uc2dc\ub97c \uc77c\uc73c\ud0a8 \uc170\uc774\ub354\uac00 \ud45c\uc2dc\ub429\ub2c8\ub2e4. \uc57d\uac04 \ub290\ub824\uc9d1\ub2c8\ub2e4. \ucf1c\uace0 \ud06c\ub798\uc2dc\uac00 \ub0a0 \ub54c\uae4c\uc9c0 \ud50c\ub808\uc774\ud55c \ub4a4, \ub3c4\uad6c > \ub85c\uadf8 \uc800\uc7a5\uc744 \ub204\ub974\uace0 zip\uc744 \ubcf4\ub0b4 \uc8fc\uc138\uc694.
 help.Hdr|HDR \ubaa8\ub2c8\ud130\uc5d0\uc11c HDR10 \ud654\uba74\uc744 \ucd9c\ub825\ud569\ub2c8\ub2e4. \uba3c\uc800 Windows\uc5d0\uc11c HDR\uc744 \ucf1c\uc138\uc694(\uc124\uc815 > \uc2dc\uc2a4\ud15c > \ub514\uc2a4\ud50c\ub808\uc774 > HDR \uc0ac\uc6a9). \ucf1c\uc9c0 \uc54a\uc73c\uba74 \ud654\uba74\uc740 SDR\ub85c \uc720\uc9c0\ub429\ub2c8\ub2e4.\n\uba54\ub274\uc640 HUD\ub294 200 nits\uc5d0 \ub9de\ucda5\ub2c8\ub2e4(\uace0\uae09: JAXE_HDR_PAPER_WHITE=80..500). \ud504\ub808\uc784 \uc0dd\uc131\uacfc \ud568\uaed8 \uc4f8 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
@@ -8368,7 +8403,7 @@ help.D_rt_directional_shadows|\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30f3\u30b0\u
 help.D_rt_dynamic_shadows|\u52d5\u304f\u3082\u306e\u306e\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30f3\u30b0\u306e\u5f71\u3067\u3059\uff08Series X \u306e\u307f\uff09\u3002Off \u306e\u307b\u3046\u304c\u9ad8\u901f\u3067\u3059\u3002
 help.D_motion_blur|\u30b2\u30fc\u30e0\u306e\u30e2\u30fc\u30b7\u30e7\u30f3\u30d6\u30e9\u30fc\u3067\u3059\u3002\u3059\u3079\u3066\u306ePC\u3067\u65e2\u5b9a\u306f Off\uff08Profile = off\uff09\u3002On \u306b\u3059\u308b\u3068\u5fa9\u6d3b\u3057\u307e\u3059\u3002
 help.Vignette|\u753b\u9762\u306e\u56db\u9685\u3092\u6697\u304f\u3059\u308b\u52b9\u679c\u3067\u3059\u3002\u3059\u3079\u3066\u306ePC\u3067\u65e2\u5b9a\u306f Off\u3002On \u306b\u3059\u308b\u3068\u30b2\u30fc\u30e0\u672c\u6765\u306e\u52b9\u679c\u304c\u623b\u308a\u307e\u3059\u3002
-help.D_upscaler_sharpening|FSR \u307e\u305f\u306f XeSS \u306e\u3042\u3068\u306b\u9069\u7528\u3059\u308b\u30b7\u30e3\u30fc\u30d7\u30cb\u30f3\u30b0\u3067\u3059\u3002\u30b9\u30e9\u30a4\u30c0\u30fc\u3092 10% \u523b\u307f\u3067\u30c9\u30e9\u30c3\u30b0\u3057\u3066\u304f\u3060\u3055\u3044\u30020% \u306f\u30aa\u30d5\u3001100% \u304c\u6700\u5927\u3067\u3059\u3002Profile: \u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u81ea\u8eab\u306e\u5024\u3002
+help.D_upscaler_sharpening|FSR \u3068 DLSS \u306b\u9069\u7528\u3055\u308c\u307e\u3059\u3002XeSS \u3068\u30b2\u30fc\u30e0\u5185\u8535\u306e\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30e9\u30fc\u3067\u306f\u7121\u52b9\u3067\u3059\u30020%\uff08\u30aa\u30d5\uff09\u304b\u3089 100% \u307e\u3067 10% \u523b\u307f\u3067\u8abf\u6574\u3057\u307e\u3059\u3002Profile \u306f\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u306e\u5024\u3092\u4f7f\u7528\u3057\u307e\u3059\u3002
 help.RayTracing|\u30b2\u30fc\u30e0\u306e\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30f3\u30b0\u306b\u3088\u308b\u30e9\u30a4\u30c6\u30a3\u30f3\u30b0\u3001\u53cd\u5c04\u3001\u5f71\u3067\u3059\u3002\u30e9\u30f3\u30c1\u30e3\u30fc\u3067\u9078\u3076\u9805\u76ee\u3067\u306f\u3042\u308a\u307e\u305b\u3093\u3002\u30aa\u30d5\u306b\u3059\u308b\u3068\u30e9\u30a4\u30c6\u30a3\u30f3\u30b0\u304c\u771f\u3063\u9ed2\u306b\u306a\u308a\u307e\u3059\u3002\nOn: \u30b2\u30fc\u30e0\u672c\u6765\u306e\u8a2d\u5b9a\u3002Off: Series S \u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u3067\u5b9f\u884c\u3057\u307e\u3059\u3002\u30b2\u30fc\u30e0\u81ea\u8eab\u306e\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30f3\u30b0\u306a\u3057\u30e2\u30fc\u30c9\u3067\u3059\uff08\u6700\u901f\u3060\u304c\u30c7\u30a3\u30c6\u30fc\u30eb\u306f\u5c11\u3057\u6e1b\u308b\uff09\u3002\nProfile: \u30cf\u30a4\u30a8\u30f3\u30c9\uff08Series X\uff09\u306f On\u3001\u30ed\u30fc\u30a8\u30f3\u30c9\uff08Series S\uff09\u306f Off\u3002
 help.CrashData|\u30b2\u30fc\u30e0\u304c\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308b\u3068\u304d\uff08'device removed'\uff09\u3060\u3051\u4f7f\u3044\u307e\u3059\u3002\u30c9\u30e9\u30a4\u30d0\u30fc\u304c\u30ab\u30fc\u30c9\u306e\u52d5\u4f5c\u3092\u8a18\u9332\u3057\u3001\u30ed\u30b0\u306b\u30af\u30e9\u30c3\u30b7\u30e5\u3057\u305f\u30b7\u30a7\u30fc\u30c0\u30fc\u304c\u793a\u3055\u308c\u307e\u3059\u3002\u5c11\u3057\u9045\u304f\u306a\u308a\u307e\u3059\u3002\u30aa\u30f3\u306b\u3057\u3066\u3001\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308b\u307e\u3067\u30d7\u30ec\u30a4\u3057\u305f\u3089\u3001\u30c4\u30fc\u30eb > \u30ed\u30b0\u3092\u4fdd\u5b58 \u3092\u5b9f\u884c\u3057\u3066 zip \u3092\u9001\u3063\u3066\u304f\u3060\u3055\u3044\u3002
 help.Hdr|HDR \u30e2\u30cb\u30bf\u30fc\u3067 HDR10 \u6620\u50cf\u3092\u51fa\u529b\u3057\u307e\u3059\u3002\u5148\u306b Windows \u3067 HDR \u3092\u30aa\u30f3\u306b\u3057\u3066\u304f\u3060\u3055\u3044\uff08\u8a2d\u5b9a > \u30b7\u30b9\u30c6\u30e0 > \u30c7\u30a3\u30b9\u30d7\u30ec\u30a4 > HDR \u3092\u4f7f\u3046\uff09\u3002\u30aa\u30f3\u306b\u3057\u306a\u3044\u3068\u6620\u50cf\u306f SDR \u306e\u307e\u307e\u3067\u3059\u3002\n\u30e1\u30cb\u30e5\u30fc\u3068HUD\u306f 200 nits \u3067\u3059\uff08\u8a73\u7d30: JAXE_HDR_PAPER_WHITE=80..500\uff09\u3002\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3068\u4f75\u7528\u3067\u304d\u307e\u3059\u3002
@@ -8712,7 +8747,7 @@ help.D_rt_directional_shadows|RT-\u0442\u0435\u043d\u0438 \u043e\u0442 \u0441\u0
 help.D_rt_dynamic_shadows|RT-\u0442\u0435\u043d\u0438 \u043e\u0442 \u0434\u0432\u0438\u0436\u0443\u0449\u0438\u0445\u0441\u044f \u043e\u0431\u044a\u0435\u043a\u0442\u043e\u0432 (\u0442\u043e\u043b\u044c\u043a\u043e Series X). Off \u0431\u044b\u0441\u0442\u0440\u0435\u0435.
 help.D_motion_blur|\u0420\u0430\u0437\u043c\u044b\u0442\u0438\u0435 \u0434\u0432\u0438\u0436\u0435\u043d\u0438\u044f \u0432 \u0438\u0433\u0440\u0435. \u041f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e \u0432\u044b\u043a\u043b\u044e\u0447\u0435\u043d\u043e \u043d\u0430 \u043b\u044e\u0431\u043e\u043c \u041f\u041a (Profile = off); On \u0432\u043e\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442 \u0435\u0433\u043e.
 help.Vignette|\u0417\u0430\u0442\u0435\u043c\u043d\u0451\u043d\u043d\u044b\u0435 \u043a\u0440\u0430\u044f \u044d\u043a\u0440\u0430\u043d\u0430. \u041f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e \u0432\u044b\u043a\u043b\u044e\u0447\u0435\u043d\u043e \u043d\u0430 \u043b\u044e\u0431\u043e\u043c \u041f\u041a; On \u0432\u043e\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442 \u0441\u043e\u0431\u0441\u0442\u0432\u0435\u043d\u043d\u0443\u044e \u0432\u0438\u043d\u044c\u0435\u0442\u043a\u0443 \u0438\u0433\u0440\u044b.
-help.D_upscaler_sharpening|\u0420\u0435\u0437\u043a\u043e\u0441\u0442\u044c \u043f\u043e\u0441\u043b\u0435 FSR \u0438\u043b\u0438 XeSS. \u0414\u0432\u0438\u0433\u0430\u0439\u0442\u0435 \u043f\u043e\u043b\u0437\u0443\u043d\u043e\u043a \u0448\u0430\u0433\u0430\u043c\u0438 \u043f\u043e 10%: 0% \u2014 \u0432\u044b\u043a\u043b., 100% \u2014 \u043c\u0430\u043a\u0441\u0438\u043c\u0443\u043c. Profile: \u0441\u043e\u0431\u0441\u0442\u0432\u0435\u043d\u043d\u043e\u0435 \u0437\u043d\u0430\u0447\u0435\u043d\u0438\u0435 \u043f\u0440\u043e\u0444\u0438\u043b\u044f.
+help.D_upscaler_sharpening|\u0414\u043b\u044f FSR \u0438 DLSS. XeSS \u0438 \u0432\u0441\u0442\u0440\u043e\u0435\u043d\u043d\u044b\u0439 \u0430\u043f\u0441\u043a\u0435\u0439\u043b\u0435\u0440 \u0438\u0433\u0440\u044b \u0438\u0433\u043d\u043e\u0440\u0438\u0440\u0443\u044e\u0442 \u044d\u0442\u0443 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0443. \u041e\u0442 0% (\u0432\u044b\u043a\u043b.) \u0434\u043e 100% \u0441 \u0448\u0430\u0433\u043e\u043c 10%. Profile \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 \u0437\u043d\u0430\u0447\u0435\u043d\u0438\u0435 \u043f\u0440\u043e\u0444\u0438\u043b\u044f.
 help.RayTracing|\u0422\u0440\u0430\u0441\u0441\u0438\u0440\u043e\u0432\u043a\u0430 \u043b\u0443\u0447\u0435\u0439 \u0432 \u0438\u0433\u0440\u0435: \u043e\u0441\u0432\u0435\u0449\u0435\u043d\u0438\u0435, \u043e\u0442\u0440\u0430\u0436\u0435\u043d\u0438\u044f \u0438 \u0442\u0435\u043d\u0438. \u042d\u0442\u043e \u043d\u0435 \u0432\u044b\u0431\u043e\u0440 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430: \u043f\u0440\u0438 \u0432\u044b\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0438 \u043e\u0441\u0432\u0435\u0449\u0435\u043d\u0438\u0435 \u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u0441\u044f \u0447\u0451\u0440\u043d\u044b\u043c.\nOn: \u0441\u043e\u0431\u0441\u0442\u0432\u0435\u043d\u043d\u044b\u0439 \u0440\u0435\u0436\u0438\u043c \u0438\u0433\u0440\u044b. Off: \u043f\u0440\u043e\u0444\u0438\u043b\u044c Series S \u2014 \u0441\u043e\u0431\u0441\u0442\u0432\u0435\u043d\u043d\u044b\u0439 \u0440\u0435\u0436\u0438\u043c \u0438\u0433\u0440\u044b \u0431\u0435\u0437 \u0442\u0440\u0430\u0441\u0441\u0438\u0440\u043e\u0432\u043a\u0438 \u043b\u0443\u0447\u0435\u0439 (\u0441\u0430\u043c\u044b\u0439 \u0431\u044b\u0441\u0442\u0440\u044b\u0439, \u0447\u0443\u0442\u044c \u043c\u0435\u043d\u044c\u0448\u0435 \u0434\u0435\u0442\u0430\u043b\u0435\u0439).\nProfile: On \u043f\u0440\u0438 High end (Series X), Off \u043f\u0440\u0438 Low end (Series S).
 help.CrashData|\u0422\u043e\u043b\u044c\u043a\u043e \u043a\u043e\u0433\u0434\u0430 \u0438\u0433\u0440\u0430 \u0432\u044b\u043b\u0435\u0442\u0430\u0435\u0442 ('device removed'): \u0434\u0440\u0430\u0439\u0432\u0435\u0440 \u0437\u0430\u043f\u043e\u043c\u0438\u043d\u0430\u0435\u0442, \u0447\u0442\u043e \u0434\u0435\u043b\u0430\u043b\u0430 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0430, \u043f\u043e\u044d\u0442\u043e\u043c\u0443 \u0432 \u043b\u043e\u0433\u0435 \u0443\u043a\u0430\u0437\u0430\u043d \u0448\u0435\u0439\u0434\u0435\u0440, \u0432\u044b\u0437\u0432\u0430\u0432\u0448\u0438\u0439 \u0441\u0431\u043e\u0439. \u041d\u0435\u043c\u043d\u043e\u0433\u043e \u043c\u0435\u0434\u043b\u0435\u043d\u043d\u0435\u0435. \u0412\u043a\u043b\u044e\u0447\u0438\u0442\u0435, \u0438\u0433\u0440\u0430\u0439\u0442\u0435 \u0434\u043e \u0432\u044b\u043b\u0435\u0442\u0430, \u0437\u0430\u0442\u0435\u043c \u0418\u043d\u0441\u0442\u0440\u0443\u043c\u0435\u043d\u0442\u044b > \u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u043b\u043e\u0433\u0438 \u0438 \u043e\u0442\u043f\u0440\u0430\u0432\u044c\u0442\u0435 zip.
 help.Hdr|\u041a\u0430\u0440\u0442\u0438\u043d\u043a\u0430 HDR10 \u043d\u0430 HDR-\u043c\u043e\u043d\u0438\u0442\u043e\u0440\u0435. \u0421\u043d\u0430\u0447\u0430\u043b\u0430 \u0432\u043a\u043b\u044e\u0447\u0438\u0442\u0435 HDR \u0432 Windows (\u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u044b > \u0421\u0438\u0441\u0442\u0435\u043c\u0430 > \u0414\u0438\u0441\u043f\u043b\u0435\u0439 > \u0418\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u044c HDR); \u0431\u0435\u0437 \u044d\u0442\u043e\u0433\u043e \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430 \u043e\u0441\u0442\u0430\u0451\u0442\u0441\u044f SDR.\n\u041c\u0435\u043d\u044e \u0438 HUD \u0434\u0435\u0440\u0436\u0430\u0442\u0441\u044f \u043d\u0430 200 \u043d\u0438\u0442 (Advanced: JAXE_HDR_PAPER_WHITE=80..500). \u0413\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u044f \u043a\u0430\u0434\u0440\u043e\u0432 \u0441 \u043d\u0438\u043c \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442.
@@ -9055,7 +9090,7 @@ help.D_rt_directional_shadows|Raytracing-Sonnenschatten (nur Series X).
 help.D_rt_dynamic_shadows|Raytracing-Schatten bewegter Objekte (nur Series X). Off ist schneller.
 help.D_motion_blur|Die Bewegungsunsch\u00e4rfe des Spiels. Auf jedem PC standardm\u00e4\u00dfig aus (Profile = off); On bringt sie zur\u00fcck.
 help.Vignette|Die abgedunkelten Bildschirmr\u00e4nder. Auf jedem PC standardm\u00e4\u00dfig aus; On bringt die des Spiels zur\u00fcck.
-help.D_upscaler_sharpening|Sch\u00e4rfen nach FSR oder XeSS. Zieh den Regler in 10-%-Schritten: 0 % ist aus, 100 % am st\u00e4rksten. Profile: der Wert des Profils.
+help.D_upscaler_sharpening|F\u00fcr FSR und DLSS. XeSS und der spieleigene Upscaler ignorieren diese Einstellung. Von 0 % (aus) bis 100 % in 10-%-Schritten. Profile \u00fcbernimmt den Profilwert.
 help.RayTracing|Die Raytracing-Beleuchtung, -Reflexionen und -Schatten des Spiels. Keine Launcher-Wahl: Ohne sie wird die Beleuchtung schwarz.\nOn: die des Spiels. Off: nutzt das Series-S-Profil, den eigenen Modus des Spiels ohne Raytracing (am schnellsten, etwas weniger Details).\nProfile: On bei High end (Series X), Off bei Low end (Series S).
 help.CrashData|Nur wenn das Spiel abst\u00fcrzt ('device removed'): Der Treiber merkt sich, was die Karte tat, sodass das Log den abgest\u00fcrzten Shader nennt. Etwas langsamer. Einschalten, bis zum Absturz spielen, dann Tools > Logs speichern und die zip senden.
 help.Hdr|HDR10-Bild auf einem HDR-Monitor. Schalte zuerst HDR in Windows ein (Einstellungen > System > Anzeige > HDR verwenden); ohne bleibt das Bild SDR.\nMen\u00fcs und HUD liegen bei 200 Nits (Advanced: JAXE_HDR_PAPER_WHITE=80..500). Frame Generation funktioniert damit.
@@ -9387,7 +9422,7 @@ help.D_rt_directional_shadows|I\u015f\u0131n izlemeli g\u00fcne\u015f g\u00f6lge
 help.D_rt_dynamic_shadows|Hareketli nesnelerin \u0131\u015f\u0131n izlemeli g\u00f6lgeleri (yaln\u0131zca Series X). Off daha h\u0131zl\u0131d\u0131r.
 help.D_motion_blur|Oyunun hareket bulan\u0131kl\u0131\u011f\u0131. Her bilgisayarda varsay\u0131lan olarak kapal\u0131 (Profile = off); a\u00e7mak onu geri getirir.
 help.Vignette|Kararan ekran kenarlar\u0131. Her bilgisayarda varsay\u0131lan olarak kapal\u0131; On oyunun kendi kenarlar\u0131n\u0131 geri getirir.
-help.D_upscaler_sharpening|FSR veya XeSS sonras\u0131 keskinle\u015ftirme. Kayd\u0131r\u0131c\u0131y\u0131 %10'luk ad\u0131mlarla s\u00fcr\u00fckle: %0 kapal\u0131, %100 en g\u00fc\u00e7l\u00fc. Profile: profilin kendi de\u011feri.
+help.D_upscaler_sharpening|FSR ve DLSS i\u00e7in ge\u00e7erlidir. XeSS ve oyunun kendi \u00f6l\u00e7ekleyicisi bu ayar\u0131 yok sayar. %0 (kapal\u0131) ile %100 aras\u0131nda %10\u2019luk ad\u0131mlarla ayarlan\u0131r. Profile, profil de\u011ferini kullan\u0131r.
 help.RayTracing|Oyunun \u0131\u015f\u0131n izlemeli ayd\u0131nlatmas\u0131, yans\u0131malar\u0131 ve g\u00f6lgeleri. Ba\u015flat\u0131c\u0131 se\u00e7ene\u011fi de\u011fil: kapal\u0131yken ayd\u0131nlatma siyaha d\u00f6ner.\nOn: oyunun kendi modu. Off: Series S profilini \u00e7al\u0131\u015ft\u0131r\u0131r, yani oyunun \u0131\u015f\u0131n izlemesiz modu (en h\u0131zl\u0131s\u0131, biraz daha az ayr\u0131nt\u0131).\nProfile: High end'de On (Series X), Low end'de Off (Series S).
 help.CrashData|Yaln\u0131zca oyun \u00e7\u00f6kt\u00fc\u011f\u00fcnde ('device removed'): s\u00fcr\u00fcc\u00fc kart\u0131n ne yapt\u0131\u011f\u0131n\u0131 saklar, b\u00f6ylece g\u00fcnl\u00fckte \u00e7\u00f6ken shader'\u0131n ad\u0131 g\u00f6r\u00fcn\u00fcr. Biraz daha yava\u015ft\u0131r. A\u00e7, \u00e7\u00f6kene kadar oyna, sonra Ara\u00e7lar > G\u00fcnl\u00fckleri Kaydet'i kullan\u0131p zip'i g\u00f6nder.
 help.Hdr|HDR monit\u00f6rde HDR10 g\u00f6r\u00fcnt\u00fc. \u00d6nce Windows'ta HDR'yi a\u00e7 (Ayarlar > Sistem > Ekran > HDR kullan); aksi halde g\u00f6r\u00fcnt\u00fc SDR kal\u0131r.\nMen\u00fcler ve HUD 200 nit'te durur (Geli\u015fmi\u015f: JAXE_HDR_PAPER_WHITE=80..500). Kare \u00fcretimi bununla \u00e7al\u0131\u015f\u0131r.
@@ -10255,7 +10290,7 @@ $help = @{
     D_rt_dynamic_shadows = "Ray-traced shadows of moving things (Series X only). Off is faster."
     D_motion_blur = "The game's motion blur. Off by default on every PC (Profile = off); on brings it back."
     Vignette = "The darkened screen edges. Off by default on every PC; On brings the game's own back."
-    D_upscaler_sharpening = "Sharpening after FSR or XeSS. Drag the slider in 10% steps: 0% is off, 100% the strongest. Profile: the profile's own."
+    D_upscaler_sharpening = "Applies to FSR and DLSS. XeSS and the game's own upscaler ignore this setting. Adjust in 10% steps from 0% (off) to 100%. Profile uses the profile's value."
     RayTracing     = "The game's ray-traced lighting, reflections and shadows. Not a launcher choice: with it off the lighting turns black.`nOn: the game's own. Off: runs the Series S profile, the game's own mode without ray tracing (fastest, a little less detail).`nProfile: On with High end (Series X), Off with Low end (Series S)."
     DebugMode      = "For reporting a new problem (crash or not): the game writes everything it can into its log (what each part of the frame cost on the card, pipelines, memory, dropped draws, crash data, every thread's state at 2, 10 and 30 minutes). Slower and big logs: turn it on, play until the problem shows, close the game and send the logs (Tools > Save Logs). Turn it off for normal play."
     CrashReports   = "After a crash, the launcher can send a crash report to the developers of this jaxe build: the newest logs and settings (what you were doing, why it crashed, this PC's graphics card, processor and memory), with your user name, the PC's name and network addresses taken out.`nAsk prompts when the game crashes, or the next time you open the launcher if it was closed. Always sends without asking. Never only offers to save the logs to your desktop."
@@ -14097,7 +14132,7 @@ Add-Choice $sec 'Motion blur' 'D_motion_blur' @('Profile', 'off', 'on')
 Add-Choice $sec 'Vignette' 'Vignette' @('Off', 'On')
 Add-Choice $sec 'Depth of field' 'DepthOfField' @('Off', 'On')
 Add-Choice $sec 'Heat haze' 'HeatHaze' @('On', 'Off')
-Add-Slider $sec 'Sharpening' 'D_upscaler_sharpening' @('Profile', 'off', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1.0')
+Add-Slider $sec 'Sharpening' 'D_upscaler_sharpening' (@('Profile') + $LinkedSharpening)
 Add-Slider $sec 'Exposure (brightness)' 'D_exposure' @('Profile', '-1.0', '-0.75', '-0.5', '-0.25', '0.0', '+0.25', '+0.5', '+0.75', '+1.0')
 
 # The preset is the only new row in the default view. Custom reveals its controls.
