@@ -33,6 +33,7 @@ pub mod benchfly;
 pub mod coopui;
 pub mod drillhook;
 pub mod firstperson;
+pub mod fov;
 mod host;
 pub mod iconswap;
 pub mod joinwake;
@@ -48,6 +49,7 @@ pub mod settings;
 pub mod switch;
 
 pub use host::HostPolicy;
+pub use fov::{ask as set_fov_scale, installed as installed_fov_hook, status as fov_status};
 pub use jaxe_gpu::antilag;
 pub use jaxe_gpu::bvh;
 pub use jaxe_gpu::cardmem;

@@ -2056,6 +2056,7 @@ fn camera() -> Option<jaxe_hle::dlssfg::Camera> {
 /// Gives frame generation the title's camera, if this build's viewport
 /// records are known; false if not. Call before the title runs.
 pub fn camera_source(blake3_hex: &str, base: usize) -> bool {
+    jaxe_hle::fov::reapplied();
     let Some(viewports) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.viewports) else {
         return false;
     };

@@ -330,6 +330,11 @@ fn env(s: &Setting) -> Option<(String, f64, bool)> {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
+        Target::FovScale => text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| (0.5..=2.0).contains(v)),
         // One of the option's own values, by its text.
         Target::Reflex => s
             .choices
@@ -423,6 +428,7 @@ fn ours(target: Target, value: Option<f64>) {
         }
         Target::Sharpening => jaxe_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Exposure => jaxe_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
+        Target::FovScale => crate::set_fov_scale(Some(value.unwrap_or(1.0))),
         Target::Borderless => jaxe_gpu::ask_borderless(value.map(|v| v >= 0.5)),
         Target::FrameGenerator => jaxe_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         // Its digits as the value: 31 asks for 3.1, 41 for 4.1; the default leaves JAXE_FSR_VERSION's or the newest.
@@ -567,6 +573,7 @@ fn ours_status(target: Target) -> String {
         Target::LensFlareIntensity => crate::screenfx::flare_status(),
         Target::Sharpening => jaxe_gpu::sharpen::status(),
         Target::Exposure => jaxe_gpu::planes::exposure_status(),
+        Target::FovScale => crate::fov_status(),
         Target::Borderless => jaxe_gpu::borderless_status(),
         Target::FrameGenerator => jaxe_gpu::dlssfg::status(),
         Target::FsrVersion => jaxe_gpu::dlss::status(),
@@ -1010,6 +1017,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::LensFlareIntensity
             | Target::Sharpening
             | Target::Exposure
+            | Target::FovScale
             | Target::Borderless
             | Target::FrameGeneration
             | Target::FrameGenerator
@@ -1062,6 +1070,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::LensFlareIntensity
             | Target::Sharpening
             | Target::Exposure
+            | Target::FovScale
             | Target::Borderless
             | Target::FrameGeneration
             | Target::FrameGenerator
@@ -1170,6 +1179,7 @@ pub unsafe fn updating(manager: usize) {
 /// `manager` must be the title's settings manager, at the entry of its
 /// update's condition.
 pub unsafe fn asking(manager: usize) {
+    crate::fov::reapplied();
     // SAFETY: this condition runs between frame graphs on the settings thread.
     unsafe { crate::reflections::keep_full_size() };
     #[cfg(feature = "diagnostics")]

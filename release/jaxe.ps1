@@ -1491,13 +1491,21 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
         $fgPick = Get-LinkedFrameGen AmdNrFgMode $s.AmdNrFgMode
     }
     $uw = Get-UltrawideSize $s.Ultrawide
-    # The output size and the ultrawide size go to the game's settings file (resolution, ultrawide), shared with F10
+    # The output size is selected from the same Resolution menu; ultrawide compatibility remains only in settings.ini.
     # like the upscaler's lines; Auto uses the selected resolution as a height limit. jaxe.exe patches
     # the game for the size itself (jaxe-ultrawide: VI-Ultrawide's patches); its other options: ultrawide\uw-options.ini.
     $game['ultrawide'] = Get-GameUltrawide $s.Ultrawide
     # Off (or Auto on a 16:9 monitor) says so, over the file's line.
     if (!$uw -or $uw -eq 'auto') { $game['resolution'] = Get-GameResolution $res }
-    if ($uw) { $e.JAXE_ULTRAWIDE = $uw; $e.JAXE_ULTRAWIDE_OPTIONS = $UwIni; $res = "$uw ultrawide" }
+    if ($uw) {
+        # Ultrawide overrides Resolution, Monitor, Game, 4K and every 16:9 choice.
+        $e.JAXE_ULTRAWIDE = $uw
+        $e.JAXE_ULTRAWIDE_OPTIONS = $UwIni
+        $e.JAXE_RESOLUTION = $uw
+        $res = "$uw ultrawide"
+        $game['resolution'] = $uw
+        $game['ultrawide'] = $uw
+    }
     else { $e.JAXE_ULTRAWIDE = 'off' }
     $taa = if ($s.Contains('Taa') -and $s.Taa) { [string]$s.Taa } else { 'Default' }
     # Native TAA (no upscaler) and Off run at native 1/1 without FSR/XeSS (unless frame generation needs FSR inputs).
@@ -13986,8 +13994,7 @@ $pGr = New-UiPage 'Graphics' "On top of the profile ('Profile' keeps the profile
 $sec = New-UiSection $pGr 'Picture'
 Add-Choice $sec 'Automatic profiles' 'ProfileRules' @('Classic', 'Updated') -Combo
 Add-Choice $sec 'Console profile' 'Console' @('Profile', 'Series X', 'Series S')
-Add-Choice $sec 'Resolution' 'Resolution' @('Profile', 'Monitor', 'Game', '4K', '1440p', '1080p', '936p', '720p')
-Add-Choice $sec 'Ultrawide' 'Ultrawide' @('Off', 'Auto (this monitor)', '2560x1080 (21:9)', '3440x1440 (21:9)', '3840x1600 (21:9)', '5120x2160 (21:9)', '3840x1080 (32:9)', '5120x1440 (32:9)')
+Add-Choice $sec 'Resolution' 'Resolution' @('Profile', 'Monitor', 'Game', '4K', '1440p', '1080p', '936p', '720p', '2560x1080 (21:9)', '3440x1440 (21:9)', '3840x1600 (21:9)', '5120x2160 (21:9)', '3840x1080 (32:9)', '5120x1440 (32:9)')
 Add-Choice $sec 'HDR' 'Hdr' @('Auto', 'Off', 'On')
 Add-Choice $sec 'HDR paper white (nits)' 'HdrPaperWhite' @('100', '150', '200', '250', '300', '400', '500')
 Add-Choice $sec 'Texture filtering' 'Anisotropy' @('Game', '4x', '8x', '16x', '16x (all textures)')
