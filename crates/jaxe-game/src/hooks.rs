@@ -653,6 +653,8 @@ pub struct MipCounts {
 /// changes take.
 #[derive(Debug, Clone, Copy)]
 pub struct SettingsManager {
+    /// Console preset selection just before the named preset is loaded from presets.zmt.
+    pub console_preset: usize,
     /// `frame_settings_mgr_apply(manager, settings, flag)`: copies a settings
     /// block (0x6F8 bytes) over the manager's current one and applies it. The
     /// only writer of the current block: the boot preset, the pending and the
@@ -1886,6 +1888,7 @@ const HOOKS: &[Hooks] = &[Hooks {
         rip_relative: &[],
     }),
     settings: Some(SettingsManager {
+        console_preset: 0x5B5_6BD1,
         apply: Function {
             rva: 0x1D7_0C40,
             // push r15, r14, r13, r12, rsi, rdi, rbp, rbx.

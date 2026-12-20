@@ -71,12 +71,15 @@ if ($Wpf) {
             }
             Save-Settings $s
             if ((Load-Settings).ProfileRules -ne 'Updated') { throw 'Opt-in lost on restart' }
+            $boxes.Console.SelectedItem = @($boxes.Console.Items | Where-Object { $_.Tag -eq 'PS5 Pro' })[0]
+            Read-Form
             $s.Profile = 'Auto'
             Select-Page $pSy.Index
             $optimizer = $boxes.ShaderOptimizer
             if ($optimizer.SelectedItem.Tag -ne 'Auto') { throw 'Upgrade missed optimizer default' }
             $optimizer.SelectedIndex = 3
             Save-ProfileSlot 1
+            $boxes.Console.SelectedIndex = 0
             $optimizer.SelectedIndex = 0
             $rules.SelectedIndex = 0
             Assert-AdapterNotice $true
@@ -86,6 +89,7 @@ if ($Wpf) {
             Assert-AdapterNotice $false
             if ($s.Profile -ne 'Auto' -or $s.ProfileRules -ne 'Updated' -or $hw.Gen -ne 'RDNA3') { throw 'Lost updated slot' }
             if ($optimizer.SelectedItem.Tag -ne 'PLACE') { throw 'Saved optimizer lost' }
+            if ($s.Console -ne 'PS5 Pro' -or 'ps5-pro' -notin (Get-Launch $hw $s).Cmd) { throw 'Saved Pro profile lost' }
             $oldSlot = '{"Slot1":{"Profile":"RX 9000","Settings":{"Resolution":"Profile","FrameRate":"Profile"}}}'
             [IO.File]::WriteAllText($ProfFile,$oldSlot)
             Restore-ProfileSlot 1
@@ -101,12 +105,14 @@ if ($Wpf) {
                 throw 'Confirmed Detect failed to apply the updated profile'
             }
             if ((Load-Settings).ShaderOptimizer -ne 'Auto') { throw 'Detect did not reset the optimizer' }
+            if ($s.Console -ne 'Profile') { throw 'Detect did not reset the console profile' }
             $export = Join-Path $fixture 'export.jaxe.ini'
+            $s.Console = 'PS5 Pro'
             Write-LauncherSettings $s $export
             $lines = [IO.File]::ReadAllLines($export)
             if ('ProfileRules=Updated' -notin $lines) { throw 'Export lost profile rules' }
             if ('ShaderOptimizer=Auto' -notin $lines) { throw 'Export lost optimizer' }
-            $import = [ordered]@{ ProfileRules='Updated'; Extra='keep'; ShaderOptimizer='Combined' }
+            $import = [ordered]@{ ProfileRules='Updated'; Extra='keep'; ShaderOptimizer='Combined'; Console='Profile' }
             [IO.File]::WriteAllLines($export,[string[]]($lines | Where-Object { $_ -notmatch '^(ProfileRules|ShaderOptimizer)=' }))
             [void](Import-LauncherSettings $import $export)
             if ($import.ShaderOptimizer -ne 'Auto') { throw 'Legacy export inherited a trial' }
@@ -114,6 +120,7 @@ if ($Wpf) {
             [IO.File]::WriteAllLines($export,$lines)
             [void](Import-LauncherSettings $import $export)
             if ($import.ProfileRules -ne 'Updated') { throw 'New export lost opt-in' }
+            if ($import.Console -ne 'PS5 Pro') { throw 'New export lost Pro profile' }
             $import.ShaderOptimizer = 'PLACE'
             [IO.File]::WriteAllLines($export,[string[]]@('Resolution=Profile','UpscaleQuality=Profile','FrameRate=Profile','ProfileRules=Updated'))
             [void](Import-LauncherSettings $import $export)
@@ -137,6 +144,22 @@ if ($Wpf) {
         }
         if ($s.ProfileRules -ne 'Classic') { throw 'New setups must start on Classic' }
         Select-Page $pGr.Index
+        $consoleBox = $boxes.Console
+        $pro = @($consoleBox.Items | Where-Object { $_.Tag -eq 'PS5 Pro' })
+        if ($pro.Count -ne 1) { throw 'Missing PS5 Pro console choice' }
+        $consoleBox.SelectedItem = $pro[0]
+        Read-Form
+        Save-Settings $s
+        $saved = Load-Settings
+        if ($saved.Console -ne 'PS5 Pro' -or 'ps5-pro' -notin (Get-Launch $hw $saved).Cmd) {
+            throw 'PS5 Pro selection did not reach the engine after reload'
+        }
+        $consoleBox.SelectedIndex = 0
+        Read-Form
+        if ($s.Console -ne 'Profile' -or 'series-x' -notin (Get-Launch $hw $s).Cmd) {
+            throw 'Leaving PS5 Pro did not restore Profile'
+        }
+        'PASS PS5 Pro selection, restart and reset'
         $boxes.ProfileRules.SelectedIndex = 1
         if ($s.ProfileRules -ne 'Updated') { throw 'Fresh setup could not opt into Updated' }
         foreach ($fps in $tuneBox.Items) {
@@ -219,7 +242,7 @@ $start = [scriptblock]::Create($first.Extent.Text)
 $detect = $click.Arguments[0].ScriptBlock.GetScriptBlock()
 function Test-WindowsHdr { $false }
 function Test-Rx6000Package { $false }
-function Test-OldEngine { $false }
+function Test-OldEngine { [bool]$script:rollback }
 function Get-UltrawideSize {}
 function Read-TitleInfo {}
 function Set-Title { $false }
@@ -290,6 +313,20 @@ try {
     $changed = Get-Launch $hw $s
     Assert-Pick ($changed.Game.resolution -eq '1920x1080' -and $changed.Game.frame_rate -eq '40' -and
         (Get-SeriesProfile $hw $s) -eq 'RX 7000') 'automatic settings follow a changed GPU on restart'
+    $s.Console = 'PS5 Pro'
+    $pro = Get-Launch $hw $s
+    Assert-Pick ($pro.Cmd[1] -eq 'ps5-pro' -and $pro.Summary -like '*PS5 Pro*' -and
+        $pro.Game.global_illumination_quality -eq 'default' -and $pro.Game.directional_shadow_quality -eq 'default' -and
+        $pro.Game.local_shadow_quality -eq 'default' -and $pro.Game.resolution -eq $changed.Game.resolution -and
+        $pro.Game.frame_rate -eq $changed.Game.frame_rate -and $pro.Game.upscaler_mode -eq $changed.Game.upscaler_mode -and
+        $pro.Game.frame_gen -eq $changed.Game.frame_gen) 'Pro inherits title shadows and GI without changing display settings'
+    $script:rollback = $true
+    $legacy = Get-Launch $hw $s
+    Assert-Pick ($legacy.Cmd[1] -eq 'series-x' -and $legacy.Summary -like '*Series X*' -and
+        $legacy.Game.global_illumination_quality -eq $changed.Game.global_illumination_quality -and
+        $s.Console -eq 'PS5 Pro') 'older engine falls back to Series X without losing the choice'
+    $script:rollback = $false
+    $s.Console = 'Profile'
     $s.Resolution = 'Monitor'
     Assert-Pick ((Get-Launch $hw $s).Game.resolution -eq '2560x1440') 'manual Monitor still caps 4K below 10 GB'
     $s.Console = 'Series S'; $s.Resolution = '4K'; $s.UpscaleQuality = 'Balanced'; $s.FrameRate = '45'

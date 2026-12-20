@@ -194,6 +194,48 @@ try {
         throw 'F10 replaced a pending launcher reflection pick'
     }
     'PASS precompile follows F10 reflection changes and respects pending launcher picks'
+
+    foreach ($key in $Defaults.Keys) { $s[$key] = $Defaults[$key] }
+    $s.GameDir = $Root
+    $s.SmoothOnce = '6'
+    $s.Console = 'Series X'
+    Assert-Reflection medium off medium
+    $series = (Get-Launch $hw $s).Game
+    $s.Console = 'PS5 Pro'
+    Assert-Reflection default off default
+    $lines = [IO.File]::ReadAllLines($file)
+    foreach ($key in 'directional_shadow_quality','local_shadow_quality','rt_directional_shadows','motion_blur') {
+        if ("$key = default" -notin $lines) { throw "Pro inherited a Series X override for $key" }
+    }
+    foreach ($key in 'texture_detail','texture_streaming_quality','hair_gpu_memory_budget') {
+        if ("$key = $($series[$key])" -notin $lines) { throw "Pro lost the low memory budget for $key" }
+    }
+    Set-F10Reflection ultra
+    Assert-Reflection ultra on default
+    Set-F10Reflection high
+    $text = [IO.File]::ReadAllText($file).Replace('rt_local_shadows = default','rt_local_shadows = medium')
+    $text = $text.Replace('local_shadow_quality = default','local_shadow_quality = high')
+    $text = $text.Replace('tex_lod_scale_global = default','tex_lod_scale_global = 1.5')
+    [IO.File]::WriteAllText($file, $text)
+    Assert-Reflection high off default
+    $s.D_rt_directional_shadows = 'low'
+    $s.D_global_illumination_quality = 'medium'
+    Save-Settings $s
+    $s = Load-Settings
+    Assert-Reflection high off medium
+    $lines = [IO.File]::ReadAllLines($file)
+    if ($s.Console -ne 'PS5 Pro' -or 'rt_directional_shadows = low' -notin $lines -or
+        'rt_local_shadows = medium' -notin $lines -or 'local_shadow_quality = high' -notin $lines -or
+        'tex_lod_scale_global = 1.5' -notin $lines) { throw 'Pro lost launcher or F10 shadow or texture picks' }
+    $s.D_rt_directional_shadows = $s.D_global_illumination_quality = $s.D_reflection_quality = 'Profile'
+    Assert-Reflection default off default
+    $s.Console = 'Series X'
+    Assert-Reflection medium off medium
+    $lines = [IO.File]::ReadAllLines($file)
+    if ('directional_shadow_quality = medium' -notin $lines -or 'motion_blur = off' -notin $lines) {
+        throw 'Returning to Series X did not restore the normal launcher defaults'
+    }
+    'PASS Pro respects memory limits, F10 and Detail overrides, reset and return to Series X'
 } finally {
     if ((Split-Path $Root) -eq $env:TEMP -and (Split-Path $Root -Leaf) -match '^jaxe-reflections-[a-f0-9]{32}$') {
         Remove-Item -LiteralPath $Root -Recurse -Force

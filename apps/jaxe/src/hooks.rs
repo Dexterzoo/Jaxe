@@ -541,6 +541,150 @@ pub fn range_allocator(blake3_hex: &str, base: usize) {
     }
 }
 
+// Preset identity and selection site from Hufflez via PengVIn 709744f
+// (crates/pengvin-game/src/console_preset.rs). The title loads the named
+// preset before applying the settings block, so F10 can still override it.
+// cmp eax,2; mov eax,SeriesX; mov edx,SeriesS; mov rcx,rdi; mov r8,rsi;
+// cmove edx,eax; mov [rsi+0x6f0],edx.
+const CONSOLE_PICK: [u8; 28] = [
+    0x83, 0xf8, 0x02, 0xb8, 0xbe, 0xba, 0xef, 0xbe, 0xba, 0xef, 0xbe, 0xad, 0xde, 0x48, 0x89, 0xf9,
+    0x49, 0x89, 0xf0, 0x0f, 0x44, 0xd0, 0x89, 0x96, 0xf0, 0x06, 0x00, 0x00,
+];
+
+/// # Safety
+/// `base..base+size` is the mapped title image, before any title thread runs.
+pub unsafe fn console_preset(
+    console: crate::Console,
+    hash: &str,
+    base: usize,
+    size: usize,
+    expanded: bool,
+) -> anyhow::Result<()> {
+    if !matches!(console, crate::Console::Ps5Pro) {
+        return Ok(());
+    }
+    let site = jaxe_game::hooks::hooks(hash)
+        .and_then(|h| h.settings.as_ref())
+        .map(|s| s.console_preset)
+        .filter(|&at| {
+            at.checked_add(CONSOLE_PICK.len())
+                .is_some_and(|end| end <= size)
+        })
+        .ok_or_else(|| {
+            anyhow::anyhow!("PS5 Pro graphics unavailable on this build. Choose Series X.")
+        })?;
+    anyhow::ensure!(
+        expanded,
+        "PS5 Pro needs the expanded graphics pools. Choose Series X."
+    );
+    // Change both alternatives in one checked write. Leave the hardware model,
+    // memory queries and every other Series X/S decision alone.
+    let mut pro = CONSOLE_PICK;
+    for at in [4, 9] {
+        pro[at..at + 4].copy_from_slice(&jaxe_game::settings::PS5_PRO_PRESET.to_le_bytes());
+    }
+    // SAFETY: checked build, full instruction sequence and bounds, caller's mapping.
+    unsafe { jaxe_loader::patch(base + site, &CONSOLE_PICK, &pro) }
+        .map_err(|e| anyhow::anyhow!("Cannot select PS5 Pro graphics ({e}). Choose Series X."))?;
+    println!("graphics       PS5 Pro preset requested on Series X hardware");
+    Ok(())
+}
+
+#[cfg(test)]
+mod console_preset_tests {
+    use super::{CONSOLE_PICK, console_preset};
+    use crate::{Cli, Command, Console};
+    use clap::Parser;
+    use jaxe_hle::console::Console as Model;
+
+    fn profile(args: &[&str]) -> Console {
+        let cli = Cli::try_parse_from(
+            ["jaxe", "run", "title.exe", "--execute"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+        .unwrap();
+        let Command::Run { console, .. } = cli.command else {
+            unreachable!()
+        };
+        console
+    }
+
+    #[test]
+    fn only_pro_selects_the_named_preset_and_retains_series_x_hardware() {
+        let hash = jaxe_game::KNOWN_BUILDS[0].blake3;
+        const AT: usize = 0x5b5_6bd1;
+        let mut image = vec![0u8; AT + CONSOLE_PICK.len()];
+        image[AT..].copy_from_slice(&CONSOLE_PICK);
+        let base = image.as_mut_ptr() as usize;
+        // SAFETY: the test owns this buffer and no title code runs.
+        let select = |console, hash: &str, size, pools| unsafe {
+            console_preset(console, hash, base, size, pools)
+        };
+        for (args, model) in [
+            (&[][..], Model::SeriesX),
+            (&["--console", "series-x"][..], Model::SeriesX),
+            (&["--console", "series-s"][..], Model::SeriesS),
+        ] {
+            let console = profile(args);
+            assert_eq!(console.model(), model);
+            select(console, hash, image.len(), true).unwrap();
+            select(console, "unknown", 0, false).unwrap();
+            assert_eq!(image[AT..], CONSOLE_PICK);
+        }
+        let pro = profile(&["--console", "ps5-pro"]);
+        assert_eq!(pro.model(), Model::SeriesX);
+        assert!(select(pro, "unknown", image.len(), true).is_err());
+        assert!(select(pro, hash, image.len() - 1, true).is_err());
+        assert!(select(pro, hash, image.len(), false).is_err());
+        assert_eq!(image[AT..], CONSOLE_PICK);
+        image[AT + 19] ^= 1;
+        assert!(select(pro, hash, image.len(), true).is_err());
+        image[AT + 19] ^= 1;
+        assert_eq!(image[AT..], CONSOLE_PICK);
+        select(pro, hash, image.len(), true).unwrap();
+        assert_pro(&image[AT..]);
+    }
+
+    fn assert_pro(pick: &[u8]) {
+        let mut expected = CONSOLE_PICK;
+        expected[4..8].copy_from_slice(&0xcafe_babeu32.to_le_bytes());
+        expected[9..13].copy_from_slice(&0xcafe_babeu32.to_le_bytes());
+        assert_eq!(pick, expected);
+    }
+
+    #[test]
+    #[ignore = "requires JAXE_GAME_DIR with the supported title"]
+    fn pro_matches_the_retail_selector_without_running_the_title() {
+        let path = std::path::PathBuf::from(std::env::var_os("JAXE_GAME_DIR").unwrap())
+            .join("game_scarlett_master.exe");
+        let original = std::fs::read(path).unwrap();
+        let prepared = jaxe_loader::prepare(&original).unwrap();
+        let hash = prepared.original_hash.to_hex();
+        let dir = std::env::temp_dir().join(format!("jaxe-pro-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        // The loader maps a private copy without imports or an entry point.
+        let image = jaxe_loader::load(&prepared, &dir).unwrap();
+        let base = image.base();
+        let size = image.info().size_of_image as usize;
+        let pools = super::capacities(&hash, base, None);
+        let pro = profile(&["--console", "ps5-pro"]);
+        // SAFETY: the title never runs. Copy out the selector before unmapping.
+        let (result, pick) = unsafe {
+            let result = console_preset(pro, &hash, base, size, pools);
+            let pick = result.as_ref().ok().map(|_| {
+                ((base + 0x5b5_6bd1) as *const [u8; CONSOLE_PICK.len()]).read_unaligned()
+            });
+            image.unload();
+            (result, pick)
+        };
+        std::fs::remove_file(dir.join(prepared.file_name())).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+        result.unwrap();
+        assert_pro(&pick.unwrap());
+    }
+}
+
 /// Gives the title's write-combined heap and its alias pool room past the
 /// console's (`jaxe_game::hooks::Capacities`), in the image at `base`,
 /// if it is a build we have them for. Both are sized for the console's
@@ -562,12 +706,18 @@ pub fn range_allocator(blake3_hex: &str, base: usize) {
 /// title. Its patches leave this heap and this pool to us
 /// ([`ultrawide_sizes`]); the pool takes the pages its size needs when they
 /// are more than ours.
-pub fn capacities(blake3_hex: &str, base: usize, ultrawide: Option<&jaxe_ultrawide::Options>) {
+///
+/// Returns true only if both size tables were fully updated.
+pub fn capacities(
+    blake3_hex: &str,
+    base: usize,
+    ultrawide: Option<&jaxe_ultrawide::Options>,
+) -> bool {
     let Some(c) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.capacities.as_ref()) else {
         tracing::warn!(
             "hook: none for this build (capacities): the write-combined heap and the alias pool are the console's"
         );
-        return;
+        return false;
     };
     jaxe_hle::title_wc_heap(base + c.wc_heap_allocator);
     // The heap committed as it is used: both entries hooked, or the heap
@@ -652,7 +802,7 @@ pub fn capacities(blake3_hex: &str, base: usize, ultrawide: Option<&jaxe_ultrawi
         Ok(table) => table,
         Err(e) => {
             tracing::warn!("hook: alias pool not enlarged: {e}");
-            return;
+            return false;
         }
     };
     // An instruction that addresses the table, aimed at `to`.
@@ -688,7 +838,7 @@ pub fn capacities(blake3_hex: &str, base: usize, ultrawide: Option<&jaxe_ultrawi
                 let _ = unsafe { jaxe_loader::patch(base + rva, &new, &old) };
             }
         }
-        return;
+        return false;
     }
     // Ours is the most given to the title's 32-bit shift that turns the
     // count into bytes; more takes the ultrawide output's rewrite of the
@@ -731,6 +881,7 @@ pub fn capacities(blake3_hex: &str, base: usize, ultrawide: Option<&jaxe_ultrawi
         alias_pages as usize >> 4,
         c.alias_pages.len()
     );
+    heap == c.wc_heap.len() && pages == c.alias_pages.len()
 }
 
 /// The title's functions as they were, for the detours below, and where
