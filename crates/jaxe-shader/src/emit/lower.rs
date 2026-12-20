@@ -5920,6 +5920,48 @@ impl<'a> Lower<'a> {
         self.s.m.cast(self.cur, Cast::Bitcast, f, self.s.t.i32)
     }
 
+    /// The byte the lighting reads for a packed shadow byte `f` (by DexterZoo; `by_hash::LIT_SHADOW_BYTES`): `lit_byte` of
+    /// `shaders/replace/shadow_atlas_byte.hlsli`, step for step; change both together.
+    fn lit_shadow_byte(&mut self, f: V) -> V {
+        let p = self.as_int(f);
+        let c = self.cur;
+        let m = &mut self.s.m;
+        // (255 v, times ONE)
+        const ONE: u32 = 63 * 63;
+        let (one, most, full) = (m.i32(ONE), m.i32(63), m.i32(255));
+        let (three, six) = (m.i32(3), m.i32(6));
+        let q = m.bin(c, Bin::And, p, most);
+        let class = m.bin(c, Bin::LShr, p, six);
+        let class = m.bin(c, Bin::And, class, three);
+        let n = m.bin(c, Bin::Mul, q, q);
+        let n = m.bin(c, Bin::Mul, n, full);
+        let up = m.bin(c, Bin::Add, n, one);
+        // the nearest byte of `first + (step << shift)`, the step at most `top`
+        let mut near = |x: V, shift: u32, top: u32, first: u32| {
+            let (wide, last, by, add) =
+                (m.i32(ONE << shift), m.i32(top), m.i32(shift), m.i32(first));
+            let d = m.bin(c, Bin::UDiv, x, wide);
+            let past = m.cmp(c, pred::IUGT, d, last);
+            let d = m.select(c, past, last, d);
+            let d = m.bin(c, Bin::Shl, d, by);
+            m.bin(c, Bin::Or, d, add)
+        };
+        let new = near(up, 2, 63, 1);
+        let once = near(up, 3, 31, 3);
+        let settled = near(up, 1, 127, 0);
+        let white = m.cmp(c, pred::EQ, q, most);
+        let settled = m.select(c, white, full, settled);
+        // class 1 has bytes of its own from 11 on, class 0 everywhere
+        let (n0, n1, seven) = (m.i32(0), m.i32(1), m.i32(7 * ONE));
+        let dark = m.cmp(c, pred::IULT, n, seven);
+        let once = m.select(c, dark, settled, once);
+        let is = m.cmp(c, pred::EQ, class, n1);
+        let x = m.select(c, is, once, settled);
+        let is = m.cmp(c, pred::EQ, class, n0);
+        let x = m.select(c, is, new, x);
+        self.as_float(x)
+    }
+
     /// The SDWA operand selection of source `k`: a byte or word of the
     /// dword, zero- or sign-extended (none: the whole dword).
     fn sdwa_src(inst: &Inst, k: usize) -> Option<(u8, bool)> {
@@ -14910,6 +14952,11 @@ impl<'a> Lower<'a> {
                 } else {
                     self.float_of(v)?
                 });
+            }
+            if super::by_hash::lit_shadow_byte(inst.machine.offset) {
+                // (the four channels are one value: the format has one)
+                let v = self.lit_shadow_byte(vals[0]);
+                vals = vec![v; 4];
             }
             let h = self.handle(site, src, false, props)?;
             let at = self.begin_guarded(guard);
