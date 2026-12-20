@@ -37,6 +37,18 @@ if ($Wpf) {
             $before = [IO.File]::ReadAllText($Ini)
             $record = ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t1002:7480`t8192`tyes`tAMD Radeon RX 7600")
             Set-RebarStatus $record @{Build=26100; Windows='Windows'; Boot='UEFI'}
+            function Assert-AdapterNotice([bool]$different) {
+                $bar = $script:barChip
+                $spoken = [Windows.Automation.AutomationProperties]::GetName($bar)
+                if ($bar.Tag.Gpu -ne 'AMD Radeon RX 7600' -or $bar.Tag.State -ne 'likely' -or
+                    $bar.ToolTip -ne $bar.Tag.Tip -or $bar.ToolTip -notlike '*build 26100*' -or
+                    ($bar.ToolTip -like '*Launcher profile GPU: AMD Radeon RX 9070 XT*') -ne $different -or
+                    ($bar.Notice.Text -like '*Jaxe uses AMD Radeon RX 7600*') -ne $different -or
+                    ($spoken -like '*Jaxe uses AMD Radeon RX 7600*') -ne $different -or $script:barPid) {
+                    throw "Stale ReBAR comparison on $($s.ProfileRules): $($bar.ToolTip)"
+                }
+            }
+            Assert-AdapterNotice $true
             $launch = Get-Launch $hw $s
             if ($hw.Gen -ne 'RDNA4' -or $launch.Game.resolution -ne 'default' -or $launch.Game.upscaler_mode -ne 'default' -or
                 $s.FrameGen -ne 'FSR 2x' -or $s.Console -ne 'Series S' -or $s.D_lod_scale -ne '0.5') {
@@ -51,6 +63,7 @@ if ($Wpf) {
             $rules = $boxes.ProfileRules
             if ($rules.SelectedItem.Tag -ne 'Classic') { throw 'Upgrade did not show Classic' }
             $rules.SelectedIndex = 1
+            Assert-AdapterNotice $false
             $launch = Get-Launch $hw $s
             if ($hw.Gen -ne 'RDNA3' -or $launch.Game.resolution -ne '1920x1080' -or $launch.Game.upscaler_mode -ne 'performance' -or
                 $s.FrameGen -ne 'FSR 2x' -or $s.Console -ne 'Series S' -or $s.D_lod_scale -ne '0.5') {
@@ -61,17 +74,21 @@ if ($Wpf) {
             $s.Profile = 'Auto'
             Save-ProfileSlot 1
             $rules.SelectedIndex = 0
+            Assert-AdapterNotice $true
             if ($hw.Gen -ne 'RDNA4' -or (Get-Launch $hw $s).Game.resolution -ne 'default') { throw 'Classic failed to restore the prior output' }
             $s.Profile = 'RX 9000'
             Restore-ProfileSlot 1
+            Assert-AdapterNotice $false
             if ($s.Profile -ne 'Auto' -or $s.ProfileRules -ne 'Updated' -or $hw.Gen -ne 'RDNA3') { throw 'Lost updated slot' }
             $oldSlot = '{"Slot1":{"Profile":"RX 9000","Settings":{"Resolution":"Profile","FrameRate":"Profile"}}}'
             [IO.File]::WriteAllText($ProfFile,$oldSlot)
             Restore-ProfileSlot 1
             if ((Load-Settings).ProfileRules -ne 'Classic' -or $hw.Gen -ne 'RDNA4' -or
                 [IO.File]::ReadAllText($ProfFile) -cne $oldSlot) { throw 'Old slot was reinterpreted or rewritten' }
+            Assert-AdapterNotice $true
             $answer = 'Yes'
             $autoBtn.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+            Assert-AdapterNotice $false
             if ($s.ProfileRules -ne 'Updated' -or $hw.Gen -ne 'RDNA3' -or $s.FrameGen -ne 'Off' -or $s.Profile -ne 'Auto') {
                 throw 'Confirmed Detect failed to apply the updated profile'
             }
@@ -91,6 +108,14 @@ if ($Wpf) {
             if ($import.ProfileRules -ne 'Updated' -or $import.FrameRate -ne '45' -or $import.Extra -ne 'keep') {
                 throw 'Partial import changed profile rules or bypassed the choice list'
             }
+            Set-RebarStatus $null @{Build=26100; Windows='Windows'; Boot='UEFI'} 'The GPU check timed out.'
+            $rules.SelectedIndex = 0
+            if ($barChip.Tag.State -ne 'unknown' -or $barChip.ToolTip -notlike '*timed out*9070 XT*selection unverified*' -or
+                $barChip.ToolTip -like '*7600*') { throw 'Failed probe kept a stale profile or lost the failure' }
+            $barChip.Tag = $null
+            $barChip.IsEnabled = $false
+            $rules.SelectedIndex = 1
+            if ($barChip.Tag -or $barChip.IsEnabled) { throw 'A profile change replaced a pending check' }
             'PASS upgrade, late probe, Detect cancellation, reversible opt-in, saved setups and imports'
             return
         }

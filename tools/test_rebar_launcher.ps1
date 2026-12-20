@@ -8,7 +8,7 @@ if ($errors) { throw $errors[0] }
 foreach ($fn in $ast.FindAll({
     param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $n.Name -in 'Set-UploadPolicy','ConvertFrom-GpuProbe','Start-RebarProbe','Set-RebarStatus',
+        $n.Name -in 'Set-UploadPolicy','ConvertFrom-GpuProbe','Start-RebarProbe','Set-RebarStatus','Update-RebarDisplay',
             'Get-RebarSystem','Get-RebarDetails','Get-RebarDriver','Get-Hardware','Get-GpuGeneration','Get-CpuLayout','New-RebarButton','New-RebarDialog',
             'Get-UiOwner','New-UiDialog','Add-DialogButton','TL'
 }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
@@ -101,6 +101,19 @@ $noHeap = ConvertFrom-GpuProbe "${noUpload}${vk}JAXE_GPU`tunknown`t0`t24576`tno`
 if ($noHeap.Tip -notlike '*no CPU-visible local VRAM*') { throw 'Missing heap diagnosis' }
 $duplicate = Get-RebarDriver $active @{VideoControllers=@($card,$card)}
 if ($duplicate.Text -notlike '*multiple matching*' -or $duplicate.Old) { throw 'Ambiguous driver' }
+$savedHardware = $hw
+$radeon = @{ Name='AMD Radeon RX 9070 XT'; PNPDeviceID='PCI\VEN_1002&DEV_7550&SUBSYS_0000'; DriverVersion='32.0.1.2' }
+$hw = @{ Gpu='NVIDIA GeForce RTX 5090'; VideoControllers=@($radeon) }
+$differentName = ConvertFrom-GpuProbe "JAXE_DXGI`tdiscrete`t1002:7550`t16191`tyes`tNVIDIA GeForce RTX 5090"
+$info = Get-RebarDetails $differentName $current
+if ($info.Tip -notlike '*RTX 5090*1002:7550*RX 9070 XT*' -or $info.Tip -like '*SUBSYS*' -or
+    $info.Tip -like '*different adapter*') { throw 'Missing Windows name for a matching PCI device' }
+$hw.Gpu = $active.Gpu
+$info = Get-RebarDetails $active $current
+if ($info.Tip -notlike '*no matching Windows adapter*RX 9070 XT*' -or $info.Tip -like '*32.0.1.2*') {
+    throw 'Keep the only Windows GPU visible without assigning its driver to the wrong adapter'
+}
+$hw = $savedHardware
 $sample = $card.Clone()
 $fixture = @{VideoControllers=@($sample)}
 $today = [datetime]::new(2026,12,19)
