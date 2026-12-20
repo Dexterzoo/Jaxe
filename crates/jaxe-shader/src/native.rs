@@ -180,6 +180,19 @@ pub fn full_size_reflections_enabled() -> bool {
     FULL_SIZE_REFLECTIONS.load(std::sync::atomic::Ordering::Acquire)
 }
 
+// Selected once by the replacement loader before translation starts. The original
+// RX 6000 set expects the packed class byte from both screen-space tracers.
+static LIT_SHADOW_ATLAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Keep the translated local shadow stores in sync with the loaded tracers and denoisers.
+pub fn set_lit_shadow_atlas(lit: bool) {
+    assert_eq!(*LIT_SHADOW_ATLAS.get_or_init(|| lit), lit);
+}
+
+pub(crate) fn lit_shadow_atlas() -> bool {
+    LIT_SHADOW_ATLAS.get().copied().unwrap_or(true)
+}
+
 impl NativeProgram {
     /// The code with each render target's export patched for its full
     /// 32-bit format, so exports carry the shader's values unconverted (as

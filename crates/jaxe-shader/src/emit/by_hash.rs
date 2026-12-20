@@ -21,7 +21,7 @@
 //! - Rules by the program's own hash ([`Rule`], [`WHOLE`], [`IDLE_LDS_READS`], and the
 //!   lowering lists [`ALIKE`], [`HALF_WAVE_LDS`], [`BATCHED_LANE_READS`], [`COUNTED_VIEWS`],
 //!   [`CHOSEN_SAMPLERS`], [`OWN_BARRIERS`], [`ORDERED_VIEWS`], [`EXCHANGED_ADDS`],
-//!   [`BOUNDED_SCALAR_READS`], [`STRIPPED_GONE`]): a
+//!   [`BOUNDED_SCALAR_READS`], [`STRIPPED_GONE`], [`LIT_SHADOW_BYTES`]): a
 //!   form chosen for the program in `emit`, or a lowering detail ([`rule`], [`idle_lds_reads`],
 //!   [`lowering`], [`stripped_gone`]: the lists' analyses are general, the lists say for which
 //!   programs they are on). The key is the hash a program is known by ([`hash`]): the first 16 hex digits of the BLAKE3 of
@@ -426,6 +426,25 @@ const ORDERED_VIEWS: &[u64] = include!("by_hash/ordered_views.rs");
 /// the driver refuses: with the entries.
 const EXCHANGED_ADDS: &[u64] = include!("by_hash/exchanged_adds.rs");
 
+/// Programs that store a packed shadow byte (round(63 sqrt(v)) in bits 0-5, a class in bits 6-7) (by DexterZoo) in the
+/// atlas the lighting reads as a byte over 255, and the offsets of those `image_store`s: the lowering
+/// stores the byte the lighting reads there, which keeps the class too (`Lower::lit_shadow_byte`). Why, and
+/// the other writers and readers of that atlas: `shaders/replace/shadow_atlas_byte.hlsli`.
+const LIT_SHADOW_BYTES: &[(u64, &[usize])] = include!("by_hash/lit_shadow_bytes.rs");
+
+fn lit_shadow_bytes_of(h: u64) -> &'static [usize] {
+    LIT_SHADOW_BYTES
+        .iter()
+        .find(|e| e.0 == h)
+        .filter(|_| crate::native::lit_shadow_atlas())
+        .map_or(&[], |e| e.1)
+}
+
+/// Whether the `image_store` at `offset` of the program being emitted is one of [`LIT_SHADOW_BYTES`].
+pub(super) fn lit_shadow_byte(offset: usize) -> bool {
+    lit_shadow_bytes_of(current_hash()).contains(&offset)
+}
+
 /// Programs whose scalar buffer reads (`s_buffer_load_dword*`) of a table's SRV at an offset
 /// the code computes must stop at the title's view (`Lower::smem`): each such entry is taken
 /// as a slot alone (`HostShader::slot_views`), so the host binds a raw view with the title's
@@ -690,6 +709,12 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         f.u64(6);
         any = true;
     }
+    let lit = lit_shadow_bytes_of(h);
+    if !lit.is_empty() {
+        f.u64(20); // local shadow stores (10 is already used by optics)
+        f.list(lit, |f, &at| f.usize(at));
+        any = true;
+    }
     // (tag 7)
     any |= super::sites::feed(h, &mut f);
     if super::probe::feed(h, &mut f) {
@@ -769,4 +794,108 @@ fn head_resolve_handles() {
         assert!(lowering_of(id).shared_texture_sizes);
     }
     assert!(!lowering_of(0x3f1c61d954b46f31).shared_texture_sizes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `lit_byte` and `packed_byte` of `shaders/replace/shadow_atlas_byte.hlsli`, which
+    /// `lower::Lower::lit_shadow_byte` emits too.
+    fn lit_byte(p: u32) -> u32 {
+        const ONE: u32 = 63 * 63;
+        let (q, k) = (p & 63, p >> 6 & 3);
+        let n = q * q * 255;
+        match k {
+            0 => 4 * ((n + ONE) / (4 * ONE)).min(63) + 1,
+            1 if n >= 7 * ONE => 8 * ((n + ONE) / (8 * ONE)).min(31) + 3,
+            _ if q == 63 => 255,
+            _ => 2 * ((n + ONE) / (2 * ONE)),
+        }
+    }
+
+    fn packed_byte(b: u32) -> u32 {
+        let young = b & 1 != 0 && b != 255;
+        let k = match b {
+            _ if !young => 3,
+            _ if b & 3 == 1 => 0,
+            _ => 1,
+        };
+        let q = match b {
+            _ if young && b == 1 => 0,
+            _ if young && b >= 247 => 63,
+            _ => (63.0 * (b as f32 / 255.0).sqrt() + 0.5) as u32,
+        };
+        k << 6 | q
+    }
+
+    #[test]
+    fn a_shadow_byte_reads_right_both_ways() {
+        // by class: how far off the lighting and the tracers' history may be
+        let (lit, back) = ([0.008, 0.016, 0.004, 0.004], [0.014, 0.032, 0.007, 0.007]);
+        for p in 0..256u32 {
+            let (k, v) = ((p >> 6) as usize, ((p & 63) as f32 / 63.0).powi(2));
+            let b = lit_byte(p);
+            assert!(b < 256 && (b as f32 / 255.0 - v).abs() < lit[k], "{p}: {b}");
+            let again = packed_byte(b);
+            assert!(
+                (((again & 63) as f32 / 63.0).powi(2) - v).abs() < back[k],
+                "{p}: {again}"
+            );
+            // what is new stays new (class 2 counts as 3 to the tracers, and a nearly black 1 too)
+            let class = again >> 6;
+            let want = match k {
+                0 => 0,
+                1 if v * 255.0 >= 7.0 => 1,
+                _ => 3,
+            };
+            assert_eq!(class, want, "{p}");
+        }
+        // black and white come back whole, and a settled one is what a tile of one value is
+        for k in 0..4 {
+            assert_eq!(packed_byte(lit_byte(k << 6)) & 63, 0);
+            assert_eq!(packed_byte(lit_byte(k << 6 | 63)) & 63, 63);
+        }
+        assert_eq!([0, 1, 2, 3].map(|k| lit_byte(k << 6)), [1, 0, 0, 0]);
+        assert_eq!(lit_byte(255), 255);
+    }
+
+    #[test]
+    fn the_ruled_shadow_stores_are_named() {
+        assert_eq!(lit_shadow_bytes_of(0xe6ac_855a_4cdd_b16d), [0x70b0, 0x70c4]);
+        assert_eq!(lit_shadow_bytes_of(0xeb9a_057a_81d1_8c42), [0x6410]);
+        assert!(lit_shadow_bytes_of(0).is_empty() && !lit_shadow_byte(0x70b0));
+    }
+
+    /// dxc moves a second ballot of one condition into the branches before it, where each branch counts its own lanes:
+    /// the two tiles of a group then take one place in the denoiser's list.
+    #[test]
+    fn the_shadow_tracers_ballot_a_condition_once() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../shaders/replace");
+        for hash in [
+            "96ccb14ef981fd85",
+            "0e64f14fae060d04",
+            "002e93a6cc2aa355",
+            "dbdbf36298727135",
+            "07c93bfb77fecebb",
+        ] {
+            let text = std::fs::read_to_string(format!("{dir}/{hash}.compute.hlsl")).unwrap();
+            let mut seen = std::collections::HashSet::new();
+            for asked in text
+                .split("uint4 ")
+                .filter_map(|s| s.split_once(" = WaveActiveBallot("))
+            {
+                // (one a loop asks again of its own lanes is written with `true`)
+                let of = asked.1.split(");").next().unwrap();
+                assert!(
+                    of == "true" || seen.insert(of.to_owned()),
+                    "{hash}: {of} balloted twice"
+                );
+            }
+            assert!(
+                text.contains("lit_byte(") && text.contains("packed_byte("),
+                "{hash}"
+            );
+        }
+    }
 }
