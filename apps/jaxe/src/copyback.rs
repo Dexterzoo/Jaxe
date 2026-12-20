@@ -33,15 +33,15 @@
 //! A buffer the layer cannot make is said and stops the process: there is
 //! no memory of the title's behind these addresses to fall back on.
 //! In diagnostics builds the water's samplers and the query step judge the
-//! buffers they read (`jaxe_gpu::copyback` `check`); in a release build
-//! no reader is detoured.
+//! buffers they read (`jaxe_gpu::copyback` `check`). The phone photo readers
+//! also need the host row pitch in their temporary layouts in release builds.
 
 use std::sync::OnceLock;
 #[cfg(feature = "diagnostics")]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use jaxe_game::hooks::{CopyBack, Function};
+use jaxe_game::hooks::{CallSite, CopyBack, Function};
 use jaxe_hle::copyback::buffers::{self, Case};
 
 /// The table of the build and where the image is.
@@ -393,6 +393,73 @@ extern "system" fn free_copy_dest(item: u64) -> u64 {
     0
 }
 
+// The three photo readers must agree. If installation stops partway through,
+// any calls already redirected still run the original initializer unchanged.
+static PHOTO_READERS_READY: AtomicBool = AtomicBool::new(false);
+
+fn install_photo_readers(
+    sites: &[CallSite; 3],
+    matches: impl Fn(&CallSite) -> bool,
+    place: impl FnMut(&CallSite) -> bool,
+) -> bool {
+    sites.iter().all(matches) && sites.iter().all(place)
+}
+
+extern "system" fn photo_layout(layout: usize, desc: usize) -> usize {
+    let t = at();
+    // SAFETY: the three checked calls have the same two-argument initializer
+    // in the supported image. Keep its result and every unrelated field.
+    let original: extern "system" fn(usize, usize) -> usize =
+        unsafe { std::mem::transmute(t.f(t.c.calls.linear_layout_init)) };
+    let result = original(layout, desc);
+    if PHOTO_READERS_READY.load(Ordering::Acquire) {
+        // SAFETY: these readers hold the item and their stack layout for
+        // the duration of the call.
+        unsafe { fit_photo_rows(layout, desc, buffers::photo_pitches) };
+    }
+    result
+}
+
+/// # Safety
+/// At these sites `desc` is the live readback item + 8 and `layout` is the
+/// reader's initialized, writable linear layout. Both may be null.
+unsafe fn fit_photo_rows(
+    layout: usize,
+    desc: usize,
+    pitches: impl FnOnce(usize, u32, u32) -> Option<(u32, u32)>,
+) {
+    if layout == 0
+        || desc <= 8
+        || layout.checked_add(0x23).is_none()
+        || desc.checked_add(0x4f).is_none()
+    {
+        return;
+    }
+    let item = desc - 8;
+    // SAFETY: see above. The CPU source at +0x18 can outlive the destination
+    // at +0x50, which free_copy_dest clears. Never follow a stale source.
+    unsafe {
+        let block = get::<usize>(item + 0x18);
+        if block == 0 || get::<usize>(item + 0x50) != block {
+            return;
+        }
+        let bytes = get::<u32>(layout + 0x18);
+        let rows = get::<u32>(layout + 0x20);
+        if let Some((pitch, slice)) = pitches(block, bytes, rows) {
+            for offset in [0x08, 0x18] {
+                put(layout + offset, pitch);
+                put(layout + offset + 4, slice);
+            }
+            static FIRST: AtomicBool = AtomicBool::new(true);
+            if FIRST.swap(false, Ordering::Relaxed) {
+                tracing::info!(
+                    "copies back: photo reader uses {pitch} bytes per row for {bytes} bytes of pixels, {rows} rows"
+                );
+            }
+        }
+    }
+}
+
 /// Whether an item of a card-written texture was said.
 static ITEM_SAID: AtomicBool = AtomicBool::new(false);
 
@@ -541,7 +608,7 @@ extern "system" fn set_a_sampled(entry: u64, xy: u64, a: u64, b: u64) -> u64 {
     original(entry, xy, a, b)
 }
 
-/// Replaces the functions above in the image at `base`. All or none: every
+/// Replaces the required functions in the image at `base`. All or none: every
 /// entry and the call site are compared before the first is written. The
 /// textures the card writes and the CPU reads by address are served only
 /// through their readback buffers, so a build with no table, or an image
@@ -642,6 +709,31 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
             ),
         }
     }
+    // Photo pitch correction is optional. A mismatch must not stop the
+    // required texture and water copies from working.
+    let ready = install_photo_readers(
+        &c.photo_readers,
+        |site| {
+            // SAFETY: the same mapped image as the mandatory sites above.
+            unsafe { get::<[u8; 5]>(base + site.rva) == site.bytes }
+        },
+        |site| {
+            // SAFETY: all three direct calls matched before the first change.
+            // The title has not started yet and photo_layout has the same ABI.
+            unsafe {
+                jaxe_loader::call_site(
+                    base + site.rva,
+                    &site.bytes,
+                    photo_layout as *const () as usize,
+                )
+                .is_ok()
+            }
+        },
+    );
+    PHOTO_READERS_READY.store(ready, Ordering::Release);
+    if !ready {
+        tracing::warn!("copies back: photo readers unchanged, padded pictures may show stripes");
+    }
     // Diagnostics builds: the check's read points.
     #[cfg(feature = "diagnostics")]
     {
@@ -681,4 +773,74 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod photo_tests {
+    use super::*;
+
+    #[test]
+    fn all_three_readers_must_match_before_installation_and_succeed_before_use() {
+        let sites = [1, 2, 3].map(|rva| CallSite { rva, bytes: [0; 5] });
+        assert!(!install_photo_readers(
+            &sites,
+            |s| s.rva != 3,
+            |_| panic!("mismatched sites must not be changed")
+        ));
+        let mut attempted = Vec::new();
+        assert!(!install_photo_readers(
+            &sites,
+            |_| true,
+            |s| {
+                attempted.push(s.rva);
+                s.rva != 2
+            }
+        ));
+        assert_eq!(attempted, [1, 2]);
+        assert!(install_photo_readers(&sites, |_| true, |_| true));
+    }
+
+    #[test]
+    fn padded_photo_rows_reach_both_readers_without_changing_other_fields() {
+        let mut item = [0usize; 11];
+        item[3] = 123;
+        item[10] = 123;
+        let mut layout = [0x5555_5555u32; 10];
+        layout[6] = 3456;
+        layout[8] = 536;
+        let mut expected = layout;
+        expected[2..4].copy_from_slice(&[3584, 3584 * 536]);
+        expected[6..8].copy_from_slice(&[3584, 3584 * 536]);
+        // SAFETY: test item and reader layout contain every field accessed.
+        unsafe {
+            fit_photo_rows(
+                layout.as_mut_ptr() as usize,
+                item.as_ptr() as usize + 8,
+                |block, bytes, rows| {
+                    assert_eq!((block, bytes, rows), (123, 3456, 536));
+                    Some((3584, 3584 * 536))
+                },
+            );
+        }
+        assert_eq!(layout, expected);
+    }
+
+    #[test]
+    fn cleared_or_replaced_destination_cannot_use_a_stale_cpu_source() {
+        let mut item = [0usize; 11];
+        item[3] = 123;
+        let mut layout = [1u32; 10];
+        for destination in [0, 456] {
+            item[10] = destination;
+            // SAFETY: both arrays cover every field of the test objects.
+            unsafe {
+                fit_photo_rows(
+                    layout.as_mut_ptr() as usize,
+                    item.as_ptr() as usize + 8,
+                    |_, _, _| panic!("stale block lookup"),
+                );
+            }
+        }
+        assert_eq!(layout, [1; 10]);
+    }
 }
