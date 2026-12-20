@@ -6170,6 +6170,11 @@ $i18n['English'] = @{
     'footer.launchWith' = 'LAUNCH WITH'; 'footer.tweak' = 'custom tweak'; 'footer.tweaks' = 'custom tweaks'
     'search.placeholder' = 'Search settings...'
     'slot.Load' = 'Load'; 'slot.Save' = 'Save'; 'slot.word' = 'Slot'
+    'slot.rename' = 'Rename setup'
+    'slot.hint' = 'Double-click or press F2 to rename.'
+    'slot.reset' = 'Leave the name blank to show {0}.'
+    'slot.cancel' = 'Cancel'
+    'msg.slotInvalid' = 'Invalid profiles.json'
     'slot.load3' = 'Load Slot 3'; 'slot.save3' = 'Save Slot 3'; 'slot.load4' = 'Load Slot 4'; 'slot.save4' = 'Save Slot 4'
     'play.gameFolder' = 'Game folder'; 'play.browse' = 'Browse...'; 'play.openGame' = 'Open Game Folder'; 'play.openSaves' = 'Open Saves/Data'
     'play.profile' = 'Profile'; 'play.detect' = 'Detect best settings for this PC'; 'play.tune' = 'Tune for this fps (runs the game)'
@@ -6209,6 +6214,11 @@ search.found.many|{0} ajustes encontrados en Gr\u00e1ficos, Detalle y Sistema. L
 slot.Load|Cargar
 slot.Save|Guardar
 slot.word|Ranura
+slot.rename|Cambiar nombre de la configuraci\u00f3n
+slot.hint|Haz doble clic o pulsa F2 para cambiar el nombre.
+slot.reset|Deja el nombre en blanco para mostrar {0}.
+slot.cancel|Cancelar
+msg.slotInvalid|El archivo profiles.json no es v\u00e1lido.
 slot.load3|Cargar Ranura 3
 slot.save3|Guardar Ranura 3
 slot.load4|Cargar Ranura 4
@@ -6551,6 +6561,11 @@ search.found.many|{0} r\u00e9glages trouv\u00e9s dans Graphismes, D\u00e9tails e
 slot.Load|Charger
 slot.Save|Enregistrer
 slot.word|Empl.
+slot.rename|Renommer la configuration
+slot.hint|Double-cliquez ou appuyez sur F2 pour renommer.
+slot.reset|Laissez le nom vide pour afficher {0}.
+slot.cancel|Annuler
+msg.slotInvalid|Le fichier profiles.json est invalide.
 slot.load3|Charger Empl. 3
 slot.save3|Enregistrer Empl. 3
 slot.load4|Charger Empl. 4
@@ -6892,6 +6907,11 @@ search.found.many|{0} ajustes encontrados em Gr\u00e1ficos, Detalhe e Sistema. A
 slot.Load|Carregar
 slot.Save|Salvar
 slot.word|Slot
+slot.rename|Renomear configura\u00e7\u00e3o
+slot.hint|Clique duas vezes ou pressione F2 para renomear.
+slot.reset|Deixe o nome em branco para mostrar {0}.
+slot.cancel|Cancelar
+msg.slotInvalid|O arquivo profiles.json \u00e9 inv\u00e1lido.
 slot.load3|Carregar Slot 3
 slot.save3|Salvar Slot 3
 slot.load4|Carregar Slot 4
@@ -7233,6 +7253,11 @@ search.found.many|\u5728\u56fe\u5f62\u3001\u7ec6\u8282\u548c\u7cfb\u7edf\u4e2d\u
 slot.Load|\u8bfb\u53d6
 slot.Save|\u4fdd\u5b58
 slot.word|\u5b58\u6863\u69fd
+slot.rename|\u91cd\u547d\u540d\u914d\u7f6e
+slot.hint|\u53cc\u51fb\u6216\u6309 F2 \u91cd\u547d\u540d\u3002
+slot.reset|\u5c06\u540d\u79f0\u7559\u7a7a\u5373\u53ef\u663e\u793a\u201c{0}\u201d\u3002
+slot.cancel|\u53d6\u6d88
+msg.slotInvalid|profiles.json \u65e0\u6548\u3002
 slot.load3|\u8bfb\u53d6 \u5b58\u6863\u69fd 3
 slot.save3|\u4fdd\u5b58 \u5b58\u6863\u69fd 3
 slot.load4|\u8bfb\u53d6 \u5b58\u6863\u69fd 4
@@ -7577,6 +7602,11 @@ search.found.many|\u5728\u5716\u5f62\u3001\u7d30\u7bc0\u548c\u7cfb\u7d71\u4e2d\u
 slot.Load|\u8b80\u53d6
 slot.Save|\u5132\u5b58
 slot.word|\u5b58\u6a94\u69fd
+slot.rename|\u91cd\u65b0\u547d\u540d\u8a2d\u5b9a
+slot.hint|\u6309\u5169\u4e0b\u6216\u6309 F2 \u91cd\u65b0\u547d\u540d\u3002
+slot.reset|\u5c07\u540d\u7a31\u7559\u7a7a\u5373\u53ef\u986f\u793a\u300c{0}\u300d\u3002
+slot.cancel|\u53d6\u6d88
+msg.slotInvalid|profiles.json \u7121\u6548\u3002
 slot.load3|\u8b80\u53d6 \u5b58\u6a94\u69fd 3
 slot.save3|\u5132\u5b58 \u5b58\u6a94\u69fd 3
 slot.load4|\u8b80\u53d6 \u5b58\u6a94\u69fd 4
@@ -7922,6 +7952,11 @@ search.found.many|\uadf8\ub798\ud53d, \ub514\ud14c\uc77c, \uc2dc\uc2a4\ud15c\uc5
 slot.Load|\ubd88\ub7ec\uc624\uae30
 slot.Save|\uc800\uc7a5
 slot.word|\uc2ac\ub86f
+slot.rename|\uc124\uc815 \uc774\ub984 \ubcc0\uacbd
+slot.hint|\ub450 \ubc88 \ud074\ub9ad\ud558\uac70\ub098 F2 \ud0a4\ub97c \ub20c\ub7ec \uc774\ub984\uc744 \ubcc0\uacbd\ud558\uc138\uc694.
+slot.reset|\uc774\ub984\uc744 \ube44\uc6cc \ub450\uba74 {0}(\uc73c)\ub85c \ud45c\uc2dc\ub429\ub2c8\ub2e4.
+slot.cancel|\ucde8\uc18c
+msg.slotInvalid|profiles.json \ud30c\uc77c\uc774 \uc62c\ubc14\ub974\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4.
 slot.load3|\ubd88\ub7ec\uc624\uae30 \uc2ac\ub86f 3
 slot.save3|\uc800\uc7a5 \uc2ac\ub86f 3
 slot.load4|\ubd88\ub7ec\uc624\uae30 \uc2ac\ub86f 4
@@ -8266,6 +8301,11 @@ search.found.many|\u30b0\u30e9\u30d5\u30a3\u30c3\u30af\u3001\u8a73\u7d30\u3001\u
 slot.Load|\u30ed\u30fc\u30c9
 slot.Save|\u30bb\u30fc\u30d6
 slot.word|\u30b9\u30ed\u30c3\u30c8
+slot.rename|\u8a2d\u5b9a\u540d\u3092\u5909\u66f4
+slot.hint|\u30c0\u30d6\u30eb\u30af\u30ea\u30c3\u30af\u307e\u305f\u306f F2 \u30ad\u30fc\u3067\u540d\u524d\u3092\u5909\u66f4\u3057\u307e\u3059\u3002
+slot.reset|\u540d\u524d\u3092\u7a7a\u6b04\u306b\u3059\u308b\u3068\u300c{0}\u300d\u3068\u8868\u793a\u3055\u308c\u307e\u3059\u3002
+slot.cancel|\u30ad\u30e3\u30f3\u30bb\u30eb
+msg.slotInvalid|profiles.json \u304c\u7121\u52b9\u3067\u3059\u3002
 slot.load3|\u30ed\u30fc\u30c9 \u30b9\u30ed\u30c3\u30c8 3
 slot.save3|\u30bb\u30fc\u30d6 \u30b9\u30ed\u30c3\u30c8 3
 slot.load4|\u30ed\u30fc\u30c9 \u30b9\u30ed\u30c3\u30c8 4
@@ -8611,6 +8651,11 @@ search.found.many|\u041d\u0430\u0439\u0434\u0435\u043d\u043e \u043d\u0430\u0441\
 slot.Load|\u0417\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c
 slot.Save|\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c
 slot.word|\u0441\u043b\u043e\u0442
+slot.rename|\u041f\u0435\u0440\u0435\u0438\u043c\u0435\u043d\u043e\u0432\u0430\u0442\u044c \u043d\u0430\u0431\u043e\u0440 \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043a
+slot.hint|\u0414\u0432\u0430\u0436\u0434\u044b \u0449\u0451\u043b\u043a\u043d\u0438\u0442\u0435 \u0438\u043b\u0438 \u043d\u0430\u0436\u043c\u0438\u0442\u0435 F2, \u0447\u0442\u043e\u0431\u044b \u043f\u0435\u0440\u0435\u0438\u043c\u0435\u043d\u043e\u0432\u0430\u0442\u044c.
+slot.reset|\u041e\u0441\u0442\u0430\u0432\u044c\u0442\u0435 \u043f\u043e\u043b\u0435 \u043f\u0443\u0441\u0442\u044b\u043c, \u0447\u0442\u043e\u0431\u044b \u043e\u0442\u043e\u0431\u0440\u0430\u0436\u0430\u043b\u043e\u0441\u044c \u00ab{0}\u00bb.
+slot.cancel|\u041e\u0442\u043c\u0435\u043d\u0430
+msg.slotInvalid|\u041d\u0435\u043a\u043e\u0440\u0440\u0435\u043a\u0442\u043d\u044b\u0439 \u0444\u0430\u0439\u043b profiles.json.
 slot.load3|\u0417\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u0441\u043b\u043e\u0442 3
 slot.save3|\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u043b\u043e\u0442 3
 slot.load4|\u0417\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044c \u0441\u043b\u043e\u0442 4
@@ -8955,6 +9000,11 @@ search.found.many|{0} Einstellungen in Grafik, Details und System gefunden. \u00
 slot.Load|Laden
 slot.Save|Speichern
 slot.word|Slot
+slot.rename|Konfiguration umbenennen
+slot.hint|Zum Umbenennen doppelklicken oder F2 dr\u00fccken.
+slot.reset|Bei leerem Namen wird \u201e{0}\u201c angezeigt.
+slot.cancel|Abbrechen
+msg.slotInvalid|Ung\u00fcltige Datei profiles.json.
 slot.load3|Laden Slot 3
 slot.save3|Speichern Slot 3
 slot.load4|Laden Slot 4
@@ -9300,6 +9350,11 @@ search.found.many|{0} ayar Grafik, Ayr\u0131nt\u0131 ve Sistem sayfalar\u0131nda
 slot.Load|Y\u00fckle
 slot.Save|Kaydet
 slot.word|Yuva
+slot.rename|Kurulumu yeniden adland\u0131r
+slot.hint|Yeniden adland\u0131rmak i\u00e7in \u00e7ift t\u0131kla veya F2\u2019ye bas.
+slot.reset|{0} g\u00f6r\u00fcnmesi i\u00e7in ad\u0131 bo\u015f b\u0131rak.
+slot.cancel|\u0130ptal
+msg.slotInvalid|profiles.json ge\u00e7ersiz.
 slot.load3|Y\u00fckle Yuva 3
 slot.save3|Kaydet Yuva 3
 slot.load4|Y\u00fckle Yuva 4
@@ -14000,14 +14055,52 @@ $uiSlotNote = New-Tb '' 12 'MutedBrush'; $uiSlotNote.Margin = '0,0,4,10'; $uiSlo
 $slCard = New-Card '0'; $slGrid = New-Object Windows.Controls.Primitives.UniformGrid; $slGrid.Columns = 1; $slCard.Child = $slGrid
 [void]$slCol.Children.Add((Set-Cell $slCard 0 1))
 function Get-ProfileSlots {
-    $slots = @{ Slot1 = $null; Slot2 = $null; Slot3 = $null; Slot4 = $null; Slot5 = $null }
-    try {
-        if (Test-Path -LiteralPath $ProfFile) {
-            $o = Get-Content -LiteralPath $ProfFile -Raw | ConvertFrom-Json
-            foreach ($nm in 'Slot1', 'Slot2', 'Slot3', 'Slot4', 'Slot5') { if ($o.$nm -and $o.$nm.Settings) { $slots[$nm] = $o.$nm } }
-        }
-    } catch { }
+    if (![IO.File]::Exists($ProfFile)) { return [pscustomobject]@{} }
+    # Keep ISO-looking names as strings on PowerShell versions that support DateKind.
+    $options = @{}
+    if ($PSVersionTable.PSVersion -ge [version]'7.5') { $options.DateKind = 'String' }
+    $slots = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($ProfFile)) @options
+    if ($slots -isnot [pscustomobject]) { throw (TL 'msg.slotInvalid' 'Invalid profiles.json') }
     $slots
+}
+function Write-ProfileSlots($slots) {
+    # Replace the complete file only after the new copy is on disk.
+    $tmp = "$ProfFile.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [IO.File]::WriteAllText($tmp, ($slots | ConvertTo-Json -Depth 5), [Text.Encoding]::UTF8)
+        if ([IO.File]::Exists($ProfFile)) { [IO.File]::Replace($tmp, $ProfFile, [NullString]::Value) }
+        else { [IO.File]::Move($tmp, $ProfFile) }
+    } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
+    Update-SlotButtons
+}
+function Rename-ProfileSlot([int]$num) {
+    $key = "Slot$num"
+    try {
+        $slot = (Get-ProfileSlots).$key
+        if (!$slot.Settings) { return }
+        $dlg = New-UiDialog (T 'slot.rename') 460
+        $panel = New-Stack
+        $box = New-Object Windows.Controls.TextBox
+        $box.Text = [string]$slot.Name; $box.MaxLength = 64
+        [Windows.Automation.AutomationProperties]::SetName($box, $dlg.Win.Title)
+        $hint = New-Tb ((T 'slot.reset') -f "$(T 'slot.word') $num") 13 'MutedBrush' -Wrap
+        $hint.Margin = '0,8,0,0'
+        [void]$dlg.Body.Children.Add((Add-Kids $panel @($box, $hint)))
+        $dlg.Win.Tag = $box
+        $dlg.Win.Add_ContentRendered({ [void]$this.Tag.Focus(); $this.Tag.SelectAll() })
+        [void](Add-DialogButton $dlg (T 'slot.cancel') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+        $save = Add-DialogButton $dlg (T 'slot.Save') 'BtnAccent' { [Windows.Window]::GetWindow($this).DialogResult = $true }
+        $save.IsDefault = $true
+        if (!$dlg.Win.ShowDialog()) { return }
+        $name = $box.Text.Trim()
+        if ($name -ceq [string]$slot.Name) { return }
+        # A second launcher may have saved another setup while the dialog was open.
+        $slots = Get-ProfileSlots
+        if (!$slots.$key.Settings) { Update-SlotButtons; return }
+        if ($name) { $slots.$key | Add-Member -NotePropertyName Name -NotePropertyValue $name -Force }
+        else { $slots.$key.PSObject.Properties.Remove('Name') }
+        Write-ProfileSlots $slots
+    } catch { Show-Msg ((TL 'msg.slotFail' 'Could not save the slot: {0}') -f $_.Exception.Message) 'OK' 'Warning' | Out-Null }
 }
 $script:uiSlots = @()
 for ($k = 1; $k -le 5; $k++) {
@@ -14016,6 +14109,13 @@ for ($k = 1; $k -le 5; $k++) {
     $dotE = New-Object Windows.Shapes.Ellipse; $dotE.Width = 8; $dotE.Height = 8; $dotE.VerticalAlignment = 'Center'; $dotE.Margin = '0,0,14,0'
     $cs = New-Stack; $cs.VerticalAlignment = 'Center'
     $nm = New-Tb '' 14 'TextBrush' 'SemiBold'
+    $nm.Tag = $k; $nm.TextTrimming = 'CharacterEllipsis'; $nm.FocusVisualStyle = Sty 'FocusRing'
+    $nm.Add_MouseLeftButtonDown({ param($sender, $ev)
+        if ($sender.Focusable -and $ev.ClickCount -eq 2) { $ev.Handled = $true; Rename-ProfileSlot $sender.Tag }
+    })
+    $nm.Add_KeyDown({ param($sender, $ev)
+        if ($ev.Key -in 'F2','Return') { $ev.Handled = $true; Rename-ProfileSlot $sender.Tag }
+    })
     $st = New-Tb '' 12.5 'MutedBrush'; $st.Margin = '0,2,0,0'; $st.TextTrimming = 'CharacterEllipsis'
     [void](Add-Kids $cs @($nm, $st))
     $bt = New-Stack 'Horizontal'; $bt.VerticalAlignment = 'Center'; $bt.Margin = '12,0,0,0'
@@ -14030,16 +14130,24 @@ for ($k = 1; $k -le 5; $k++) {
     $script:uiSlots += [pscustomobject]@{ Num = $k; Name = $nm; Dot = $dotE; State = $st; Load = $lb; Save = $sb }
 }
 function Update-SlotButtons {
-    $slots = Get-ProfileSlots
+    try { $slots = Get-ProfileSlots } catch { $slots = $null }
     foreach ($u in $script:uiSlots) {
-        $sl = $slots["Slot$($u.Num)"]
-        $u.Name.Text = "$(T 'slot.word') $($u.Num)"
-        if ($sl) {
+        $sl = $slots."Slot$($u.Num)"
+        $fallback = "$(T 'slot.word') $($u.Num)"
+        $u.Name.Text = $fallback
+        $u.Name.Focusable = [bool]$sl.Settings
+        if ($sl.Settings) {
+            if ($sl.Name) { $u.Name.Text = [string]$sl.Name }
+            $u.Name.Cursor = 'Hand'
+            $u.Name.ToolTip = "$($u.Name.Text)`n$(T 'slot.hint')"
+            [Windows.Automation.AutomationProperties]::SetHelpText($u.Name, (T 'slot.hint'))
             $when = ''; try { $when = ([datetime]$sl.Saved).ToString('yyyy-MM-dd  HH:mm') } catch { }
             $u.State.Text = $(if ($when) { (TL 'ui.slotSaved' 'Saved {0}') -f $when } else { TL 'ui.slotFull' 'Saved' })
             $u.State.ToolTip = "$($sl.Profile)"
             Res $u.Dot 'Fill' 'AccentBrush'; $u.Load.IsEnabled = $true
         } else {
+            $u.Name.ToolTip = $null; $u.Name.Cursor = $null
+            [Windows.Automation.AutomationProperties]::SetHelpText($u.Name, '')
             $u.State.Text = TL 'ui.slotEmpty' 'Empty'
             $u.State.ToolTip = $null
             Res $u.Dot 'Fill' 'Surface3Brush'; $u.Load.IsEnabled = $false
@@ -14051,20 +14159,20 @@ function Save-ProfileSlot($num) {
     $set = [ordered]@{}
     foreach ($k in ($choices.Keys | Where-Object { $_ -ne 'Theme' -and $_ -ne 'Language' -and $_ -ne 'AutoHideHelp' } | Sort-Object)) { $set[$k] = [string]$s[$k] }
     if ($set.CrashData -eq 'Next game') { $set.Remove('CrashData') }
-    $slots = Get-ProfileSlots
-    $all = [ordered]@{}
-    foreach ($nm in 'Slot1', 'Slot2', 'Slot3', 'Slot4', 'Slot5') { if ($slots[$nm]) { $all[$nm] = $slots[$nm] } }
     $extra = Get-UserSwitches $xt.Text
-    $all["Slot$num"] = [ordered]@{ Profile = [string]$s.Profile; Extra = $extra; Settings = $set; Saved = (Get-Date -Format s) }
-    try { $all | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ProfFile -Encoding UTF8 }
-    catch { Show-Msg ((TL 'msg.slotFail' 'Could not save the slot: {0}') -f $_.Exception.Message) 'OK' 'Warning' | Out-Null; return }
-    Update-SlotButtons
+    try {
+        $slots = Get-ProfileSlots
+        $slot = [ordered]@{ Profile = [string]$s.Profile; Extra = $extra; Settings = $set; Saved = (Get-Date -Format s) }
+        if ($slots."Slot$num".Name) { $slot.Name = $slots."Slot$num".Name }
+        $slots | Add-Member -NotePropertyName "Slot$num" -NotePropertyValue $slot -Force
+        Write-ProfileSlots $slots
+    } catch { Show-Msg ((TL 'msg.slotFail' 'Could not save the slot: {0}') -f $_.Exception.Message) 'OK' 'Warning' | Out-Null; return }
     $uiSlotNote.Text = (TL 'msg.slotSaved' 'Saved the current choices to Slot {0}.') -f $num
     Show-Toast $uiSlotNote.Text 'E74E'
 }
 function Restore-ProfileSlot($num) {
-    $slot = (Get-ProfileSlots)["Slot$num"]
-    if (-not $slot) { Show-Msg ((TL 'msg.slotEmpty' 'Slot {0} is empty. Set things up the way you like, then click Save Slot {0} first.') -f $num) | Out-Null; return }
+    try { $slot = (Get-ProfileSlots)."Slot$num" } catch { $slot = $null }
+    if (-not $slot.Settings) { Show-Msg ((TL 'msg.slotEmpty' 'Slot {0} is empty. Set things up the way you like, then click Save Slot {0} first.') -f $num) | Out-Null; return }
     $script:ready = $false
     try {
         # Slots from earlier launchers predate the profile selector.
