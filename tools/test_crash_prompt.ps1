@@ -121,6 +121,42 @@ try {
         Check-Case 'YesNoCancel' 0 0
         if ($lastText -notmatch $case.Match -or $offers) { throw "Missing or misclassified diagnosis $lastText" }
     }
+    # Keep the first same-run refusal with its own counters, even outside the final MiB.
+    $esc = [char]27
+    $first = "streamed memory: the host refused to commit pages of the arena len=0x730000 win32_error${esc}[0m=${esc}[0m1455 system_committed_bytes=3145728 system_commit_limit_bytes=4194304"
+    $later = "$commit len=0xb0000 system_committed_bytes=5242880 system_commit_limit_bytes=6291456"
+    $allocation = 'memory allocation of 3998691 bytes failed'
+    $padding = (('x' * 127) + "`n") * 17000
+    foreach ($end in $allocation,"$later`n$allocation") {
+        Reset-Case @('Cancel')
+        [IO.File]::WriteAllText($log, "$first`n$padding$end")
+        Ask-CrashUpload
+        Check-Case 'YesNoCancel' 0 0
+        if ($lastText -notmatch '1455' -or $lastText -notmatch '7536640' -or $lastText -notmatch '3998691' -or
+            $lastText -notmatch '3[.,]0.*4[.,]0 MiB' -or $lastText -match '720896|win32_error') {
+            throw 'Lost or mixed the first refused request and system commit sample'
+        }
+    }
+    foreach ($other in "$allocation`n$commit","$commit`njaxe: unhandled exception","$commit`ncommand list close failed",
+                       "win32_error=1455`nthe host refused to commit pages of the arena`n$allocation") {
+        if (Get-LaunchDiagnosis $other) { throw 'Reported an unpaired or later refusal' }
+    }
+    foreach ($other in "Error: no replacement shaders: unrelated`n$padding$allocation",
+                       "$first`n$padding`ntitle: suspending (window closed)",
+                       "$first`n$padding`ncommand list close failed") {
+        Reset-Case
+        [IO.File]::WriteAllText($log, $other)
+        Ask-CrashUpload
+        Check-Case '' 0 0
+    }
+    # A missing middle must not turn two partial lines into a matching refusal.
+    $part = 'the host refused to commit pages of the arena'
+    $head = ('a' * (1MB - $part.Length)) + $part
+    $end = " win32_error=1455`n$allocation`n"
+    [IO.File]::WriteAllText($log, $head + "`nignored`n" + $end + ('t' * (1MB - $end.Length)))
+    $prefix = ''
+    $tail = Read-CrashRunTail (Get-Item -LiteralPath $log) ([ref]$prefix)
+    if (Get-LaunchDiagnosis $tail $prefix) { throw 'Joined a split refusal across a gap' }
     Reset-Case @('Cancel')
     [IO.File]::WriteAllText($log,"jaxe: unhandled exception`nmemory allocation of 3395589 bytes failed")
     Ask-CrashUpload
