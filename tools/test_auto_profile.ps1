@@ -72,7 +72,12 @@ if ($Wpf) {
             Save-Settings $s
             if ((Load-Settings).ProfileRules -ne 'Updated') { throw 'Opt-in lost on restart' }
             $s.Profile = 'Auto'
+            Select-Page $pSy.Index
+            $optimizer = $boxes.ShaderOptimizer
+            if ($optimizer.SelectedItem.Tag -ne 'Auto') { throw 'Upgrade missed optimizer default' }
+            $optimizer.SelectedIndex = 3
             Save-ProfileSlot 1
+            $optimizer.SelectedIndex = 0
             $rules.SelectedIndex = 0
             Assert-AdapterNotice $true
             if ($hw.Gen -ne 'RDNA4' -or (Get-Launch $hw $s).Game.resolution -ne 'default') { throw 'Classic failed to restore the prior output' }
@@ -80,31 +85,42 @@ if ($Wpf) {
             Restore-ProfileSlot 1
             Assert-AdapterNotice $false
             if ($s.Profile -ne 'Auto' -or $s.ProfileRules -ne 'Updated' -or $hw.Gen -ne 'RDNA3') { throw 'Lost updated slot' }
+            if ($optimizer.SelectedItem.Tag -ne 'PLACE') { throw 'Saved optimizer lost' }
             $oldSlot = '{"Slot1":{"Profile":"RX 9000","Settings":{"Resolution":"Profile","FrameRate":"Profile"}}}'
             [IO.File]::WriteAllText($ProfFile,$oldSlot)
             Restore-ProfileSlot 1
             if ((Load-Settings).ProfileRules -ne 'Classic' -or $hw.Gen -ne 'RDNA4' -or
                 [IO.File]::ReadAllText($ProfFile) -cne $oldSlot) { throw 'Old slot was reinterpreted or rewritten' }
             Assert-AdapterNotice $true
+            if ($optimizer.SelectedItem.Tag -ne 'Auto') { throw 'Legacy slot inherited a trial' }
+            $optimizer.SelectedIndex = 4
             $answer = 'Yes'
             $autoBtn.RaiseEvent([Windows.RoutedEventArgs]::new($click))
             Assert-AdapterNotice $false
             if ($s.ProfileRules -ne 'Updated' -or $hw.Gen -ne 'RDNA3' -or $s.FrameGen -ne 'Off' -or $s.Profile -ne 'Auto') {
                 throw 'Confirmed Detect failed to apply the updated profile'
             }
+            if ((Load-Settings).ShaderOptimizer -ne 'Auto') { throw 'Detect did not reset the optimizer' }
             $export = Join-Path $fixture 'export.jaxe.ini'
             Write-LauncherSettings $s $export
             $lines = [IO.File]::ReadAllLines($export)
             if ('ProfileRules=Updated' -notin $lines) { throw 'Export lost profile rules' }
-            $import = [ordered]@{ ProfileRules='Updated'; Extra='keep' }
-            [IO.File]::WriteAllLines($export,[string[]]($lines | Where-Object { $_ -notlike 'ProfileRules=*' }))
+            if ('ShaderOptimizer=Auto' -notin $lines) { throw 'Export lost optimizer' }
+            $import = [ordered]@{ ProfileRules='Updated'; Extra='keep'; ShaderOptimizer='Combined' }
+            [IO.File]::WriteAllLines($export,[string[]]($lines | Where-Object { $_ -notmatch '^(ProfileRules|ShaderOptimizer)=' }))
             [void](Import-LauncherSettings $import $export)
+            if ($import.ShaderOptimizer -ne 'Auto') { throw 'Legacy export inherited a trial' }
             if ($import.ProfileRules -ne 'Classic') { throw 'Old export did not select Classic' }
             [IO.File]::WriteAllLines($export,$lines)
             [void](Import-LauncherSettings $import $export)
             if ($import.ProfileRules -ne 'Updated') { throw 'New export lost opt-in' }
+            $import.ShaderOptimizer = 'PLACE'
+            [IO.File]::WriteAllLines($export,[string[]]@('Resolution=Profile','UpscaleQuality=Profile','FrameRate=Profile','ProfileRules=Updated'))
+            [void](Import-LauncherSettings $import $export)
+            if ($import.ShaderOptimizer -ne 'PLACE') { throw 'Display settings changed optimizer' }
             [IO.File]::WriteAllLines($export,[string[]]@('Resolution=invalid','UpscaleQuality=Native','FrameRate=45','Extra=replace'))
             [void](Import-LauncherSettings $import $export)
+            if ($import.ShaderOptimizer -ne 'PLACE') { throw 'Partial import changed optimizer' }
             if ($import.ProfileRules -ne 'Updated' -or $import.FrameRate -ne '45' -or $import.Extra -ne 'keep') {
                 throw 'Partial import changed profile rules or bypassed the choice list'
             }
@@ -131,7 +147,8 @@ if ($Wpf) {
         $s.FrameRate='45'; Set-Val FrameRate
         foreach ($lang in $LangShow.Keys) {
             if ($lang -eq 'English') { continue }
-            foreach ($key in 'ui.profLowNote','ui.smallCard','ui.seriesSNoFg','ui.profileReset','lbl.ProfileRules','help.ProfileRules','opt.Classic','opt.Updated','ui.confirmDetect') {
+            foreach ($key in 'ui.profLowNote','ui.smallCard','ui.seriesSNoFg','ui.profileReset','lbl.ProfileRules','help.ProfileRules','opt.Classic','opt.Updated','ui.confirmDetect',
+                'lbl.ShaderOptimizer','help.ShaderOptimizer','opt.Original','opt.Combined','probe.newest','probe.override') {
                 if (!$script:i18n[$lang][$key]) { throw "Missing $key in $lang" }
             }
         }
@@ -323,6 +340,7 @@ try {
         Save-Settings $s
         $s = Load-Settings
         $launch = Get-Launch $hw $s
+        Assert-Pick ($s.ShaderOptimizer -ceq 'Auto' -and $launch.Env.JAXE_PROBE_OPT -ceq 'auto') "legacy optimizer defaults to Auto with NoGui=$noWindow"
         Assert-Pick ($s.ProfileRules -eq 'Classic' -and $launch.Game.resolution -eq '2560x1440' -and
             $launch.Game.upscaler_mode -eq 'default' -and $launch.Game.frame_rate -eq '60') "legacy Profile survives upgrade and restart with NoGui=$noWindow"
     }

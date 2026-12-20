@@ -385,6 +385,7 @@ function Get-Hardware {
 }
 
 $Defaults = [ordered]@{
+    ShaderOptimizer = 'Auto'
     UploadMode = 'Auto'; DirectObjects = 'Auto'; DirectPieces = 'Off'; UploadReserve = 'Off'
     LensEffects = 'Native'; StarburstStrength = '100%'; GhostStrength = '100%'
     LensBloom = 'Native'; LensPrecision = 'Default'; LensExposure = 'Default'
@@ -592,7 +593,7 @@ function Get-ProfileDisplay($hw, $s, $bounds = [System.Windows.Forms.Screen]::Pr
 # Get-Launch resolves them after the GPU check and on later hardware changes.
 function Reset-AutoSettings($s) {
     foreach ($key in 'ProfileRules','Profile','Console','Resolution','Upscaler','UpscaleQuality','Taa','FsrVersion',
-        'FrameRate','FrameGen','AmdNrFgMode','AntiLag','Compile','CrashFix','CrashData','Window','StreamBudget') {
+        'FrameRate','FrameGen','AmdNrFgMode','AntiLag','Compile','ShaderOptimizer','CrashFix','CrashData','Window','StreamBudget') {
         $s[$key] = $Defaults[$key]
     }
     foreach ($key in @($s.Keys)) { if ($key -like 'D_*') { $s[$key] = 'Profile' } }
@@ -1778,6 +1779,16 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # Native half multiply-add on current RX 7000 builds. Keep the RX 6000
     # mask intact. The engine checks native 16-bit support before lowering.
     if ($rdna -and $hw.Gen -eq 'RDNA3') { $e.JAXE_SHADER_OPT = $e.JAXE_SHADER_OPT -bor 0x1000000 }
+    # Extra still wins below. These passes affect only the screen probe shader.
+    if (!$oldEngine) {
+        $e.JAXE_PROBE_OPT = switch ([string]$s.ShaderOptimizer) {
+            'Original'    { 'base' }
+            'Split Joins' { 'split' }
+            'PLACE'       { 'place' }
+            'Combined'    { 'both' }
+            default       { 'auto' }
+        }
+    }
     Set-UploadPolicy $s $e
     # The automatic frame reset after loads (flicker cure) only with 12 GB+: it makes the renderer's resources again,
     # and on 8 GB cards testers saw the frame rate fall after such a change.
@@ -5284,11 +5295,13 @@ function Import-LauncherSettings($settings, [string]$path) {
         $pick = $choices[$key] | Where-Object { $_ -eq $value -or (Remove-Star $_) -eq (Remove-Star $value) } | Select-Object -First 1
         if ($null -ne $pick) { $accepted[$key] = $pick }
     }
-    # Older complete exports predate the selector. A partial import must not
-    # switch profiles just because the file contains unrelated settings.
-    if (!$accepted.Contains('ProfileRules') -and $accepted.Contains('Resolution') -and
-        $accepted.Contains('UpscaleQuality') -and $accepted.Contains('FrameRate')) {
-        $settings.ProfileRules = 'Classic'
+    # Earlier full exports predate these selectors. Partial imports leave
+    # unrelated choices intact.
+    if ($accepted.Contains('Resolution') -and $accepted.Contains('UpscaleQuality') -and $accepted.Contains('FrameRate')) {
+        if (!$accepted.Contains('ProfileRules')) { $settings.ProfileRules = 'Classic' }
+        if ($accepted.Contains('Compile') -and !$accepted.Contains('ShaderOptimizer')) {
+            $settings.ShaderOptimizer = $Defaults.ShaderOptimizer
+        }
     }
     foreach ($key in $accepted.Keys) { $settings[$key] = $accepted[$key] }
     $accepted.Count
@@ -6235,6 +6248,8 @@ ui.profileReset|Elegir una tarjeta restablece los ajustes del perfil. Las correc
 lbl.ProfileRules|Perfiles autom\u00e1ticos
 opt.Classic|Cl\u00e1sico
 opt.Updated|Actualizado
+opt.Original|Original
+opt.Combined|Combinado
 help.ProfileRules|El modo cl\u00e1sico conserva los ajustes autom\u00e1ticos anteriores. El actualizado usa la GPU del motor y ajusta detalle, resoluci\u00f3n, escala y l\u00edmite de FPS. Puedes volver al modo cl\u00e1sico sin perder tus ajustes manuales.
 ui.confirmDetect|\u00bfRestablecer gr\u00e1ficos, detalle, l\u00edmite de FPS y generaci\u00f3n de fotogramas con el perfil actualizado? Para conservar tus ajustes, usa Gr\u00e1ficos > Perfiles autom\u00e1ticos.
 play.prof.High end|Gama alta \u2014 Series X\nDetalle completo y trazado de rayos, 1080p, FSR 4 nativo (solo antialiasing), tope de 60 fps. Para tarjetas de 12 GB+ y 24 GB+ de RAM.
@@ -6298,6 +6313,7 @@ lbl.FirstPerson|Vista en primera persona
 lbl.Overlay|Panel F9 al iniciar
 lbl.Compile|Compilar shaders al jugar
 lbl.CompileThreads|Hilos de compilaci\u00f3n
+lbl.ShaderOptimizer|Optimizador de shaders
 lbl.ModMenu|Men\u00fa de mods (VISE, F5)
 lbl.Intro|Pantallas de inicio
 lbl.Ultimate|Edici\u00f3n Ultimate
@@ -6314,6 +6330,9 @@ help.FrameGen|Fotogramas extra generados entre los del juego: movimiento m\u00e1
 help.AntiLag|AMD Radeon Anti-Lag 2: menos retardo entre tu entrada y la imagen.\nSolo tarjetas AMD con controlador de 2024 o posterior (RX 6000 en adelante). Funciona con Frame generation Off o FSR 2x (para 60 estables: frame rate '30 game, 60 shown' con Frame generation FSR 2x); no con XeSS, ANR ni la generaci\u00f3n de fotogramas de OptiScaler.
 help.CrashFix|Correcci\u00f3n para tarjetas AMD que se cierran con 'device removed' unos segundos despu\u00e9s de entrar al mundo (sobre todo RX 6000; tambi\u00e9n ayud\u00f3 a una RX 9000 en la tienda de armas).\nAuto: activada en RX 6000. On: en toda tarjeta AMD: el\u00edgela si el juego se cierra en la tienda de armas, al bucear o en el campo de tiro (puede hacer parpadear las sombras en RX 9000). El primer inicio tras un cambio reconstruye los shaders. Off: solo si da problemas. Sin efecto en NVIDIA o Intel.
 help.CompileThreads|Elige cu\u00e1ntos hilos de CPU se usan al compilar shaders y al jugar. Auto se adapta a la CPU y la GPU. Max usa hasta 32 hilos, Fewer cerca de la mitad y Few una cuarta parte. La memoria y el controlador pueden limitar el uso. Si la compilaci\u00f3n falla, prueba Few.
+help.ShaderOptimizer|Auto aplica PLACE al shader de sondas de luz en las RX 6000. El resto de las GPU conserva sus ajustes habituales. Original omite las funciones experimentales. Combinado aplica PLACE y despu\u00e9s Split Joins.
+probe.newest|Requiere el motor actual.
+probe.override|JAXE_PROBE_OPT en los ajustes avanzados controla esta opci\u00f3n.
 help.DepthOfField|La profundidad de campo del juego (el fondo o el primer plano se desenfocan alrededor de lo enfocado, al apuntar, en escenas y en la c\u00e1mara del tel\u00e9fono). Desactivada por defecto: todo n\u00edtido. Cambiarla reconstruye unos pocos shaders una vez (segundos).
 help.Window|Borderless: llena la pantalla sin cambiar el modo de pantalla (lo mejor con Alt+Tab). Fullscreen: toma la pantalla. Windowed: una ventana normal.\nBorderless (No Signal fix): solo para monitores de 240Hz+ que se quedan en negro ('No Signal') en el juego: hace que Windows siga componiendo la imagen (algo menos fluido).
 help.Controls|Auto: rat\u00f3n y teclado con apuntado 1:1 hasta que se use un mando. Mouse and keyboard: siempre. Controller only: rat\u00f3n y teclado desactivados.\nF10 > Controls reasigna teclas en el juego.
@@ -6577,6 +6596,8 @@ ui.profileReset|Choisir une carte r\u00e9initialise les r\u00e9glages du profil.
 lbl.ProfileRules|Profils automatiques
 opt.Classic|Classique
 opt.Updated|Actualis\u00e9
+opt.Original|Original
+opt.Combined|Combin\u00e9
 help.ProfileRules|Le mode classique conserve les anciens r\u00e9glages automatiques. Le mode actualis\u00e9 utilise le GPU du moteur et ajuste les d\u00e9tails, la r\u00e9solution, l\u2019\u00e9chelle et la limite d\u2019images par seconde. Vos choix manuels sont conserv\u00e9s.
 ui.confirmDetect|R\u00e9initialiser les graphismes, les d\u00e9tails, la limite d\u2019images par seconde et la g\u00e9n\u00e9ration d\u2019images avec le profil actualis\u00e9 ? Pour conserver vos choix, utilisez Graphismes > Profils automatiques.
 play.prof.High end|Haut de gamme \u2014 Series X\nD\u00e9tail complet et ray tracing, 1080p, FSR 4 en taille native (anti-aliasing seul), limite de 60 FPS. Pour cartes de 12 Go+ et 24 Go+ de RAM.
@@ -6640,6 +6661,7 @@ lbl.FirstPerson|Vue premi\u00e8re personne
 lbl.Overlay|Panneau F9 au lancement
 lbl.Compile|Compiler shaders en jeu
 lbl.CompileThreads|Threads de compilation
+lbl.ShaderOptimizer|Optimiseur de shaders
 lbl.ModMenu|Menu de mods (VISE, F5)
 lbl.Intro|\u00c9crans de d\u00e9marrage
 lbl.Ultimate|\u00c9dition Ultimate
@@ -6656,6 +6678,9 @@ help.FrameGen|Images suppl\u00e9mentaires g\u00e9n\u00e9r\u00e9es entre celles d
 help.AntiLag|AMD Radeon Anti-Lag 2 : moins de d\u00e9lai entre votre commande et l'image.\nCartes AMD avec pilote 2024 ou plus r\u00e9cent uniquement (RX 6000 et plus). Fonctionne avec Frame generation Off ou FSR 2x (pour 60 affich\u00e9s stables : cadence '30 game, 60 shown' avec Frame generation FSR 2x) ; pas avec XeSS, ANR ni la g\u00e9n\u00e9ration d'images d'OptiScaler.
 help.CrashFix|Correctif pour les cartes AMD qui plantent avec 'device removed' quelques secondes apr\u00e8s l'entr\u00e9e dans le monde (surtout RX 6000 ; a aussi aid\u00e9 une RX 9000 \u00e0 l'armurerie).\nAuto : activ\u00e9 sur RX 6000. On : toute carte AMD : \u00e0 choisir si le jeu plante \u00e0 l'armurerie, en plong\u00e9e ou au stand de tir (peut faire scintiller les ombres sur RX 9000). Le premier lancement apr\u00e8s un changement reconstruit les shaders. Off : seulement en cas de probl\u00e8me. Sans effet sur NVIDIA ou Intel.
 help.CompileThreads|R\u00e8gle le nombre de threads CPU pour la compilation des shaders et le jeu. Auto s\u2019adapte au CPU et au GPU. Max utilise jusqu\u2019\u00e0 32 threads, Fewer environ la moiti\u00e9 et Few un quart. La m\u00e9moire et le pilote peuvent limiter la compilation. En cas de plantage, essayez Few.
+help.ShaderOptimizer|Auto applique PLACE au shader des sondes de lumi\u00e8re sur les RX 6000. Les autres GPU gardent leurs r\u00e9glages habituels. Original d\u00e9sactive les passes exp\u00e9rimentales. Combin\u00e9 applique PLACE puis Split Joins.
+probe.newest|N\u00e9cessite le moteur actuel.
+probe.override|JAXE_PROBE_OPT dans les options avanc\u00e9es contr\u00f4le ce r\u00e9glage.
 help.DepthOfField|La profondeur de champ du jeu (l'arri\u00e8re-plan ou le premier plan flous autour de ce qui est net, en vis\u00e9e, en cin\u00e9matique et avec l'appareil photo du t\u00e9l\u00e9phone). D\u00e9sactiv\u00e9e par d\u00e9faut : tout est net. La changer reconstruit quelques shaders une fois (quelques secondes).
 help.Window|Borderless : remplit l'\u00e9cran sans changer le mode d'affichage (id\u00e9al avec Alt+Tab). Fullscreen : prend l'affichage. Windowed : une fen\u00eatre normale.\nBorderless (No Signal fix) : seulement pour les \u00e9crans 240Hz+ qui passent au noir ('No Signal') en jeu : Windows continue de composer l'image (un peu moins fluide).
 help.Controls|Auto : souris et clavier avec vis\u00e9e 1:1 jusqu'\u00e0 l'usage d'une manette. Mouse and keyboard : toujours. Controller only : souris et clavier d\u00e9sactiv\u00e9s.\nF10 > Controls r\u00e9assigne les touches en jeu.
@@ -6918,6 +6943,8 @@ ui.profileReset|Selecionar uma placa restaura os ajustes do perfil. As corre\u00
 lbl.ProfileRules|Perfis autom\u00e1ticos
 opt.Classic|Cl\u00e1ssico
 opt.Updated|Atualizado
+opt.Original|Original
+opt.Combined|Combinado
 help.ProfileRules|O modo cl\u00e1ssico mant\u00e9m os ajustes autom\u00e1ticos anteriores. O atualizado usa a GPU do motor e ajusta detalhes, resolu\u00e7\u00e3o, escala e limite de FPS. Suas escolhas manuais s\u00e3o mantidas.
 ui.confirmDetect|Redefinir gr\u00e1ficos, detalhes, limite de FPS e gera\u00e7\u00e3o de quadros com o perfil atualizado? Para manter suas escolhas, use Gr\u00e1ficos > Perfis autom\u00e1ticos.
 play.prof.High end|Alto desempenho \u2014 Series X\nDetalhe total e ray tracing, 1080p, FSR 4 em tamanho nativo (s\u00f3 antialiasing), limite de 60 FPS. Para placas de 12 GB+ e 24 GB+ de RAM.
@@ -6981,6 +7008,7 @@ lbl.FirstPerson|Primeira pessoa
 lbl.Overlay|Painel F9 ao iniciar
 lbl.Compile|Compila\u00e7\u00e3o de shaders
 lbl.CompileThreads|Threads de shaders
+lbl.ShaderOptimizer|Otimizador de shaders
 lbl.ModMenu|Menu de mods (VISE, F5)
 lbl.Intro|Telas de inicializa\u00e7\u00e3o
 lbl.Ultimate|Edi\u00e7\u00e3o Ultimate
@@ -6997,6 +7025,9 @@ help.FrameGen|Quadros extras gerados entre os do jogo: movimento mais fluido, n\
 help.AntiLag|AMD Radeon Anti-Lag 2: menos atraso entre o seu comando e a imagem.\nS\u00f3 placas AMD com driver de 2024 ou mais novo (RX 6000 em diante). Funciona com Frame generation Off ou FSR 2x (para 60 est\u00e1veis: frame rate '30 game, 60 shown' com Frame generation FSR 2x); n\u00e3o funciona com XeSS, ANR nem com a gera\u00e7\u00e3o de quadros do OptiScaler.
 help.CrashFix|Corre\u00e7\u00e3o para placas AMD que fecham com 'device removed' alguns segundos depois de entrar no mundo (principalmente RX 6000; tamb\u00e9m ajudou uma RX 9000 na loja de armas).\nAuto: ligada nas RX 6000. On: em toda placa AMD: escolha se o jogo fecha na loja de armas, ao mergulhar ou no estande de tiro (pode fazer sombras piscarem na RX 9000). A primeira inicializa\u00e7\u00e3o ap\u00f3s a troca refaz os shaders. Off: s\u00f3 se der problema. Sem efeito em NVIDIA ou Intel.
 help.CompileThreads|Define quantas threads da CPU s\u00e3o usadas para compilar shaders e jogar. Auto se adapta \u00e0 CPU e \u00e0 GPU. Max usa at\u00e9 32 threads, Fewer cerca de metade e Few um quarto. A mem\u00f3ria e o driver podem limitar o uso. Se a compila\u00e7\u00e3o falhar, tente Few.
+help.ShaderOptimizer|Auto aplica PLACE ao shader das sondas de luz nas RX 6000. Outras GPUs mant\u00eam os ajustes habituais. Original desativa as etapas experimentais. Combinado aplica PLACE e depois Split Joins.
+probe.newest|Requer o motor atual.
+probe.override|JAXE_PROBE_OPT nas op\u00e7\u00f5es avan\u00e7adas controla este ajuste.
 help.DepthOfField|A profundidade de campo do jogo (o fundo ou o primeiro plano ficam desfocados ao redor do que est\u00e1 em foco, ao mirar, em cenas e na c\u00e2mera do celular). Desligada por padr\u00e3o: tudo n\u00edtido. Mudar isso refaz alguns shaders uma vez (segundos).
 help.Window|Borderless: preenche a tela sem trocar o modo de v\u00eddeo (melhor com Alt+Tab). Fullscreen: assume a tela. Windowed: uma janela normal.\nBorderless (No Signal fix): s\u00f3 para monitores de 240Hz+ que ficam pretos ('No Signal') no jogo: mant\u00e9m o Windows compondo a imagem (um pouco menos fluido).
 help.Controls|Auto: mouse e teclado com mira 1:1 at\u00e9 usar um controle. Mouse and keyboard: sempre. Controller only: mouse e teclado desligados.\nF10 > Controls reatribui as teclas no jogo.
@@ -7259,6 +7290,8 @@ ui.profileReset|\u9009\u62e9\u663e\u5361\u4f1a\u91cd\u7f6e\u914d\u7f6e\u6587\u4e
 lbl.ProfileRules|\u81ea\u52a8\u914d\u7f6e
 opt.Classic|\u7ecf\u5178
 opt.Updated|\u65b0\u7248
+opt.Original|\u539f\u59cb
+opt.Combined|\u7ec4\u5408
 help.ProfileRules|\u7ecf\u5178\u6a21\u5f0f\u4fdd\u7559\u539f\u6765\u7684\u81ea\u52a8\u8bbe\u7f6e\u3002\u65b0\u7248\u4f7f\u7528\u5f15\u64ce\u9009\u4e2d\u7684 GPU\uff0c\u8c03\u6574\u7ec6\u8282\u3001\u5206\u8fa8\u7387\u3001\u6e32\u67d3\u6bd4\u4f8b\u548c\u5e27\u7387\u4e0a\u9650\u3002\u624b\u52a8\u9009\u62e9\u7684\u8bbe\u7f6e\u4f1a\u4fdd\u7559\u3002
 ui.confirmDetect|\u4f7f\u7528\u65b0\u7248\u914d\u7f6e\u91cd\u7f6e\u56fe\u5f62\u3001\u7ec6\u8282\u3001\u5e27\u7387\u4e0a\u9650\u548c\u5e27\u751f\u6210\u8bbe\u7f6e\uff1f\u5982\u9700\u4fdd\u7559\u624b\u52a8\u9009\u62e9\uff0c\u8bf7\u4f7f\u7528\u201c\u56fe\u5f62 > \u81ea\u52a8\u914d\u7f6e\u201d\u3002
 play.prof.High end|\u9ad8\u7aef \u2014 Series X\n\u6e38\u620f\u5b8c\u6574\u7ec6\u8282\u4e0e\u5149\u7ebf\u8ffd\u8e2a\uff0c1080p\uff0cFSR 4 \u539f\u751f\u5c3a\u5bf8\uff08\u4ec5\u6297\u952f\u9f7f\uff09\uff0c60 fps \u4e0a\u9650\u3002\u9002\u7528\u4e8e 12 GB+ \u663e\u5361\u300124 GB+ \u5185\u5b58\u3002
@@ -7321,6 +7354,7 @@ lbl.FirstPerson|\u7b2c\u4e00\u4eba\u79f0\u89c6\u89d2
 lbl.Overlay|\u542f\u52a8\u65f6\u663e\u793a F9 \u9762\u677f
 lbl.Compile|\u6e38\u620f\u4e2d\u7f16\u8bd1\u7740\u8272\u5668
 lbl.CompileThreads|\u7740\u8272\u5668\u7f16\u8bd1\u7ebf\u7a0b\u6570
+lbl.ShaderOptimizer|\u7740\u8272\u5668\u4f18\u5316\u5668
 lbl.ModMenu|Mod \u83dc\u5355 (VISE, F5)
 lbl.Intro|\u542f\u52a8\u753b\u9762
 lbl.Ultimate|\u7ec8\u6781\u7248
@@ -7352,6 +7386,9 @@ help.FrameGen|\u5728\u6e38\u620f\u81ea\u8eab\u7684\u5e27\u4e4b\u95f4\u63d2\u5165
 help.AntiLag|AMD Radeon Anti-Lag 2\uff1a\u964d\u4f4e\u8f93\u5165\u5230\u753b\u9762\u4e4b\u95f4\u7684\u5ef6\u8fdf\u3002\n\u4ec5\u9650\u9a71\u52a8\u4e3a 2024 \u5e74\u6216\u66f4\u65b0\u7248\u672c\u7684 AMD \u663e\u5361\uff08RX 6000 \u53ca\u4ee5\u4e0a\uff09\u3002\u53ef\u4e0e\u5e27\u751f\u6210 Off \u6216 FSR 2x \u642d\u914d\uff08\u8981\u7a33\u5b9a\u663e\u793a 60\uff1a\u5e27\u7387\u9009 '30 game, 60 shown' \u5e76\u642d\u914d\u5e27\u751f\u6210 FSR 2x\uff09\uff1b\u4e0d\u9002\u7528\u4e8e XeSS\u3001ANR \u6216 OptiScaler \u5e27\u751f\u6210\u3002
 help.CrashFix|\u4fee\u590d\u90e8\u5206 AMD \u663e\u5361\u8fdb\u5165\u6e38\u620f\u4e16\u754c\u51e0\u79d2\u540e\u51fa\u73b0 'device removed' \u5d29\u6e83\u7684\u95ee\u9898\uff08\u4e3b\u8981\u662f RX 6000\uff1bRX 9000 \u5728\u67aa\u5e97\u5904\u4e5f\u6709\u6539\u5584\uff09\u3002\nAuto\uff1aRX 6000 \u5f00\u542f\u3002On\uff1a\u6240\u6709 AMD \u663e\u5361\uff1a\u5982\u679c\u6e38\u620f\u5728\u67aa\u5e97\u3001\u6f5c\u6c34\u6216\u9776\u573a\u5d29\u6e83\u5c31\u9009\u5b83\uff08\u5728 RX 9000 \u4e0a\u53ef\u80fd\u5bfc\u81f4\u9634\u5f71\u95ea\u70c1\uff09\u3002\u66f4\u6539\u540e\u7684\u9996\u6b21\u542f\u52a8\u4f1a\u91cd\u65b0\u6784\u5efa\u7740\u8272\u5668\u3002Off\uff1a\u4ec5\u5728\u5b83\u5f15\u53d1\u95ee\u9898\u65f6\u4f7f\u7528\u3002\u5bf9 NVIDIA \u548c Intel \u65e0\u6548\u3002
 help.CompileThreads|\u8bbe\u7f6e\u9884\u7f16\u8bd1\u548c\u6e38\u620f\u4e2d\u7f16\u8bd1\u7740\u8272\u5668\u65f6\u4f7f\u7528\u7684 CPU \u7ebf\u7a0b\u6570\u3002Auto \u6839\u636e CPU \u548c GPU \u81ea\u52a8\u8c03\u6574\u3002Max \u6700\u591a\u4f7f\u7528 32 \u4e2a\u7ebf\u7a0b\uff0cFewer \u4f7f\u7528\u7ea6\u4e00\u534a\uff0cFew \u4f7f\u7528\u7ea6\u56db\u5206\u4e4b\u4e00\u3002\u5b9e\u9645\u6570\u91cf\u53d7\u5185\u5b58\u548c\u9a71\u52a8\u7a0b\u5e8f\u9650\u5236\u3002\u5982\u679c\u7f16\u8bd1\u65f6\u5d29\u6e83\uff0c\u8bf7\u5c1d\u8bd5 Few\u3002
+help.ShaderOptimizer|Auto \u5728 RX 6000 \u7cfb\u5217\u4e0a\u4e3a\u5149\u7167\u63a2\u9488\u7740\u8272\u5668\u542f\u7528 PLACE\u3002\n\u5176\u4ed6 GPU \u4fdd\u6301\u539f\u6709\u8bbe\u7f6e\u3002\u539f\u59cb\u6a21\u5f0f\u7981\u7528\u5b9e\u9a8c\u6027\u4f18\u5316\u3002\u7ec4\u5408\u6a21\u5f0f\u5148\u5e94\u7528 PLACE\uff0c\u518d\u5e94\u7528 Split Joins\u3002
+probe.newest|\u9700\u8981\u4f7f\u7528\u5f53\u524d\u7248\u672c\u7684\u5f15\u64ce\u3002
+probe.override|\u9ad8\u7ea7\u5f00\u5173\u4e2d\u7684 JAXE_PROBE_OPT \u63a7\u5236\u6b64\u8bbe\u7f6e\u3002
 help.DepthOfField|\u6e38\u620f\u7684\u666f\u6df1\u6548\u679c\uff08\u5728\u7784\u51c6\u3001\u8fc7\u573a\u52a8\u753b\u548c\u624b\u673a\u76f8\u673a\u4e2d\uff0c\u5bf9\u7126\u7269\u4f53\u5468\u56f4\u7684\u80cc\u666f\u6216\u524d\u666f\u4f1a\u88ab\u865a\u5316\uff09\u3002\u9ed8\u8ba4 Off\uff1a\u4e00\u5207\u90fd\u6e05\u6670\u3002\u66f4\u6539\u4f1a\u4e00\u6b21\u6027\u91cd\u65b0\u6784\u5efa\u5c11\u91cf\u7740\u8272\u5668\uff08\u51e0\u79d2\u949f\uff09\u3002
 help.Window|Borderless\uff1a\u94fa\u6ee1\u5c4f\u5e55\u4e14\u4e0d\u6539\u53d8\u663e\u793a\u6a21\u5f0f\uff08\u6700\u9002\u5408 Alt+Tab\uff09\u3002Fullscreen\uff1a\u72ec\u5360\u663e\u793a\u5668\u3002Windowed\uff1a\u666e\u901a\u7a97\u53e3\u3002\nBorderless (No Signal fix)\uff1a\u4ec5\u7528\u4e8e\u5728\u6e38\u620f\u4e2d\u4f1a\u9ed1\u5c4f\uff08'No Signal'\uff09\u7684 240Hz+ \u663e\u793a\u5668\uff1a\u8ba9 Windows \u6301\u7eed\u5408\u6210\u753b\u9762\uff08\u7565\u4e0d\u6d41\u7545\uff09\u3002
 help.Controls|Auto\uff1a\u9f20\u6807\u952e\u76d8 1:1 \u7784\u51c6\uff0c\u76f4\u5230\u4f7f\u7528\u624b\u67c4\u4e3a\u6b62\u3002Mouse and keyboard\uff1a\u59cb\u7ec8\u4f7f\u7528\u9f20\u6807\u952e\u76d8\u3002Controller only\uff1a\u5173\u95ed\u9f20\u6807\u952e\u76d8\u3002\nF10 > Controls \u53ef\u5728\u6e38\u620f\u4e2d\u91cd\u65b0\u7ed1\u5b9a\u6309\u952e\u3002
@@ -7603,6 +7640,8 @@ ui.profileReset|\u9078\u64c7\u986f\u793a\u5361\u6703\u91cd\u8a2d\u8a2d\u5b9a\u6a
 lbl.ProfileRules|\u81ea\u52d5\u8a2d\u5b9a\u6a94
 opt.Classic|\u7d93\u5178
 opt.Updated|\u65b0\u7248
+opt.Original|\u539f\u59cb
+opt.Combined|\u7d44\u5408
 help.ProfileRules|\u7d93\u5178\u6a21\u5f0f\u4fdd\u7559\u5148\u524d\u7684\u81ea\u52d5\u8a2d\u5b9a\u3002\u65b0\u7248\u4f7f\u7528\u5f15\u64ce\u9078\u53d6\u7684 GPU\uff0c\u8abf\u6574\u7d30\u7bc0\u3001\u89e3\u6790\u5ea6\u3001\u6e32\u67d3\u6bd4\u4f8b\u548c\u5e40\u7387\u4e0a\u9650\u3002\u624b\u52d5\u9078\u64c7\u7684\u8a2d\u5b9a\u6703\u4fdd\u7559\u3002
 ui.confirmDetect|\u4f7f\u7528\u65b0\u7248\u8a2d\u5b9a\u6a94\u91cd\u8a2d\u5716\u5f62\u3001\u7d30\u7bc0\u3001\u5e40\u7387\u4e0a\u9650\u548c\u5f71\u683c\u751f\u6210\u8a2d\u5b9a\u55ce\uff1f\u82e5\u8981\u4fdd\u7559\u624b\u52d5\u9078\u64c7\uff0c\u8acb\u4f7f\u7528\u300c\u5716\u5f62 > \u81ea\u52d5\u8a2d\u5b9a\u6a94\u300d\u3002
 play.prof.High end|\u9ad8\u968e \u2014 Series X\n\u904a\u6232\u5b8c\u6574\u7d30\u7bc0\u8207\u5149\u7dda\u8ffd\u8e64\uff0c1080p\uff0cFSR 4 \u539f\u751f\u5c3a\u5bf8\uff08\u50c5\u6297\u92f8\u9f52\uff09\uff0c60 fps \u4e0a\u9650\u3002\u9069\u7528\u65bc 12 GB+ \u986f\u793a\u5361\u300124 GB+ \u8a18\u61b6\u9ad4\u3002
@@ -7665,6 +7704,7 @@ lbl.FirstPerson|\u7b2c\u4e00\u4eba\u7a31\u8996\u89d2
 lbl.Overlay|\u555f\u52d5\u6642\u986f\u793a F9 \u9762\u677f
 lbl.Compile|\u904a\u6232\u4e2d\u7de8\u8b6f\u8457\u8272\u5668
 lbl.CompileThreads|\u8457\u8272\u5668\u7de8\u8b6f\u57f7\u884c\u7dd2\u6578
+lbl.ShaderOptimizer|\u8457\u8272\u5668\u6700\u4f73\u5316\u5de5\u5177
 lbl.ModMenu|Mod \u9078\u55ae (VISE, F5)
 lbl.Intro|\u555f\u52d5\u756b\u9762
 lbl.Ultimate|\u7d42\u6975\u7248
@@ -7696,6 +7736,9 @@ help.FrameGen|\u5728\u904a\u6232\u81ea\u8eab\u7684\u5e40\u4e4b\u9593\u63d2\u5165
 help.AntiLag|AMD Radeon Anti-Lag 2\uff1a\u964d\u4f4e\u8f38\u5165\u5230\u756b\u9762\u4e4b\u9593\u7684\u5ef6\u9072\u3002\n\u50c5\u9650\u9a45\u52d5\u7a0b\u5f0f\u70ba 2024 \u5e74\u6216\u66f4\u65b0\u7248\u672c\u7684 AMD \u986f\u793a\u5361\uff08RX 6000 \u53ca\u4ee5\u4e0a\uff09\u3002\u53ef\u8207\u5e40\u751f\u6210 Off \u6216 FSR 2x \u642d\u914d\uff08\u8981\u7a69\u5b9a\u986f\u793a 60\uff1a\u5e40\u7387\u9078 '30 game, 60 shown' \u4e26\u642d\u914d\u5e40\u751f\u6210 FSR 2x\uff09\uff1b\u4e0d\u9069\u7528\u65bc XeSS\u3001ANR \u6216 OptiScaler \u5e40\u751f\u6210\u3002
 help.CrashFix|\u4fee\u5fa9\u90e8\u5206 AMD \u986f\u793a\u5361\u9032\u5165\u904a\u6232\u4e16\u754c\u5e7e\u79d2\u5f8c\u51fa\u73fe 'device removed' \u5d29\u6f70\u7684\u554f\u984c\uff08\u4e3b\u8981\u662f RX 6000\uff1bRX 9000 \u5728\u69cd\u5e97\u8655\u4e5f\u6709\u6539\u5584\uff09\u3002\nAuto\uff1aRX 6000 \u958b\u555f\u3002On\uff1a\u6240\u6709 AMD \u986f\u793a\u5361\uff1a\u5982\u679c\u904a\u6232\u5728\u69cd\u5e97\u3001\u6f5b\u6c34\u6216\u9776\u5834\u5d29\u6f70\u5c31\u9078\u5b83\uff08\u5728 RX 9000 \u4e0a\u53ef\u80fd\u5c0e\u81f4\u9670\u5f71\u9583\u720d\uff09\u3002\u8b8a\u66f4\u5f8c\u7684\u9996\u6b21\u555f\u52d5\u6703\u91cd\u65b0\u7de8\u8b6f\u8457\u8272\u5668\u3002Off\uff1a\u50c5\u5728\u5b83\u5f15\u767c\u554f\u984c\u6642\u4f7f\u7528\u3002\u5c0d NVIDIA \u548c Intel \u7121\u6548\u3002
 help.CompileThreads|\u8a2d\u5b9a\u9810\u5148\u7de8\u8b6f\u53ca\u904a\u6232\u4e2d\u7de8\u8b6f\u8457\u8272\u5668\u6642\u4f7f\u7528\u7684 CPU \u57f7\u884c\u7dd2\u6578\u3002Auto \u6703\u4f9d CPU \u548c GPU \u81ea\u52d5\u8abf\u6574\u3002Max \u6700\u591a\u4f7f\u7528 32 \u500b\u57f7\u884c\u7dd2\uff0cFewer \u7d04\u7528\u4e00\u534a\uff0cFew \u7d04\u7528\u56db\u5206\u4e4b\u4e00\u3002\u5be6\u969b\u6578\u91cf\u53d7\u8a18\u61b6\u9ad4\u548c\u9a45\u52d5\u7a0b\u5f0f\u9650\u5236\u3002\u82e5\u7de8\u8b6f\u6642\u7576\u6a5f\uff0c\u8acb\u8a66\u7528 Few\u3002
+help.ShaderOptimizer|Auto \u5728 RX 6000 \u7cfb\u5217\u4e0a\u70ba\u5149\u7167\u63a2\u91dd\u8457\u8272\u5668\u555f\u7528 PLACE\u3002\n\u5176\u4ed6 GPU \u7dad\u6301\u539f\u6709\u8a2d\u5b9a\u3002\u539f\u59cb\u6a21\u5f0f\u505c\u7528\u5be6\u9a57\u6027\u6700\u4f73\u5316\u3002\u7d44\u5408\u6a21\u5f0f\u5148\u5957\u7528 PLACE\uff0c\u518d\u5957\u7528 Split Joins\u3002
+probe.newest|\u9700\u8981\u4f7f\u7528\u76ee\u524d\u7248\u672c\u7684\u5f15\u64ce\u3002
+probe.override|\u9032\u968e\u958b\u95dc\u4e2d\u7684 JAXE_PROBE_OPT \u63a7\u5236\u6b64\u8a2d\u5b9a\u3002
 help.DepthOfField|\u904a\u6232\u7684\u666f\u6df1\u6548\u679c\uff08\u5728\u7784\u6e96\u3001\u904e\u5834\u52d5\u756b\u548c\u624b\u6a5f\u76f8\u6a5f\u4e2d\uff0c\u5c0d\u7126\u7269\u4ef6\u5468\u570d\u7684\u80cc\u666f\u6216\u524d\u666f\u6703\u88ab\u865b\u5316\uff09\u3002\u9810\u8a2d Off\uff1a\u4e00\u5207\u90fd\u6e05\u6670\u3002\u8b8a\u66f4\u6703\u4e00\u6b21\u6027\u91cd\u65b0\u7de8\u8b6f\u5c11\u91cf\u8457\u8272\u5668\uff08\u5e7e\u79d2\u9418\uff09\u3002
 help.Window|Borderless\uff1a\u92ea\u6eff\u87a2\u5e55\u4e14\u4e0d\u6539\u8b8a\u986f\u793a\u6a21\u5f0f\uff08\u6700\u9069\u5408 Alt+Tab\uff09\u3002Fullscreen\uff1a\u7368\u4f54\u87a2\u5e55\u3002Windowed\uff1a\u666e\u901a\u8996\u7a97\u3002\nBorderless (No Signal fix)\uff1a\u50c5\u7528\u65bc\u5728\u904a\u6232\u4e2d\u6703\u9ed1\u756b\u9762\uff08'No Signal'\uff09\u7684 240Hz+ \u87a2\u5e55\uff1a\u8b93 Windows \u6301\u7e8c\u5408\u6210\u756b\u9762\uff08\u7565\u4e0d\u6d41\u66a2\uff09\u3002
 help.Controls|Auto\uff1a\u6ed1\u9f20\u9375\u76e4 1:1 \u7784\u6e96\uff0c\u76f4\u5230\u4f7f\u7528\u63a7\u5236\u5668\u70ba\u6b62\u3002Mouse and keyboard\uff1a\u59cb\u7d42\u4f7f\u7528\u6ed1\u9f20\u9375\u76e4\u3002Controller only\uff1a\u95dc\u9589\u6ed1\u9f20\u9375\u76e4\u3002\nF10 > Controls \u53ef\u5728\u904a\u6232\u4e2d\u91cd\u65b0\u7d81\u5b9a\u6309\u9375\u3002
@@ -7948,6 +7991,8 @@ ui.profileReset|\uce74\ub4dc\ub97c \uc120\ud0dd\ud558\uba74 \ud504\ub85c\ud544 \
 lbl.ProfileRules|\uc790\ub3d9 \ud504\ub85c\ud544
 opt.Classic|\uae30\uc874
 opt.Updated|\uc2e0\uaddc
+opt.Original|\uae30\ubcf8
+opt.Combined|\uc870\ud569
 help.ProfileRules|\uae30\uc874 \ubaa8\ub4dc\ub294 \uc774\uc804 \uc790\ub3d9 \uc124\uc815\uc744 \uc720\uc9c0\ud569\ub2c8\ub2e4. \uc2e0\uaddc \ubaa8\ub4dc\ub294 \uc5d4\uc9c4\uc774 \uc120\ud0dd\ud55c GPU\ub97c \uc0ac\uc6a9\ud558\uace0 \uc138\ubd80 \ubb18\uc0ac, \ud574\uc0c1\ub3c4, \ub80c\ub354\ub9c1 \ubc30\uc728 \ubc0f \ud504\ub808\uc784 \uc81c\ud55c\uc744 \uc870\uc815\ud569\ub2c8\ub2e4. \uc218\ub3d9 \uc124\uc815\uc740 \uc720\uc9c0\ub429\ub2c8\ub2e4.
 ui.confirmDetect|\uc2e0\uaddc \ud504\ub85c\ud544\ub85c \uadf8\ub798\ud53d, \uc138\ubd80 \ubb18\uc0ac, \ud504\ub808\uc784 \uc81c\ud55c \ubc0f \ud504\ub808\uc784 \uc0dd\uc131 \uc124\uc815\uc744 \ucd08\uae30\ud654\ud560\uae4c\uc694? \uc218\ub3d9 \uc124\uc815\uc744 \uc720\uc9c0\ud558\ub824\uba74 \uadf8\ub798\ud53d > \uc790\ub3d9 \ud504\ub85c\ud544\uc744 \uc0ac\uc6a9\ud558\uc138\uc694.
 play.prof.High end|\ud558\uc774\uc5d4\ub4dc \u2014 Series X\n\uac8c\uc784\uc758 \uc804\uccb4 \ub514\ud14c\uc77c\uacfc \ub808\uc774 \ud2b8\ub808\uc774\uc2f1, 1080p, FSR 4 \ub124\uc774\ud2f0\ube0c \ud06c\uae30(\uc548\ud2f0\uc568\ub9ac\uc5b4\uc2f1\ub9cc), 60 fps \uc81c\ud55c. VRAM 12 GB+ \uadf8\ub798\ud53d\uce74\ub4dc, RAM 24 GB+ \ub300\uc0c1.
@@ -8010,6 +8055,7 @@ lbl.FirstPerson|1\uc778\uce6d \uc2dc\uc810
 lbl.Overlay|\uc2dc\uc791 \uc2dc F9 \uc624\ubc84\ub808\uc774
 lbl.Compile|\ud50c\ub808\uc774 \uc911 \uc170\uc774\ub354 \ucef4\ud30c\uc77c
 lbl.CompileThreads|\uc170\uc774\ub354 \ube4c\ub4dc \uc2a4\ub808\ub4dc
+lbl.ShaderOptimizer|\uc170\uc774\ub354 \ucd5c\uc801\ud654
 lbl.ModMenu|\ubaa8\ub4dc \uba54\ub274 (VISE, F5)
 lbl.Intro|\uc2dc\uc791 \ud654\uba74
 lbl.Ultimate|\uc5bc\ud2f0\ubc0b \uc5d0\ub514\uc158
@@ -8041,6 +8087,9 @@ help.FrameGen|\uac8c\uc784 \uace0\uc720 \ud504\ub808\uc784 \uc0ac\uc774\uc5d0 \u
 help.AntiLag|AMD Radeon Anti-Lag 2: \uc785\ub825\ubd80\ud130 \ud654\uba74\uc5d0 \ubc18\uc601\ub418\uae30\uae4c\uc9c0\uc758 \uc9c0\uc5f0\uc744 \uc904\uc785\ub2c8\ub2e4.\n2024\ub144 \uc774\ud6c4 \ub4dc\ub77c\uc774\ubc84\ub97c \uc4f0\ub294 AMD \uadf8\ub798\ud53d\uce74\ub4dc(RX 6000 \uc774\uc0c1)\uc5d0\uc11c\ub9cc \ub3d9\uc791\ud569\ub2c8\ub2e4. \ud504\ub808\uc784 \uc0dd\uc131 Off \ub610\ub294 FSR 2x\uc640 \ud568\uaed8 \uc4f8 \uc218 \uc788\uc2b5\ub2c8\ub2e4(60\uc744 \uc548\uc815\uc801\uc73c\ub85c \ud45c\uc2dc\ud558\ub824\uba74 \ud504\ub808\uc784 \ub808\uc774\ud2b8\ub97c '30 game, 60 shown', \ud504\ub808\uc784 \uc0dd\uc131\uc744 FSR 2x\ub85c \uc124\uc815). XeSS, ANR, OptiScaler \ud504\ub808\uc784 \uc0dd\uc131\uacfc\ub294 \ud568\uaed8 \uc4f8 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4.
 help.CrashFix|\uc6d4\ub4dc\uc5d0 \ub4e4\uc5b4\uac00\uace0 \uba87 \ucd08 \ub4a4 'device removed'\ub85c \ud06c\ub798\uc2dc\ud558\ub294 AMD \uadf8\ub798\ud53d\uce74\ub4dc\ub97c \uc704\ud55c \uc218\uc815\uc785\ub2c8\ub2e4(\uc8fc\ub85c RX 6000. RX 9000\uc5d0\uc11c\ub3c4 \ucd1d\ud3ec\uc0c1\uc5d0\uc11c \ub3c4\uc6c0\uc774 \ub41c \uc0ac\ub840\uac00 \uc788\uc2b5\ub2c8\ub2e4).\nAuto: RX 6000\uc5d0\uc11c \ucf1c\uc9d0. On: \ubaa8\ub4e0 AMD \uadf8\ub798\ud53d\uce74\ub4dc. \ucd1d\ud3ec\uc0c1, \ub2e4\uc774\ube59, \uc0ac\uaca9\uc7a5\uc5d0\uc11c \ud06c\ub798\uc2dc\uac00 \ub098\uba74 \uc120\ud0dd\ud558\uc138\uc694(RX 9000\uc5d0\uc11c\ub294 \uadf8\ub9bc\uc790\uac00 \uae5c\ube61\uc77c \uc218 \uc788\uc74c). \ubcc0\uacbd \ud6c4 \uccab \uc2e4\ud589\uc5d0\uc11c \uc170\uc774\ub354\ub97c \ub2e4\uc2dc \ube4c\ub4dc\ud569\ub2c8\ub2e4. Off: \uc774 \uc635\uc158 \ub54c\ubb38\uc5d0 \ubb38\uc81c\uac00 \uc0dd\uae38 \ub54c\ub9cc. NVIDIA\uc640 Intel\uc5d0\ub294 \uc601\ud5a5\uc774 \uc5c6\uc2b5\ub2c8\ub2e4.
 help.CompileThreads|\uc170\uc774\ub354 \uc0ac\uc804 \ucef4\ud30c\uc77c\uacfc \uac8c\uc784 \uc911 \ucef4\ud30c\uc77c\uc5d0 \uc0ac\uc6a9\ud560 CPU \uc2a4\ub808\ub4dc \uc218\ub97c \uc815\ud569\ub2c8\ub2e4. Auto\ub294 CPU\uc640 GPU\uc5d0 \ub9de\ucdb0 \uc870\uc808\ud569\ub2c8\ub2e4. Max\ub294 \ucd5c\ub300 32\uac1c, Fewer\ub294 \uc57d \uc808\ubc18, Few\ub294 \uc57d 4\ubd84\uc758 1\uc744 \uc0ac\uc6a9\ud569\ub2c8\ub2e4. \uba54\ubaa8\ub9ac\uc640 \ub4dc\ub77c\uc774\ubc84\uc5d0 \ub530\ub77c \uc81c\ud55c\ub420 \uc218 \uc788\uc2b5\ub2c8\ub2e4. \ucef4\ud30c\uc77c \uc911 \uac8c\uc784\uc774 \uc885\ub8cc\ub418\uba74 Few\ub97c \uc0ac\uc6a9\ud574 \ubcf4\uc138\uc694.
+help.ShaderOptimizer|Auto\ub294 RX 6000 \uc2dc\ub9ac\uc988\uc5d0\uc11c \uc870\uba85 \ud504\ub85c\ube0c \uc170\uc774\ub354\uc5d0 PLACE\ub97c \uc801\uc6a9\ud569\ub2c8\ub2e4. \ub2e4\ub978 GPU\ub294 \uae30\uc874 \uc124\uc815\uc744 \uc720\uc9c0\ud569\ub2c8\ub2e4. \uae30\ubcf8\uc740 \uc2e4\ud5d8\uc801 \ucd5c\uc801\ud654\ub97c \ub055\ub2c8\ub2e4. \uc870\ud569\uc740 PLACE \ub2e4\uc74c\uc5d0 Split Joins\ub97c \uc801\uc6a9\ud569\ub2c8\ub2e4.
+probe.newest|\ud604\uc7ac \ubc84\uc804\uc758 \uc5d4\uc9c4\uc774 \ud544\uc694\ud569\ub2c8\ub2e4.
+probe.override|\uace0\uae09 \uc2a4\uc704\uce58\uc758 JAXE_PROBE_OPT\uac00 \uc774 \uc124\uc815\uc744 \uc81c\uc5b4\ud569\ub2c8\ub2e4.
 help.DepthOfField|\uac8c\uc784\uc758 \ud53c\uc0ac\uacc4 \uc2ec\ub3c4\uc785\ub2c8\ub2e4(\uc870\uc900, \ucef7\uc2e0, \ud3f0 \uce74\uba54\ub77c\uc5d0\uc11c \ucd08\uc810\uc774 \ub9de\uc740 \ub300\uc0c1 \uc8fc\ubcc0\uc758 \ubc30\uacbd\uc774\ub098 \uc804\uacbd\uc774 \ud750\ub824\uc9c0\ub294 \ud6a8\uacfc). \uae30\ubcf8\uac12\uc740 Off\ub85c, \ubaa8\ub4e0 \uac83\uc774 \ub610\ub837\ud558\uac8c \ubcf4\uc785\ub2c8\ub2e4. \ubcc0\uacbd\ud558\uba74 \uc170\uc774\ub354 \uba87 \uac1c\ub97c \ud55c \ubc88 \ub2e4\uc2dc \ube4c\ub4dc\ud569\ub2c8\ub2e4(\uba87 \ucd08).
 help.Window|Borderless: \ub514\uc2a4\ud50c\ub808\uc774 \ubaa8\ub4dc\ub97c \ubc14\uafb8\uc9c0 \uc54a\uace0 \ud654\uba74\uc744 \uac00\ub4dd \ucc44\uc6c1\ub2c8\ub2e4(Alt+Tab\uc5d0 \uac00\uc7a5 \uc801\ud569). Fullscreen: \ub514\uc2a4\ud50c\ub808\uc774\ub97c \ub3c5\uc810\ud569\ub2c8\ub2e4. Windowed: \uc77c\ubc18 \ucc3d.\nBorderless (No Signal fix): \uac8c\uc784\uc5d0\uc11c \ud654\uba74\uc774 \uae4c\ub9e3\uac8c \ub418\ub294('No Signal') 240Hz+ \ubaa8\ub2c8\ud130 \uc804\uc6a9\uc785\ub2c8\ub2e4. Windows\uac00 \uacc4\uc18d \ud654\uba74\uc744 \ud569\uc131\ud558\uac8c \ud569\ub2c8\ub2e4(\uc57d\uac04 \ub35c \ubd80\ub4dc\ub7ec\uc6c0).
 help.Controls|Auto: \ucee8\ud2b8\ub864\ub7ec\ub97c \uc0ac\uc6a9\ud558\uae30 \uc804\uae4c\uc9c0\ub294 \ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc\ub85c 1:1 \uc870\uc900\ud569\ub2c8\ub2e4. Mouse and keyboard: \ud56d\uc0c1 \ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc. Controller only: \ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc \ub054.\n\uac8c\uc784\uc5d0\uc11c F10 > Controls\ub85c \ud0a4\ub97c \ub2e4\uc2dc \uc9c0\uc815\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
@@ -8292,6 +8341,8 @@ ui.profileReset|\u30ab\u30fc\u30c9\u3092\u9078\u3076\u3068\u30d7\u30ed\u30d5\u30
 lbl.ProfileRules|\u81ea\u52d5\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb
 opt.Classic|\u5f93\u6765\u7248
 opt.Updated|\u65b0\u7248
+opt.Original|\u6a19\u6e96
+opt.Combined|\u4f75\u7528
 help.ProfileRules|\u5f93\u6765\u7248\u306f\u4ee5\u524d\u306e\u81ea\u52d5\u8a2d\u5b9a\u3092\u7dad\u6301\u3057\u307e\u3059\u3002\u65b0\u7248\u306f\u30a8\u30f3\u30b8\u30f3\u304c\u9078\u3093\u3060 GPU \u3092\u4f7f\u3044\u3001\u8a73\u7d30\u5ea6\u3001\u89e3\u50cf\u5ea6\u3001\u63cf\u753b\u500d\u7387\u3001FPS \u4e0a\u9650\u3092\u8abf\u6574\u3057\u307e\u3059\u3002\u624b\u52d5\u8a2d\u5b9a\u306f\u4fdd\u6301\u3055\u308c\u307e\u3059\u3002
 ui.confirmDetect|\u65b0\u7248\u306e\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u3067\u30b0\u30e9\u30d5\u30a3\u30c3\u30af\u3001\u8a73\u7d30\u5ea6\u3001FPS \u4e0a\u9650\u3001\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u306e\u8a2d\u5b9a\u3092\u30ea\u30bb\u30c3\u30c8\u3057\u307e\u3059\u304b\uff1f\u624b\u52d5\u8a2d\u5b9a\u3092\u6b8b\u3059\u306b\u306f\u300c\u30b0\u30e9\u30d5\u30a3\u30c3\u30af > \u81ea\u52d5\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u300d\u3092\u4f7f\u3063\u3066\u304f\u3060\u3055\u3044\u3002
 play.prof.High end|\u30cf\u30a4\u30a8\u30f3\u30c9 \u2014 Series X\n\u30b2\u30fc\u30e0\u672c\u6765\u306e\u30d5\u30eb\u30c7\u30a3\u30c6\u30fc\u30eb\u3068\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30f3\u30b0\u30011080p\u3001FSR 4 \u30cd\u30a4\u30c6\u30a3\u30d6\u30b5\u30a4\u30ba\uff08\u30a2\u30f3\u30c1\u30a8\u30a4\u30ea\u30a2\u30b9\u306e\u307f\uff09\u300160 fps \u4e0a\u9650\u3002VRAM 12 GB+ \u306e\u30ab\u30fc\u30c9\u3001RAM 24 GB+ \u5411\u3051\u3002
@@ -8354,6 +8405,7 @@ lbl.FirstPerson|\u4e00\u4eba\u79f0\u8996\u70b9
 lbl.Overlay|\u8d77\u52d5\u6642\u306eF9\u30aa\u30fc\u30d0\u30fc\u30ec\u30a4
 lbl.Compile|\u30d7\u30ec\u30a4\u4e2d\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u30b3\u30f3\u30d1\u30a4\u30eb
 lbl.CompileThreads|\u30b7\u30a7\u30fc\u30c0\u30fc\u30d3\u30eb\u30c9\u30b9\u30ec\u30c3\u30c9
+lbl.ShaderOptimizer|\u30b7\u30a7\u30fc\u30c0\u30fc\u6700\u9069\u5316
 lbl.ModMenu|Mod\u30e1\u30cb\u30e5\u30fc (VISE, F5)
 lbl.Intro|\u8d77\u52d5\u753b\u9762
 lbl.Ultimate|\u30a2\u30eb\u30c6\u30a3\u30e1\u30c3\u30c8\u7248
@@ -8385,6 +8437,9 @@ help.FrameGen|\u30b2\u30fc\u30e0\u672c\u6765\u306e\u30d5\u30ec\u30fc\u30e0\u306e
 help.AntiLag|AMD Radeon Anti-Lag 2: \u5165\u529b\u304b\u3089\u6620\u50cf\u306b\u53cd\u6620\u3055\u308c\u308b\u307e\u3067\u306e\u9045\u5ef6\u3092\u6e1b\u3089\u3057\u307e\u3059\u3002\n2024\u5e74\u4ee5\u964d\u306e\u30c9\u30e9\u30a4\u30d0\u30fc\u3092\u4f7f\u3046 AMD \u30ab\u30fc\u30c9\uff08RX 6000 \u4ee5\u4e0a\uff09\u306e\u307f\u5bfe\u5fdc\u3002\u30d5\u30ec\u30fc\u30e0\u751f\u6210 Off \u307e\u305f\u306f FSR 2x \u3068\u4f75\u7528\u3067\u304d\u307e\u3059\uff0860\u3092\u5b89\u5b9a\u3057\u3066\u8868\u793a\u3059\u308b\u306b\u306f\u3001\u30d5\u30ec\u30fc\u30e0\u30ec\u30fc\u30c8\u3092 '30 game, 60 shown'\u3001\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3092 FSR 2x \u306b\u8a2d\u5b9a\uff09\u3002XeSS\u3001ANR\u3001OptiScaler \u306e\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3068\u306f\u4f75\u7528\u3067\u304d\u307e\u305b\u3093\u3002
 help.CrashFix|\u30ef\u30fc\u30eb\u30c9\u306b\u5165\u3063\u3066\u6570\u79d2\u5f8c\u306b 'device removed' \u3067\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308b AMD \u30ab\u30fc\u30c9\u5411\u3051\u306e\u4fee\u6b63\u3067\u3059\uff08\u4e3b\u306b RX 6000\u3002RX 9000 \u3067\u3082\u9283\u7832\u5e97\u3067\u6539\u5584\u3057\u305f\u4f8b\u304c\u3042\u308a\u307e\u3059\uff09\u3002\nAuto: RX 6000 \u3067\u30aa\u30f3\u3002On: \u3059\u3079\u3066\u306e AMD \u30ab\u30fc\u30c9\u3002\u9283\u7832\u5e97\u3001\u30c0\u30a4\u30d3\u30f3\u30b0\u3001\u5c04\u6483\u5834\u3067\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308b\u5834\u5408\u306b\u9078\u3093\u3067\u304f\u3060\u3055\u3044\uff08RX 9000 \u3067\u306f\u5f71\u304c\u3061\u3089\u3064\u304f\u3053\u3068\u304c\u3042\u308a\u307e\u3059\uff09\u3002\u5909\u66f4\u5f8c\u306e\u521d\u56de\u8d77\u52d5\u3067\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u518d\u30d3\u30eb\u30c9\u3057\u307e\u3059\u3002Off: \u3053\u306e\u8a2d\u5b9a\u304c\u554f\u984c\u3092\u8d77\u3053\u3059\u5834\u5408\u306e\u307f\u3002NVIDIA \u3068 Intel \u306b\u306f\u5f71\u97ff\u3057\u307e\u305b\u3093\u3002
 help.CompileThreads|\u4e8b\u524d\u30b3\u30f3\u30d1\u30a4\u30eb\u3068\u30d7\u30ec\u30a4\u4e2d\u306e\u30b3\u30f3\u30d1\u30a4\u30eb\u306b\u4f7f\u3046 CPU \u30b9\u30ec\u30c3\u30c9\u6570\u3092\u8a2d\u5b9a\u3057\u307e\u3059\u3002Auto \u306f CPU \u3068 GPU \u306b\u5fdc\u3058\u3066\u8abf\u6574\u3057\u307e\u3059\u3002Max \u306f\u6700\u5927 32\u3001Fewer \u306f\u7d04\u534a\u6570\u3001Few \u306f\u7d04 4 \u5206\u306e 1 \u3067\u3059\u3002\u30e1\u30e2\u30ea\u3084\u30c9\u30e9\u30a4\u30d0\u30fc\u306b\u3088\u308b\u5236\u9650\u3082\u3042\u308a\u307e\u3059\u3002\u30b3\u30f3\u30d1\u30a4\u30eb\u4e2d\u306b\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308b\u5834\u5408\u306f Few \u3092\u8a66\u3057\u3066\u304f\u3060\u3055\u3044\u3002
+help.ShaderOptimizer|Auto \u306f RX 6000 \u30b7\u30ea\u30fc\u30ba\u3067\u30e9\u30a4\u30c8\u30d7\u30ed\u30fc\u30d6\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u306b PLACE \u3092\u9069\u7528\u3057\u307e\u3059\u3002\n\u307b\u304b\u306e GPU \u3067\u306f\u5f93\u6765\u306e\u8a2d\u5b9a\u3092\u4f7f\u3044\u307e\u3059\u3002\u6a19\u6e96\u306f\u5b9f\u9a13\u7684\u306a\u6700\u9069\u5316\u3092\u7121\u52b9\u306b\u3057\u307e\u3059\u3002\u4f75\u7528\u306f PLACE \u306e\u5f8c\u306b Split Joins \u3092\u9069\u7528\u3057\u307e\u3059\u3002
+probe.newest|\u73fe\u884c\u306e\u30a8\u30f3\u30b8\u30f3\u304c\u5fc5\u8981\u3067\u3059\u3002
+probe.override|\u8a73\u7d30\u30b9\u30a4\u30c3\u30c1\u306e JAXE_PROBE_OPT \u304c\u3053\u306e\u8a2d\u5b9a\u306b\u512a\u5148\u3057\u307e\u3059\u3002
 help.DepthOfField|\u30b2\u30fc\u30e0\u306e\u88ab\u5199\u754c\u6df1\u5ea6\u3067\u3059\uff08\u7167\u6e96\u3001\u30ab\u30c3\u30c8\u30b7\u30fc\u30f3\u3001\u30b9\u30de\u30db\u30ab\u30e1\u30e9\u3067\u3001\u30d4\u30f3\u30c8\u306e\u5408\u3063\u305f\u5bfe\u8c61\u306e\u524d\u5f8c\u304c\u307c\u3051\u308b\u52b9\u679c\uff09\u3002\u65e2\u5b9a\u306f Off \u3067\u3001\u3059\u3079\u3066\u304c\u304f\u3063\u304d\u308a\u898b\u3048\u307e\u3059\u3002\u5909\u66f4\u3059\u308b\u3068\u4e00\u90e8\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u4e00\u5ea6\u3060\u3051\u518d\u30d3\u30eb\u30c9\u3057\u307e\u3059\uff08\u6570\u79d2\uff09\u3002
 help.Window|Borderless: \u30c7\u30a3\u30b9\u30d7\u30ec\u30a4\u30e2\u30fc\u30c9\u3092\u5909\u3048\u305a\u306b\u753b\u9762\u5168\u4f53\u306b\u8868\u793a\u3057\u307e\u3059\uff08Alt+Tab \u306b\u6700\u9069\uff09\u3002Fullscreen: \u30c7\u30a3\u30b9\u30d7\u30ec\u30a4\u3092\u5360\u6709\u3057\u307e\u3059\u3002Windowed: \u901a\u5e38\u306e\u30a6\u30a3\u30f3\u30c9\u30a6\u3002\nBorderless (No Signal fix): \u30b2\u30fc\u30e0\u4e2d\u306b\u753b\u9762\u304c\u771f\u3063\u6697\u306b\u306a\u308b\uff08'No Signal'\uff09240Hz+ \u30e2\u30cb\u30bf\u30fc\u5c02\u7528\u3067\u3059\u3002Windows \u306b\u5408\u6210\u3092\u7d9a\u3051\u3055\u305b\u307e\u3059\uff08\u5c11\u3057\u6ed1\u3089\u304b\u3055\u304c\u843d\u3061\u307e\u3059\uff09\u3002
 help.Controls|Auto: \u30b3\u30f3\u30c8\u30ed\u30fc\u30e9\u30fc\u3092\u4f7f\u3046\u307e\u3067\u306f\u3001\u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\u3067 1:1 \u30a8\u30a4\u30e0\u3002Mouse and keyboard: \u5e38\u306b\u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\u3002Controller only: \u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\u3092\u30aa\u30d5\u3002\n\u30b2\u30fc\u30e0\u5185\u306e F10 > Controls \u3067\u30ad\u30fc\u5272\u308a\u5f53\u3066\u3092\u5909\u66f4\u3067\u304d\u307e\u3059\u3002
@@ -8637,6 +8692,8 @@ ui.profileReset|\u0412\u044b\u0431\u043e\u0440 \u043a\u0430\u0440\u0442\u044b \u
 lbl.ProfileRules|\u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438\u0435 \u043f\u0440\u043e\u0444\u0438\u043b\u0438
 opt.Classic|\u041a\u043b\u0430\u0441\u0441\u0438\u0447\u0435\u0441\u043a\u0438\u0439
 opt.Updated|\u041e\u0431\u043d\u043e\u0432\u043b\u0451\u043d\u043d\u044b\u0439
+opt.Original|\u0418\u0441\u0445\u043e\u0434\u043d\u044b\u0439
+opt.Combined|\u041e\u0431\u0430
 help.ProfileRules|\u041a\u043b\u0430\u0441\u0441\u0438\u0447\u0435\u0441\u043a\u0438\u0439 \u0440\u0435\u0436\u0438\u043c \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u0442 \u043f\u0440\u0435\u0436\u043d\u0438\u0435 \u0430\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438. \u041e\u0431\u043d\u043e\u0432\u043b\u0451\u043d\u043d\u044b\u0439 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0443, \u0432\u044b\u0431\u0440\u0430\u043d\u043d\u0443\u044e \u0434\u0432\u0438\u0436\u043a\u043e\u043c, \u0438 \u043f\u043e\u0434\u0431\u0438\u0440\u0430\u0435\u0442 \u0434\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044e, \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0435, \u043c\u0430\u0441\u0448\u0442\u0430\u0431 \u0440\u0435\u043d\u0434\u0435\u0440\u0438\u043d\u0433\u0430 \u0438 \u043b\u0438\u043c\u0438\u0442 FPS. \u0420\u0443\u0447\u043d\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u044e\u0442\u0441\u044f.
 ui.confirmDetect|\u0421\u0431\u0440\u043e\u0441\u0438\u0442\u044c \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0433\u0440\u0430\u0444\u0438\u043a\u0438, \u0434\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u0438, \u043b\u0438\u043c\u0438\u0442\u0430 FPS \u0438 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0438 \u043a\u0430\u0434\u0440\u043e\u0432 \u043f\u043e \u043e\u0431\u043d\u043e\u0432\u043b\u0451\u043d\u043d\u043e\u043c\u0443 \u043f\u0440\u043e\u0444\u0438\u043b\u044e? \u0427\u0442\u043e\u0431\u044b \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u0432\u043e\u0438 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438, \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u00ab\u0413\u0440\u0430\u0444\u0438\u043a\u0430 > \u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0438\u0435 \u043f\u0440\u043e\u0444\u0438\u043b\u0438\u00bb.
 play.prof.High end|\u0422\u043e\u043f-\u0443\u0440\u043e\u0432\u0435\u043d\u044c \u2014 Series X\n\u041f\u043e\u043b\u043d\u0430\u044f \u0434\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f \u0438 \u0442\u0440\u0430\u0441\u0441\u0438\u0440\u043e\u0432\u043a\u0430 \u043b\u0443\u0447\u0435\u0439, 1080p, FSR 4 Quality, 60 fps. \u041e\u0442 12 \u0413\u0411 VRAM \u0438 24 \u0413\u0411 \u041e\u0417\u0423.
@@ -8699,6 +8756,7 @@ lbl.FirstPerson|\u0412\u0438\u0434 \u043e\u0442 \u043f\u0435\u0440\u0432\u043e\u
 lbl.Overlay|\u041e\u0432\u0435\u0440\u043b\u0435\u0439 F9 \u043f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435
 lbl.Compile|\u0428\u0435\u0439\u0434\u0435\u0440\u044b \u0432 \u0438\u0433\u0440\u0435
 lbl.CompileThreads|\u041f\u043e\u0442\u043e\u043a\u0438 \u0441\u0431\u043e\u0440\u043a\u0438 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432
+lbl.ShaderOptimizer|\u041e\u043f\u0442\u0438\u043c\u0438\u0437\u0430\u0442\u043e\u0440 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432
 lbl.ModMenu|\u041c\u043e\u0434-\u043c\u0435\u043d\u044e (VISE, F5)
 lbl.Intro|\u042d\u043a\u0440\u0430\u043d\u044b \u043f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435
 lbl.Ultimate|Ultimate-\u0438\u0437\u0434\u0430\u043d\u0438\u0435
@@ -8731,6 +8789,9 @@ help.FrameGen|\u0414\u043e\u043f\u043e\u043b\u043d\u0438\u0442\u0435\u043b\u044c
 help.AntiLag|AMD Radeon Anti-Lag 2: \u043c\u0435\u043d\u044c\u0448\u0435 \u0437\u0430\u0434\u0435\u0440\u0436\u043a\u0430 \u043c\u0435\u0436\u0434\u0443 \u0432\u0430\u0448\u0438\u043c \u0432\u0432\u043e\u0434\u043e\u043c \u0438 \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u043e\u0439.\n\u0422\u043e\u043b\u044c\u043a\u043e \u043a\u0430\u0440\u0442\u044b AMD \u0441 \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u043e\u043c 2024 \u0433\u043e\u0434\u0430 \u0438\u043b\u0438 \u043d\u043e\u0432\u0435\u0435 (RX 6000 \u0438 \u0432\u044b\u0448\u0435). \u0420\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u043f\u0440\u0438 Frame generation Off \u0438\u043b\u0438 FSR 2x (\u0434\u043b\u044f \u0441\u0442\u0430\u0431\u0438\u043b\u044c\u043d\u044b\u0445 60 \u043d\u0430 \u044d\u043a\u0440\u0430\u043d\u0435: \u0447\u0430\u0441\u0442\u043e\u0442\u0430 '30 game, 60 shown' \u0441 Frame generation FSR 2x); \u043d\u0435 \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u0441 XeSS, ANR \u0438 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0435\u0439 \u043a\u0430\u0434\u0440\u043e\u0432 OptiScaler.
 help.CrashFix|\u0418\u0441\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u0435 \u0434\u043b\u044f \u043a\u0430\u0440\u0442 AMD, \u043a\u043e\u0442\u043e\u0440\u044b\u0435 \u0432\u044b\u043b\u0435\u0442\u0430\u044e\u0442 \u0441 'device removed' \u0447\u0435\u0440\u0435\u0437 \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u0441\u0435\u043a\u0443\u043d\u0434 \u043f\u043e\u0441\u043b\u0435 \u0432\u0445\u043e\u0434\u0430 \u0432 \u043c\u0438\u0440 (\u0432 \u043e\u0441\u043d\u043e\u0432\u043d\u043e\u043c RX 6000; \u043f\u043e\u043c\u043e\u0433\u043b\u043e \u0438 RX 9000 \u0432 \u043e\u0440\u0443\u0436\u0435\u0439\u043d\u043e\u043c \u043c\u0430\u0433\u0430\u0437\u0438\u043d\u0435).\nAuto: \u0432\u043a\u043b\u044e\u0447\u0435\u043d\u043e \u0434\u043b\u044f RX 6000. On: \u0434\u043b\u044f \u0432\u0441\u0435\u0445 \u043a\u0430\u0440\u0442 AMD \u2014 \u0432\u044b\u0431\u0438\u0440\u0430\u0439\u0442\u0435, \u0435\u0441\u043b\u0438 \u0438\u0433\u0440\u0430 \u0432\u044b\u043b\u0435\u0442\u0430\u0435\u0442 \u0432 \u043e\u0440\u0443\u0436\u0435\u0439\u043d\u043e\u043c \u043c\u0430\u0433\u0430\u0437\u0438\u043d\u0435, \u043f\u0440\u0438 \u043d\u044b\u0440\u044f\u043d\u0438\u0438 \u0438\u043b\u0438 \u0432 \u0442\u0438\u0440\u0435 (\u043d\u0430 RX 9000 \u043c\u043e\u0436\u0435\u0442 \u0432\u044b\u0437\u044b\u0432\u0430\u0442\u044c \u043c\u0435\u0440\u0446\u0430\u043d\u0438\u0435 \u0442\u0435\u043d\u0435\u0439). \u041f\u0435\u0440\u0432\u044b\u0439 \u0437\u0430\u043f\u0443\u0441\u043a \u043f\u043e\u0441\u043b\u0435 \u0441\u043c\u0435\u043d\u044b \u043f\u0435\u0440\u0435\u0441\u043e\u0431\u0438\u0440\u0430\u0435\u0442 \u0448\u0435\u0439\u0434\u0435\u0440\u044b. Off: \u0442\u043e\u043b\u044c\u043a\u043e \u0435\u0441\u043b\u0438 \u0432\u044b\u0437\u044b\u0432\u0430\u0435\u0442 \u043f\u0440\u043e\u0431\u043b\u0435\u043c\u044b. \u041d\u0435 \u0432\u043b\u0438\u044f\u0435\u0442 \u043d\u0430 NVIDIA \u0438 Intel.
 help.CompileThreads|\u0427\u0438\u0441\u043b\u043e \u043f\u043e\u0442\u043e\u043a\u043e\u0432 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u043e\u0440\u0430 \u0434\u043b\u044f \u043a\u043e\u043c\u043f\u0438\u043b\u044f\u0446\u0438\u0438 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 \u0434\u043e \u0437\u0430\u043f\u0443\u0441\u043a\u0430 \u0438 \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u0438\u0433\u0440\u044b. Auto \u0443\u0447\u0438\u0442\u044b\u0432\u0430\u0435\u0442 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u043e\u0440 \u0438 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0443. Max \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 \u0434\u043e 32 \u043f\u043e\u0442\u043e\u043a\u043e\u0432, Fewer \u2014 \u043f\u0440\u0438\u043c\u0435\u0440\u043d\u043e \u043f\u043e\u043b\u043e\u0432\u0438\u043d\u0443, Few \u2014 \u0447\u0435\u0442\u0432\u0435\u0440\u0442\u044c. \u0414\u0435\u0439\u0441\u0442\u0432\u0443\u044e\u0442 \u043e\u0433\u0440\u0430\u043d\u0438\u0447\u0435\u043d\u0438\u044f \u043f\u0430\u043c\u044f\u0442\u0438 \u0438 \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u0430. \u041f\u0440\u0438 \u0432\u044b\u043b\u0435\u0442\u0430\u0445 \u043f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 Few.
+help.ShaderOptimizer|Auto \u0432\u043a\u043b\u044e\u0447\u0430\u0435\u0442 PLACE \u0434\u043b\u044f \u0448\u0435\u0439\u0434\u0435\u0440\u0430 \u0441\u0432\u0435\u0442\u043e\u0432\u044b\u0445 \u043f\u0440\u043e\u0431 \u043d\u0430 RX 6000. \u041d\u0430 \u0434\u0440\u0443\u0433\u0438\u0445 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0430\u0445 \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u044e\u0442\u0441\u044f \u043e\u0431\u044b\u0447\u043d\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438. \u00ab\u0418\u0441\u0445\u043e\u0434\u043d\u044b\u0439\u00bb \u043e\u0442\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u044d\u043a\u0441\u043f\u0435\u0440\u0438\u043c\u0435\u043d\u0442\u0430\u043b\u044c\u043d\u044b\u0435 \u043e\u043f\u0442\u0438\u043c\u0438\u0437\u0430\u0446\u0438\u0438. \u00ab\u041e\u0431\u0430\u00bb \u043f\u0440\u0438\u043c\u0435\u043d\u044f\u0435\u0442 \u0441\u043d\u0430\u0447\u0430\u043b\u0430 PLACE, \u0437\u0430\u0442\u0435\u043c Split Joins.
+probe.newest|\u0422\u0440\u0435\u0431\u0443\u0435\u0442\u0441\u044f \u0442\u0435\u043a\u0443\u0449\u0430\u044f \u0432\u0435\u0440\u0441\u0438\u044f \u0434\u0432\u0438\u0436\u043a\u0430.
+probe.override|\u042d\u0442\u043e\u0439 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u043e\u0439 \u0443\u043f\u0440\u0430\u0432\u043b\u044f\u0435\u0442 JAXE_PROBE_OPT \u0432 \u0434\u043e\u043f\u043e\u043b\u043d\u0438\u0442\u0435\u043b\u044c\u043d\u044b\u0445 \u043f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u0430\u0445.
 help.DepthOfField|\u0413\u043b\u0443\u0431\u0438\u043d\u0430 \u0440\u0435\u0437\u043a\u043e\u0441\u0442\u0438 \u0438\u0433\u0440\u044b (\u0444\u043e\u043d \u0438\u043b\u0438 \u043f\u0435\u0440\u0435\u0434\u043d\u0438\u0439 \u043f\u043b\u0430\u043d \u0440\u0430\u0437\u043c\u044b\u0432\u0430\u044e\u0442\u0441\u044f \u0432\u043e\u043a\u0440\u0443\u0433 \u043f\u0440\u0435\u0434\u043c\u0435\u0442\u0430 \u0432 \u0444\u043e\u043a\u0443\u0441\u0435: \u043f\u0440\u0438 \u043f\u0440\u0438\u0446\u0435\u043b\u0438\u0432\u0430\u043d\u0438\u0438, \u0432 \u043a\u0430\u0442\u0441\u0446\u0435\u043d\u0430\u0445 \u0438 \u0432 \u043a\u0430\u043c\u0435\u0440\u0435 \u0442\u0435\u043b\u0435\u0444\u043e\u043d\u0430). \u041f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e Off: \u0432\u0441\u0451 \u0447\u0451\u0442\u043a\u043e. \u0421\u043c\u0435\u043d\u0430 \u043e\u0434\u0438\u043d \u0440\u0430\u0437 \u043f\u0435\u0440\u0435\u0441\u043e\u0431\u0438\u0440\u0430\u0435\u0442 \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 (\u0441\u0435\u043a\u0443\u043d\u0434\u044b).
 help.Window|Borderless: \u0437\u0430\u043f\u043e\u043b\u043d\u044f\u0435\u0442 \u044d\u043a\u0440\u0430\u043d \u0431\u0435\u0437 \u0441\u043c\u0435\u043d\u044b \u0440\u0435\u0436\u0438\u043c\u0430 \u0434\u0438\u0441\u043f\u043b\u0435\u044f (\u043b\u0443\u0447\u0448\u0435 \u0432\u0441\u0435\u0433\u043e \u0434\u043b\u044f Alt+Tab). Fullscreen: \u0437\u0430\u043d\u0438\u043c\u0430\u0435\u0442 \u0434\u0438\u0441\u043f\u043b\u0435\u0439. Windowed: \u043e\u0431\u044b\u0447\u043d\u043e\u0435 \u043e\u043a\u043d\u043e.\nBorderless (No Signal fix): \u0442\u043e\u043b\u044c\u043a\u043e \u0434\u043b\u044f \u043c\u043e\u043d\u0438\u0442\u043e\u0440\u043e\u0432 240 \u0413\u0446+, \u0443 \u043a\u043e\u0442\u043e\u0440\u044b\u0445 \u0432 \u0438\u0433\u0440\u0435 \u043f\u0440\u043e\u043f\u0430\u0434\u0430\u0435\u0442 \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430 ('No Signal'): Windows \u043f\u0440\u043e\u0434\u043e\u043b\u0436\u0430\u0435\u0442 \u043a\u043e\u043c\u043f\u043e\u043d\u043e\u0432\u0430\u0442\u044c \u0438\u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u0438\u0435 (\u0447\u0443\u0442\u044c \u043c\u0435\u043d\u0435\u0435 \u043f\u043b\u0430\u0432\u043d\u043e).
 help.Controls|Auto: \u043c\u044b\u0448\u044c \u0438 \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0430 \u0441 \u043f\u0440\u0438\u0446\u0435\u043b\u043e\u043c 1:1, \u043f\u043e\u043a\u0430 \u043d\u0435 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442\u0441\u044f \u0433\u0435\u0439\u043c\u043f\u0430\u0434. Mouse and keyboard: \u0432\u0441\u0435\u0433\u0434\u0430. Controller only: \u043c\u044b\u0448\u044c \u0438 \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0430 \u043e\u0442\u043a\u043b\u044e\u0447\u0435\u043d\u044b.\nF10 > Controls \u043f\u0435\u0440\u0435\u043d\u0430\u0437\u043d\u0430\u0447\u0430\u0435\u0442 \u043a\u043b\u0430\u0432\u0438\u0448\u0438 \u0432 \u0438\u0433\u0440\u0435.
@@ -8981,6 +9042,8 @@ ui.profileReset|Die Kartenauswahl setzt Profileinstellungen zur\u00fcck. GPU-Kor
 lbl.ProfileRules|Automatische Profile
 opt.Classic|Klassisch
 opt.Updated|Aktualisiert
+opt.Original|Original
+opt.Combined|Kombiniert
 help.ProfileRules|Klassisch beh\u00e4lt die bisherigen automatischen Einstellungen. Aktualisiert nutzt die vom Spiel gew\u00e4hlte GPU und passt Details, Aufl\u00f6sung, Skalierung und FPS-Limit an. Manuelle Einstellungen bleiben erhalten.
 ui.confirmDetect|Grafik, Details, FPS-Limit und Frame Generation auf das aktualisierte Profil zur\u00fccksetzen? Unter Grafik > Automatische Profile kannst du wechseln und deine Einstellungen behalten.
 play.prof.High end|High End \u2014 Series X\nVolle Spieldetails und Raytracing, 1080p, FSR 4 in nativer Gr\u00f6\u00dfe (nur Kantengl\u00e4ttung), 60-fps-Limit. F\u00fcr Karten ab 12 GB, ab 24 GB RAM.
@@ -9043,6 +9106,7 @@ lbl.FirstPerson|Ego-Perspektive
 lbl.Overlay|F9-Overlay beim Start
 lbl.Compile|Shader live kompilieren
 lbl.CompileThreads|Shader-Build-Threads
+lbl.ShaderOptimizer|Shader-Optimierer
 lbl.ModMenu|Mod-Men\u00fc (VISE, F5)
 lbl.Intro|Startbildschirme
 lbl.Ultimate|Ultimate Edition
@@ -9075,6 +9139,9 @@ help.FrameGen|Zus\u00e4tzlich erzeugte Bilder zwischen den eigenen des Spiels: f
 help.AntiLag|AMD Radeon Anti-Lag 2: weniger Verz\u00f6gerung zwischen deiner Eingabe und dem Bild.\nNur AMD-Karten mit Treiber von 2024 oder neuer (RX 6000 und h\u00f6her). Funktioniert mit Frame Generation Off oder FSR 2x (f\u00fcr stabile 60 angezeigte: Bildrate '30 game, 60 shown' mit Frame Generation FSR 2x); nicht mit XeSS, ANR oder der Frame Generation von OptiScaler.
 help.CrashFix|Fix f\u00fcr AMD-Karten, die wenige Sekunden nach dem Betreten der Welt mit 'device removed' abst\u00fcrzen (meist RX 6000; half auch einer RX 9000 im Waffenladen).\nAuto: an f\u00fcr RX 6000. On: jede AMD-Karte \u2014 w\u00e4hle es, wenn das Spiel im Waffenladen, beim Tauchen oder auf dem Schie\u00dfstand abst\u00fcrzt (auf RX 9000 kann es Schatten flackern lassen). Der erste Start nach einer \u00c4nderung baut die Shader neu. Off: nur, wenn es Probleme macht. Keine Wirkung auf NVIDIA oder Intel.
 help.CompileThreads|Legt die CPU-Threads f\u00fcr die Shader-Kompilierung vor und w\u00e4hrend des Spiels fest. Auto richtet sich nach CPU und GPU. Max nutzt bis zu 32 Threads, Fewer etwa die H\u00e4lfte und Few ein Viertel. Speicher und Treiber k\u00f6nnen die Anzahl begrenzen. Bei Abst\u00fcrzen hilft eventuell Few.
+help.ShaderOptimizer|Auto nutzt PLACE auf RX 6000 f\u00fcr den Shader f\u00fcr Lichtsonden. Andere GPUs behalten ihre bisherigen Einstellungen. Original deaktiviert experimentelle Optimierungen. Kombiniert wendet zuerst PLACE und dann Split Joins an.
+probe.newest|Erfordert die aktuelle Engine.
+probe.override|JAXE_PROBE_OPT in den erweiterten Optionen steuert diese Einstellung.
 help.DepthOfField|Die Tiefensch\u00e4rfe des Spiels (Hintergrund oder Vordergrund werden um das Fokussierte unscharf, beim Zielen, in Zwischensequenzen und in der Handykamera). Standardm\u00e4\u00dfig Off: alles scharf. Eine \u00c4nderung baut einmalig ein paar Shader neu (Sekunden).
 help.Window|Borderless: f\u00fcllt den Bildschirm, ohne den Anzeigemodus zu \u00e4ndern (am besten mit Alt+Tab). Fullscreen: \u00fcbernimmt die Anzeige. Windowed: ein normales Fenster.\nBorderless (No Signal fix): nur f\u00fcr 240-Hz+-Monitore, die im Spiel schwarz werden ('No Signal'): Windows setzt das Bild weiter zusammen (etwas weniger fl\u00fcssig).
 help.Controls|Auto: Maus und Tastatur mit 1:1-Zielen, bis ein Controller benutzt wird. Mouse and keyboard: immer. Controller only: Maus und Tastatur aus.\nF10 > Controls belegt Tasten im Spiel neu.
@@ -9326,6 +9393,8 @@ ui.profileReset|Kart se\u00e7imi profil ayarlar\u0131n\u0131 s\u0131f\u0131rlar.
 lbl.ProfileRules|Otomatik profiller
 opt.Classic|Klasik
 opt.Updated|G\u00fcncel
+opt.Original|Orijinal
+opt.Combined|Birle\u015fik
 help.ProfileRules|Klasik mod \u00f6nceki otomatik ayarlar\u0131 korur. G\u00fcncel mod motorun se\u00e7ti\u011fi GPU\u2019yu kullan\u0131r ve ayr\u0131nt\u0131, \u00e7\u00f6z\u00fcn\u00fcrl\u00fck, i\u015fleme \u00f6l\u00e7e\u011fi ve FPS s\u0131n\u0131r\u0131n\u0131 ayarlar. Elle yapt\u0131\u011f\u0131n\u0131z se\u00e7imler korunur.
 ui.confirmDetect|Grafik, ayr\u0131nt\u0131, FPS s\u0131n\u0131r\u0131 ve kare \u00fcretimi ayarlar\u0131 g\u00fcncel profile s\u0131f\u0131rlans\u0131n m\u0131? Se\u00e7imlerinizi korumak i\u00e7in Grafik > Otomatik profiller se\u00e7ene\u011fini kullan\u0131n.
 play.prof.High end|\u00dcst Seviye \u2014 Series X\nTam ayr\u0131nt\u0131 ve \u0131\u015f\u0131n izleme, 1080p, yerel FSR 4 (yaln\u0131zca anti-aliasing), 60 fps s\u0131n\u0131r\u0131. 12 GB+ ekran kartlar\u0131 ve 24 GB+ RAM i\u00e7in.
@@ -9388,6 +9457,7 @@ lbl.FirstPerson|Birinci \u015fah\u0131s g\u00f6r\u00fcn\u00fcm\u00fc
 lbl.Overlay|Ba\u015flang\u0131\u00e7ta F9 paneli
 lbl.Compile|Oynarken shader derle
 lbl.CompileThreads|Derleme i\u015f par\u00e7ac\u0131klar\u0131
+lbl.ShaderOptimizer|Shader iyile\u015ftirici
 lbl.ModMenu|Mod men\u00fcs\u00fc (VISE, F5)
 lbl.Intro|Ba\u015flang\u0131\u00e7 ekranlar\u0131
 lbl.Ultimate|Ultimate s\u00fcr\u00fcm
@@ -9408,6 +9478,9 @@ help.FrameGen|Oyunun kendi kareleri aras\u0131na \u00fcretilen ek kareler: daha 
 help.AntiLag|AMD Radeon Anti-Lag 2: girdin ile g\u00f6r\u00fcnt\u00fc aras\u0131ndaki gecikmeyi azalt\u0131r.\nYaln\u0131zca 2024 veya daha yeni s\u00fcr\u00fcc\u00fcl\u00fc AMD kartlar (RX 6000 ve \u00fczeri). Kare \u00fcretimi Off veya FSR 2x ile \u00e7al\u0131\u015f\u0131r (sabit 60 g\u00f6rmek i\u00e7in: kare h\u0131z\u0131 '30 game, 60 shown' ve kare \u00fcretimi FSR 2x); XeSS, ANR veya OptiScaler kare \u00fcretimiyle \u00e7al\u0131\u015fmaz.
 help.CrashFix|D\u00fcnyaya girdikten birka\u00e7 saniye sonra 'device removed' ile \u00e7\u00f6ken AMD kartlar i\u00e7in d\u00fczeltme (\u00e7o\u011funlukla RX 6000; silah d\u00fckk\u00e2n\u0131nda bir RX 9000'e de yard\u0131mc\u0131 oldu).\nAuto: RX 6000'de a\u00e7\u0131k. On: her AMD kart: oyun silah d\u00fckk\u00e2n\u0131nda, dal\u0131\u015fta veya at\u0131\u015f poligonunda \u00e7\u00f6k\u00fcyorsa bunu se\u00e7 (RX 9000'de g\u00f6lgelerin titremesine yol a\u00e7abilir). De\u011fi\u015fiklikten sonraki ilk a\u00e7\u0131l\u0131\u015f shader'lar\u0131 yeniden derler. Off: yaln\u0131zca sorun \u00e7\u0131kar\u0131rsa. NVIDIA veya Intel'de etkisi yoktur.
 help.CompileThreads|Oyundan \u00f6nce ve oyun s\u0131ras\u0131nda shader derlemek i\u00e7in kullan\u0131lacak CPU i\u015f par\u00e7ac\u0131\u011f\u0131 say\u0131s\u0131. Otomatik, CPU ve GPU\u2019ya g\u00f6re ayarlar. Maks en fazla 32, Daha az yakla\u015f\u0131k yar\u0131s\u0131n\u0131, Az ise d\u00f6rtte birini kullan\u0131r. Bellek ve s\u00fcr\u00fcc\u00fc s\u0131n\u0131rlar\u0131 ge\u00e7erlidir. Derleme s\u0131ras\u0131nda \u00e7\u00f6kme olursa Az se\u00e7ene\u011fini deneyin.
+help.ShaderOptimizer|Otomatik, RX 6000 serisinde \u0131\u015f\u0131k probu shader\u2019\u0131na PLACE uygular. Di\u011fer ekran kartlar\u0131nda mevcut ayarlar korunur. Orijinal, deneysel iyile\u015ftirmeleri kapat\u0131r. Birle\u015fik, \u00f6nce PLACE sonra Split Joins uygular.
+probe.newest|G\u00fcncel motor gerekir.
+probe.override|Geli\u015fmi\u015f se\u00e7eneklerdeki JAXE_PROBE_OPT bu ayar\u0131 kontrol eder.
 help.DepthOfField|Oyunun alan derinli\u011fi (odaktaki \u015feyin \u00e7evresinde bulan\u0131kla\u015fan arka veya \u00f6n plan; ni\u015fan al\u0131rken, ara sahnelerde ve telefon kameras\u0131nda). Varsay\u0131lan olarak kapal\u0131: her \u015fey net. De\u011fi\u015ftirmek birka\u00e7 shader'\u0131 bir kez yeniden derler (saniyeler).
 help.Window|Borderless: g\u00f6r\u00fcnt\u00fc modunu de\u011fi\u015ftirmeden ekran\u0131 doldurur (Alt+Tab i\u00e7in en iyisi). Fullscreen: ekran\u0131 devral\u0131r. Windowed: normal pencere.\nBorderless (No Signal fix): yaln\u0131zca oyunda kararan ('No Signal') 240Hz+ monit\u00f6rler i\u00e7in: Windows'un g\u00f6r\u00fcnt\u00fcy\u00fc birle\u015ftirmesini s\u00fcrd\u00fcr\u00fcr (biraz daha az ak\u0131c\u0131).
 help.Controls|Otomatik: kumanda kullan\u0131lana kadar 1:1 ni\u015fanl\u0131 fare ve klavye. Fare ve klavye: her zaman. Yaln\u0131zca kumanda: fare ve klavye kapal\u0131. Steam Kumanda Deste\u011fi: kumanday\u0131 Steam Input \u00fczerinden okur (Steam Controller, Steam Deck ve Steam'in tan\u0131d\u0131\u011f\u0131 t\u00fcm kumandalar; Steam \u00e7al\u0131\u015f\u0131yor olmal\u0131). Steam Input yoksa normal kumanda deste\u011fine d\u00f6ner; RX 6000 motorunda \u00e7al\u0131\u015fmaz.\nF10 > Kontroller oyunda tu\u015flar\u0131 yeniden atar.
@@ -10269,6 +10342,7 @@ $help = @{
     MeshGuard      = "Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this on RX 6700M, 6700 XT, 7900 XT and 7900 XTX. Off by default: a tester lost about half the frame rate with it; turn it on only if your card hangs."
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
     CompileThreads = "Controls CPU threads for both Compile Shaders and Play. Auto adapts to your CPU and GPU. Max uses up to 32 threads, Fewer about half your CPU threads and Few about a quarter.`nMemory and driver limits still apply. If compilation crashes, try Few."
+    ShaderOptimizer = "Auto applies PLACE to the screen probe lighting shader on RX 6000. Other GPUs keep their usual settings. Original skips experimental passes. Combined applies PLACE followed by Split Joins."
     WaveWidth      = "Advanced. How many lanes each shader wave uses on your card (Radeon runs 32 or 64, NVIDIA and Intel only 32).`nAuto: the widest your card runs (64 on Radeon), what every build has used so far. 32: shaders translated for 32-lane waves; on some Radeon cards and drivers this changes speed or fixes shader glitches (flicker, blocky reflections), on others it is slower.`nWARNING: changing this rebuilds every shader once (the first start after it takes as long as a fresh install), and again when you change it back. Leave it on Auto unless you are testing a shader problem."
     Multiplayer    = "FasterMP online multiplayer (formerly sixm; jaxe's own build with story-mode traffic, people and police shared; GPL-3.0; downloaded from the jaxe release). On: in free roam its server browser opens by itself, or press F7 (controller: RB + d-pad up). Up/Down choose, Enter joins, R refreshes. F8 opens its console (it also toggles the car camera's auto-center). Story missions are off while it is on (console: story on). The mod menu (VISE) is not loaded while it is on (the two together crash at start).`nTools > Update Multiplayer gets its newest version. Turn on Mods (mods folder) on the Mods page. Off: not loaded."
     DepthOfField   = "The game's depth of field (the background or foreground blurred around what is in focus, in aiming, cutscenes and the phone camera). Off by default: everything sharp. Changing it rebuilds a few shaders once (seconds)."
@@ -13078,6 +13152,15 @@ function New-UiSection($pg, [string]$title) {
     $sec
 }
 # The short line under a setting's name: the first sentence of its help.
+function Update-ShaderOptimizerView($engine) {
+    $row = $script:uiRows['ShaderOptimizer']
+    if (!$row.Ctl) { return }
+    $override = $s.Extra -match '(^|;)\s*JAXE_PROBE_OPT='
+    $row.Ctl.IsEnabled = $engine -ne $ExeRx6000 -and !$override
+    $row.Hint.Text = if ($engine -eq $ExeRx6000) { TL 'probe.newest' 'Requires the current engine.' }
+        elseif ($override) { TL 'probe.override' 'JAXE_PROBE_OPT in Advanced switches controls this setting.' }
+        else { Get-HelpHint 'ShaderOptimizer' }
+}
 function Get-HelpHint([string]$key) {
     $h = [string]$help[$key]
     if (-not $h) { return '' }
@@ -13181,6 +13264,7 @@ function Initialize-SettingRow($rec) {
     if ($rec.Kind -eq 'choice') { New-ChoiceControl $rec }
     elseif ($rec.Kind -eq 'slider') { New-SliderControl $rec }
     if ($key -eq 'UpscaleQuality') { $rec.Ctl.IsEnabled = $s.Upscaler -notin 'Off','Game' }
+    if ($key -eq 'ShaderOptimizer') { Update-ShaderOptimizerView (Select-PlayEngine $hw $s) }
     if ($key -eq 'LensEffects') { Update-LensEffectsView }
     if ($script:autoHideApplied) { Set-RowHelp $rec $true }
 }
@@ -14079,6 +14163,11 @@ function Restore-ProfileSlot($num) {
     if (-not $slot) { Show-Msg ((TL 'msg.slotEmpty' 'Slot {0} is empty. Set things up the way you like, then click Save Slot {0} first.') -f $num) | Out-Null; return }
     $script:ready = $false
     try {
+        # A slot from before the selector must not inherit a manual experiment.
+        if ($slot.Settings.ShaderOptimizer -notin $choices.ShaderOptimizer) {
+            $s.ShaderOptimizer = $Defaults.ShaderOptimizer
+            Set-Val 'ShaderOptimizer'
+        }
         # Slots from earlier launchers predate the profile selector.
         if ($slot.Settings.ProfileRules -notin 'Classic','Updated') {
             $s.ProfileRules = 'Classic'
@@ -14562,6 +14651,7 @@ Add-Choice $sec 'Startup screens' 'Intro' @('Skip', 'Play')
 $sec = New-UiSection $pSy 'Shaders'
 Add-Choice $sec 'Shader compiles in play' 'Compile' @('Complete', 'Smooth')
 Add-Choice $sec 'Shader build threads' 'CompileThreads' @('Auto', 'Max', 'Fewer', 'Few')
+Add-Choice $sec 'Shader optimizer' 'ShaderOptimizer' @('Auto', 'Original', 'Split Joins', 'PLACE', 'Combined') -Combo
 Add-Choice $sec 'Shader wave width' 'WaveWidth' @('Auto', '32', '64')
 $sec = New-UiSection $pSy 'Diagnostics'
 Add-Choice $sec 'Crash data' 'CrashData' @('Off', 'Next game', 'On')
@@ -15486,6 +15576,7 @@ function Show-Tier([switch]$FromEdit) {
     $script:uiProfNote.Visibility = $(if ($low) { 'Visible' } else { 'Collapsed' })
     if ($boxes['UpscaleQuality']) { $boxes['UpscaleQuality'].IsEnabled = $s.Upscaler -notin 'Off','Game' }
     $selectedEngine = Select-PlayEngine $hw $s
+    Update-ShaderOptimizerView $selectedEngine
     if ($boxes['D_global_illumination_quality']) { Set-Val 'D_global_illumination_quality' }
     $script:flareVisible = $s.Engine -ne 'RX 6000 build' -and (Test-FlareEngine $selectedEngine)
     if (!$script:searchActive) { Update-LensEffectsView }

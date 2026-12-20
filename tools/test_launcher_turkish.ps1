@@ -61,16 +61,38 @@ try {
     $s.Engine = 'Newest'
     $s.LensEffects = 'Native'
     Update-LensEffectsView
-    foreach ($key in 'LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','MemoryManagement') {
+    foreach ($key in 'LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','ShaderOptimizer','MemoryManagement') {
         $row = $script:uiRows[$key]
         Select-Page $row.Page.Index
         Assert-Ui ($row.Label.Text -eq $dict["lbl.$key"]) "Wrong label for $key"
         Assert-Ui ($row.Hint.Text -and $dict["help.$key"].StartsWith($row.Hint.Text)) "Wrong hint for $key"
         Assert-Ui ($help[$key] -eq $dict["help.$key"]) "Wrong help for $key"
     }
-    $s.Engine = 'RX 6000 build'
+    $picker = $boxes.ShaderOptimizer
+    $expectedMode = if ($Mode -eq 'restart') { 'Combined' } else { 'Auto' }
+    Assert-Ui ($picker.SelectedItem.Tag -ceq $expectedMode) "Optimizer selection lost on $Mode"
+    Assert-Ui ($picker.SelectedItem.Content -eq $dict["opt.$expectedMode"]) 'Wrong optimizer translation'
+    $picker.SelectedIndex = if ($Mode -eq 'upgrade') { 4 } else { 0 }
+    Read-Form
+    $expectedPasses = if ($Mode -eq 'upgrade') { 'both' } else { 'auto' }
+    Assert-Ui ((Get-Launch $hw $s).Env.JAXE_PROBE_OPT -ceq $expectedPasses) 'Optimizer choice did not reach shader preparation'
+    $xt.Text = 'JAXE_PROBE_OPT=split'
+    Read-Form
+    Show-Tier
+    $hint = $script:uiRows.ShaderOptimizer.Hint
+    Assert-Ui (!$picker.IsEnabled -and $hint.Text -eq $dict['probe.override']) 'Missing manual optimizer override hint'
+    $xt.Text = ''
+    Read-Form
+    Show-Tier
+    Assert-Ui ($picker.IsEnabled -and (Get-Launch $hw $s).Env.JAXE_PROBE_OPT -ceq $expectedPasses) 'Override stuck after removal'
+    [IO.File]::WriteAllText("$fixture\bin\jaxe-rx6000.exe", '')
+    Select-Page $pGr.Index
+    $boxes.Engine.SelectedIndex = 2
+    Assert-Ui (!$picker.IsEnabled -and $hint.Text -eq $dict['probe.newest']) 'Rollback engine offered unsupported optimizer'
     Update-LensEffectsView
     Assert-Ui ($script:uiRows.LensEffects.Hint.Text -eq $dict['lens.newest']) 'Untranslated engine hint'
+    $boxes.Engine.SelectedIndex = 1
+    Assert-Ui $picker.IsEnabled 'Optimizer did not return with the current engine'
     function Read-Form {}
     function Set-Title { $true }
     function Get-SaveSources { @() }
