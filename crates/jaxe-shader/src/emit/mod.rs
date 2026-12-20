@@ -108,6 +108,8 @@ mod lower;
 pub mod optics;
 mod made;
 mod own_bits;
+mod probe;
+pub use probe::set_probe_adapter;
 mod rect;
 mod relay;
 mod sampler;
@@ -381,8 +383,9 @@ pub fn nonuniform_helper() -> bool {
 }
 
 /// `JAXE_SPLIT_JOINS`: whether this program's joins that nested ifs cannot have are split
-/// ([`bitcode::Module::split_joins`]), the form the AMD compiler takes as it comes. Off unless
-/// asked: `1` (or `on`), the programs of [`SPLIT_PROGRAMS`]; `2`, those and the raymarched light
+/// ([`bitcode::Module::split_joins`]), the form the AMD compiler takes as it comes. The probe
+/// profile can request it for that shader alone. Explicit values take precedence: `1` (or
+/// `on`), the programs of [`SPLIT_PROGRAMS`]; `2`, those and the raymarched light
 /// gathers ([`SPLIT_RAYMARCHED`]); `all`, every compute program; anything else, none. With any, the
 /// loop limits of the programs named for it are tested at the loops' own ways out ([`loop_fold`],
 /// unless `JAXE_LOOP_FOLD=0`), without which their branches are per lane and nothing is split. Only
@@ -398,8 +401,17 @@ const SPLIT_ALL: u8 = 3;
 
 /// What `JAXE_SPLIT_JOINS` asks: 0 nothing, 1 and 2 its named programs, [`SPLIT_ALL`].
 fn split_asked() -> u8 {
-    static ASKED: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *ASKED.get_or_init(|| split_word(std::env::var("JAXE_SPLIT_JOINS").ok().as_deref()))
+    split_asked_for(by_hash::current_hash())
+}
+
+fn split_asked_for(hash: u64) -> u8 {
+    static ASKED: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
+    let manual = ASKED.get_or_init(|| {
+        std::env::var("JAXE_SPLIT_JOINS")
+            .ok()
+            .map(|v| split_word(Some(&v)))
+    });
+    probe::split(hash, *manual)
 }
 
 fn split_word(word: Option<&str>) -> u8 {
@@ -426,7 +438,7 @@ fn split_named(asked: u8, hash: u64) -> bool {
 /// count). Not so here for the two cascade walks, bounded by a count read from a buffer: with a
 /// count of 0 and a position that is not a number they run to the limit once per sample and step
 /// (before, once and the lane left the program).
-const SPLIT_PROGRAMS: &[u64] = &[0x39f0_e9ae_b156_a61c];
+const SPLIT_PROGRAMS: &[u64] = &[probe::ACTIVATE_RAYS];
 
 /// The programs `JAXE_SPLIT_JOINS=2` adds (sorted; found and measured by DexterZoo): the 32
 /// raymarched light gathers

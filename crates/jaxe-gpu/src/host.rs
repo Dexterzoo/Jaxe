@@ -3060,6 +3060,7 @@ fn create() -> windows::core::Result<Host> {
         let bytes = desc.as_ref().map_or(0, |d| d.DedicatedVideoMemory as u64);
         crate::cardmem::auto::init(bytes, discrete_device(&device));
         let rx_name = desc.map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
+        jaxe_shader::emit::set_probe_adapter(&rx_name, rdna);
         let rx6000 = crate::cardmem::rx6000::init(&rx_name, is_amd);
         tracing::info!(
             radeon = is_amd,
