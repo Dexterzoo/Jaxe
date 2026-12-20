@@ -47,7 +47,7 @@ function Send-Report($kind) {
     $script:seenAtSend = $s.CrashSeen
     $script:exitSummary = $script:crashExitSummary
     $script:withoutLogs = $script:crashWithoutLogs
-    $script:sentSession = $script:deferredCrash
+    $script:sentSession = $script:crashSession
     $script:sends++
     $code = $results.Dequeue()
     [pscustomobject]@{Ok = !$code; Error = $code}
@@ -406,7 +406,7 @@ try {
     $script:bgBusy = $false
     Update-GameRunning
     if ($script:sentSession.Path -ne $log -or $script:sentSession.BeforeUtc -ne $nextStart.ToUniversalTime() -or
-        $script:deferredCrash -or $s.CrashSeen -ne [IO.File]::GetLastWriteTimeUtc($log).Ticks.ToString()) { throw 'Mixed sessions' }
+        $script:crashSession -or $s.CrashSeen -ne [IO.File]::GetLastWriteTimeUtc($log).Ticks.ToString()) { throw 'Mixed sessions' }
     Update-GameRunning
     Update-GameRunning
     if ($script:crashChecks.Count -or $script:lastText -notmatch '0x00000005') { throw 'Lost second crash' }
@@ -427,6 +427,83 @@ try {
     if ($script:crashChecks.Count -or $history -notmatch 'skip: no crash evidence' -or $history -notmatch 'retry 1' -or
         $history -notmatch 'delivery failed: daily_limit' -or $history.Contains($Root)) { throw 'Incorrect diagnostic history' }
     'PASS crash detection, exit, startup, settings, retry and local fallback'
+
+    # Follow the exit check into the real background worker. Inspect the
+    # outgoing metadata and ZIP locally, before creating an HTTP client.
+    & {
+        Add-Type -AssemblyName System.Windows.Forms
+        $helpers = 'Send-Report','Invoke-Background','Read-ReportTail','Protect-ReportSecrets','Protect-ReportText',
+            'Get-CrashHeadline','New-LogBundle','Write-LauncherSettings','Copy-LocalReportLog','Optimize-ReportZip'
+        foreach ($node in $ast.FindAll({param($n)
+            $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $helpers
+        }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
+        $upload = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-ReportUpload'}, $true)
+        $cut = $upload.Extent.Text.IndexOf('Add-Type -AssemblyName System.Net.Http')
+        if ($cut -lt 0 -or $cut -ge $upload.Extent.Text.IndexOf('$client.SendAsync')) { throw 'Report transport changed' }
+        $inspect = @'
+        if ($zip) {
+            $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+            try { $meta.files = @($archive.Entries.Name) } finally { $archive.Dispose() }
+        }
+        return $meta
+    } finally { if ($zip) { Remove-Item -LiteralPath $zip -Force } }
+}
+'@
+        . ([scriptblock]::Create($upload.Extent.Text.Substring(0,$cut) + $inspect))
+        function Send-CrashReport { $script:metadata = Send-Report 'crash' }
+        $wait = 'jaxe: host GPU not responding: the relay has waited 10 s for the card'
+        $current = 'jaxe: unhandled exception current'
+        $started = (Get-Date).AddMinutes(-2)
+        $stamp = ([DateTimeOffset]$started).ToUnixTimeSeconds()
+        $old = "unix time $($stamp - 86400), process 42`njaxe: unhandled exception yesterday`n"
+        function Test-CrashMetadata($records, $expected, $stderr = $wait, [switch]$Startup, [switch]$Deferred) {
+            Reset-Case
+            $s.CrashReports = 'Always'
+            $script:metadata = $null
+            [IO.File]::WriteAllText($log,$stderr)
+            [IO.File]::SetCreationTimeUtc($log,$started.ToUniversalTime())
+            [IO.File]::WriteAllText($record,$records)
+            if ($Startup) { Ask-CrashUpload }
+            else {
+                $script:playProcess = [pscustomobject]@{Id=42;HasExited=$true;StartTime=$started;ExitCode=3;JaxeRunLog=$log}
+                if ($Deferred) {
+                    $script:bgBusy = $true
+                    Update-GameRunning
+                    $script:bgBusy = $false
+                    $script:crashChecks.Peek().BeforeUtc = $started.ToUniversalTime().AddMinutes(1)
+                    [IO.File]::WriteAllText($game,'earlier session crash')
+                    [IO.File]::SetLastWriteTimeUtc($game,$started.ToUniversalTime().AddSeconds(30))
+                }
+                Update-GameRunning
+            }
+            $signature = if ($expected) { '60bbce28bb5d4971' } else { '' }
+            if ($metadata.kind -ne 'crash' -or $metadata.summary -cne $expected -or $metadata.signature -cne $signature) {
+                throw "Expected '$expected', got '$($metadata.summary)' with signature '$($metadata.signature)'"
+            }
+            if ($metadata.files -notcontains (Split-Path $log -Leaf) -or
+                ($metadata.files -contains 'crashes.log') -eq [bool]$Deferred) { throw "Wrong bundle: $($metadata.files)" }
+        }
+        Test-CrashMetadata ($old + "unix time $stamp, process 42`n$wait") ''
+        Test-CrashMetadata $old ''
+        Test-CrashMetadata $old '' -Startup
+        Test-CrashMetadata "unix time $stamp, process 42`n$current" $current -Startup
+        Test-CrashMetadata "unix time $stamp, process 42`n$current`nunix time $stamp, process 42`n$wait`n$current" ''
+        Test-CrashMetadata "unix time $stamp, process 42`n$current`nunix time $stamp, process 42" ''
+        Test-CrashMetadata $current ''
+        Test-CrashMetadata ("unix time $stamp, process 99`n$current") ''
+        Test-CrashMetadata ($old + "unix time $stamp, process 42`r`n$current`r`nstack frame") $current
+        Test-CrashMetadata ($old + "unix time $stamp, process 42`n$wait") $current $current
+        Test-CrashMetadata ($old + "unix time $stamp, process 42`n$wait") '' 'ordinary stderr'
+        Test-CrashMetadata "unix time $stamp, process 42`n$current`nunix time $($stamp + 60), process 42`n$wait" $current -Deferred
+        [IO.File]::WriteAllText($record,"unix time $stamp, process 42`n$current")
+        $unknown = Get-CrashHeadline @{Path="$log.missing"}
+        if ($unknown.Summary -or $unknown.Signature) { throw 'Grouped a report with no session evidence' }
+        $known = Get-CrashHeadline @{Started=$started; ProcessId=42}
+        if ($known.Summary -cne $current -or $known.Signature -cne '60bbce28bb5d4971') { throw 'Lost history without stderr' }
+        $exit = Invoke-ReportUpload 'crash' '' $false $null 'Exit 3' $false
+        if ($exit.summary -ne 'Exit 3' -or $exit.signature) { throw 'Lost explicit exit summary' }
+        'PASS crash metadata for waits, stale records, process identity, current exceptions and exit summaries'
+    }
 } finally {
     if ((Resolve-Path $Root).Path -eq $Root -and (Split-Path $Root -Leaf) -match '^[0-9a-f-]{36}$') {
         Remove-Item -LiteralPath $Root -Recurse -Force
