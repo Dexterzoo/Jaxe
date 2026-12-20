@@ -5689,8 +5689,9 @@ function Save-Logs([string]$Desktop = [Environment]::GetFolderPath('Desktop')) {
             $ErrorActionPreference = 'Stop'
             $choices = $s
             foreach ($name in $definitions.Keys) { Set-Item "Function:\$name" ([scriptblock]::Create($definitions[$name])) }
+            if (!$session.BeforeUtc) { $session = $null }
             Export-LogFiles $desktop $session
-        } @($definitions, $Root, $DataRoot, $TitleId, $picked, $Desktop, $script:deferredCrash) 900
+        } @($definitions, $Root, $DataRoot, $TitleId, $picked, $Desktop, $script:crashSession) 900
     } finally { Set-UiBusy $false }
     if ($script:closing) { return }
     if (!$result) { Show-Msg 'Could not save logs. Check free disk space and desktop access, then try Tools > Save Logs again.' 'OK' 'Warning' | Out-Null; return }
@@ -5738,11 +5739,27 @@ function Get-CrashHeadline($Session) {
     }
     if (-not $line -and $TitleId) {
         $history = Join-Path $DataRoot "$TitleId\crashes.log"
-        $record = Get-Item -LiteralPath $history -ErrorAction SilentlyContinue
-        if ($record -and (!$Session -or ($record.LastWriteTimeUtc -lt $Session.BeforeUtc -and
-            (!$Session.Started -or $record.LastWriteTimeUtc -ge $Session.Started.ToUniversalTime().AddSeconds(-2))))) {
-            $match = $pattern.Match((Read-ReportTail $history 400000))
-            while ($match.Success) { $line = $match.Value; $match = $match.NextMatch() }
+        # With neither a run log nor an observed process, the history could
+        # belong to a different launch entirely. Leave that report ungrouped.
+        if (($err -or $Session.Started -or $Session.ProcessId) -and (Test-Path -LiteralPath $history -PathType Leaf)) {
+            # The loader appends records, including recoverable GPU waits. The file's
+            # modification time says nothing about when an earlier exception occurred.
+            $started = $Session.Started
+            if (!$started -and $err) { $started = $err.CreationTimeUtc }
+            $first = if ($started) { ([DateTimeOffset]$started).ToUnixTimeSeconds() }
+            $before = if ($Session.BeforeUtc) { ([DateTimeOffset]$Session.BeforeUtc).ToUnixTimeSeconds() }
+            $records = [regex]::Matches((Read-ReportTail $history 400000),
+                '(?m)^unix time ([0-9]{1,12}), process ([0-9]{1,10})(?:\r?\n([^\r\n]*)|\z)')
+            for ($i = $records.Count - 1; $i -ge 0; $i--) {
+                $fields = $records[$i].Groups
+                $time = [long]$fields[1].Value
+                if (($first -and $time -lt $first) -or ($before -and $time -ge $before)) { continue }
+                if ($Session.ProcessId -and [long]$fields[2].Value -ne $Session.ProcessId) { continue }
+                # Only the first line is the failure. A wait, stack or quoted title
+                # output must never send us looking for an older terminal record.
+                $line = $pattern.Match($fields[3].Value).Value
+                break
+            }
         }
     }
     $line = ([string]$line).Trim() -replace '\x1b\[[0-9;]*m', ''
@@ -5817,7 +5834,7 @@ function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $tr
         $ErrorActionPreference = 'Stop'
         Invoke-ReportUpload $kind $message $withLogs $session $exitSummary $withoutLogs
     } @($kind, $message, $withLogs, $Root, $TitleId, $DataRoot, $settings, $choices, $hw, $Version,
-        $ReportUrl, $BuiltinReportUrl, $script:deferredCrash, $script:crashExitSummary, $script:crashWithoutLogs) 600 -Functions $helpers
+        $ReportUrl, $BuiltinReportUrl, $script:crashSession, $script:crashExitSummary, $script:crashWithoutLogs) 600 -Functions $helpers
     if ($result) { return $result }
     [pscustomobject]@{ Ok = $false; Error = 'prepare' }
 }
@@ -5838,6 +5855,8 @@ function Invoke-ReportUpload($kind, $message, $withLogs, $session, $exitSummary,
             signature = $head.Signature; summary = $head.Summary; message = (Protect-ReportText $message)
         }
         if ($withLogs) {
+            # Only deferred sessions need a restricted set of ZIP entries.
+            if (!$session.BeforeUtc) { $session = $null }
             foreach ($cap in 400000, 120000, 30000) {
                 $zip = New-LogBundle $cap -Session $session
                 if (-not $zip -or (Get-Item -LiteralPath $zip).Length -le 1900KB) { break }
@@ -15388,7 +15407,7 @@ function Update-GameRunning {
             Write-CrashDecision 'skip: launcher restart'
         } else {
             $script:crashChecks.Enqueue([pscustomobject]@{
-                Path = $ended.JaxeRunLog; Code = $code; Started = $started; BeforeUtc = $null
+                Path = $ended.JaxeRunLog; Code = $code; Started = $started; BeforeUtc = $null; ProcessId = $ended.Id
                 Attempts = 0; Startup = $false; Handled = $false; Sending = $false; Retry = $false
             })
         }
@@ -16013,7 +16032,7 @@ function Ask-CrashUpload {
     } finally {
         if (!$check.Retry) { [void]$script:crashChecks.Dequeue() }
         $script:crashChecking = $false
-        $script:deferredCrash = $null
+        $script:crashSession = $null
         $script:crashExitSummary = $null
         $script:crashWithoutLogs = $false
     }
@@ -16080,8 +16099,8 @@ function Invoke-CrashCheck($check) {
         $script:crashExitSummary = "Game exited unexpectedly ($code)"
         $script:crashWithoutLogs = !$run -or $null -eq $tail
     }
-    if ($check.BeforeUtc) {
-        $script:deferredCrash = [pscustomobject]@{ Path=$run.FullName; BeforeUtc=$check.BeforeUtc; Started=$check.Started }
+    $script:crashSession = [pscustomobject]@{
+        Path = $run.FullName; Started = $check.Started; BeforeUtc = $check.BeforeUtc; ProcessId = $check.ProcessId
     }
     foreach ($key in 'CrashReports','CrashData','DebugMode') {
         if ($boxes -and $boxes.Contains($key)) { $s[$key] = Get-Val $boxes[$key] }

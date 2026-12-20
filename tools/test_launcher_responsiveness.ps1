@@ -170,7 +170,7 @@ try {
     # Capture the uploaded session without touching a network endpoint.
     [IO.File]::WriteAllText("$Root\logs\settings-20260101-120000.txt", 'paired settings')
     [IO.File]::WriteAllText("$Root\logs\run-20260101-120001.log.err", 'later session')
-    $script:deferredCrash = @{Path="$Root\logs\run-20260101-120000.log.err"}
+    $script:crashSession = @{Path="$Root\logs\run-20260101-120000.log.err";BeforeUtc=[DateTime]::UtcNow}
     $script:crashExitSummary = 'test exit'
     $script:crashWithoutLogs = $true
     function Invoke-ReportUpload($kind, $message, $withLogs, $session, $exitSummary, $withoutLogs) {
