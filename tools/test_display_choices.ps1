@@ -74,14 +74,24 @@ try {
     $l = Get-Launch $hw $s
     if ($l.Game.resolution -ne '1920x1080' -or $l.Env.JAXE_ULTRAWIDE -ne 'off') { throw 'Legacy override survived normal choice' }
     $boxes = @{}
+    $s.CameraFov = '1.25'
+    Save-Settings $s
+    $s = Load-Settings
+    $l = Get-Launch $hw $s
+    if ($l.Game.fov_scale -ne '1.25') { throw 'Launcher FOV did not reach Play' }
     Set-GameSettings $l.Game
     $path = Join-Path $dir 'settings.ini'
     $text = [IO.File]::ReadAllText($path) -replace '(?m)^ultrawide[ \t]*=.*','ultrawide=3440x1440'
+    if ($text -notmatch '(?m)^fov_scale[ \t]*=[ \t]*1\.25\s*$') { throw 'FOV missing in settings.ini' }
+    $text = $text -replace '(?m)^fov_scale[ \t]*=.*','fov_scale=0.85'
     [IO.File]::WriteAllText($path,$text)
     if (!(Sync-FromGameNow)) { throw 'Missed F10 wide change' }
     $s = Load-Settings
     if ((Get-Launch $hw $s).Env.JAXE_ULTRAWIDE -ne '3440x1440') { throw 'F10 size did not survive restart' }
-    'All six fixed choices, legacy Auto, mode switches, F10 and restart passed'
+    if ($s.CameraFov -ne '0.85' -or (Get-Launch $hw $s).Game.fov_scale -ne '0.85') {
+        throw 'F10 camera setting lost on Play'
+    }
+    'All six fixed choices, legacy Auto, mode switches, FOV, F10 and restart passed'
 } finally {
     if ((Split-Path -Leaf $Root) -match '^jaxe-display-[0-9a-f-]{36}$' -and
         (Split-Path -Parent $Root) -eq [IO.Path]::GetTempPath().TrimEnd('\','/')) {

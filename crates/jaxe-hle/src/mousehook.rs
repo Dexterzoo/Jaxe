@@ -2317,6 +2317,33 @@ pub(crate) fn vehicle_seat_with_menu(in_menu: bool) -> VehicleSeat {
     seat
 }
 
+/// # Safety
+/// The caller has verified the mapped 1.0.2.1 image and is running on the camera thread.
+pub(crate) unsafe fn gameplay_camera_in(base: usize) -> bool {
+    // SAFETY: the two globals are in the verified image. Compare the directors
+    // without holding or following either object across camera changes.
+    unsafe {
+        let game = ((base + CAM_GAMEPLAY_DIRECTOR) as *const u64).read_unaligned();
+        let current = ((base + CAM_DOMINANT_DIRECTOR) as *const u64).read_unaligned();
+        ptr_ok(game) && game == current
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_gameplay_image() -> usize {
+    static IMAGE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    IMAGE.get_or_init(|| {
+        let mut image = vec![0u8; CAM_GAMEPLAY_DIRECTOR + 8];
+        let base = image.as_ptr() as usize;
+        let game = 0x0000_0001_2345_1000u64.to_ne_bytes();
+        image[CAM_GAMEPLAY_DIRECTOR..][..8].copy_from_slice(&game);
+        // SAFETY: the test arena covers both slots.
+        assert!(!unsafe { gameplay_camera_in(base) });
+        image[CAM_DOMINANT_DIRECTOR..][..8].copy_from_slice(&game);
+        image
+    }).as_ptr() as usize
+}
+
 unsafe fn cinematic_camera_active_in(base: usize) -> bool {
     // SAFETY: caller guarantees `base` points to the validated v1.0.2.1 image
     // (or a synthetic test arena covering both `.data` pointer slots).

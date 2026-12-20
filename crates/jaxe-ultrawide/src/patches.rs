@@ -840,43 +840,20 @@ fn pause_map(a: &mut Asm, p: &mut Vec<Patch>, (w, h): (u32, u32), (sw, sh): (u32
     a.l("map_is").c.extend(f32b(1.0 / s));
 }
 
-/// Fresh memory within rel32 reach above the game image.
-fn alloc_near(base: usize, read: Read, bytes: usize, protection: u32) -> Option<usize> {
+/// Fresh executable memory within rel32 reach above the game image.
+fn alloc_near(base: usize, read: Read, bytes: usize) -> Option<usize> {
     let pe = u32::from_le_bytes(read(0x3c, 4)?.try_into().ok()?) as usize;
     let size = u32::from_le_bytes(read(pe + 0x50, 4)?.try_into().ok()?) as usize;
     let start = (base + size + 0xffff) & !0xffff;
     (0..0x4000).map(|i| start + i * 0x10000).find_map(|a| {
-        let p = unsafe { VirtualAlloc(a as *mut c_void, bytes, 0x3000, protection) }; // commit|reserve
+        let p = unsafe { VirtualAlloc(a as *mut c_void, bytes, 0x3000, 0x40) }; // commit|reserve, rwx
         (!p.is_null()).then_some(p as usize)
     })
-}
-
-// This word lives for the lifetime of the title, like its HUD and pool storage.
-// Only the camera reads it. F10 writes it through the aligned atomic reference.
-use std::sync::{OnceLock, atomic::AtomicU32};
-static FOV_INPUT: OnceLock<&'static AtomicU32> = OnceLock::new();
-
-pub fn fov_input() -> Option<&'static AtomicU32> {
-    FOV_INPUT.get().copied()
-}
-
-/// Reuse the original multiply and point its operand at a writable data word.
-/// The preflight above must have checked the original title and padding first.
-fn bind_fov(list: &mut [Patch], offset: usize) -> Option<()> {
-    let (_, _, camera) = list.iter_mut().find(|(at, _, _)| *at == CAVE2)?;
-    let next = CAVE2 + 8;
-    let distance = i32::try_from(offset.checked_sub(next)?).ok()?;
-    camera.get_mut(4..8)?.copy_from_slice(&distance.to_le_bytes());
-    Some(())
 }
 
 /// Camera field of view multiplier.
 fn fov(scale: f64, read: Read) -> Option<Vec<Patch>> {
     let orig = read(FOV_HOOK, 8)?;
-    // The displaced comparison must have the form that fov_cave reproduces.
-    if orig.len() != 8 || orig[..4] != [0xc5, 0xf8, 0x2e, 0x3d] {
-        return None;
-    }
     let mut j = vec![0xe9];
     j.extend(rel(CAVE2, FOV_HOOK + 5));
     j.extend([0x90; 3]);
@@ -1096,7 +1073,7 @@ pub unsafe fn patch_at(o: &Options, base: usize, dir: Option<&Path>, jaxe: JaxeS
         return Err(format!("build {:08x}-{:x} is not one these patches are for", id.0, id.1));
     }
     let hud_at = if hud_k(o).is_some() && read(SETVP, 6) == Some(hex("56574883ec68")) {
-        let at = alloc_near(base, &read, HUD_MEM, 0x40).map(|m| m - base);
+        let at = alloc_near(base, &read, HUD_MEM).map(|m| m - base);
         if at.is_none() {
             tracing::warn!("ultrawide: no memory near the game for the HUD scale");
         }
@@ -1106,7 +1083,7 @@ pub unsafe fn patch_at(o: &Options, base: usize, dir: Option<&Path>, jaxe: JaxeS
     };
     // The page pool is jaxe's alias pool when jaxe sizes it: its page table and counts are left to jaxe then.
     let pages_at = if !jaxe.alias_pool && pool_px(o).is_some() && read(0x1d488b1, 5) == Some(hex("be602c0000")) {
-        let at = alloc_near(base, &read, PAGES_MEM, 0x40).map(|m| m - base);
+        let at = alloc_near(base, &read, PAGES_MEM).map(|m| m - base);
         if at.is_none() {
             tracing::warn!("ultrawide: no memory near the game for the page pool");
         }
@@ -1129,21 +1106,6 @@ pub unsafe fn patch_at(o: &Options, base: usize, dir: Option<&Path>, jaxe: JaxeS
     } else {
         tracing::warn!("ultrawide: game code differs at {}; HUD scale, menu and page pool patches left out", offsets(&extra_bad));
     }
-    let control = if let Some(scale) = o.fov {
-        // PAGE_READWRITE. No executable page changes after startup. If no
-        // nearby data page is available, retain the original fixed multiplier.
-        alloc_near(base, &read, size_of::<AtomicU32>(), 0x04).and_then(|at| {
-            bind_fov(&mut list, at.checked_sub(base)?)?;
-            let word = at as *mut AtomicU32;
-            // SAFETY: fresh page-aligned data, owned until process exit.
-            unsafe {
-                word.write(AtomicU32::new((scale as f32).to_bits()));
-                Some(&*word)
-            }
-        })
-    } else {
-        None
-    };
     tiles::GAME.store(base, std::sync::atomic::Ordering::Relaxed);
     if list.iter().any(|(at, _, _)| *at == SAFEZONE_CAVE) {
         let mx = o.safezone_min_x.unwrap_or(SAFEZONE_VANILLA_MIN);
@@ -1158,9 +1120,6 @@ pub unsafe fn patch_at(o: &Options, base: usize, dir: Option<&Path>, jaxe: JaxeS
             std::ptr::copy_nonoverlapping(new.as_ptr(), (base + at) as *mut u8, new.len());
             VirtualProtect((base + at) as *mut c_void, new.len(), old, &mut old);
         }
-    }
-    if let Some(word) = control {
-        let _ = FOV_INPUT.set(word);
     }
     Ok(list.len())
 }
@@ -1557,13 +1516,6 @@ mod jaxe_sizes_tests {
         let read = |at: usize, n: usize| img.get(at..at + n).map(<[u8]>::to_vec);
         let id = image_id(&read).unwrap();
         assert!(BUILDS.iter().any(|b| (b.0, b.1) == id), "build {:08x}-{:x}", id.0, id.1);
-        let options = Options { fov: Some(1.25), ..Default::default() };
-        let mut camera = patch_list(&options, JAXE, &read).expect("camera on the supported image");
-        bind_fov(&mut camera, hud_at).unwrap();
-        let data = &camera.iter().find(|(at, _, _)| *at == CAVE2).unwrap().2;
-        let delta = i32::from_le_bytes(data[4..8].try_into().unwrap());
-        assert_eq!((CAVE2 + 8).checked_add_signed(delta as isize), Some(hud_at));
-        assert!(fov(1.25, &|_, n| Some(vec![0; n])).is_none());
         // jaxe-game's capacities table: the rows and counts it expects stock.
         assert_eq!(read(0x6186268, 8).unwrap(), 0x4FD0_0000u64.to_le_bytes());
         assert_eq!(read(0x61862B8, 8).unwrap(), 0x8970_0000u64.to_le_bytes());
