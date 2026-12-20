@@ -34,6 +34,26 @@ python -B $compare $switchComparisonRoot --variable JAXE_COPY_SLAB_REUSE
 
 For other workloads use equivalent matched measurements in their native units. Never substitute a drive lap for launch time, a synthetic microbenchmark for play, or a software budget for physical hardware. Keep scoring separate from diagnostics and [visual review](references/protocol.md#visual-and-motion-review).
 
+## Before merging
+
+Run this check on every PR, cherry-pick, backport or copied change. Use the trusted target's checker. Inspect the integrated diff and trace its effects, including launcher settings, shaders, bundled libraries and defaults. Every engine, rendering, CPU, GPU, memory, streaming or scheduling change requires measured A/B results even for a fix, cleanup, opt-in path or change with no speed claim.
+
+1. Compare **A**, the current target, with **B**, the proposed result integrated on A. Record the exact base and source commits and hash the actual builds. For a partial import use the reviewed local commit containing only the proposed changes as the head. Repeat after either revision changes.
+2. Benchmark the affected path and an unaffected control on matched hardware. Run two ABBA blocks per condition. For engine and gameplay changes include the [warm drive](references/protocol.md#built-in-drive) and test the actual affected scene or operation. Verify both enabled and default behavior for opt-in changes. Measure operations outside gameplay in their own units with limits fixed in advance.
+3. Use the [private build record](references/protocol.md#merge-evidence) for each drive. Run the command below with full commit IDs. Repeat `--drive` for each drive comparison, including gameplay changes from launcher settings.
+
+```powershell
+$gate = '.agents/skills/jaxe-performance/scripts/merge.py'
+python -B $gate --base $base --head $head --drive $comparisonRoot
+if ($LASTEXITCODE) { throw 'Hold merge and inspect the benchmark evidence' }
+```
+
+Only for non-engine changes with no gameplay effect, replace the drive arguments with a reason such as `--no-gameplay 'Only the issue template changed'`. Verify and record that reason in the review. This cannot waive engine benchmarks or measurements of an affected non-gameplay operation.
+
+**Hold the merge** on a nonzero exit, missing required hardware or evidence, mismatched builds, unresolved review findings, inconclusive results or any exceeded limit. Reproduce regressions and request correction. Report FPS, p95/p99/p99.9 frame times, hitches, freezes, VRAM and dropped draws per workload. Check stability, visual quality and motion separately. A gain in one metric or scene cannot cancel a failure elsewhere. A fix may pass with no speed gain if all required checks clear.
+
+The script checks timing for supplied drives. Reviewers must verify the coverage, build provenance, non-drive measurements and separate visual and stability results before recommending or performing a merge.
+
 ## Decide per workload
 
 - **Regression** if any required budget fails, stability or correctness worsens, or output is lost. No gain offsets a failure. Preserve evidence, disable your experiment in the test setup, rerun A to confirm recovery and keep the change out of defaults.

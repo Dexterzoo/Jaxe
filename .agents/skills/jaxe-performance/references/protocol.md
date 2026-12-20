@@ -52,6 +52,24 @@ The checker accepts one clean, finished, real-time lap per launch. It trims five
 - Exit **2 INVALID** for unusable, mismatched or contaminated evidence. Exit **1 REGRESSION** if any automatic limit fails. Exit **3 REVIEW** for diagnostics, a single block, wide spread, extra hitches below the thresholds, worse isolated stalls, boundary stalls, VRAM growth beyond baseline spread or increases in over-budget samples or peak dropped draws. Investigate before deciding. Exit **0 TIMING_CLEAR** covers the automatic checks only.
 - For any claimed gain, use `block_deltas` (B minus A within each ABBA block, two runs per arm). Require the intended direction in both blocks and an overall gain greater than both the planned minimum and `baseline_range` (maximum A minus minimum A). If a target is noisy, report inconclusive. Check each run for worsening memory or latency over time. Do not average a failing scene into another scene.
 
+### Merge evidence
+
+Before collecting a drive comparison, write `builds.json` in its private parent directory alongside `A1`, `B1` and the other runs. Set `$base` and `$head` to the full current target and reviewed source commit IDs. Set `$baselineExe` and `$integratedExe` to the actual release executables built from the target and proposed merge respectively.
+
+```powershell
+$builds = @{
+    base = $base
+    head = $head
+    A = (Get-FileHash -Algorithm SHA256 -LiteralPath $baselineExe).Hash.ToLowerInvariant()
+    B = (Get-FileHash -Algorithm SHA256 -LiteralPath $integratedExe).Hash.ToLowerInvariant()
+}
+$builds | ConvertTo-Json | Set-Content -Encoding utf8 -LiteralPath (Join-Path $comparisonRoot 'builds.json')
+```
+
+If the change affects only one effective environment setting on an unchanged engine, add `variable = 'JAXE_NAME'` with the actual key inside the table. Confirm the settings came from the two revisions. A switch comparison on the candidate alone cannot establish the effect of changed engine code.
+
+The [merge check](../SKILL.md#before-merging) rescans the original captures using the [limits above](#scoring-and-limits). Only `TIMING_CLEAR` clears the drive check. For redacted inputs that require review, preserve them and collect a matched isolated CLI comparison with verifiable settings. Never relabel old runs for a new revision. Keep build records and raw data private. Report the two revisions, setup, repetitions, results and remaining checks in the review.
+
 ## Visual and motion review
 
 On separate runs capture **A, unchanged A, B** with matching inputs, camera, cache readiness and rendering settings. Keep original high-resolution frames, clips and hashes tied to the builds. Choose representative moments in the affected scene and a control. For broad graphics changes include indoor shadows, day and night city, fast motion and rain or reflections.
