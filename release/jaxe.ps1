@@ -5872,6 +5872,8 @@ function Get-LaunchDiagnosis([string]$tail) {
         $build = $Matches[1]
         $diagnosis = TL 'msg.unsupportedBuild' 'Unsupported game build. Select a supported game folder or update Jaxe.'
         if ($build) { $diagnosis += " ($build)" }
+    } elseif ($tail -match '(?im)^Error: Jaxe requires D3D12 enhanced barriers \(0x887A0004\)\.\s*$') {
+        $diagnosis = TL 'msg.enhancedBarriers' 'Jaxe requires Direct3D 12 enhanced barriers. Update your graphics driver or select a compatible GPU, then restart Jaxe.'
     } elseif ($tail -match 'no compatible hardware adapter selected; D3D12 returned a software adapter') {
         $diagnosis = TL 'msg.softwareAdapter' 'Windows selected a software renderer. Check that your hardware GPU is enabled and its display driver is installed, then restart Jaxe.'
     } elseif ($tail -match '(?im)^Error: (?:no replacement shaders:|the replacement shaders'' folder [^\r\n]* cannot be read:)') {
@@ -5879,7 +5881,8 @@ function Get-LaunchDiagnosis([string]$tail) {
     } elseif ($tail -match '(?im)^Error: precompile stalled during [^\r\n]* after 60s without progress\b') {
         $hint = TL 'msg.shaderStall' 'No progress for 60 seconds. Use {0} to retry. If it stalls again, use {1} to save the compiler logs.'
         $diagnosis = $hint -f (TL 'tool.Compile Shaders' 'Compile Shaders'), (TL 'tool.Save Logs' 'Save Logs')
-    } elseif ($tail -match '(?i)\b0x887E0003\b' -and $tail -match '(?im)^Error: no D3D12 device\s*$') {
+    } elseif ($tail -match '(?im)^Error: Jaxe could not initialize Direct3D 12 \(0x887E0003\)\.\s*$' -or
+              ($tail -match '(?i)\b0x887E0003\b' -and $tail -match '(?im)^Error: no D3D12 device\s*$')) {
         $diagnosis = TL 'msg.d3dRuntime' 'The D3D12 runtime does not match the engine. Restore the bin\D3D12 folder from the same release ZIP as jaxe.exe.'
     } elseif ($tail -match '(?im)^\s*memory allocation of \d+ bytes failed\s*$' -and
               $tail -match '(?im)^(?=[^\r\n]*\b(?:os error |win32_error=)1455\b)[^\r\n]*the host refused to commit pages of the arena') {
@@ -6102,6 +6105,7 @@ $i18n[$LangZhS] = @{}; $i18n[$LangZhT] = @{}; $i18n[$LangKo] = @{}; $i18n[$LangJ
 $i18n[$LangTr] = @{}
 # Espanol: key|text lines, ASCII-safe (\uXXXX escapes, \n = new line). Anything not listed falls back to English.
 $esData = @'
+msg.enhancedBarriers|Jaxe requiere barreras mejoradas de Direct3D 12. Actualiza el controlador gr\u00e1fico o selecciona una GPU compatible y reinicia Jaxe.
 nav.Play|Jugar
 nav.Graphics|Gr\u00e1ficos
 nav.Detail|Detalle
@@ -6442,6 +6446,7 @@ msg.launchInfoCopied|\u00a1Informaci\u00f3n de inicio copiada al portapapeles!
 foreach ($esLn in ($esData -split "`r?`n")) { if ($esLn -match '^([^|]+)\|(.*)$') { $i18n[$LangEs][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Francais (complete: core UI, help texts, Tools, dialogs, guides, switches and changelog).
 $frData = @'
+msg.enhancedBarriers|Jaxe n\u00e9cessite les barri\u00e8res am\u00e9lior\u00e9es de Direct3D 12. Mettez \u00e0 jour le pilote graphique ou s\u00e9lectionnez un GPU compatible, puis relancez Jaxe.
 nav.Play|Jouer
 nav.Graphics|Graphismes
 nav.Detail|D\u00e9tails
@@ -6781,6 +6786,7 @@ msg.launchInfoCopied|Infos de lancement copi\u00e9es dans le presse-papiers !
 foreach ($frLn in ($frData -split "`r?`n")) { if ($frLn -match '^([^|]+)\|(.*)$') { $i18n[$LangFr][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Portugues (first half: core UI; help texts, Tools, guides, changelog fall back to English until Part 2).
 $ptData = @'
+msg.enhancedBarriers|O Jaxe requer barreiras avan\u00e7adas do Direct3D 12. Atualize o driver de v\u00eddeo ou selecione uma GPU compat\u00edvel e reinicie o Jaxe.
 nav.Play|Jogar
 nav.Graphics|Gr\u00e1ficos
 nav.Detail|Detalhe
@@ -7120,6 +7126,7 @@ msg.launchInfoCopied|Informa\u00e7\u00f5es de in\u00edcio copiadas para a \u00e1
 foreach ($ptLn in ($ptData -split "`r?`n")) { if ($ptLn -match '^([^|]+)\|(.*)$') { $i18n[$LangPt][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Chinese Part 1 (core UI): Simplified and Traditional. Help texts, Tools, guides, switches and changelog fall back to English until Part 2.
 $ZhSData = @'
+msg.enhancedBarriers|Jaxe \u9700\u8981 Direct3D 12 \u589e\u5f3a\u5c4f\u969c\u3002\u8bf7\u66f4\u65b0\u663e\u5361\u9a71\u52a8\u7a0b\u5e8f\u6216\u9009\u62e9\u517c\u5bb9\u7684\u663e\u5361\uff0c\u7136\u540e\u91cd\u65b0\u542f\u52a8 Jaxe\u3002
 nav.Play|\u5f00\u59cb
 nav.Graphics|\u56fe\u5f62
 nav.Detail|\u7ec6\u8282
@@ -7462,6 +7469,7 @@ msg.launchInfoCopied|\u542f\u52a8\u4fe1\u606f\u5df2\u590d\u5236\u5230\u526a\u8d3
 '@
 foreach ($ZhSP2Ln in ($ZhSP2Data -split "`r?`n")) { if ($ZhSP2Ln -match '^([^|]+)\|(.*)$') { $i18n[$LangZhS][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 $ZhTData = @'
+msg.enhancedBarriers|Jaxe \u9700\u8981 Direct3D 12 \u589e\u5f37\u578b\u5c4f\u969c\u3002\u8acb\u66f4\u65b0\u986f\u793a\u5361\u9a45\u52d5\u7a0b\u5f0f\u6216\u9078\u64c7\u76f8\u5bb9\u7684\u986f\u793a\u5361\uff0c\u518d\u91cd\u65b0\u555f\u52d5 Jaxe\u3002
 nav.Play|\u958b\u59cb
 nav.Graphics|\u5716\u5f62
 nav.Detail|\u7d30\u7bc0
@@ -7805,6 +7813,7 @@ msg.launchInfoCopied|\u555f\u52d5\u8cc7\u8a0a\u5df2\u8907\u88fd\u5230\u526a\u8cb
 foreach ($ZhTP2Ln in ($ZhTP2Data -split "`r?`n")) { if ($ZhTP2Ln -match '^([^|]+)\|(.*)$') { $i18n[$LangZhT][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Korean and Japanese Part 1 (core UI). Help texts, Tools, guides, switches and changelog fall back to English until Part 2.
 $KoData = @'
+msg.enhancedBarriers|Jaxe\uc5d0\ub294 Direct3D 12 \ud5a5\uc0c1\ub41c \ubc30\ub9ac\uc5b4\uac00 \ud544\uc694\ud569\ub2c8\ub2e4. \uadf8\ub798\ud53d \ub4dc\ub77c\uc774\ubc84\ub97c \uc5c5\ub370\uc774\ud2b8\ud558\uac70\ub098 \ud638\ud658\ub418\ub294 GPU\ub97c \uc120\ud0dd\ud55c \ud6c4 Jaxe\ub97c \ub2e4\uc2dc \uc2dc\uc791\ud558\uc138\uc694.
 nav.Play|\ud50c\ub808\uc774
 nav.Graphics|\uadf8\ub798\ud53d
 nav.Detail|\ub514\ud14c\uc77c
@@ -8147,6 +8156,7 @@ msg.launchInfoCopied|\uc2e4\ud589 \uc815\ubcf4\uac00 \ud074\ub9bd\ubcf4\ub4dc\uc
 '@
 foreach ($KoP2Ln in ($KoP2Data -split "`r?`n")) { if ($KoP2Ln -match '^([^|]+)\|(.*)$') { $i18n[$LangKo][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 $JaData = @'
+msg.enhancedBarriers|Jaxe \u306b\u306f Direct3D 12 \u306e\u62e1\u5f35\u30d0\u30ea\u30a2\u304c\u5fc5\u8981\u3067\u3059\u3002\u30b0\u30e9\u30d5\u30a3\u30c3\u30af\u30b9\u30c9\u30e9\u30a4\u30d0\u30fc\u3092\u66f4\u65b0\u3059\u308b\u304b\u3001\u5bfe\u5fdc\u3059\u308b GPU \u3092\u9078\u3093\u3067\u304b\u3089 Jaxe \u3092\u518d\u8d77\u52d5\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 nav.Play|\u30d7\u30ec\u30a4
 nav.Graphics|\u30b0\u30e9\u30d5\u30a3\u30c3\u30af
 nav.Detail|\u8a73\u7d30
@@ -8490,6 +8500,7 @@ msg.launchInfoCopied|\u8d77\u52d5\u60c5\u5831\u3092\u30af\u30ea\u30c3\u30d7\u30d
 foreach ($JaP2Ln in ($JaP2Data -split "`r?`n")) { if ($JaP2Ln -match '^([^|]+)\|(.*)$') { $i18n[$LangJa][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Russian and German Part 1 (core UI). Help texts, Tools, guides, switches and changelog fall back to English until Part 2.
 $RuData = @'
+msg.enhancedBarriers|\u0414\u043b\u044f Jaxe \u043d\u0443\u0436\u043d\u044b \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043d\u043d\u044b\u0435 \u0431\u0430\u0440\u044c\u0435\u0440\u044b Direct3D 12. \u041e\u0431\u043d\u043e\u0432\u0438\u0442\u0435 \u0434\u0440\u0430\u0439\u0432\u0435\u0440 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u044b \u0438\u043b\u0438 \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0441\u043e\u0432\u043c\u0435\u0441\u0442\u0438\u043c\u0443\u044e \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0443 \u0438 \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 Jaxe.
 nav.Play|\u0418\u0433\u0440\u0430\u0442\u044c
 nav.Graphics|\u0413\u0440\u0430\u0444\u0438\u043a\u0430
 nav.Detail|\u0414\u0435\u0442\u0430\u043b\u0438
@@ -8832,6 +8843,7 @@ msg.launchInfoCopied|\u0414\u0430\u043d\u043d\u044b\u0435 \u0437\u0430\u043f\u04
 '@
 foreach ($RuP2Ln in ($RuP2Data -split "`r?`n")) { if ($RuP2Ln -match '^([^|]+)\|(.*)$') { $i18n[$LangRu][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 $DeData = @'
+msg.enhancedBarriers|Jaxe ben\u00f6tigt erweiterte Barrieren f\u00fcr Direct3D 12. Aktualisiere den Grafiktreiber oder w\u00e4hle eine kompatible GPU aus und starte Jaxe neu.
 nav.Play|Spielen
 nav.Graphics|Grafik
 nav.Detail|Details
@@ -9175,6 +9187,7 @@ msg.launchInfoCopied|Startinfos in die Zwischenablage kopiert!
 foreach ($DeP2Ln in ($DeP2Data -split "`r?`n")) { if ($DeP2Ln -match '^([^|]+)\|(.*)$') { $i18n[$LangDe][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # T\u00fcrk\u00e7e (Turkish) - Complete launcher panel translation (all tabs, sections, labels, options, help texts, Play, Neural, Tools, Fixes, Controls, Switches and dialogs).
 $trData = @'
+msg.enhancedBarriers|Jaxe, Direct3D 12 geli\u015fmi\u015f bariyer deste\u011fi gerektirir. Ekran kart\u0131 s\u00fcr\u00fcc\u00fcs\u00fcn\u00fc g\u00fcncelleyin veya uyumlu bir GPU se\u00e7in ve Jaxe'\u0131 yeniden ba\u015flat\u0131n.
 nav.Play|Oyna
 nav.Graphics|Grafik
 nav.Detail|Ayr\u0131nt\u0131
