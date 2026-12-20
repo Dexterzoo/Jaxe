@@ -1451,10 +1451,21 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
     if ($s.AmdNrOtterRR -ne 'Off' -or $s.AmdNrRayRegen -ne 'Off') { $c = [ordered]@{}; foreach ($k in @($s.Keys)) { $c[$k] = $s[$k] }; $c.AmdNrOtterRR = 'Off'; $c.AmdNrRayRegen = 'Off'; $s = $c }
     $prof = Get-Profile $hw $s
+    $oldEngine = Test-OldEngine $hw $s
+    $pro = $s.Console -eq 'PS5 Pro' -and !$oldEngine
     $low = $prof -eq 'Low end'
     $ultra = $prof -eq 'Ultra'
     $e = [ordered]@{}; $opti = $null; $amdnr = $null
-    $game = @{}; foreach ($k in $GameKeys) { $game[$k] = if ($ultra -and $UltraGame[$k]) { $UltraGame[$k] } elseif ($low -and $LowGame[$k]) { $LowGame[$k] } elseif (-not $low -and $HighGame[$k]) { $HighGame[$k] } else { 'default' } }
+    # Clear previous launcher defaults so the title's named Pro preset owns detail.
+    # Explicit Detail choices still win, and display and GPU policy stay independent.
+    $detail = if ($low) { $LowGame } else { $HighGame }
+    $game = @{}
+    foreach ($k in $GameKeys) {
+        # Keep the lighter tier's texture and hair budgets on small cards.
+        $game[$k] = if ($pro -and $k -notin 'texture_detail','texture_streaming_quality','hair_gpu_memory_budget') { 'default' }
+            elseif ($ultra -and $UltraGame[$k]) { $UltraGame[$k] }
+            elseif ($detail[$k]) { $detail[$k] } else { 'default' }
+    }
     # The Detail page's picks over the profile's (each written to the game's settings file).
     # The title's own motion blur (its Series X value) and FSR's own sharpening at 0.4: the
     # picture of the reference build, which measured 5-7% more detail at 0.4 and no frames lost.
@@ -1463,13 +1474,13 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     $game['full_size_glass'] = 'off'
     $game['full_size_water'] = 'off'
     $game['lens_flare_intensity'] = '1.0'
-    $game['motion_blur'] = 'off'
+    if (!$pro) { $game['motion_blur'] = 'off' }
     $game['upscaler_sharpening'] = if ($ultra) { '0.4' } else { '1' }
     # RX 6000 / RX 7000: sun shadows one step down (medium): players' fix for flickering shadows on these cards,
     # and less GPU time. The Detail page still sets them.
-    if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $game['directional_shadow_quality'] = 'medium' }
+    if (!$pro -and $hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $game['directional_shadow_quality'] = 'medium' }
     foreach ($k in @($s.Keys)) { if ($k -like 'D_*' -and $s[$k] -and $s[$k] -ne 'Profile') { $game[$k.Substring(2)] = (Remove-Star $s[$k]) } }
-    Set-ReflectionSettings $game $s $low
+    Set-ReflectionSettings $game $s ($low -and !$pro)
     # Draw distance / crowd / traffic (Detail page, as vodka-amd offers them; 100% = unchanged). Draw distance scales the
     # world detail distance picked above (the title's own 1 where none is); crowd and traffic thin the title's ambient
     # pedestrians and vehicles live (engine hooks, ported from larp-amd). Lower = more fps in busy streets.
@@ -1486,6 +1497,7 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     $td = & $pctOf $s.TrafficDensity; if ($td -ne 100) { $e.JAXE_TRAFFIC_DENSITY = $td }
     $pick = { param($v, $hi, $lo) if ($v -eq 'Profile') { if ($low) { $lo } else { $hi } } else { $v } }
     $console = Remove-Star (& $pick $s.Console 'Series X' 'Series X')
+    if ($oldEngine -and $console -eq 'PS5 Pro') { $console = 'Series X' }
     if ($console -eq 'Ultra PC') { $console = 'Series X' }   # Ultra PC runs the game's native Series X mode
     $rate = $s.FrameRate
     $res = $s.Resolution
@@ -1677,7 +1689,6 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # The current executable can use the separate RX 6000 shader package.
     # Gate engine features on the executable that Play actually selected.
     $rxPackage = Test-Rx6000Package $hw $s
-    $oldEngine = Test-OldEngine $hw $s
     # ZonX 1.3.3 defaults for the current engine. Advanced switches override
     # these individually. The separate RX 6000 package keeps its settings.
     if (-not $oldEngine) {
@@ -1941,7 +1952,7 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # Force the game's documented on value for a temporal lighting comparison.
     if ($e.JAXE_LIGHTING_TAA -eq '1') { $game['taa'] = '1' }
     $e.Remove('JAXE_COOP')
-    $cmd = @('--console', $(if ($console -eq 'Series S') { 'series-s' } else { 'series-x' }))
+    $cmd = @('--console', $(if ($pro) { 'ps5-pro' } elseif ($console -eq 'Series S') { 'series-s' } else { 'series-x' }))
     # Explicit sizes override automatic pool management.
     $budget = 0
     # Darner 533e1cb7. RT-off sessions can spare separate render targets.
@@ -1958,6 +1969,7 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     if ("$($e.JAXE_CARD_BUDGET_MB)" -match '^\d+$') { $cmd += @('--card-budget', $Matches[0]) }
     $upSum = if ($up -eq 'Game') { "game's FSR" } elseif ($up -eq 'Off') { if ($game['taa'] -eq '0') { 'native (TAA off)' } else { 'native TAA' } } else { "$up $uq" }
     $sum = "$(Get-SeriesProfile $hw $s)$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
+    if ($oldEngine -and $s.Console -eq 'PS5 Pro') { $sum += ', PS5 Pro requires the newest engine' }
     if ($e.JAXE_RADEON_LIGHTING -eq '1') {
         $sum += ', Radeon lighting'
         if ($lightingConflicts) { $sum += " (ignored $($lightingConflicts -join ', '))" }
@@ -2183,6 +2195,7 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
     if (Test-Path -LiteralPath $wroteFile) { foreach ($l in [IO.File]::ReadAllLines($wroteFile)) { if ($l -match '^(\w+)=(.*)$') { $wrote[$Matches[1]] = $Matches[2] } } }
     $taken = $false
     $reflectionChanged = $false
+    $pro = $s.Console -eq 'PS5 Pro' -and !(Test-OldEngine $hw $s)
     $write = [ordered]@{}
     foreach ($k in @($game.Keys)) { $game[$k] = Remove-Star $game[$k] }
     foreach ($k in @($game.Keys)) {
@@ -2190,6 +2203,13 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
         $m = [regex]::Match($text, $pattern)
         $inFile = if ($m.Success) { $m.Groups[1].Value } else { $null }
         $d = "D_$k"
+        # Clear Series X defaults on entry to Pro, but leave independent F10
+        # picks alone. These settings have no corresponding Detail control.
+        if ($pro -and $game[$k] -eq 'default' -and $inFile -and $inFile -ne $wrote[$k] -and
+            $k -in 'bvh_quality','rt_local_shadows','rt_lod_light_shadows','local_shadow_quality','tex_lod_scale_global') {
+            $game.Remove($k)
+            continue
+        }
         $take = $wrote.ContainsKey($k) -and $inFile -ne $wrote[$k] -and $game[$k] -eq $wrote[$k]
         $layer = $k -in 'full_size_glass','full_size_water'
         if (($layer -or $k -eq 'reflection_quality') -and $wrote.ContainsKey("pick_$d") -and $s[$d] -ne $wrote["pick_$d"]) {
@@ -2232,7 +2252,7 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
     # F10 may have changed both reflection quality and GI. Resolve the pair
     # before writing either derived value, regardless of key order.
     if ($reflectionChanged -and $game.Contains('full_size_reflections')) {
-        Set-ReflectionSettings $game $s ((Get-Profile $hw $s) -eq 'Low end')
+        Set-ReflectionSettings $game $s (!$pro -and (Get-Profile $hw $s) -eq 'Low end')
     }
     foreach ($k in $write.Keys) {
         if ($write[$k]) { $text = [regex]::Replace($text, "(?m)^[ \t]*$k[ \t]*=[^\r\n]*", "$k = $($game[$k])") }
@@ -6476,7 +6496,7 @@ lbl.Ultimate|Edici\u00f3n Ultimate
 lbl.Mods|Mods (carpeta mods)
 lbl.CrashData|Datos de fallos
 lbl.Extra|Variables avanzadas
-help.Console|La opci\u00f3n Perfil usa Series X. Prueba Series S si falta memoria de v\u00eddeo.
+help.Console|La opci\u00f3n Perfil usa Series X. Prueba Series S si falta memoria de v\u00eddeo. PS5 Pro usa sombras con trazado de rayos y requiere el motor m\u00e1s reciente y m\u00e1s memoria de v\u00eddeo. Reinicia el juego.
 help.Resolution|El modo cl\u00e1sico sigue el monitor. El actualizado limita la resoluci\u00f3n a 1440p seg\u00fan la pantalla y la memoria. Juego usa la resoluci\u00f3n del juego. Auto conserva el \u00faltimo l\u00edmite de altura est\u00e1ndar.
 lbl.CameraFov|Campo de visi\u00f3n
 help.CameraFov|Reinicia para ajustar en F10. 1.0 restaura la escala original.
@@ -6520,8 +6540,8 @@ help.D_global_illumination_quality|Con reflejos en Ultra, este ajuste se fija en
 help.D_volumetrics_quality|Niebla, nubes y haces de luz. Gran coste de GPU en high y ultra.
 help.D_particle_quality|Humo, chispas y explosiones.
 help.D_hair_gpu_memory_budget|Detalle del pelo y su memoria de v\u00eddeo.
-help.D_rt_directional_shadows|Sombras RT del sol (solo Series X).
-help.D_rt_dynamic_shadows|Sombras RT de objetos en movimiento (solo Series X). Off es m\u00e1s r\u00e1pido.
+help.D_rt_directional_shadows|Sombras RT del sol (solo Series X / PS5 Pro).
+help.D_rt_dynamic_shadows|Sombras RT de objetos en movimiento (solo Series X / PS5 Pro). Off es m\u00e1s r\u00e1pido.
 help.D_motion_blur|El desenfoque de movimiento del juego. Desactivado por defecto en todo PC (Profile = off); On lo devuelve.
 help.Vignette|Los bordes oscurecidos de la pantalla. Desactivado por defecto en todo PC; On devuelve el del propio juego.
 help.D_upscaler_sharpening|FSR y DLSS. XeSS y el reescalado del juego ignoran este ajuste. De 0 % (desactivado) a 100 % en pasos del 10 %. Profile usa el valor del perfil.
@@ -6841,7 +6861,7 @@ lbl.Ultimate|\u00c9dition Ultimate
 lbl.Mods|Mods (dossier mods)
 lbl.CrashData|Donn\u00e9es de plantage
 lbl.Extra|Variables avanc\u00e9es
-help.Console|Le profil utilise Series X. Essayez Series S si la m\u00e9moire vid\u00e9o manque.
+help.Console|Le profil utilise Series X. Essayez Series S si la m\u00e9moire vid\u00e9o manque. PS5 Pro active les ombres par lancer de rayons et demande le dernier moteur et plus de m\u00e9moire vid\u00e9o. Relancez le jeu.
 help.Resolution|Le mode classique suit l\u2019\u00e9cran. Le mode actualis\u00e9 adapte la r\u00e9solution \u00e0 l\u2019\u00e9cran et \u00e0 la m\u00e9moire, jusqu\u2019\u00e0 1440p. Jeu utilise la r\u00e9solution du jeu. Auto conserve la derni\u00e8re limite de hauteur standard.
 lbl.CameraFov|Champ de vision
 help.CameraFov|Red\u00e9marrez pour ajuster avec F10. 1.0 r\u00e9tablit la valeur initiale.
@@ -6885,8 +6905,8 @@ help.D_global_illumination_quality|Les reflets en Ultra imposent un \u00e9claira
 help.D_volumetrics_quality|Brume, nuages et rayons de lumi\u00e8re. Gros co\u00fbt GPU en high et ultra.
 help.D_particle_quality|Fum\u00e9e, \u00e9tincelles et explosions.
 help.D_hair_gpu_memory_budget|D\u00e9tail des cheveux et leur m\u00e9moire vid\u00e9o.
-help.D_rt_directional_shadows|Ombres du soleil en ray tracing (Series X uniquement).
-help.D_rt_dynamic_shadows|Ombres en ray tracing des \u00e9l\u00e9ments mobiles (Series X uniquement). Off est plus rapide.
+help.D_rt_directional_shadows|Ombres du soleil en ray tracing (Series X / PS5 Pro uniquement).
+help.D_rt_dynamic_shadows|Ombres en ray tracing des \u00e9l\u00e9ments mobiles (Series X / PS5 Pro uniquement). Off est plus rapide.
 help.D_motion_blur|Le flou de mouvement du jeu. D\u00e9sactiv\u00e9 par d\u00e9faut sur tout PC (Profile = off) ; on le r\u00e9tablit.
 help.Vignette|Les bords assombris de l'\u00e9cran. D\u00e9sactiv\u00e9 par d\u00e9faut sur tout PC ; On r\u00e9tablit celui du jeu.
 help.D_upscaler_sharpening|FSR et DLSS. XeSS et la mise \u00e0 l\u2019\u00e9chelle du jeu ignorent ce r\u00e9glage. De 0 % (d\u00e9sactiv\u00e9) \u00e0 100 % par pas de 10 %. Profile utilise la valeur du profil.
@@ -7205,7 +7225,7 @@ lbl.Ultimate|Edi\u00e7\u00e3o Ultimate
 lbl.Mods|Mods (pasta mods)
 lbl.CrashData|Dados de falhas
 lbl.Extra|Vari\u00e1veis avan\u00e7adas
-help.Console|O perfil usa o Series X. Tente o Series S se faltar mem\u00f3ria de v\u00eddeo.
+help.Console|O perfil usa o Series X. Tente o Series S se faltar mem\u00f3ria de v\u00eddeo. PS5 Pro usa sombras com ray tracing e requer o motor mais recente e mais mem\u00f3ria de v\u00eddeo. Reinicie o jogo.
 help.Resolution|O modo cl\u00e1ssico segue o monitor. O atualizado ajusta a resolu\u00e7\u00e3o \u00e0 tela e \u00e0 mem\u00f3ria, at\u00e9 1440p. Jogo usa a resolu\u00e7\u00e3o do jogo. Auto mant\u00e9m o \u00faltimo limite de altura padr\u00e3o.
 lbl.CameraFov|Campo de vis\u00e3o
 help.CameraFov|Reinicie para ajustar com F10. 1.0 restaura a escala original.
@@ -7249,8 +7269,8 @@ help.D_global_illumination_quality|Com reflexos em Ultra, esta op\u00e7\u00e3o f
 help.D_volumetrics_quality|N\u00e9voa, nuvens e feixes de luz. Grande custo de GPU em high e ultra.
 help.D_particle_quality|Fuma\u00e7a, fa\u00edscas e explos\u00f5es.
 help.D_hair_gpu_memory_budget|Detalhe do cabelo e sua mem\u00f3ria de v\u00eddeo.
-help.D_rt_directional_shadows|Sombras do sol com ray tracing (s\u00f3 Series X).
-help.D_rt_dynamic_shadows|Sombras com ray tracing de coisas em movimento (s\u00f3 Series X). Off \u00e9 mais r\u00e1pido.
+help.D_rt_directional_shadows|Sombras do sol com ray tracing (s\u00f3 Series X / PS5 Pro).
+help.D_rt_dynamic_shadows|Sombras com ray tracing de coisas em movimento (s\u00f3 Series X / PS5 Pro). Off \u00e9 mais r\u00e1pido.
 help.D_motion_blur|O desfoque de movimento do jogo. Desligado por padr\u00e3o em todo PC (Profile = off); on o traz de volta.
 help.Vignette|As bordas escurecidas da tela. Desligada por padr\u00e3o em todo PC; On traz a do pr\u00f3prio jogo de volta.
 help.D_upscaler_sharpening|FSR e DLSS. O XeSS e o redimensionamento do jogo ignoram este ajuste. De 0% (desativado) a 100% em passos de 10%. Profile usa o valor do perfil.
@@ -7587,7 +7607,7 @@ ctl.open|\u6253\u5f00 bindings.ini
 foreach ($ZhSLn in ($ZhSData -split "`r?`n")) { if ($ZhSLn -match '^([^|]+)\|(.*)$') { $i18n[$LangZhS][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Simplified Chinese Part 2: help texts, Tools, Controls guide, Switches and Launcher Mods changelog.
 $ZhSP2Data = @'
-help.Console|\u914d\u7f6e\u4f7f\u7528 Series X\u3002\u663e\u5b58\u4e0d\u8db3\u65f6\u53ef\u5c1d\u8bd5 Series S\u3002
+help.Console|\u914d\u7f6e\u4f7f\u7528 Series X\u3002\u663e\u5b58\u4e0d\u8db3\u65f6\u53ef\u5c1d\u8bd5 Series S\u3002 PS5 Pro \u4f7f\u7528\u5149\u8ffd\u9634\u5f71\uff0c\u9700\u8981\u6700\u65b0\u5f15\u64ce\u548c\u66f4\u591a\u663e\u5b58\u3002\u8bf7\u91cd\u542f\u6e38\u620f\u3002
 help.Resolution|\u7ecf\u5178\u914d\u7f6e\u8ddf\u968f\u663e\u793a\u5668\u3002\u65b0\u7248\u6839\u636e\u5c4f\u5e55\u548c\u663e\u5b58\u8c03\u6574\u5206\u8fa8\u7387\uff0c\u6700\u9ad8 1440p\u3002\u201c\u6e38\u620f\u201d\u4f7f\u7528\u6e38\u620f\u81ea\u8eab\u7684\u5206\u8fa8\u7387\u3002 \u81ea\u52a8\u4fdd\u7559\u4e0a\u6b21\u6807\u51c6\u5206\u8fa8\u7387\u7684\u9ad8\u5ea6\u9650\u5236\u3002
 lbl.CameraFov|\u76f8\u673a\u89c6\u91ce
 help.CameraFov|\u91cd\u542f\u540e\u53ef\u7528 F10 \u8c03\u6574\u30021.0 \u6062\u590d\u539f\u59cb\u6bd4\u4f8b\u3002
@@ -7632,8 +7652,8 @@ help.D_global_illumination_quality|\u6781\u9ad8\u53cd\u5c04\u4f1a\u5c06\u5168\u5
 help.D_volumetrics_quality|\u96fe\u3001\u4e91\u548c\u5149\u67f1\u3002high \u548c ultra \u65f6 GPU \u5f00\u9500\u5f88\u5927\u3002
 help.D_particle_quality|\u70df\u96fe\u3001\u706b\u82b1\u548c\u7206\u70b8\u3002
 help.D_hair_gpu_memory_budget|\u6bdb\u53d1\u7ec6\u8282\u53ca\u5176\u663e\u5b58\u5360\u7528\u3002
-help.D_rt_directional_shadows|\u5149\u7ebf\u8ffd\u8e2a\u7684\u592a\u9633\u9634\u5f71\uff08\u4ec5\u9650 Series X\uff09\u3002
-help.D_rt_dynamic_shadows|\u79fb\u52a8\u7269\u4f53\u7684\u5149\u7ebf\u8ffd\u8e2a\u9634\u5f71\uff08\u4ec5\u9650 Series X\uff09\u3002Off \u66f4\u5feb\u3002
+help.D_rt_directional_shadows|\u5149\u7ebf\u8ffd\u8e2a\u7684\u592a\u9633\u9634\u5f71\uff08\u4ec5\u9650 Series X / PS5 Pro\uff09\u3002
+help.D_rt_dynamic_shadows|\u79fb\u52a8\u7269\u4f53\u7684\u5149\u7ebf\u8ffd\u8e2a\u9634\u5f71\uff08\u4ec5\u9650 Series X / PS5 Pro\uff09\u3002Off \u66f4\u5feb\u3002
 help.D_motion_blur|\u6e38\u620f\u7684\u52a8\u6001\u6a21\u7cca\u3002\u6240\u6709\u7535\u8111\u9ed8\u8ba4 Off\uff08Profile = off\uff09\uff1bOn \u4f1a\u6062\u590d\u5b83\u3002
 help.Vignette|\u5c4f\u5e55\u8fb9\u7f18\u53d8\u6697\u7684\u6548\u679c\u3002\u6240\u6709\u7535\u8111\u9ed8\u8ba4 Off\uff1bOn \u4f1a\u6062\u590d\u6e38\u620f\u81ea\u5e26\u7684\u6548\u679c\u3002
 help.D_upscaler_sharpening|\u9002\u7528\u4e8e FSR \u548c DLSS\u3002XeSS \u548c\u6e38\u620f\u81ea\u5e26\u7684\u5347\u9891\u5668\u4f1a\u5ffd\u7565\u6b64\u8bbe\u7f6e\u3002\u4ece 0%\uff08\u5173\u95ed\uff09\u5230 100%\uff0c\u6bcf\u6b21\u8c03\u6574 10%\u3002Profile \u4f7f\u7528\u914d\u7f6e\u6587\u4ef6\u4e2d\u7684\u503c\u3002
@@ -7954,7 +7974,7 @@ ctl.open|\u958b\u555f bindings.ini
 foreach ($ZhTLn in ($ZhTData -split "`r?`n")) { if ($ZhTLn -match '^([^|]+)\|(.*)$') { $i18n[$LangZhT][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Traditional Chinese Part 2: help texts, Tools, Controls guide, Switches and Launcher Mods changelog.
 $ZhTP2Data = @'
-help.Console|\u8a2d\u5b9a\u6a94\u4f7f\u7528 Series X\u3002\u986f\u793a\u8a18\u61b6\u9ad4\u4e0d\u8db3\u6642\u53ef\u5617\u8a66 Series S\u3002
+help.Console|\u8a2d\u5b9a\u6a94\u4f7f\u7528 Series X\u3002\u986f\u793a\u8a18\u61b6\u9ad4\u4e0d\u8db3\u6642\u53ef\u5617\u8a66 Series S\u3002 PS5 Pro \u4f7f\u7528\u5149\u8ffd\u9670\u5f71\uff0c\u9700\u8981\u6700\u65b0\u5f15\u64ce\u548c\u66f4\u591a\u986f\u793a\u8a18\u61b6\u9ad4\u3002\u8acb\u91cd\u65b0\u555f\u52d5\u904a\u6232\u3002
 help.Resolution|\u7d93\u5178\u8a2d\u5b9a\u6a94\u4f9d\u7167\u986f\u793a\u5668\u8abf\u6574\u3002\u65b0\u7248\u4f9d\u87a2\u5e55\u548c\u8a18\u61b6\u9ad4\u8abf\u6574\u89e3\u6790\u5ea6\uff0c\u6700\u9ad8 1440p\u3002\u300c\u904a\u6232\u300d\u4f7f\u7528\u904a\u6232\u672c\u8eab\u7684\u89e3\u6790\u5ea6\u3002 \u81ea\u52d5\u4fdd\u7559\u4e0a\u6b21\u6a19\u6e96\u89e3\u6790\u5ea6\u7684\u9ad8\u5ea6\u9650\u5236\u3002
 lbl.CameraFov|\u76f8\u6a5f\u8996\u91ce
 help.CameraFov|\u91cd\u65b0\u555f\u52d5\u5f8c\u53ef\u7528 F10 \u8abf\u6574\u30021.0 \u6062\u5fa9\u539f\u59cb\u6bd4\u4f8b\u3002
@@ -7999,8 +8019,8 @@ help.D_global_illumination_quality|\u6975\u9ad8\u53cd\u5c04\u6703\u5c07\u5168\u5
 help.D_volumetrics_quality|\u9727\u3001\u96f2\u548c\u5149\u67f1\u3002high \u548c ultra \u6642 GPU \u958b\u92b7\u5f88\u5927\u3002
 help.D_particle_quality|\u7159\u9727\u3001\u706b\u82b1\u548c\u7206\u70b8\u3002
 help.D_hair_gpu_memory_budget|\u6bdb\u9aee\u7d30\u7bc0\u53ca\u5176\u986f\u793a\u8a18\u61b6\u9ad4\u4f54\u7528\u3002
-help.D_rt_directional_shadows|\u5149\u7dda\u8ffd\u8e64\u7684\u592a\u967d\u9670\u5f71\uff08\u50c5\u9650 Series X\uff09\u3002
-help.D_rt_dynamic_shadows|\u79fb\u52d5\u7269\u4ef6\u7684\u5149\u7dda\u8ffd\u8e64\u9670\u5f71\uff08\u50c5\u9650 Series X\uff09\u3002Off \u66f4\u5feb\u3002
+help.D_rt_directional_shadows|\u5149\u7dda\u8ffd\u8e64\u7684\u592a\u967d\u9670\u5f71\uff08\u50c5\u9650 Series X / PS5 Pro\uff09\u3002
+help.D_rt_dynamic_shadows|\u79fb\u52d5\u7269\u4ef6\u7684\u5149\u7dda\u8ffd\u8e64\u9670\u5f71\uff08\u50c5\u9650 Series X / PS5 Pro\uff09\u3002Off \u66f4\u5feb\u3002
 help.D_motion_blur|\u904a\u6232\u7684\u52d5\u614b\u6a21\u7cca\u3002\u6240\u6709\u96fb\u8166\u9810\u8a2d Off\uff08Profile = off\uff09\uff1bOn \u6703\u6062\u5fa9\u5b83\u3002
 help.Vignette|\u87a2\u5e55\u908a\u7de3\u8b8a\u6697\u7684\u6548\u679c\u3002\u6240\u6709\u96fb\u8166\u9810\u8a2d Off\uff1bOn \u6703\u6062\u5fa9\u904a\u6232\u81ea\u5e36\u7684\u6548\u679c\u3002
 help.D_upscaler_sharpening|\u9069\u7528\u65bc FSR \u548c DLSS\u3002XeSS \u548c\u904a\u6232\u5167\u5efa\u7684\u5347\u983b\u5668\u6703\u5ffd\u7565\u6b64\u8a2d\u5b9a\u3002\u5f9e 0%\uff08\u95dc\u9589\uff09\u5230 100%\uff0c\u6bcf\u6b21\u8abf\u6574 10%\u3002Profile \u4f7f\u7528\u8a2d\u5b9a\u6a94\u4e2d\u7684\u503c\u3002
@@ -8322,7 +8342,7 @@ ctl.open|bindings.ini \uc5f4\uae30
 foreach ($KoLn in ($KoData -split "`r?`n")) { if ($KoLn -match '^([^|]+)\|(.*)$') { $i18n[$LangKo][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Korean Part 2: help texts, Tools, Controls guide, Switches and Launcher Mods changelog.
 $KoP2Data = @'
-help.Console|\ud504\ub85c\ud544\uc740 Series X\ub97c \uc0ac\uc6a9\ud569\ub2c8\ub2e4. \ube44\ub514\uc624 \uba54\ubaa8\ub9ac\uac00 \ubd80\uc871\ud558\uba74 Series S\ub97c \uc0ac\uc6a9\ud574 \ubcf4\uc138\uc694.
+help.Console|\ud504\ub85c\ud544\uc740 Series X\ub97c \uc0ac\uc6a9\ud569\ub2c8\ub2e4. \ube44\ub514\uc624 \uba54\ubaa8\ub9ac\uac00 \ubd80\uc871\ud558\uba74 Series S\ub97c \uc0ac\uc6a9\ud574 \ubcf4\uc138\uc694. PS5 Pro\ub294 \ub808\uc774 \ud2b8\ub808\uc774\uc2f1 \uadf8\ub9bc\uc790\ub97c \uc0ac\uc6a9\ud558\uba70 \ucd5c\uc2e0 \uc5d4\uc9c4\uacfc \ub354 \ub9ce\uc740 \ube44\ub514\uc624 \uba54\ubaa8\ub9ac\uac00 \ud544\uc694\ud569\ub2c8\ub2e4. \uac8c\uc784\uc744 \ub2e4\uc2dc \uc2dc\uc791\ud558\uc138\uc694.
 help.Resolution|\uae30\uc874 \ud504\ub85c\ud544\uc740 \ubaa8\ub2c8\ud130\ub97c \ub530\ub985\ub2c8\ub2e4. \uc2e0\uaddc \ud504\ub85c\ud544\uc740 \ud654\uba74\uacfc \uba54\ubaa8\ub9ac\uc5d0 \ub530\ub77c \ucd5c\ub300 1440p\ub85c \uc870\uc815\ud569\ub2c8\ub2e4. \uac8c\uc784 \uc635\uc158\uc740 \uac8c\uc784 \uc790\uccb4 \ud574\uc0c1\ub3c4\ub97c \uc0ac\uc6a9\ud569\ub2c8\ub2e4. \uc790\ub3d9\uc740 \ub9c8\uc9c0\ub9c9 \ud45c\uc900 \ud574\uc0c1\ub3c4\uc758 \ub192\uc774 \uc81c\ud55c\uc744 \uc720\uc9c0\ud569\ub2c8\ub2e4.
 lbl.CameraFov|\uce74\uba54\ub77c \uc2dc\uc57c\uac01
 help.CameraFov|\ub2e4\uc2dc \uc2dc\uc791\ud558\uba74 F10\uc73c\ub85c \uc870\uc815\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4. 1.0\uc740 \uc6d0\ub798 \ubc30\uc728\uc785\ub2c8\ub2e4.
@@ -8367,8 +8387,8 @@ help.D_global_illumination_quality|\ubc18\uc0ac\uac00 \uc6b8\ud2b8\ub77c\uba74 \
 help.D_volumetrics_quality|\uc548\uac1c, \uad6c\ub984, \ube5b\uc904\uae30\uc785\ub2c8\ub2e4. high\uc640 ultra\uc5d0\uc11c\ub294 GPU \ubd80\ub2f4\uc774 \ud07d\ub2c8\ub2e4.
 help.D_particle_quality|\uc5f0\uae30, \ubd88\uaf43, \ud3ed\ubc1c\uc785\ub2c8\ub2e4.
 help.D_hair_gpu_memory_budget|\ud5e4\uc5b4 \ub514\ud14c\uc77c\uacfc \uadf8\uc5d0 \uc4f0\uc774\ub294 \ube44\ub514\uc624 \uba54\ubaa8\ub9ac\uc785\ub2c8\ub2e4.
-help.D_rt_directional_shadows|\ub808\uc774 \ud2b8\ub808\uc774\uc2f1 \ud0dc\uc591 \uadf8\ub9bc\uc790\uc785\ub2c8\ub2e4(Series X \uc804\uc6a9).
-help.D_rt_dynamic_shadows|\uc6c0\uc9c1\uc774\ub294 \ub300\uc0c1\uc758 \ub808\uc774 \ud2b8\ub808\uc774\uc2f1 \uadf8\ub9bc\uc790\uc785\ub2c8\ub2e4(Series X \uc804\uc6a9). Off\uac00 \ub354 \ube60\ub985\ub2c8\ub2e4.
+help.D_rt_directional_shadows|\ub808\uc774 \ud2b8\ub808\uc774\uc2f1 \ud0dc\uc591 \uadf8\ub9bc\uc790\uc785\ub2c8\ub2e4(Series X / PS5 Pro \uc804\uc6a9).
+help.D_rt_dynamic_shadows|\uc6c0\uc9c1\uc774\ub294 \ub300\uc0c1\uc758 \ub808\uc774 \ud2b8\ub808\uc774\uc2f1 \uadf8\ub9bc\uc790\uc785\ub2c8\ub2e4(Series X / PS5 Pro \uc804\uc6a9). Off\uac00 \ub354 \ube60\ub985\ub2c8\ub2e4.
 help.D_motion_blur|\uac8c\uc784\uc758 \ubaa8\uc158 \ube14\ub7ec\uc785\ub2c8\ub2e4. \ubaa8\ub4e0 PC\uc5d0\uc11c \uae30\ubcf8\uac12\uc740 Off(Profile = off)\uc774\uba70, On\uc73c\ub85c \ud558\uba74 \ub2e4\uc2dc \ucf1c\uc9d1\ub2c8\ub2e4.
 help.Vignette|\ud654\uba74 \uac00\uc7a5\uc790\ub9ac\ub97c \uc5b4\ub461\uac8c \ud558\ub294 \ud6a8\uacfc\uc785\ub2c8\ub2e4. \ubaa8\ub4e0 PC\uc5d0\uc11c \uae30\ubcf8\uac12\uc740 Off\uc774\uba70, On\uc73c\ub85c \ud558\uba74 \uac8c\uc784 \uace0\uc720\uc758 \ud6a8\uacfc\uac00 \ub3cc\uc544\uc635\ub2c8\ub2e4.
 help.D_upscaler_sharpening|FSR\uacfc DLSS\uc5d0 \uc801\uc6a9\ub429\ub2c8\ub2e4. XeSS\uc640 \uac8c\uc784 \uc790\uccb4 \uc5c5\uc2a4\ucf00\uc77c\ub7ec\ub294 \uc774 \uc124\uc815\uc744 \ubb34\uc2dc\ud569\ub2c8\ub2e4. 0%(\ub044\uae30)\ubd80\ud130 100%\uae4c\uc9c0 10% \ub2e8\uc704\ub85c \uc870\uc808\ud569\ub2c8\ub2e4. Profile\uc740 \ud504\ub85c\ud544 \uac12\uc744 \uc0ac\uc6a9\ud569\ub2c8\ub2e4.
@@ -8689,7 +8709,7 @@ ctl.open|bindings.ini \u3092\u958b\u304f
 foreach ($JaLn in ($JaData -split "`r?`n")) { if ($JaLn -match '^([^|]+)\|(.*)$') { $i18n[$LangJa][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Japanese Part 2: help texts, Tools, Controls guide, Switches and Launcher Mods changelog.
 $JaP2Data = @'
-help.Console|\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u306f Series X \u3092\u4f7f\u3044\u307e\u3059\u3002\u30d3\u30c7\u30aa\u30e1\u30e2\u30ea\u304c\u4e0d\u8db3\u3059\u308b\u5834\u5408\u306f Series S \u3092\u304a\u8a66\u3057\u304f\u3060\u3055\u3044\u3002
+help.Console|\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u306f Series X \u3092\u4f7f\u3044\u307e\u3059\u3002\u30d3\u30c7\u30aa\u30e1\u30e2\u30ea\u304c\u4e0d\u8db3\u3059\u308b\u5834\u5408\u306f Series S \u3092\u304a\u8a66\u3057\u304f\u3060\u3055\u3044\u3002 PS5 Pro \u306f\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30f3\u30b0\u306b\u3088\u308b\u5f71\u3092\u4f7f\u7528\u3057\u3001\u6700\u65b0\u306e\u30a8\u30f3\u30b8\u30f3\u3068\u3088\u308a\u591a\u304f\u306e\u30d3\u30c7\u30aa\u30e1\u30e2\u30ea\u304c\u5fc5\u8981\u3067\u3059\u3002\u30b2\u30fc\u30e0\u3092\u518d\u8d77\u52d5\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 help.Resolution|\u5f93\u6765\u7248\u306f\u30e2\u30cb\u30bf\u30fc\u306b\u5408\u308f\u305b\u307e\u3059\u3002\u65b0\u7248\u306f\u753b\u9762\u3068\u30e1\u30e2\u30ea\u306b\u5fdc\u3058\u3066\u6700\u5927 1440p \u307e\u3067\u8abf\u6574\u3057\u307e\u3059\u3002\u300c\u30b2\u30fc\u30e0\u300d\u306f\u30b2\u30fc\u30e0\u672c\u6765\u306e\u89e3\u50cf\u5ea6\u3092\u4f7f\u3044\u307e\u3059\u3002 \u81ea\u52d5\u3067\u306f\u76f4\u524d\u306e\u6a19\u6e96\u89e3\u50cf\u5ea6\u306e\u9ad8\u3055\u5236\u9650\u3092\u7dad\u6301\u3057\u307e\u3059\u3002
 lbl.CameraFov|\u30ab\u30e1\u30e9\u8996\u91ce\u89d2
 help.CameraFov|\u518d\u8d77\u52d5\u5f8c\u306b F10 \u3067\u8abf\u6574\u3067\u304d\u307e\u3059\u30021.0 \u3067\u5143\u306e\u500d\u7387\u306b\u623b\u308a\u307e\u3059\u3002
@@ -8734,8 +8754,8 @@ help.D_global_illumination_quality|\u53cd\u5c04\u304c\u30a6\u30eb\u30c8\u30e9\u3
 help.D_volumetrics_quality|\u9727\u3001\u96f2\u3001\u5149\u306e\u7b4b\u3067\u3059\u3002high \u3068 ultra \u3067\u306fGPU\u8ca0\u8377\u304c\u5927\u304d\u304f\u306a\u308a\u307e\u3059\u3002
 help.D_particle_quality|\u7159\u3001\u706b\u82b1\u3001\u7206\u767a\u3067\u3059\u3002
 help.D_hair_gpu_memory_budget|\u30d8\u30a2\u306e\u30c7\u30a3\u30c6\u30fc\u30eb\u3068\u3001\u305d\u308c\u306b\u4f7f\u3046\u30d3\u30c7\u30aa\u30e1\u30e2\u30ea\u3067\u3059\u3002
-help.D_rt_directional_shadows|\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30f3\u30b0\u306b\u3088\u308b\u592a\u967d\u306e\u5f71\u3067\u3059\uff08Series X \u306e\u307f\uff09\u3002
-help.D_rt_dynamic_shadows|\u52d5\u304f\u3082\u306e\u306e\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30f3\u30b0\u306e\u5f71\u3067\u3059\uff08Series X \u306e\u307f\uff09\u3002Off \u306e\u307b\u3046\u304c\u9ad8\u901f\u3067\u3059\u3002
+help.D_rt_directional_shadows|\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30f3\u30b0\u306b\u3088\u308b\u592a\u967d\u306e\u5f71\u3067\u3059\uff08Series X / PS5 Pro \u306e\u307f\uff09\u3002
+help.D_rt_dynamic_shadows|\u52d5\u304f\u3082\u306e\u306e\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30f3\u30b0\u306e\u5f71\u3067\u3059\uff08Series X / PS5 Pro \u306e\u307f\uff09\u3002Off \u306e\u307b\u3046\u304c\u9ad8\u901f\u3067\u3059\u3002
 help.D_motion_blur|\u30b2\u30fc\u30e0\u306e\u30e2\u30fc\u30b7\u30e7\u30f3\u30d6\u30e9\u30fc\u3067\u3059\u3002\u3059\u3079\u3066\u306ePC\u3067\u65e2\u5b9a\u306f Off\uff08Profile = off\uff09\u3002On \u306b\u3059\u308b\u3068\u5fa9\u6d3b\u3057\u307e\u3059\u3002
 help.Vignette|\u753b\u9762\u306e\u56db\u9685\u3092\u6697\u304f\u3059\u308b\u52b9\u679c\u3067\u3059\u3002\u3059\u3079\u3066\u306ePC\u3067\u65e2\u5b9a\u306f Off\u3002On \u306b\u3059\u308b\u3068\u30b2\u30fc\u30e0\u672c\u6765\u306e\u52b9\u679c\u304c\u623b\u308a\u307e\u3059\u3002
 help.D_upscaler_sharpening|FSR \u3068 DLSS \u306b\u9069\u7528\u3055\u308c\u307e\u3059\u3002XeSS \u3068\u30b2\u30fc\u30e0\u5185\u8535\u306e\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30e9\u30fc\u3067\u306f\u7121\u52b9\u3067\u3059\u30020%\uff08\u30aa\u30d5\uff09\u304b\u3089 100% \u307e\u3067 10% \u523b\u307f\u3067\u8abf\u6574\u3057\u307e\u3059\u3002Profile \u306f\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u306e\u5024\u3092\u4f7f\u7528\u3057\u307e\u3059\u3002
@@ -9058,7 +9078,7 @@ foreach ($RuLn in ($RuData -split "`r?`n")) { if ($RuLn -match '^([^|]+)\|(.*)$'
 # Russian Part 2: help texts, Tools, Controls guide, Switches reference and changelog.
 $RuP2Data = @'
 help.UiScale|\u041c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u0443\u0435\u0442 \u0432\u0435\u0441\u044c \u0438\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430 (\u0448\u0440\u0438\u0444\u0442\u044b, \u0432\u044b\u0441\u043e\u0442\u0443 \u0441\u0442\u0440\u043e\u043a, \u0431\u043e\u043a\u043e\u0432\u0443\u044e \u043f\u0430\u043d\u0435\u043b\u044c, \u043a\u0430\u0440\u0442\u043e\u0447\u043a\u0438 \u0438 \u043a\u043d\u043e\u043f\u043a\u0438) \u0434\u043b\u044f \u0434\u0438\u0441\u043f\u043b\u0435\u0435\u0432 1080p, 1440p \u0438\u043b\u0438 4K. Auto \u043f\u043b\u0430\u0432\u043d\u043e \u043c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u0443\u0435\u0442 \u043f\u043e \u0448\u0438\u0440\u0438\u043d\u0435 \u043e\u043a\u043d\u0430.
-help.Console|\u041f\u0440\u043e\u0444\u0438\u043b\u044c \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 Series X. \u0415\u0441\u043b\u0438 \u043d\u0435 \u0445\u0432\u0430\u0442\u0430\u0435\u0442 \u0432\u0438\u0434\u0435\u043e\u043f\u0430\u043c\u044f\u0442\u0438, \u043f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 Series S.
+help.Console|\u041f\u0440\u043e\u0444\u0438\u043b\u044c \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 Series X. \u0415\u0441\u043b\u0438 \u043d\u0435 \u0445\u0432\u0430\u0442\u0430\u0435\u0442 \u0432\u0438\u0434\u0435\u043e\u043f\u0430\u043c\u044f\u0442\u0438, \u043f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 Series S. PS5 Pro \u0432\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u0442\u0435\u043d\u0438 \u0441 \u0442\u0440\u0430\u0441\u0441\u0438\u0440\u043e\u0432\u043a\u043e\u0439 \u043b\u0443\u0447\u0435\u0439. \u041d\u0443\u0436\u043d\u044b \u043f\u043e\u0441\u043b\u0435\u0434\u043d\u044f\u044f \u0432\u0435\u0440\u0441\u0438\u044f \u0434\u0432\u0438\u0436\u043a\u0430 \u0438 \u0431\u043e\u043b\u044c\u0448\u0435 \u0432\u0438\u0434\u0435\u043e\u043f\u0430\u043c\u044f\u0442\u0438. \u041f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0438\u0433\u0440\u0443.
 help.Resolution|\u041a\u043b\u0430\u0441\u0441\u0438\u0447\u0435\u0441\u043a\u0438\u0439 \u043f\u0440\u043e\u0444\u0438\u043b\u044c \u043e\u0440\u0438\u0435\u043d\u0442\u0438\u0440\u0443\u0435\u0442\u0441\u044f \u043d\u0430 \u043c\u043e\u043d\u0438\u0442\u043e\u0440. \u041e\u0431\u043d\u043e\u0432\u043b\u0451\u043d\u043d\u044b\u0439 \u0443\u0447\u0438\u0442\u044b\u0432\u0430\u0435\u0442 \u044d\u043a\u0440\u0430\u043d \u0438 \u043f\u0430\u043c\u044f\u0442\u044c, \u043c\u0430\u043a\u0441\u0438\u043c\u0443\u043c 1440p. \u0412\u0430\u0440\u0438\u0430\u043d\u0442 \u00ab\u0418\u0433\u0440\u0430\u00bb \u043e\u0441\u0442\u0430\u0432\u043b\u044f\u0435\u0442 \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0435 \u0441\u0430\u043c\u043e\u0439 \u0438\u0433\u0440\u044b. \u0410\u0432\u0442\u043e \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u0442 \u043e\u0433\u0440\u0430\u043d\u0438\u0447\u0435\u043d\u0438\u0435 \u0432\u044b\u0441\u043e\u0442\u044b \u043f\u043e\u0441\u043b\u0435\u0434\u043d\u0435\u0433\u043e \u0441\u0442\u0430\u043d\u0434\u0430\u0440\u0442\u043d\u043e\u0433\u043e \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u044f.
 lbl.CameraFov|\u0423\u0433\u043e\u043b \u043e\u0431\u0437\u043e\u0440\u0430
 help.CameraFov|\u041f\u043e\u0441\u043b\u0435 \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a\u0430 \u043c\u043e\u0436\u043d\u043e \u043c\u0435\u043d\u044f\u0442\u044c \u0447\u0435\u0440\u0435\u0437 F10. \u0417\u043d\u0430\u0447\u0435\u043d\u0438\u0435 1.0 \u0432\u043e\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442 \u0438\u0441\u0445\u043e\u0434\u043d\u044b\u0439 \u043c\u0430\u0441\u0448\u0442\u0430\u0431.
@@ -9102,8 +9122,8 @@ help.D_global_illumination_quality|\u041f\u0440\u0438 \u043e\u0442\u0440\u0430\u
 help.D_volumetrics_quality|\u0422\u0443\u043c\u0430\u043d, \u043e\u0431\u043b\u0430\u043a\u0430 \u0438 \u043b\u0443\u0447\u0438 \u0441\u0432\u0435\u0442\u0430. \u0421\u0438\u043b\u044c\u043d\u0430\u044f \u043d\u0430\u0433\u0440\u0443\u0437\u043a\u0430 \u043d\u0430 GPU \u043d\u0430 high \u0438 ultra.
 help.D_particle_quality|\u0414\u044b\u043c, \u0438\u0441\u043a\u0440\u044b \u0438 \u0432\u0437\u0440\u044b\u0432\u044b.
 help.D_hair_gpu_memory_budget|\u0414\u0435\u0442\u0430\u043b\u0438\u0437\u0430\u0446\u0438\u044f \u0432\u043e\u043b\u043e\u0441 \u0438 \u0437\u0430\u043d\u0438\u043c\u0430\u0435\u043c\u0430\u044f \u0438\u043c\u0438 \u0432\u0438\u0434\u0435\u043e\u043f\u0430\u043c\u044f\u0442\u044c.
-help.D_rt_directional_shadows|RT-\u0442\u0435\u043d\u0438 \u043e\u0442 \u0441\u043e\u043b\u043d\u0446\u0430 (\u0442\u043e\u043b\u044c\u043a\u043e Series X).
-help.D_rt_dynamic_shadows|RT-\u0442\u0435\u043d\u0438 \u043e\u0442 \u0434\u0432\u0438\u0436\u0443\u0449\u0438\u0445\u0441\u044f \u043e\u0431\u044a\u0435\u043a\u0442\u043e\u0432 (\u0442\u043e\u043b\u044c\u043a\u043e Series X). Off \u0431\u044b\u0441\u0442\u0440\u0435\u0435.
+help.D_rt_directional_shadows|RT-\u0442\u0435\u043d\u0438 \u043e\u0442 \u0441\u043e\u043b\u043d\u0446\u0430 (\u0442\u043e\u043b\u044c\u043a\u043e Series X / PS5 Pro).
+help.D_rt_dynamic_shadows|RT-\u0442\u0435\u043d\u0438 \u043e\u0442 \u0434\u0432\u0438\u0436\u0443\u0449\u0438\u0445\u0441\u044f \u043e\u0431\u044a\u0435\u043a\u0442\u043e\u0432 (\u0442\u043e\u043b\u044c\u043a\u043e Series X / PS5 Pro). Off \u0431\u044b\u0441\u0442\u0440\u0435\u0435.
 help.D_motion_blur|\u0420\u0430\u0437\u043c\u044b\u0442\u0438\u0435 \u0434\u0432\u0438\u0436\u0435\u043d\u0438\u044f \u0432 \u0438\u0433\u0440\u0435. \u041f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e \u0432\u044b\u043a\u043b\u044e\u0447\u0435\u043d\u043e \u043d\u0430 \u043b\u044e\u0431\u043e\u043c \u041f\u041a (Profile = off); On \u0432\u043e\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442 \u0435\u0433\u043e.
 help.Vignette|\u0417\u0430\u0442\u0435\u043c\u043d\u0451\u043d\u043d\u044b\u0435 \u043a\u0440\u0430\u044f \u044d\u043a\u0440\u0430\u043d\u0430. \u041f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e \u0432\u044b\u043a\u043b\u044e\u0447\u0435\u043d\u043e \u043d\u0430 \u043b\u044e\u0431\u043e\u043c \u041f\u041a; On \u0432\u043e\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442 \u0441\u043e\u0431\u0441\u0442\u0432\u0435\u043d\u043d\u0443\u044e \u0432\u0438\u043d\u044c\u0435\u0442\u043a\u0443 \u0438\u0433\u0440\u044b.
 help.D_upscaler_sharpening|\u0414\u043b\u044f FSR \u0438 DLSS. XeSS \u0438 \u0432\u0441\u0442\u0440\u043e\u0435\u043d\u043d\u044b\u0439 \u0430\u043f\u0441\u043a\u0435\u0439\u043b\u0435\u0440 \u0438\u0433\u0440\u044b \u0438\u0433\u043d\u043e\u0440\u0438\u0440\u0443\u044e\u0442 \u044d\u0442\u0443 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0443. \u041e\u0442 0% (\u0432\u044b\u043a\u043b.) \u0434\u043e 100% \u0441 \u0448\u0430\u0433\u043e\u043c 10%. Profile \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 \u0437\u043d\u0430\u0447\u0435\u043d\u0438\u0435 \u043f\u0440\u043e\u0444\u0438\u043b\u044f.
@@ -9425,7 +9445,7 @@ foreach ($DeLn in ($DeData -split "`r?`n")) { if ($DeLn -match '^([^|]+)\|(.*)$'
 # German Part 2: help texts, Tools, Controls guide, Switches reference and changelog.
 $DeP2Data = @'
 help.UiScale|Skaliert die gesamte Launcher-Oberfl\u00e4che (Schriften, Zeilenh\u00f6hen, Seitenleiste, Karten und Buttons) f\u00fcr 1080p-, 1440p- oder 4K-Displays. Auto skaliert gleichm\u00e4\u00dfig mit der Fensterbreite.
-help.Console|Das Profil verwendet Series X. Probiere bei knappem Grafikspeicher Series S aus.
+help.Console|Das Profil verwendet Series X. Probiere bei knappem Grafikspeicher Series S aus. PS5 Pro nutzt Raytracing-Schatten und braucht die neueste Engine und mehr Grafikspeicher. Starte das Spiel neu.
 help.Resolution|Das klassische Profil folgt dem Monitor. Das aktualisierte Profil passt die Aufl\u00f6sung an Bildschirm und Speicher an, bis 1440p. Spiel verwendet die Aufl\u00f6sung des Spiels. Auto beh\u00e4lt die letzte Standardh\u00f6he als Grenze bei.
 lbl.CameraFov|Sichtfeld
 help.CameraFov|Nach Neustart mit F10 anpassen. 1.0 stellt die urspr\u00fcngliche Skalierung wieder her.
@@ -9469,8 +9489,8 @@ help.D_global_illumination_quality|Bei Reflexionen auf Ultra ist die globale Bel
 help.D_volumetrics_quality|Nebel, Wolken und Lichtstrahlen. Hohe GPU-Last bei high und ultra.
 help.D_particle_quality|Rauch, Funken und Explosionen.
 help.D_hair_gpu_memory_budget|Haardetail und sein Videospeicher.
-help.D_rt_directional_shadows|Raytracing-Sonnenschatten (nur Series X).
-help.D_rt_dynamic_shadows|Raytracing-Schatten bewegter Objekte (nur Series X). Off ist schneller.
+help.D_rt_directional_shadows|Raytracing-Sonnenschatten (nur Series X / PS5 Pro).
+help.D_rt_dynamic_shadows|Raytracing-Schatten bewegter Objekte (nur Series X / PS5 Pro). Off ist schneller.
 help.D_motion_blur|Die Bewegungsunsch\u00e4rfe des Spiels. Auf jedem PC standardm\u00e4\u00dfig aus (Profile = off); On bringt sie zur\u00fcck.
 help.Vignette|Die abgedunkelten Bildschirmr\u00e4nder. Auf jedem PC standardm\u00e4\u00dfig aus; On bringt die des Spiels zur\u00fcck.
 help.D_upscaler_sharpening|F\u00fcr FSR und DLSS. XeSS und der spieleigene Upscaler ignorieren diese Einstellung. Von 0 % (aus) bis 100 % in 10-%-Schritten. Profile \u00fcbernimmt den Profilwert.
@@ -9777,7 +9797,7 @@ ui.close|Kapat
 ctl.title|Kontroller - klavye, fare ve k\u0131sayollar
 ctl.open|bindings.ini'yi a\u00e7
 help.UiScale|T\u00fcm ba\u015flat\u0131c\u0131 aray\u00fcz\u00fcn\u00fc (yaz\u0131 tipleri, sat\u0131r y\u00fckseklikleri, kenar \u00e7ubu\u011fu, kartlar ve d\u00fc\u011fmeler) 1080p, 1440p veya 4K ekranlara g\u00f6re \u00f6l\u00e7ekler. Auto, pencere geni\u015fli\u011fiyle birlikte d\u00fczg\u00fcnce \u00f6l\u00e7eklenir.
-help.Console|Profil, Series X kullan\u0131r. Ekran kart\u0131 belle\u011fi yetersizse Series S deneyin.
+help.Console|Profil, Series X kullan\u0131r. Ekran kart\u0131 belle\u011fi yetersizse Series S deneyin. PS5 Pro \u0131\u015f\u0131n izlemeli g\u00f6lgeler kullan\u0131r. En yeni motor ve daha fazla ekran kart\u0131 belle\u011fi gerekir. Oyunu yeniden ba\u015flat\u0131n.
 help.Resolution|Klasik profil monit\u00f6re uyar. G\u00fcncel profil ekran ve belle\u011fe g\u00f6re \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc en fazla 1440p olacak \u015fekilde ayarlar. Oyun se\u00e7ene\u011fi oyunun kendi \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fcn\u00fc kullan\u0131r. Otomatik mod son standart y\u00fckseklik s\u0131n\u0131r\u0131n\u0131 korur.
 lbl.CameraFov|G\u00f6r\u00fc\u015f alan\u0131
 help.CameraFov|F10 ile ayarlamak i\u00e7in yeniden ba\u015flat\u0131n. 1.0 \u00f6zg\u00fcn \u00f6l\u00e7e\u011fi geri y\u00fckler.
@@ -9821,8 +9841,8 @@ help.D_global_illumination_quality|Yans\u0131malar Ultra iken genel ayd\u0131nla
 help.D_volumetrics_quality|Sis, bulutlar ve \u0131\u015f\u0131k h\u00fczmeleri. High ve ultra'da b\u00fcy\u00fck GPU maliyeti.
 help.D_particle_quality|Duman, k\u0131v\u0131lc\u0131m ve patlamalar.
 help.D_hair_gpu_memory_budget|Sa\u00e7 ayr\u0131nt\u0131s\u0131 ve video belle\u011fi kullan\u0131m\u0131.
-help.D_rt_directional_shadows|I\u015f\u0131n izlemeli g\u00fcne\u015f g\u00f6lgeleri (yaln\u0131zca Series X).
-help.D_rt_dynamic_shadows|Hareketli nesnelerin \u0131\u015f\u0131n izlemeli g\u00f6lgeleri (yaln\u0131zca Series X). Off daha h\u0131zl\u0131d\u0131r.
+help.D_rt_directional_shadows|I\u015f\u0131n izlemeli g\u00fcne\u015f g\u00f6lgeleri (yaln\u0131zca Series X / PS5 Pro).
+help.D_rt_dynamic_shadows|Hareketli nesnelerin \u0131\u015f\u0131n izlemeli g\u00f6lgeleri (yaln\u0131zca Series X / PS5 Pro). Off daha h\u0131zl\u0131d\u0131r.
 help.D_motion_blur|Oyunun hareket bulan\u0131kl\u0131\u011f\u0131. Her bilgisayarda varsay\u0131lan olarak kapal\u0131 (Profile = off); a\u00e7mak onu geri getirir.
 help.Vignette|Kararan ekran kenarlar\u0131. Her bilgisayarda varsay\u0131lan olarak kapal\u0131; On oyunun kendi kenarlar\u0131n\u0131 geri getirir.
 help.D_upscaler_sharpening|FSR ve DLSS i\u00e7in ge\u00e7erlidir. XeSS ve oyunun kendi \u00f6l\u00e7ekleyicisi bu ayar\u0131 yok sayar. %0 (kapal\u0131) ile %100 aras\u0131nda %10\u2019luk ad\u0131mlarla ayarlan\u0131r. Profile, profil de\u011ferini kullan\u0131r.
@@ -10649,7 +10669,7 @@ function TL($key, $en) {
 # ---- help texts (shown in the help panel while the mouse is over a setting) ----
 $help = @{
     ProfileRules   = "Classic keeps the previous automatic settings. Updated uses the GPU selected by the engine and adjusts detail, output, render scale and frame cap. Manual picks stay in place. Switch back at any time."
-    Console        = "Profile uses Series X with detail adjusted for your PC. Try Series S if video memory runs short. Restart the game to apply changes."
+    Console        = "Profile uses Series X. PS5 Pro uses the game's ray-traced shadows and needs the newest engine and more video memory. Try Series S if memory runs short. Restart the game to apply changes."
     CameraFov      = "Gameplay field of view. Select 1.0 to restore the original scale. Restart to enable live F10 changes. Default uses your ultrawide options when active. Tight scopes and separate cinematic cameras keep their own view."
     Resolution     = "Classic follows the monitor. Updated fits the display and memory budget, up to 1440p. Monitor allows up to 4K, capped at 1440p below 10 GB VRAM. Game uses the game's own output size. Auto keeps the last standard height limit on wide monitors."
     Upscaler       = "Profile uses FSR. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR or XeSS."
@@ -10700,8 +10720,8 @@ $help = @{
     CrowdDensity = "How many pedestrians appear in the streets (100% = default). Lower eases CPU and GPU load in busy areas."
     TrafficDensity = "How many vehicles appear on the roads (100% = default). Lower eases CPU and GPU load while driving."
     FixOwnOpti = "Repairs your own OptiScaler (XeSS) files in bin\ when needed. Keep On unless you manage OptiScaler manually."
-    D_rt_directional_shadows = "Ray-traced sun shadows (Series X only)."
-    D_rt_dynamic_shadows = "Ray-traced shadows of moving things (Series X only). Off is faster."
+    D_rt_directional_shadows = "Ray-traced sun shadows (Series X or PS5 Pro)."
+    D_rt_dynamic_shadows = "Ray-traced shadows of moving objects (Series X or PS5 Pro). Off is faster."
     D_motion_blur = "The game's motion blur. Off by default on every PC (Profile = off); on brings it back."
     Vignette = "The darkened screen edges. Off by default on every PC; On brings the game's own back."
     D_upscaler_sharpening = "Applies to FSR and DLSS. XeSS and the game's own upscaler ignore this setting. Adjust in 10% steps from 0% (off) to 100%. Profile uses the profile's value."
@@ -14594,7 +14614,7 @@ function Restore-ProfileSlot($num) {
 $pGr = New-UiPage 'Graphics' "On top of the profile ('Profile' keeps the profile's choice)." 'E7F4' $true
 $sec = New-UiSection $pGr 'Picture'
 Add-Choice $sec 'Automatic profiles' 'ProfileRules' @('Classic', 'Updated') -Combo
-Add-Choice $sec 'Console profile' 'Console' @('Profile', 'Series X', 'Series S')
+Add-Choice $sec 'Console profile' 'Console' @('Profile', 'Series X', 'Series S', 'PS5 Pro')
 Add-Choice $sec 'Resolution' 'Resolution' (@('Profile', 'Monitor', 'Game', '4K', '1440p', '1080p', '936p', '720p') + @($LinkedUw.Keys | Where-Object { $_ -ne 'Off' })) -Combo
 Add-Slider $sec 'Camera FOV' 'CameraFov' @($LinkedFov.Keys)
 Add-Choice $sec 'HDR' 'Hdr' @('Auto', 'Off', 'On')
