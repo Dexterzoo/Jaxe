@@ -53,7 +53,7 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 
 | Default key | In the game |
 | --- | --- |
-| <kbd>F9</kbd> | Cycle through compact stats, full stats, FPS only and hidden. |
+| <kbd>F9</kbd> | Cycle through compact stats, full stats, FPS only, strip and hidden. |
 | <kbd>F10</kbd> | Change picture settings, rebind controls, customize the HUD or adjust the gamepad. |
 | <kbd>Shift</kbd> + <kbd>2</kbd> | Copy the current frame to the clipboard, including visible panels. |
 | <kbd>V</kbd> | Cycle through near, far and first-person cameras. |
@@ -156,6 +156,10 @@ To join a server, enable both **Mods → Mods (mods folder)** and **Mods → Mul
 ## Performance and stutters
 
 Press **F9** once for compact stats and twice for the full panel. Hide individual readings in **F10 → HUD**.
+
+From hidden, press **F9** four times or select **F10 → HUD → F9 panel → strip** for one row of readings. **Frame rate** controls FPS and frame time. **GPU load** controls the percentage. With frame generation active, **GAME** is the rendered rate and **OUT** includes generated frames. Milliseconds always refer to game frames. One more press hides the strip.
+
+![F9 strip with example readings of 60 game FPS, 16.7 ms, 120 output FPS and 97% GPU load](docs/f9-strip.png)
 
 | What to check | How to read it |
 | --- | --- |

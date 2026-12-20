@@ -483,7 +483,7 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
-/// The performance panel's key, F9 (`jaxe_gpu::overlay::perf`): full panel, frame rate only, off; with Ctrl held it
+/// F9 cycles through the performance panels (`jaxe_gpu::overlay::perf`). With Ctrl held it
 /// drops a mark in the performance log instead (`jaxe_gpu::perflog::mark`: where a bench run begins). F3 is left to
 /// the title and to mods (the multiplayer mod uses F3 and F4). Shift+2 copies the frame shown, panels included, to the
 /// clipboard (`jaxe_gpu::screenshot`). The title is given none of these keys.
