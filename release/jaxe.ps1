@@ -5947,7 +5947,7 @@ function Get-ReportResultText($r) {
 }
 
 # Use only fixed messages and validated build identifiers in the dialog.
-function Get-LaunchDiagnosis([string]$tail) {
+function Get-LaunchDiagnosis([string]$tail, [string]$commitPrefix = '') {
     $diagnosis = ''
     if ($tail -match '(?im)no table of the pieces'' functions for this build \(pieces\): streamed buffers cannot be bound(?: \(build ([a-f0-9]{16})\))?') {
         $build = $Matches[1]
@@ -5965,9 +5965,37 @@ function Get-LaunchDiagnosis([string]$tail) {
     } elseif ($tail -match '(?im)^Error: Jaxe could not initialize Direct3D 12 \(0x887E0003\)\.\s*$' -or
               ($tail -match '(?i)\b0x887E0003\b' -and $tail -match '(?im)^Error: no D3D12 device\s*$')) {
         $diagnosis = TL 'msg.d3dRuntime' 'The D3D12 runtime does not match the engine. Restore the bin\D3D12 folder from the same release ZIP as jaxe.exe.'
-    } elseif ($tail -match '(?im)^\s*memory allocation of \d+ bytes failed\s*$' -and
-              $tail -match '(?im)^(?=[^\r\n]*\b(?:os error |win32_error=)1455\b)[^\r\n]*the host refused to commit pages of the arena') {
+    } elseif ($tail.IndexOf('memory allocation of ', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        $failure = [regex]::Match($tail, '(?im)^[ \t]*memory allocation of ([0-9]{1,20}) bytes failed[ \t]*\r?$')
+        if (!$failure.Success) { return '' }
+        # Only the pager evidence can come from the start of this run. Keep the
+        # refusal, its size and its system commit sample on the same line.
+        $before = $commitPrefix + $tail.Substring(0, $failure.Index)
+        $marker = 'the host refused to commit pages of the arena'
+        $breaks = [char[]]"`r`n"
+        $from = 0
+        while ($true) {
+            $at = $before.IndexOf($marker, $from, [StringComparison]::OrdinalIgnoreCase)
+            if ($at -lt 0) { return '' }
+            $start = $before.LastIndexOfAny($breaks, $at) + 1
+            $end = $before.IndexOfAny($breaks, $at)
+            if ($end -lt 0) { $end = $before.Length }
+            $refusal = $before.Substring($start, $end - $start) -replace '\x1b\[[0-9;]*m', ''
+            if ($refusal -match '\b(?:os error |win32_error=)1455\b') { break }
+            $from = $end
+        }
         $diagnosis = TL 'msg.commitLimit' 'Windows reached its memory commit limit (error 1455). Close other applications and check available disk space and paging file settings before retrying.'
+        if ($refusal -match '\blen=0x([a-f0-9]{1,15})\b') {
+            $size = [Convert]::ToInt64($Matches[1], 16)
+            $request = TL 'msg.commitRequest' 'Windows refused {0} bytes for streamed data. A later allocation of {1} bytes failed.'
+            $diagnosis += "`n" + ($request -f $size, $failure.Groups[1].Value)
+        }
+        $used = if ($refusal -match '\bsystem_committed_bytes=([0-9]{1,18})\b') { [long]$Matches[1] }
+        if ($used -and $refusal -match '\bsystem_commit_limit_bytes=([0-9]{1,18})\b') {
+            $limit = [long]$Matches[1]
+            $sample = TL 'msg.commitSample' 'System commit near the refusal was {0:F1} of {1:F1} MiB.'
+            $diagnosis += "`n" + ($sample -f ($used / 1MB), ($limit / 1MB))
+        }
     }
     $diagnosis
 }
@@ -6072,7 +6100,9 @@ function Start-Compile {
     if ($exit -ne 0) {
         $detail = if ($redirect.Count) {
             $errFile = Get-Item -LiteralPath "$prefix.err" -ErrorAction SilentlyContinue
-            Get-LaunchDiagnosis (Read-CrashRunTail $errFile)
+            $commitPrefix = ''
+            $tail = Read-CrashRunTail $errFile ([ref]$commitPrefix)
+            Get-LaunchDiagnosis $tail $commitPrefix
         }
         if (!$detail) { $detail = 'Use Tools > Save Logs and include the ZIP in your bug report.' }
         Show-Msg "Compiling stopped with an error (code $exit).`n`n$detail" 'OK' 'Warning' | Out-Null
@@ -6495,6 +6525,9 @@ msg.resetAll|\u00bfDevolver todos los ajustes del launcher a sus valores predete
 msg.resetAllDone|Todos los ajustes del launcher han vuelto a sus valores predeterminados.
 msg.slotSaved|Opciones actuales guardadas en la ranura {0}.
 msg.slotLoaded|Ranura {0} cargada.
+msg.commitLimit|Windows alcanz\u00f3 el l\u00edmite de memoria comprometida (error 1455). Cierra otras aplicaciones y comprueba el espacio libre en disco y la configuraci\u00f3n del archivo de paginaci\u00f3n antes de volver a intentarlo.
+msg.commitRequest|Windows rechaz\u00f3 una solicitud de {0} bytes para la carga de datos. Despu\u00e9s fall\u00f3 otra asignaci\u00f3n de {1} bytes.
+msg.commitSample|En ese momento, la memoria comprometida del sistema era de {0:F1} de {1:F1} MiB.
 msg.slotEmpty|La ranura {0} est\u00e1 vac\u00eda. Configura todo a tu gusto y pulsa antes Guardar ranura {0}.
 msg.slotFail|No se pudo guardar la ranura: {0}
 msg.parameterError|PowerShell no pudo ejecutar un comando del lanzador. Comprueba que la unidad est\u00e9 disponible. Extrae el ZIP completo de Jaxe en una carpeta nueva con permiso de escritura y vuelve a intentarlo. Si se repite, incluye estos datos en tu informe.
@@ -6855,6 +6888,9 @@ msg.resetAll|Remettre tous les r\u00e9glages du launcher par d\u00e9faut ? (Le d
 msg.resetAllDone|Tous les r\u00e9glages du launcher sont revenus par d\u00e9faut.
 msg.slotSaved|Choix actuels enregistr\u00e9s dans l'emplacement {0}.
 msg.slotLoaded|Emplacement {0} charg\u00e9.
+msg.commitLimit|Windows a atteint sa limite de m\u00e9moire engag\u00e9e (erreur 1455). Fermez les autres applications et v\u00e9rifiez l\u2019espace disque libre et les param\u00e8tres du fichier d\u2019\u00e9change avant de r\u00e9essayer.
+msg.commitRequest|Windows a refus\u00e9 une demande de {0} octets pour le chargement de donn\u00e9es. Une allocation ult\u00e9rieure de {1} octets a \u00e9chou\u00e9.
+msg.commitSample|Au moment du refus, le syst\u00e8me avait engag\u00e9 environ {0:F1} sur {1:F1} Mio.
 msg.slotEmpty|L'emplacement {0} est vide. R\u00e9glez tout \u00e0 votre go\u00fbt, puis cliquez d'abord sur Enregistrer l'emplacement {0}.
 msg.slotFail|Impossible d'enregistrer l'emplacement : {0}
 msg.parameterError|PowerShell n\u2019a pas pu ex\u00e9cuter une commande du lanceur. V\u00e9rifiez que le lecteur est accessible. Extrayez tout le ZIP de Jaxe dans un nouveau dossier accessible en \u00e9criture et r\u00e9essayez. Si le probl\u00e8me persiste, joignez les d\u00e9tails ci-dessous \u00e0 votre rapport.
@@ -7214,6 +7250,9 @@ msg.resetAll|Voltar todos os ajustes do launcher ao padr\u00e3o? (A pasta do jog
 msg.resetAllDone|Todos os ajustes do launcher voltaram ao padr\u00e3o.
 msg.slotSaved|Escolhas atuais salvas no Slot {0}.
 msg.slotLoaded|Slot {0} carregado.
+msg.commitLimit|O Windows atingiu o limite de mem\u00f3ria comprometida (erro 1455). Feche outros aplicativos e verifique o espa\u00e7o livre em disco e as configura\u00e7\u00f5es do arquivo de pagina\u00e7\u00e3o antes de tentar novamente.
+msg.commitRequest|O Windows recusou uma solicita\u00e7\u00e3o de {0} bytes para carregar dados. Depois, uma aloca\u00e7\u00e3o de {1} bytes falhou.
+msg.commitSample|Perto do momento da recusa, o sistema tinha {0:F1} de {1:F1} MiB de mem\u00f3ria comprometida.
 msg.slotEmpty|O Slot {0} est\u00e1 vazio. Configure tudo do seu jeito e clique antes em Salvar Slot {0}.
 msg.slotFail|N\u00e3o foi poss\u00edvel salvar o slot: {0}
 msg.parameterError|O PowerShell n\u00e3o conseguiu executar um comando do inicializador. Verifique se a unidade est\u00e1 dispon\u00edvel. Extraia todo o ZIP do Jaxe em uma nova pasta com permiss\u00e3o de grava\u00e7\u00e3o e tente novamente. Se o erro persistir, inclua os dados abaixo no relat\u00f3rio.
@@ -7469,6 +7508,9 @@ msg.resetAll|\u5c06\u6240\u6709\u542f\u52a8\u5668\u8bbe\u7f6e\u6062\u590d\u4e3a\
 msg.resetAllDone|\u6240\u6709\u542f\u52a8\u5668\u8bbe\u7f6e\u5df2\u6062\u590d\u4e3a\u9ed8\u8ba4\u503c\u3002
 msg.slotSaved|\u5df2\u5c06\u5f53\u524d\u9009\u62e9\u4fdd\u5b58\u5230\u5b58\u6863\u69fd {0}\u3002
 msg.slotLoaded|\u5df2\u8bfb\u53d6\u5b58\u6863\u69fd {0}\u3002
+msg.commitLimit|Windows \u5df2\u8fbe\u5230\u5185\u5b58\u63d0\u4ea4\u4e0a\u9650\uff08\u9519\u8bef 1455\uff09\u3002\u8bf7\u5173\u95ed\u5176\u4ed6\u5e94\u7528\uff0c\u68c0\u67e5\u78c1\u76d8\u53ef\u7528\u7a7a\u95f4\u548c\u5206\u9875\u6587\u4ef6\u8bbe\u7f6e\uff0c\u7136\u540e\u91cd\u8bd5\u3002
+msg.commitRequest|Windows \u62d2\u7edd\u4e86\u6d41\u5f0f\u52a0\u8f7d\u6570\u636e\u6240\u9700\u7684 {0} \u5b57\u8282\u5185\u5b58\u8bf7\u6c42\u3002\u968f\u540e\u5206\u914d {1} \u5b57\u8282\u5185\u5b58\u5931\u8d25\u3002
+msg.commitSample|\u8bf7\u6c42\u88ab\u62d2\u65f6\uff0c\u7cfb\u7edf\u5df2\u63d0\u4ea4\u7ea6 {0:F1} MiB\uff0c\u4e0a\u9650\u4e3a {1:F1} MiB\u3002
 msg.slotEmpty|\u5b58\u6863\u69fd {0} \u4e3a\u7a7a\u3002\u8bf7\u5148\u6309\u559c\u597d\u8bbe\u7f6e\u597d\uff0c\u518d\u70b9\u51fb\u201c\u4fdd\u5b58 \u5b58\u6863\u69fd {0}\u201d\u3002
 msg.slotFail|\u65e0\u6cd5\u4fdd\u5b58\u5b58\u6863\u69fd\uff1a{0}
 msg.parameterError|PowerShell \u65e0\u6cd5\u6267\u884c\u542f\u52a8\u5668\u547d\u4ee4\u3002\u8bf7\u68c0\u67e5\u9a71\u52a8\u5668\u662f\u5426\u53ef\u7528\u3002\u5c06 Jaxe ZIP \u538b\u7f29\u5305\u5b8c\u6574\u89e3\u538b\u5230\u4e00\u4e2a\u65b0\u7684\u53ef\u5199\u6587\u4ef6\u5939\uff0c\u7136\u540e\u91cd\u8bd5\u3002\u5982\u679c\u95ee\u9898\u518d\u6b21\u51fa\u73b0\uff0c\u8bf7\u5728\u62a5\u544a\u4e2d\u9644\u4e0a\u4ee5\u4e0b\u4fe1\u606f\u3002
@@ -7831,6 +7873,9 @@ msg.resetAll|\u5c07\u6240\u6709\u555f\u52d5\u5668\u8a2d\u5b9a\u6062\u5fa9\u70ba\
 msg.resetAllDone|\u6240\u6709\u555f\u52d5\u5668\u8a2d\u5b9a\u5df2\u6062\u5fa9\u70ba\u9810\u8a2d\u503c\u3002
 msg.slotSaved|\u5df2\u5c07\u76ee\u524d\u7684\u9078\u64c7\u5132\u5b58\u5230\u5b58\u6a94\u69fd {0}\u3002
 msg.slotLoaded|\u5df2\u8b80\u53d6\u5b58\u6a94\u69fd {0}\u3002
+msg.commitLimit|Windows \u5df2\u9054\u8a18\u61b6\u9ad4\u8a8d\u53ef\u4e0a\u9650\uff08\u932f\u8aa4 1455\uff09\u3002\u8acb\u95dc\u9589\u5176\u4ed6\u61c9\u7528\u7a0b\u5f0f\uff0c\u6aa2\u67e5\u53ef\u7528\u78c1\u789f\u7a7a\u9593\u548c\u5206\u9801\u6a94\u8a2d\u5b9a\uff0c\u7136\u5f8c\u91cd\u8a66\u3002
+msg.commitRequest|Windows \u62d2\u7d55\u4e86\u4e32\u6d41\u8f09\u5165\u8cc7\u6599\u6240\u9700\u7684 {0} \u4f4d\u5143\u7d44\u8a18\u61b6\u9ad4\u8981\u6c42\u3002\u4e4b\u5f8c\u914d\u7f6e {1} \u4f4d\u5143\u7d44\u8a18\u61b6\u9ad4\u5931\u6557\u3002
+msg.commitSample|\u8981\u6c42\u906d\u62d2\u6642\uff0c\u7cfb\u7d71\u5df2\u8a8d\u53ef\u7d04 {0:F1} MiB\uff0c\u4e0a\u9650\u70ba {1:F1} MiB\u3002
 msg.slotEmpty|\u5b58\u6a94\u69fd {0} \u662f\u7a7a\u7684\u3002\u8acb\u5148\u4f9d\u559c\u597d\u8a2d\u5b9a\u597d\uff0c\u518d\u9ede\u64ca\u300c\u5132\u5b58 \u5b58\u6a94\u69fd {0}\u300d\u3002
 msg.slotFail|\u7121\u6cd5\u5132\u5b58\u5b58\u6a94\u69fd\uff1a{0}
 msg.parameterError|PowerShell \u7121\u6cd5\u57f7\u884c\u555f\u52d5\u5668\u547d\u4ee4\u3002\u8acb\u78ba\u8a8d\u78c1\u789f\u6a5f\u53ef\u7528\u3002\u5c07 Jaxe ZIP \u58d3\u7e2e\u6a94\u5b8c\u6574\u89e3\u58d3\u7e2e\u5230\u65b0\u7684\u53ef\u5beb\u5165\u8cc7\u6599\u593e\u5f8c\u518d\u8a66\u4e00\u6b21\u3002\u5982\u679c\u554f\u984c\u518d\u6b21\u767c\u751f\uff0c\u8acb\u5728\u56de\u5831\u6642\u9644\u4e0a\u4e0b\u5217\u8cc7\u8a0a\u3002
@@ -8194,6 +8239,9 @@ msg.resetAll|\ubaa8\ub4e0 \ub7f0\ucc98 \uc124\uc815\uc744 \uae30\ubcf8\uac12\uc7
 msg.resetAllDone|\ubaa8\ub4e0 \ub7f0\ucc98 \uc124\uc815\uc774 \uae30\ubcf8\uac12\uc73c\ub85c \ub3cc\uc544\uac14\uc2b5\ub2c8\ub2e4.
 msg.slotSaved|\ud604\uc7ac \uc120\ud0dd\uc744 \uc2ac\ub86f {0}\uc5d0 \uc800\uc7a5\ud588\uc2b5\ub2c8\ub2e4.
 msg.slotLoaded|\uc2ac\ub86f {0}\uc744(\ub97c) \ubd88\ub7ec\uc654\uc2b5\ub2c8\ub2e4.
+msg.commitLimit|Windows\uc758 \uba54\ubaa8\ub9ac \ucee4\ubc0b \ud55c\ub3c4\uc5d0 \ub3c4\ub2ec\ud588\uc2b5\ub2c8\ub2e4(\uc624\ub958 1455). \ub2e4\ub978 \uc571\uc744 \ub2eb\uace0 \ub514\uc2a4\ud06c \uc5ec\uc720 \uacf5\uac04\uacfc \ud398\uc774\uc9d5 \ud30c\uc77c \uc124\uc815\uc744 \ud655\uc778\ud55c \ud6c4 \ub2e4\uc2dc \uc2dc\ub3c4\ud558\uc138\uc694.
+msg.commitRequest|Windows\uac00 \ub370\uc774\ud130 \uc2a4\ud2b8\ub9ac\ubc0d\uc6a9 \uba54\ubaa8\ub9ac {0}\ubc14\uc774\ud2b8 \uc694\uccad\uc744 \uac70\ubd80\ud588\uc2b5\ub2c8\ub2e4. \uc774\ud6c4 {1}\ubc14\uc774\ud2b8 \ud560\ub2f9\uc5d0 \uc2e4\ud328\ud588\uc2b5\ub2c8\ub2e4.
+msg.commitSample|\uc694\uccad\uc774 \uac70\ubd80\ub41c \uc2dc\uc810\uc758 \uc2dc\uc2a4\ud15c \ucee4\ubc0b\uc740 \ud55c\ub3c4 {1:F1} MiB \uc911 \uc57d {0:F1} MiB\uc600\uc2b5\ub2c8\ub2e4.
 msg.slotEmpty|\uc2ac\ub86f {0}\uc774(\uac00) \ube44\uc5b4 \uc788\uc2b5\ub2c8\ub2e4. \uc6d0\ud558\ub294 \ub300\ub85c \uc124\uc815\ud55c \ub4a4 \uba3c\uc800 \u201c\uc800\uc7a5 \uc2ac\ub86f {0}\u201d\uc744(\ub97c) \ud074\ub9ad\ud558\uc138\uc694.
 msg.slotFail|\uc2ac\ub86f\uc744 \uc800\uc7a5\ud558\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4: {0}
 msg.parameterError|PowerShell\uc5d0\uc11c \ub7f0\ucc98 \uba85\ub839\uc744 \uc2e4\ud589\ud560 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4. \ub4dc\ub77c\uc774\ube0c\ub97c \uc0ac\uc6a9\ud560 \uc218 \uc788\ub294\uc9c0 \ud655\uc778\ud558\uc138\uc694. \uc4f0\uae30 \uad8c\ud55c\uc774 \uc788\ub294 \uc0c8 \ud3f4\ub354\uc5d0 Jaxe ZIP \ud30c\uc77c \uc804\uccb4\ub97c \uc555\ucd95 \ud574\uc81c\ud55c \ud6c4 \ub2e4\uc2dc \uc2dc\ub3c4\ud558\uc138\uc694. \ubb38\uc81c\uac00 \ubc18\ubcf5\ub418\uba74 \uc544\ub798 \uc815\ubcf4\ub97c \ucca8\ubd80\ud574 \uc2e0\uace0\ud574 \uc8fc\uc138\uc694.
@@ -8556,6 +8604,9 @@ msg.resetAll|\u30e9\u30f3\u30c1\u30e3\u30fc\u306e\u5168\u8a2d\u5b9a\u3092\u521d\
 msg.resetAllDone|\u30e9\u30f3\u30c1\u30e3\u30fc\u306e\u5168\u8a2d\u5b9a\u3092\u521d\u671f\u5024\u306b\u623b\u3057\u307e\u3057\u305f\u3002
 msg.slotSaved|\u73fe\u5728\u306e\u9078\u629e\u3092\u30b9\u30ed\u30c3\u30c8 {0} \u306b\u4fdd\u5b58\u3057\u307e\u3057\u305f\u3002
 msg.slotLoaded|\u30b9\u30ed\u30c3\u30c8 {0} \u3092\u8aad\u307f\u8fbc\u307f\u307e\u3057\u305f\u3002
+msg.commitLimit|Windows \u306e\u30e1\u30e2\u30ea\u306e\u30b3\u30df\u30c3\u30c8\u4e0a\u9650\u306b\u9054\u3057\u307e\u3057\u305f\uff08\u30a8\u30e9\u30fc 1455\uff09\u3002\u4ed6\u306e\u30a2\u30d7\u30ea\u3092\u9589\u3058\u3001\u30c7\u30a3\u30b9\u30af\u306e\u7a7a\u304d\u5bb9\u91cf\u3068\u30da\u30fc\u30b8\u30f3\u30b0\u30d5\u30a1\u30a4\u30eb\u306e\u8a2d\u5b9a\u3092\u78ba\u8a8d\u3057\u3066\u304b\u3089\u518d\u8a66\u884c\u3057\u3066\u304f\u3060\u3055\u3044\u3002
+msg.commitRequest|Windows \u304c\u30c7\u30fc\u30bf\u306e\u8aad\u307f\u8fbc\u307f\u306b\u5fc5\u8981\u306a {0} \u30d0\u30a4\u30c8\u306e\u8981\u6c42\u3092\u62d2\u5426\u3057\u307e\u3057\u305f\u3002\u305d\u306e\u5f8c\u3001{1} \u30d0\u30a4\u30c8\u306e\u5272\u308a\u5f53\u3066\u306b\u5931\u6557\u3057\u307e\u3057\u305f\u3002
+msg.commitSample|\u8981\u6c42\u304c\u62d2\u5426\u3055\u308c\u305f\u9803\u306e\u30b7\u30b9\u30c6\u30e0\u306e\u30b3\u30df\u30c3\u30c8\u91cf\u306f\u7d04 {0:F1} MiB\u3001\u4e0a\u9650\u306f {1:F1} MiB \u3067\u3057\u305f\u3002
 msg.slotEmpty|\u30b9\u30ed\u30c3\u30c8 {0} \u306f\u7a7a\u3067\u3059\u3002\u597d\u307f\u306b\u8a2d\u5b9a\u3057\u3066\u304b\u3089\u3001\u5148\u306b\u300c\u30bb\u30fc\u30d6 \u30b9\u30ed\u30c3\u30c8 {0}\u300d\u3092\u30af\u30ea\u30c3\u30af\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 msg.slotFail|\u30b9\u30ed\u30c3\u30c8\u3092\u4fdd\u5b58\u3067\u304d\u307e\u305b\u3093\u3067\u3057\u305f: {0}
 msg.parameterError|PowerShell \u3067\u30e9\u30f3\u30c1\u30e3\u30fc\u306e\u30b3\u30de\u30f3\u30c9\u3092\u5b9f\u884c\u3067\u304d\u307e\u305b\u3093\u3067\u3057\u305f\u3002\u30c9\u30e9\u30a4\u30d6\u304c\u5229\u7528\u53ef\u80fd\u304b\u78ba\u8a8d\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u66f8\u304d\u8fbc\u307f\u53ef\u80fd\u306a\u65b0\u3057\u3044\u30d5\u30a9\u30eb\u30c0\u30fc\u306b Jaxe \u306e ZIP \u30d5\u30a1\u30a4\u30eb\u3092\u3059\u3079\u3066\u5c55\u958b\u3057\u3001\u518d\u8a66\u884c\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u518d\u767a\u3059\u308b\u5834\u5408\u306f\u3001\u4ee5\u4e0b\u306e\u60c5\u5831\u3092\u6dfb\u3048\u3066\u5831\u544a\u3057\u3066\u304f\u3060\u3055\u3044\u3002
@@ -8919,6 +8970,9 @@ msg.resetAll|\u0421\u0431\u0440\u043e\u0441\u0438\u0442\u044c \u0432\u0441\u0435
 msg.resetAllDone|\u0412\u0441\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430 \u0441\u0431\u0440\u043e\u0448\u0435\u043d\u044b \u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e.
 msg.slotSaved|\u0422\u0435\u043a\u0443\u0449\u0438\u0439 \u0432\u044b\u0431\u043e\u0440 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d \u0432 \u0441\u043b\u043e\u0442 {0}.
 msg.slotLoaded|\u0421\u043b\u043e\u0442 {0} \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d.
+msg.commitLimit|\u0414\u043e\u0441\u0442\u0438\u0433\u043d\u0443\u0442 \u043f\u0440\u0435\u0434\u0435\u043b \u0432\u044b\u0434\u0435\u043b\u0435\u043d\u0438\u044f \u043f\u0430\u043c\u044f\u0442\u0438 Windows (\u043e\u0448\u0438\u0431\u043a\u0430 1455). \u0417\u0430\u043a\u0440\u043e\u0439\u0442\u0435 \u0434\u0440\u0443\u0433\u0438\u0435 \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u044f, \u043f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0441\u0432\u043e\u0431\u043e\u0434\u043d\u043e\u0435 \u043c\u0435\u0441\u0442\u043e \u043d\u0430 \u0434\u0438\u0441\u043a\u0435 \u0438 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0444\u0430\u0439\u043b\u0430 \u043f\u043e\u0434\u043a\u0430\u0447\u043a\u0438, \u0437\u0430\u0442\u0435\u043c \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435 \u043f\u043e\u043f\u044b\u0442\u043a\u0443.
+msg.commitRequest|Windows \u043e\u0442\u043a\u043b\u043e\u043d\u0438\u043b\u0430 \u0437\u0430\u043f\u0440\u043e\u0441 \u043d\u0430 {0} \u0431\u0430\u0439\u0442 \u0434\u043b\u044f \u043f\u043e\u0434\u0433\u0440\u0443\u0437\u043a\u0438 \u0434\u0430\u043d\u043d\u044b\u0445. \u041f\u043e\u0437\u0436\u0435 \u043d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0432\u044b\u0434\u0435\u043b\u0438\u0442\u044c {1} \u0431\u0430\u0439\u0442.
+msg.commitSample|\u041d\u0430 \u043c\u043e\u043c\u0435\u043d\u0442 \u043e\u0442\u043a\u0430\u0437\u0430 \u0441\u0438\u0441\u0442\u0435\u043c\u0430 \u0432\u044b\u0434\u0435\u043b\u0438\u043b\u0430 \u043e\u043a\u043e\u043b\u043e {0:F1} \u0438\u0437 {1:F1} \u041c\u0438\u0411.
 msg.slotEmpty|\u0421\u043b\u043e\u0442 {0} \u043f\u0443\u0441\u0442. \u041d\u0430\u0441\u0442\u0440\u043e\u0439\u0442\u0435 \u0432\u0441\u0451 \u043a\u0430\u043a \u043d\u0443\u0436\u043d\u043e, \u0437\u0430\u0442\u0435\u043c \u0441\u043d\u0430\u0447\u0430\u043b\u0430 \u043d\u0430\u0436\u043c\u0438\u0442\u0435 \u00ab\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u043b\u043e\u0442 {0}\u00bb.
 msg.slotFail|\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u043b\u043e\u0442: {0}
 msg.parameterError|PowerShell \u043d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0432\u044b\u043f\u043e\u043b\u043d\u0438\u0442\u044c \u043a\u043e\u043c\u0430\u043d\u0434\u0443 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430. \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e\u0441\u0442\u044c \u0434\u0438\u0441\u043a\u0430. \u041f\u043e\u043b\u043d\u043e\u0441\u0442\u044c\u044e \u0440\u0430\u0441\u043f\u0430\u043a\u0443\u0439\u0442\u0435 ZIP-\u0430\u0440\u0445\u0438\u0432 Jaxe \u0432 \u043d\u043e\u0432\u0443\u044e \u043f\u0430\u043f\u043a\u0443 \u0441 \u043f\u0440\u0430\u0432\u043e\u043c \u0437\u0430\u043f\u0438\u0441\u0438 \u0438 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435 \u043f\u043e\u043f\u044b\u0442\u043a\u0443. \u0415\u0441\u043b\u0438 \u043e\u0448\u0438\u0431\u043a\u0430 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0441\u044f, \u043f\u0440\u0438\u043b\u043e\u0436\u0438\u0442\u0435 \u043a \u043e\u0442\u0447\u0451\u0442\u0443 \u0441\u0432\u0435\u0434\u0435\u043d\u0438\u044f \u043d\u0438\u0436\u0435.
@@ -9281,6 +9335,9 @@ msg.resetAll|Alle Launcher-Einstellungen auf Standard zur\u00fccksetzen? (Spielo
 msg.resetAllDone|Alle Launcher-Einstellungen sind wieder auf Standard.
 msg.slotSaved|Aktuelle Auswahl in Slot {0} gespeichert.
 msg.slotLoaded|Slot {0} geladen.
+msg.commitLimit|Windows hat das Limit f\u00fcr zugesicherten Speicher erreicht (Fehler 1455). Schlie\u00dfe andere Anwendungen und pr\u00fcfe den freien Speicherplatz und die Einstellungen der Auslagerungsdatei vor dem n\u00e4chsten Versuch.
+msg.commitRequest|Windows hat eine Anforderung von {0} Byte zum Nachladen von Daten abgelehnt. Sp\u00e4ter schlug die Zuweisung von {1} Byte fehl.
+msg.commitSample|Zum Zeitpunkt der Ablehnung waren etwa {0:F1} von {1:F1} MiB zugesichert.
 msg.slotEmpty|Slot {0} ist leer. Stell alles nach Wunsch ein und klicke zuerst auf \u201eSpeichern Slot {0}\u201c.
 msg.slotFail|Slot konnte nicht gespeichert werden: {0}
 msg.parameterError|PowerShell konnte einen Launcher-Befehl nicht ausf\u00fchren. Pr\u00fcfe, ob das Laufwerk verf\u00fcgbar ist. Entpacke die gesamte ZIP-Datei von Jaxe in einen neuen Ordner mit Schreibzugriff und versuche es erneut. Wenn der Fehler erneut auftritt, melde ihn mit den folgenden Angaben.
@@ -9754,6 +9811,8 @@ msg.resetAll|Her ba\u015flat\u0131c\u0131 ayar\u0131 varsay\u0131lana d\u00f6nd\
 msg.resetAllDone|T\u00fcm ba\u015flat\u0131c\u0131 ayarlar\u0131 varsay\u0131lana d\u00f6nd\u00fc.
 msg.slotSaved|Ge\u00e7erli se\u00e7imler Yuva {0}'a kaydedildi.
 msg.slotLoaded|Yuva {0} y\u00fcklendi.
+msg.commitRequest|Windows veri ak\u0131\u015f\u0131 i\u00e7in {0} baytl\u0131k iste\u011fi reddetti. Ard\u0131ndan {1} baytl\u0131k bellek ay\u0131rma i\u015flemi ba\u015far\u0131s\u0131z oldu.
+msg.commitSample|\u0130ste\u011fin reddedildi\u011fi s\u0131rada sistem {1:F1} MiB s\u0131n\u0131r\u0131n\u0131n yakla\u015f\u0131k {0:F1} MiB kadar\u0131n\u0131 kullan\u0131yordu.
 msg.slotEmpty|Yuva {0} bo\u015f. Ayarlar\u0131 istedi\u011fin gibi yap, sonra \u00f6nce Yuva {0}'\u0131 Kaydet'e t\u0131kla.
 msg.slotFail|Yuva kaydedilemedi: {0}
 msg.parameterError|PowerShell bir ba\u015flat\u0131c\u0131 komutunu \u00e7al\u0131\u015ft\u0131ramad\u0131. S\u00fcr\u00fcc\u00fcn\u00fcn eri\u015filebilir oldu\u011funu kontrol edin. Jaxe ZIP dosyas\u0131n\u0131n tamam\u0131n\u0131 yazma izniniz olan yeni bir klas\u00f6re \u00e7\u0131kar\u0131p yeniden deneyin. Sorun tekrarlan\u0131rsa raporunuza a\u015fa\u011f\u0131daki bilgileri ekleyin.
@@ -16271,18 +16330,35 @@ function Sync-DiscordPresence {
 
 # =============================== start ===============================
 # Check the end of the newest run without scanning a multi-GB debug log on exit.
-function Read-CrashRunTail($run) {
+function Read-CrashRunTail($run, [ref]$commitPrefix) {
+    if ($commitPrefix) { $commitPrefix.Value = '' }
     if (-not $run) { return '' }
     try {
         $stream = [IO.File]::Open($run.FullName, 'Open', 'Read', [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
         $reader = [IO.StreamReader]::new($stream)
         try {
-            if ($reader.BaseStream.Length -gt 1MB) {
+            $length = $reader.BaseStream.Length
+            if ($length -gt 1MB) {
                 [void]$reader.Peek() # Detect a BOM before seeking.
                 [void]$reader.BaseStream.Seek(-1MB, [IO.SeekOrigin]::End)
                 $reader.DiscardBufferedData()
             }
-            $reader.ReadToEnd()
+            $tail = $reader.ReadToEnd()
+            if ($commitPrefix -and $length -gt 1MB -and
+                $tail.IndexOf('memory allocation of ', [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+                $tail -match '(?im)^[ \t]*memory allocation of [0-9]{1,20} bytes failed[ \t]*\r?$') {
+                # Bound the extra read to the first MiB on the same open stream.
+                # Never join fragments across a gap in a larger log.
+                try {
+                    $bytes = [byte[]]::new([Math]::Min([long]1MB, $length - 1MB))
+                    [void]$stream.Seek(0, [IO.SeekOrigin]::Begin)
+                    $count = $stream.Read($bytes, 0, $bytes.Length)
+                    $head = $reader.CurrentEncoding.GetString($bytes, 0, $count)
+                    if ($count -lt $length - 1MB) { $head = $head.Substring(0, $head.LastIndexOf([char]10) + 1) }
+                    $commitPrefix.Value = $head
+                } catch [IO.IOException] { Write-Verbose 'Only the end of the run log was available' }
+            }
+            $tail
         } finally { $reader.Dispose() }
     } catch [IO.IOException], [UnauthorizedAccessException] { return $null }
 }
@@ -16386,12 +16462,13 @@ function Invoke-CrashCheck($check) {
     if (!$abnormal -and !$last -and $run -and $run.LastWriteTimeUtc.Ticks -le $seen) {
         Write-CrashDecision "skip: already handled, exit $code"; return
     }
-    $tail = Read-CrashRunTail $run
+    $commitPrefix = ''
+    $tail = Read-CrashRunTail $run ([ref]$commitPrefix)
     # Only terminal messages count on their own. First-chance exceptions,
     # temporary GPU stalls and the ordinary device-removal diagnostics do not.
     $fatal = $tail -match '(?im)^(?:jaxe: (?:host GPU failure:|unhandled exception\b|panic on thread\b)|host abort \(the process exits with code 3\)|thread .+ panicked at )' -or
         $tail -match '(?im)(?:copies back: |mips: the title''s branch )[^\r\n]*; stopping\s*$|title: (?:aborts|calls terminate|passed an invalid parameter)\b|host GPU device removed (?:after|while)\b'
-    $diagnosis = Get-LaunchDiagnosis $tail
+    $diagnosis = Get-LaunchDiagnosis $tail $commitPrefix
     if ($diagnosis) { $fatal = $true }
     $clean = $tail -match 'title: suspending \((window closed|quit)'
     $freshTitleCrash = $check.Started -and $last -and $last.Name -like '*.crash.log' -and $last.LastWriteTimeUtc -ge $check.Started.ToUniversalTime()
