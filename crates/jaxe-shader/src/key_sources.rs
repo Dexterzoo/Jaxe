@@ -32,6 +32,14 @@ struct Kept {
 }
 
 const KEPT: &[Kept] = &[
+    // RET-B's compute and vertex shaders are private, memory-only alternatives.
+    // Extending their input allowlist does not change ordinary translations.
+    Kept {
+        path: "emit/mod.rs",
+        ours: 0xe114e67e17905359,
+        upstream: include_str!("../key-sources/v2026.12.19.2/emit/mod.rs.txt"),
+        upstream_fnv: 0xa61776a1f8d479af,
+    },
     Kept {
         path: "emit/bitcode/pairs.rs",
         ours: 0x4ec22beaaec11e20,

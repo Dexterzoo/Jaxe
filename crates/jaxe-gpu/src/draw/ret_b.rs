@@ -1,16 +1,12 @@
-//! RET-B: a direct, narrowly bounded alternative draw for AMD RDNA 4 weapon reticles
+//! RET-B: a direct, narrowly bounded alternative draw for AMD weapon reticles
 //! (credit: Guru#3934), consulted only after the normal mesh path declined.
 //! Neither guest roots nor pipeline slots are changed here. All fallible work precedes Dispatch.
 use super::*;
 use crate::host::transition;
 use crate::pipeline::{
     Translated,
-    host::{
-        Plan,
-        ret_b::{Plane, RetBHost},
-    },
+    host::{Plan, ret_b::RetBHost},
 };
-use std::sync::atomic::AtomicBool;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON,
     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -398,11 +394,12 @@ impl State {
         let ok = self
             .ret_b_record(list, groups, &bundle, &mut phase)
             .is_some();
-        static SEEN: [AtomicBool; 4] = [const { AtomicBool::new(false) }; 4];
-        let plane = if bundle.plane == Plane::Color { 0 } else { 1 };
-        if !SEEN[2 * plane + usize::from(ok)].swap(true, Ordering::Relaxed) {
+        if !bundle.logged[usize::from(ok)].swap(true, Ordering::Relaxed) {
             tracing::info!(
-                plane = ?bundle.plane,
+                pipeline = bundle.profile.key,
+                mesh = &bundle.profile.mesh_hash()[..16],
+                plane = ?bundle.profile.plane,
+                format = bundle.color_format.0,
                 groups,
                 recorded = ok,
                 phase,

@@ -2188,7 +2188,7 @@ fn signature(part: &[u8]) -> Result<Vec<container::SigElement>, ShaderError> {
     Ok(out)
 }
 
-/// Translate the pinned RDNA 4 reticle mesh producer into a non-mesh compute
+/// Translate a pinned AMD reticle mesh producer into a non-mesh compute
 /// shader and vertex shader consumer (RET-B; credit: Guru#3934). Never put
 /// either result under the ordinary shader/PSO identity.
 pub fn translate_reticle_b(container: &[u8]) -> Result<(HostShader, Vec<u8>), ShaderError> {
@@ -2196,18 +2196,19 @@ pub fn translate_reticle_b(container: &[u8]) -> Result<(HostShader, Vec<u8>), Sh
     if !host_is_amd() || !lower::host_runs_wave64() || host_uses_wave32() {
         return Err(refuse("B producer requires verified AMD Wave64"));
     }
-    if container.len() != 9608
-        || blake3::hash(container).to_hex().as_str()
-            != "4cc64e0e379e2541432f68d50c56d5f117aaef7989bd48bb69ac40837540bc39"
-    {
-        return Err(refuse("not the pinned B producer"));
-    }
+    // Both skinned meshes have the same export sites and relay packet layout.
+    // Keep the container and native code lengths tied to each exact variant.
+    let code_len = match (container.len(), blake3::hash(container).to_hex().as_str()) {
+        (9608, "4cc64e0e379e2541432f68d50c56d5f117aaef7989bd48bb69ac40837540bc39") => 9024,
+        (8944, "06a8af4c912176a2660783fdb2179e27b04e03473f88d5997e17b800ef62a040") => 8256,
+        _ => return Err(refuse("not a pinned B producer")),
+    };
     let c = Container::parse(container)?;
     let n = translated_program(&c)?;
     if n.stage != HwStage::Ms
         || !n.wave64
         || n.vgprs != 71
-        || n.code.len() != 9024
+        || n.code.len() != code_len
         || n.used.len() != 13
         || by_hash::rule(&c).is_some()
         || by_hash::stripped_gone(&c)

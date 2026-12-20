@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 use super::Shader;
 use super::estimate::{Batch, Estimate};
+use super::host::ret_b::{PROFILES as RET_B_PROFILES, RetBHost};
 use super::host::{GraphicsState, HostPipeline};
 
 /// Previously drawn graphics PSOs stay live on the next startup.
@@ -1179,6 +1180,14 @@ fn bump(p: &Arc<Pending>) {
 /// and no worker has taken it ([`Queue::pop`] passes it over then); whether
 /// it did.
 fn claim(p: &Pending) -> bool {
+    // make_here() publishes the native refusal without building a relay.
+    // In extended mode leave these exact requests queued for their worker.
+    if ret_b_profile(&p.key).is_some()
+        && ret_b_setting() == RetBMode::Extended
+        && left_out(&p.shaders) == Some(AMD_OMISSION)
+    {
+        return false;
+    }
     let _queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
     let state = p.queue_state.load(Ordering::Relaxed);
     if state != QUEUED && state != REQUESTED {
@@ -2623,6 +2632,8 @@ fn amd_leave_out() -> &'static [String] {
     })
 }
 
+const AMD_OMISSION: &str = "AMD driver crash workaround (JAXE_AMD_LEAVE_OUT=off draws it)";
+
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
         return Some("named in JAXE_LEAVE_OUT");
@@ -2632,7 +2643,7 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
             .iter()
             .any(|h| s.hash.eq_ignore_ascii_case(h))
     }) {
-        return Some("AMD driver crash workaround (JAXE_AMD_LEAVE_OUT=off draws it)");
+        return Some(AMD_OMISSION);
     }
     if amd_lens_left_out(shaders) {
         return Some("AMD lamp lens prepass (JAXE_AMD_SKIP_LENS_PREPASS=0 keeps it)");
@@ -2645,60 +2656,91 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     None
 }
 
-// RET-B: memory-only non-mesh alternative for RDNA 4 weapon reticles (credit: Guru#3934).
-// Pending::made stays Some(None): neither profile is ever permission to dispatch the native MS.
-const RET_B_MESH: &str = "4cc64e0e379e2541432f68d50c56d5f117aaef7989bd48bb69ac40837540bc39";
-const RET_B_KEYS: [(&str, &str); 2] = [
-    (
-        "72e1239a2ae1e2d154d70f61968d01a4",
-        "bf445eb3943fccf8d8e0e0e04d6c0b6af34999a7fc976119ce74e37e352bf4aa",
-    ),
-    (
-        "ece0eb43e4bfacb0961ac6859b9b097b",
-        "c4c920f5e1b3aed6886f7a1b769830a47f1da4b9655565d702aab1a4cdd458f0",
-    ),
-];
-type RetBHost = super::host::ret_b::RetBHost;
+// RET-B: memory-only non-mesh alternative for AMD weapon reticles (credit: Guru#3934).
+// Pending::made stays Some(None). Never dispatch the native MS.
 struct RetBMember {
     pending: Arc<Pending>,
     bundle: Arc<RetBHost>,
 }
-static RET_B_MEMBERS: [OnceLock<RetBMember>; 2] = [const { OnceLock::new() }; 2];
-static RET_B_CLAIM: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
-static RET_B_BROKEN: AtomicBool = AtomicBool::new(false);
-static RET_B_EPOCH: OnceLock<u64> = OnceLock::new();
+const RET_B_COUNT: usize = RET_B_PROFILES.len();
+static RET_B_MEMBERS: [OnceLock<RetBMember>; RET_B_COUNT] =
+    [const { OnceLock::new() }; RET_B_COUNT];
+static RET_B_CLAIM: [AtomicBool; RET_B_COUNT] = [const { AtomicBool::new(false) }; RET_B_COUNT];
+static RET_B_BUILT: AtomicUsize = AtomicUsize::new(0);
+static RET_B_EPOCH: [OnceLock<u64>; RET_B_COUNT] = [const { OnceLock::new() }; RET_B_COUNT];
 
-fn ret_b_enabled() -> bool {
-    let switch = std::env::var_os("JAXE_ASTRA_RETICLE_RELAY")
-        .or_else(|| std::env::var_os("LARP_ASTRA_RETICLE_RELAY"));
-    let relay_on = match switch.as_deref().and_then(|v| v.to_str()).map(str::trim) {
-        Some(v) if matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no") => {
-            false
-        }
-        // On by default on AMD RDNA 4 (and when explicitly set to 1/on/true).
-        _ => true,
-    };
-    let amd = std::env::var_os("JAXE_AMD_LEAVE_OUT");
-    let amd_default = amd.is_none()
-        || amd
-            .as_deref()
-            .and_then(|v| v.to_str())
-            .is_some_and(|v| v.trim().is_empty() || v.trim().eq_ignore_ascii_case("default"));
-    relay_on && amd_default
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RetBMode {
+    Off,
+    Standard,
+    Extended,
+}
+
+fn ret_b_mode(switch: Option<&str>, amd: Option<&std::ffi::OsStr>) -> RetBMode {
+    if amd.is_some_and(|v| {
+        !v.to_str()
+            .is_some_and(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("default"))
+    }) {
+        return RetBMode::Off;
+    }
+    match switch
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "0" | "off" | "false" | "no" => RetBMode::Off,
+        "extended" => RetBMode::Extended,
+        _ => RetBMode::Standard,
+    }
+}
+
+fn ret_b_older_rx(name: &str) -> bool {
+    name.to_ascii_uppercase()
+        .split_once("RX")
+        .is_some_and(|(_, model)| {
+            let digits = model
+                .trim_start()
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .unwrap_or("");
+            digits.len() == 4 && digits.starts_with(['6', '7'])
+        })
 }
 
 fn ret_b_profile(key: &str) -> Option<usize> {
-    RET_B_KEYS.iter().position(|entry| entry.0 == key)
+    RET_B_PROFILES.iter().position(|entry| entry.key == key)
+}
+
+// Each color variant needs the mask for its own mesh. A missing or refused
+// variant must never disable a working pair or borrow another mesh's mask.
+fn ret_b_paired(index: usize, built: usize) -> bool {
+    let profile = RET_B_PROFILES[index];
+    built & (1 << index) != 0
+        && RET_B_PROFILES.iter().enumerate().any(|(i, other)| {
+            built & (1 << i) != 0 && other.mesh == profile.mesh && other.plane != profile.plane
+        })
+}
+
+fn ret_b_setting() -> RetBMode {
+    let switch = std::env::var_os("JAXE_ASTRA_RETICLE_RELAY")
+        .or_else(|| std::env::var_os("LARP_ASTRA_RETICLE_RELAY"));
+    ret_b_mode(
+        switch.as_deref().and_then(|v| v.to_str()),
+        std::env::var_os("JAXE_AMD_LEAVE_OUT").as_deref(),
+    )
 }
 
 fn ret_b_worker(p: &Arc<Pending>, reason: &str) {
     let Some(index) = ret_b_profile(&p.key) else {
         return;
     };
-    if !ret_b_enabled() {
+    let mode = ret_b_setting();
+    if mode == RetBMode::Off || (mode == RetBMode::Standard && RET_B_PROFILES[index].extended_only)
+    {
         return;
     }
-    if let Err(why) = ret_b_compile(p, reason, index) {
+    if let Err(why) = ret_b_compile(p, reason, index, mode) {
         tracing::warn!(
             pipeline = %p.key,
             why,
@@ -2707,14 +2749,19 @@ fn ret_b_worker(p: &Arc<Pending>, reason: &str) {
     }
 }
 
-fn ret_b_compile(p: &Arc<Pending>, reason: &str, index: usize) -> Result<(), &'static str> {
-    if PREWARMING.load(Ordering::Relaxed) || RET_B_BROKEN.load(Ordering::Acquire) {
+fn ret_b_compile(
+    p: &Arc<Pending>,
+    reason: &str,
+    index: usize,
+    mode: RetBMode,
+) -> Result<(), &'static str> {
+    if PREWARMING.load(Ordering::Relaxed) {
         return Err("not an active gameplay worker");
     }
     if !matches!(p.made.get(), Some(None))
         || p.base.is_some()
         || p.shaders.len() != 2
-        || reason != "AMD driver crash workaround (JAXE_AMD_LEAVE_OUT=off draws it)"
+        || reason != AMD_OMISSION
         || super::skipped_shader(&p.shaders).is_some()
         || amd_glass_left_out(&p.shaders)
         || p.shaders.iter().any(|s| leave_out().contains(&s.hash))
@@ -2723,34 +2770,28 @@ fn ret_b_compile(p: &Arc<Pending>, reason: &str, index: usize) -> Result<(), &'s
         return Err("not a sole default AMD omission");
     }
     let host = crate::host::host().ok_or("no current host")?;
-    if crate::host::on_wine() || !host.is_amd() || !host.is_rdna4() {
+    if crate::host::on_wine()
+        || !host.is_amd()
+        || !(host.is_rdna4() || mode == RetBMode::Extended && ret_b_older_rx(&host.adapter_name()))
+    {
         return Err("wrong hardware scope");
     }
-    let g = p.graphics.as_deref().ok_or("missing original graphics state")?;
-    let (key, ps) = RET_B_KEYS[index];
-    if key_of(p.shaders.iter().map(|s| (s.stage, s.hash.as_str())), Some(g)) != key
-        || ![("mesh", RET_B_MESH), ("pixel", ps)]
-            .iter()
-            .all(|&(stage, hash)| {
-                p.shaders.iter().any(|s| {
-                    s.stage == stage
-                        && s.hash == &hash[..16]
-                        && blake3::hash(&s.container).to_hex().as_str() == hash
-                })
-            })
+    let g = p
+        .graphics
+        .as_deref()
+        .ok_or("missing original graphics state")?;
+    let profile = RET_B_PROFILES[index];
+    if key_of(
+        p.shaders.iter().map(|s| (s.stage, s.hash.as_str())),
+        Some(g),
+    ) != profile.key
     {
-        return Err("shader bytes or complete graphics identity mismatch");
+        return Err("complete graphics identity mismatch");
     }
     if RET_B_CLAIM[index].swap(true, Ordering::AcqRel) {
         return Err("duplicate compile");
     }
-    let Some(bundle) = RetBHost::new(key, &p.shaders, g) else {
-        RET_B_BROKEN.store(true, Ordering::Release);
-        return Err("alternate construction refused");
-    };
-    if RET_B_BROKEN.load(Ordering::Acquire) {
-        return Err("alternate marked unavailable");
-    }
+    let bundle = RetBHost::new(profile, &p.shaders, g).ok_or("alternate construction refused")?;
     let member = RetBMember {
         pending: Arc::clone(p),
         bundle: Arc::new(bundle),
@@ -2762,30 +2803,253 @@ fn ret_b_compile(p: &Arc<Pending>, reason: &str, index: usize) -> Result<(), &'s
         pipeline = %p.key,
         "RET-B: non-mesh reticle bundle built; native exclusion retained"
     );
-    if RET_B_MEMBERS.iter().all(|c| c.get().is_some())
-        && RET_B_EPOCH.set(crate::frame::current()).is_ok()
-    {
-        tracing::info!("RET-B: both visible and mask reticle alternatives ready from the next frame");
+    // The last worker to publish either half sees both, even for simultaneous builds.
+    let bit = 1 << index;
+    let built = RET_B_BUILT.fetch_or(bit, Ordering::AcqRel) | bit;
+    let frame = crate::frame::current();
+    for (i, epoch) in RET_B_EPOCH.iter().enumerate() {
+        if ret_b_paired(i, built) && epoch.set(frame).is_ok() {
+            tracing::info!(
+                pipeline = RET_B_PROFILES[i].key,
+                "RET-B: paired reticle alternative ready from the next frame"
+            );
+        }
     }
     Ok(())
 }
 
 /// Nonblocking lookup for a ready RET-B replacement bundle.
 pub(super) fn ret_b_ready(p: &Arc<Pending>) -> Option<Arc<RetBHost>> {
-    let epoch = *RET_B_EPOCH.get()?;
-    if crate::frame::current() <= epoch
-        || RET_B_BROKEN.load(Ordering::Acquire)
-        || !matches!(p.made.get(), Some(None))
-    {
+    ret_b_ready_at(p, crate::frame::current())
+}
+
+fn ret_b_ready_at(p: &Arc<Pending>, frame: u64) -> Option<Arc<RetBHost>> {
+    if RET_B_BUILT.load(Ordering::Acquire) == 0 || !matches!(p.made.get(), Some(None)) {
         return None;
     }
-    let member = RET_B_MEMBERS[ret_b_profile(&p.key)?].get()?;
+    let index = ret_b_profile(&p.key)?;
+    if frame <= *RET_B_EPOCH[index].get()? {
+        return None;
+    }
+    let member = RET_B_MEMBERS[index].get()?;
     Arc::ptr_eq(&member.pending, p).then(|| Arc::clone(&member.bundle))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reticle_profiles_cover_both_meshes_and_target_formats() {
+        // Per mesh: RGB9E5, RGB9E5 promoted to RGBA16F, native RGBA16F, and motion mask.
+        for key in [
+            "72e1239a2ae1e2d154d70f61968d01a4",
+            "20f163b9fc38382c4015a4c5f22b5025",
+            "8e5dc4166b846b52e71d4e65a9d9a961",
+            "ece0eb43e4bfacb0961ac6859b9b097b",
+            "5e19529dd08d65a7b543421bb4b568db",
+            "8debd6164c2bbb3bead20162a2313f7b",
+            "b12c79c7634cfa6259e9ba70223d0ffd",
+            "7ad1a59960fa927e0181214eeaa83d20",
+        ] {
+            assert!(
+                ret_b_profile(key).is_some(),
+                "missing reticle pipeline {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn textured_and_unskinned_draws_have_no_reticle_profile() {
+        for key in [
+            "1809a483199bb8015c220f68d5faa8d4", // 06a8 + d361
+            "9db879e98b2f97ab76dfacbea9d55edd", // 4cc6 + 35df
+            "a29dc763d4fa5643db5f50b4c99f6277", // unskinned red dot
+        ] {
+            assert!(ret_b_profile(key).is_none());
+        }
+    }
+
+    #[test]
+    fn reticle_pairing_requires_the_same_mesh_and_both_planes() {
+        let bit = |key| 1usize << ret_b_profile(key).unwrap();
+        let color = bit("20f163b9fc38382c4015a4c5f22b5025");
+        let mask = bit("ece0eb43e4bfacb0961ac6859b9b097b");
+        let other_color = bit("8debd6164c2bbb3bead20162a2313f7b");
+        let other_mask = bit("7ad1a59960fa927e0181214eeaa83d20");
+        let ready = |built| {
+            (0..RET_B_COUNT)
+                .filter(|&i| ret_b_paired(i, built))
+                .fold(0usize, |bits, i| bits | (1 << i))
+        };
+        assert_eq!(ready(color | other_mask), 0);
+        assert_eq!(ready(mask | other_color), 0);
+        assert_eq!(ready(color | mask | other_color), color | mask);
+        assert_eq!(
+            ready(other_color | other_mask | mask),
+            other_color | other_mask
+        );
+        assert_eq!(
+            ready(color | mask | other_color | other_mask),
+            color | mask | other_color | other_mask
+        );
+        for i in 0..RET_B_COUNT {
+            assert!(!ret_b_paired(i, 1 << i));
+            assert!(ret_b_paired(i, usize::MAX));
+        }
+    }
+
+    #[test]
+    fn reticle_extended_requires_opt_in_and_default_amd_omissions() {
+        use RetBMode::*;
+        assert_eq!(ret_b_mode(None, None), Standard);
+        assert_eq!(ret_b_mode(Some("1"), None), Standard);
+        assert_eq!(ret_b_mode(Some("unknown"), None), Standard);
+        assert_eq!(
+            ret_b_mode(Some(" Extended "), Some("default".as_ref())),
+            Extended
+        );
+        for off in ["0", "OFF", "false", "no"] {
+            assert_eq!(ret_b_mode(Some(off), None), Off);
+        }
+        for custom in [
+            "off",
+            "default,06a8af4c912176a2",
+            "06a8af4c912176a2,d36148c34da53e8c",
+        ] {
+            assert_eq!(ret_b_mode(Some("extended"), Some(custom.as_ref())), Off);
+        }
+        let standard: Vec<_> = RET_B_PROFILES
+            .iter()
+            .filter(|p| !p.extended_only)
+            .map(|p| p.key)
+            .collect();
+        assert_eq!(
+            standard,
+            [
+                "72e1239a2ae1e2d154d70f61968d01a4",
+                "ece0eb43e4bfacb0961ac6859b9b097b"
+            ]
+        );
+        assert!(ret_b_older_rx("AMD Radeon RX 6800 XT"));
+        assert!(ret_b_older_rx("AMD Radeon RX 7900 XTX"));
+        assert!(!ret_b_older_rx("AMD Radeon RX 5700 XT"));
+        assert!(!ret_b_older_rx("AMD Radeon 680M"));
+    }
+
+    // Run alone. Uses two copied created-*.bin files and never dispatches a mesh.
+    #[test]
+    #[ignore = "requires an isolated AMD D3D12 host and copied lists in JAXE_TEST_RETICLE_CACHE"]
+    fn reticle_device_accepts_paired_alternatives_and_keeps_native_draws_excluded() {
+        use super::super::created;
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("JAXE_TEST_RETICLE_CACHE").expect("copy the pipeline lists"),
+        );
+        crate::shader_replace::open().expect("JAXE_SHADER_REPLACE");
+        crate::shader_cache::use_shader_cache(dir.join("test-translations"));
+        super::super::use_pipeline_cache(dir);
+        let h = crate::host::host().expect("D3D12 host");
+        eprintln!("RET-B on {}", h.adapter_name());
+        assert!(h.is_amd());
+        let relay = std::env::var("JAXE_ASTRA_RETICLE_RELAY").unwrap_or_default();
+        assert!(matches!(relay.as_str(), "" | "0" | "1" | "extended"));
+        let extended = relay == "extended";
+        assert_eq!(amd_leave_out(), amd_leave_out_list(None, true));
+        let bytes = created::container_bytes();
+        let mut stored = created::ListedShaders::new(&bytes);
+        let mut candidates = Vec::new();
+        let mut excluded = 0;
+        let mut promoted = 0;
+        for record in created::list() {
+            if !record
+                .shaders
+                .iter()
+                .any(|(_, hash)| amd_leave_out().contains(hash))
+            {
+                continue;
+            }
+            let shaders: Vec<_> = record
+                .shaders
+                .iter()
+                .map(|(stage, hash)| stored.resolve(stage, hash).unwrap())
+                .collect();
+            let original = Pending::new(shaders, record.graphics());
+            // On a device that accepts RGB9E5, also replay the state with
+            // the RGBA16F fallback that resource::target_format would use.
+            let fallback = record.graphics().and_then(|mut g| {
+                use windows::Win32::Graphics::Dxgi::Common::*;
+                if g.targets.RTFormats[0] != DXGI_FORMAT_R9G9B9E5_SHAREDEXP {
+                    return None;
+                }
+                g.targets.RTFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+                promoted += 1;
+                Some(Pending::new(original.shaders.clone(), Some(g)))
+            });
+            for pending in std::iter::once(original).chain(fallback) {
+                let p = Arc::new(pending);
+                assert!(left_out(&p.shaders).is_some());
+                let mut queue = Queue::new();
+                assert_eq!(queue.push(&p, REQUESTED), Some(true));
+                if extended && ret_b_profile(&p.key).is_some() {
+                    // A first draw can race the worker. An inline refusal
+                    // would leave made = Some(None) with no relay for this run.
+                    assert!(!claim(&p), "title thread took reticle {}", p.key);
+                } else {
+                    // The title can still claim unrelated work and standard-mode requests.
+                    let control = Pending::with_key(p.shaders.clone(), None, p.key.clone());
+                    control.queue_state.store(REQUESTED, Ordering::Relaxed);
+                    assert!(claim(&control));
+                }
+                let Some(Work::Pipeline(worker)) = queue.pop(0) else {
+                    panic!("no worker request for {}", p.key);
+                };
+                worker.make(Some(&worker));
+                assert!(matches!(p.made.get(), Some(None)));
+                assert!(
+                    p.shaders
+                        .iter()
+                        .filter(|s| s.stage == "mesh")
+                        .all(|s| s.translated.get().is_none())
+                );
+                assert!(ret_b_ready(&p).is_none());
+                if ret_b_profile(&p.key).is_some() {
+                    candidates.push(p);
+                } else {
+                    assert!(ret_b_ready_at(&p, u64::MAX).is_none());
+                    excluded += 1;
+                }
+            }
+        }
+        assert!(excluded > 0);
+        assert_eq!(candidates.len(), 6 + promoted);
+        let standard_color = "72e1239a2ae1e2d154d70f61968d01a4";
+        let standard_mask = "ece0eb43e4bfacb0961ac6859b9b097b";
+        let standard_pair = relay != "0"
+            && h.is_rdna4()
+            && candidates.iter().any(|p| p.key == standard_color);
+        let mut accepted = 0;
+        for p in candidates {
+            let expected = !jaxe_shader::emit::host_uses_wave32()
+                && (extended
+                    || (standard_pair && [standard_color, standard_mask].contains(&p.key.as_str())));
+            if !expected {
+                assert!(ret_b_ready_at(&p, u64::MAX).is_none());
+                continue;
+            }
+            let b = ret_b_ready_at(&p, u64::MAX).unwrap_or_else(|| panic!("refused {}", p.key));
+            assert_eq!(b.profile.key, p.key);
+            accepted += 1;
+            eprintln!(
+                "{} {:?} target {}",
+                p.key, b.profile.plane, b.color_format.0
+            );
+        }
+        eprintln!("{accepted} paired, {excluded} other excluded pipelines kept out");
+        eprintln!(
+            "pixel shader cache (hits, misses) {:?}",
+            crate::shader_cache::counts()
+        );
+    }
 
     #[test]
     fn listed_pipeline_uses_the_same_key_as_a_live_creation() {
