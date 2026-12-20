@@ -6693,7 +6693,7 @@ impl State {
             } else {
                 false
             };
-        // Normal successful draws never enter RET-B; only refused direct RDNA 4 reticle draws do.
+        // Normal successful draws never enter RET-B; only refused direct reticle draws do.
         let ran = ran || (ret_b_direct && self.ret_b_missing(list, x));
         self.queried(list, ran);
         if !ran {

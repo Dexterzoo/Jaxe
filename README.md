@@ -203,6 +203,14 @@ Jaxe installations under the same Windows account share saves and in-game settin
 
 If you edit `Extra=` in `jaxe.ini` while the launcher is open, the next save or **Play** picks up the change and updates **Advanced switches**. If you also changed that field in the launcher since the last save, the launcher value wins. Use an empty `Extra=` line to clear the switches. Close the launcher before editing other settings in the file.
 
+## Testing a missing red dot on AMD
+
+On Windows, the RX 9000 reticle relay is on by default. Setting `JAXE_ASTRA_RETICLE_RELAY=1` selects that same mode. If the dot already appears, leave both reticle switches unset.
+
+If the dot is missing on an RX 6000, 7000 or 9000, you can test additional reticle variants with the **Newest** engine and Wave64. Reset any reticle overrides in **Fixes**, leave `JAXE_AMD_LEAVE_OUT` unset and enter `JAXE_ASTRA_RETICLE_RELAY=extended` in **System → Diagnostics → Advanced switches**. This experiment keeps the AMD crash workarounds enabled.
+
+Compare the same weapon and sight in the same scene before and after restarting with the switch. Check the dot while aiming and moving. In the log, look for `RET-B: bounded alternative reticle draw` with `recorded=true` for both Color and Mask on the same mesh. Remove the switch and restart to return to the default.
+
 ## Neural rendering
 
 Open **Neural Rendering** and choose a renderer. **Off** is the default. Frame generation has its own setting.

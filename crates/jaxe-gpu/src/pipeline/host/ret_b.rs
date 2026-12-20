@@ -1,15 +1,19 @@
 //! RET-B alternate host representation (credit: Guru#3934).
-//! Replaces two problematic AMD RDNA 4 reticle mesh shader pipelines with
+//! Replaces exactly identified AMD reticle mesh shader pipelines with
 //! private in-memory compute + vertex shader PSOs while keeping AMD driver
 //! crash protections intact. No D3D blobs are read, written or named here.
 use super::*;
 use jaxe_shader::emit::{HostShader, SLOT_SHIFTS, SLOT_TABLES, UserData};
 use jaxe_shader::{Container, FourCC, HwStage, RootType};
+use std::sync::atomic::AtomicBool;
 
-const MESH: &str = "4cc64e0e379e2541432f68d50c56d5f117aaef7989bd48bb69ac40837540bc39";
-const COLOR: &str = "bf445eb3943fccf8d8e0e0e04d6c0b6af34999a7fc976119ce74e37e352bf4aa";
-const MASK: &str = "c4c920f5e1b3aed6886f7a1b769830a47f1da4b9655565d702aab1a4cdd458f0";
 const RELAY: u8 = 247;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Mesh {
+    Original,
+    Alternate,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Plane {
@@ -17,17 +21,86 @@ pub(crate) enum Plane {
     Mask,
 }
 
-fn plane(key: &str, ps: &str) -> Option<Plane> {
-    match (key, ps) {
-        ("72e1239a2ae1e2d154d70f61968d01a4", COLOR) => Some(Plane::Color),
-        ("ece0eb43e4bfacb0961ac6859b9b097b", MASK) => Some(Plane::Mask),
-        _ => None,
+#[derive(Clone, Copy)]
+pub(crate) struct Profile {
+    pub key: &'static str,
+    pub mesh: Mesh,
+    pub plane: Plane,
+    pub extended_only: bool,
+}
+
+// Each mesh has three distinct color states: RGB9E5, RGB9E5 promoted to RGBA16F
+// and native RGBA16F. Only the original RGB9E5 and mask are enabled by default.
+pub(crate) const PROFILES: [Profile; 8] = {
+    use Mesh::{Alternate, Original};
+    use Plane::{Color, Mask};
+    const fn extended(key: &'static str, mesh: Mesh, plane: Plane) -> Profile {
+        Profile {
+            key,
+            mesh,
+            plane,
+            extended_only: true,
+        }
+    }
+    [
+        Profile {
+            key: "72e1239a2ae1e2d154d70f61968d01a4",
+            mesh: Original,
+            plane: Color,
+            extended_only: false,
+        },
+        Profile {
+            key: "ece0eb43e4bfacb0961ac6859b9b097b",
+            mesh: Original,
+            plane: Mask,
+            extended_only: false,
+        },
+        extended("20f163b9fc38382c4015a4c5f22b5025", Original, Color),
+        extended("8e5dc4166b846b52e71d4e65a9d9a961", Original, Color),
+        extended("5e19529dd08d65a7b543421bb4b568db", Alternate, Color),
+        extended("8debd6164c2bbb3bead20162a2313f7b", Alternate, Color),
+        extended("b12c79c7634cfa6259e9ba70223d0ffd", Alternate, Color),
+        extended("7ad1a59960fa927e0181214eeaa83d20", Alternate, Mask),
+    ]
+};
+
+impl Profile {
+    pub fn mesh_hash(self) -> &'static str {
+        match self.mesh {
+            Mesh::Original => "4cc64e0e379e2541432f68d50c56d5f117aaef7989bd48bb69ac40837540bc39",
+            Mesh::Alternate => "06a8af4c912176a2660783fdb2179e27b04e03473f88d5997e17b800ef62a040",
+        }
+    }
+
+    fn pixel_hash(self) -> &'static str {
+        match (self.mesh, self.plane) {
+            (Mesh::Original, Plane::Color) => {
+                "bf445eb3943fccf8d8e0e0e04d6c0b6af34999a7fc976119ce74e37e352bf4aa"
+            }
+            (Mesh::Original, Plane::Mask) => {
+                "c4c920f5e1b3aed6886f7a1b769830a47f1da4b9655565d702aab1a4cdd458f0"
+            }
+            (Mesh::Alternate, Plane::Color) => {
+                "78c36346b0aabc8dc5af957532a2ca088ca2e56b64787e615335fd27afaa8c08"
+            }
+            (Mesh::Alternate, Plane::Mask) => {
+                "e800edaa546cf628c3169e58a54417e3f2bfdac9a070cbe9208fa0d0e67daeea"
+            }
+        }
+    }
+
+    fn color_views(self) -> usize {
+        match self.mesh {
+            Mesh::Original => 5,
+            Mesh::Alternate => 3,
+        }
     }
 }
 
 /// Graphics inputs are snapshotted independently; no substitution of the guest's compute roots.
 pub(crate) struct RetBHost {
-    pub(crate) plane: Plane,
+    pub(crate) profile: Profile,
+    pub(crate) logged: [AtomicBool; 2],
     pub(crate) cs: ID3D12PipelineState,
     pub(crate) cs_root: ID3D12RootSignature,
     pub(crate) gfx: ID3D12PipelineState,
@@ -41,8 +114,8 @@ pub(crate) struct RetBHost {
 }
 
 // The only admitted metadata layouts. Guest table dwords 8..10 are not host root indices.
-fn layout(t: &HostShader, producer: bool, which: Plane) -> bool {
-    let color = !producer && which == Plane::Color;
+fn layout(t: &HostShader, producer: bool, profile: Profile) -> bool {
+    let color = !producer && profile.plane == Plane::Color;
     let table = |i: u32| UserData {
         index: 8 + i,
         slot: i as u8,
@@ -102,11 +175,11 @@ fn layout(t: &HostShader, producer: bool, which: Plane) -> bool {
                 && s.min_lod.to_bits() == 0
                 && s.max_lod.to_bits() == 1094713344
         })
-        && t.slot_views.as_slice() == &views[..if color { 5 } else { 2 }]
+        && t.slot_views.as_slice() == &views[..if color { profile.color_views() } else { 2 }]
         && t.constant_reads.as_slice() == &constants[..if color { 2 } else { 1 }]
 }
 
-fn sources(t: &Translated, producer: bool, which: Plane) -> Option<Plan> {
+fn sources(t: &Translated, producer: bool, profile: Profile) -> Option<Plan> {
     if t.replaced
         || t.stores
         || t.stores_images
@@ -114,8 +187,11 @@ fn sources(t: &Translated, producer: bool, which: Plane) -> Option<Plan> {
         || t.used.len()
             != if producer {
                 13
-            } else if which == Plane::Color {
-                24
+            } else if profile.plane == Plane::Color {
+                match profile.mesh {
+                    Mesh::Original => 24,
+                    Mesh::Alternate => 22,
+                }
             } else {
                 9
             }
@@ -123,7 +199,7 @@ fn sources(t: &Translated, producer: bool, which: Plane) -> Option<Plan> {
         return None;
     }
     let mut plan = Plan::of(t);
-    let n = if !producer && which == Plane::Color {
+    let n = if !producer && profile.plane == Plane::Color {
         3
     } else {
         2
@@ -259,7 +335,11 @@ fn bytecode(b: &[u8]) -> D3D12_SHADER_BYTECODE {
 }
 
 impl RetBHost {
-    pub(crate) fn new(key: &str, shaders: &[Arc<Shader>], g: &GraphicsState) -> Option<Self> {
+    pub(crate) fn new(
+        profile: Profile,
+        shaders: &[Arc<Shader>],
+        g: &GraphicsState,
+    ) -> Option<Self> {
         if shaders.len() != 2
             || !g.inputs.is_empty()
             || g.depth_bounds
@@ -279,36 +359,33 @@ impl RetBHost {
         }
         let ms = shaders.iter().find(|s| s.stage == "mesh")?;
         let ps = shaders.iter().find(|s| s.stage == "pixel")?;
-        let which = plane(key, blake3::hash(&ps.container).to_hex().as_str())?;
-        if blake3::hash(&ms.container).to_hex().as_str() != MESH
-            || ms.hash != MESH[..16]
-            || ps.hash
-                != if which == Plane::Color {
-                    &COLOR[..16]
-                } else {
-                    &MASK[..16]
-                }
+        let which = profile.plane;
+        if ![(ms, profile.mesh_hash()), (ps, profile.pixel_hash())]
+            .iter()
+            .all(|(s, hash)| {
+                s.hash == hash[..16] && blake3::hash(&s.container).to_hex().as_str() == *hash
+            })
         {
             return None;
         }
         let h = host()?;
-        if !h.is_amd() || !h.is_rdna4() || crate::host::on_wine() {
+        if !h.is_amd() || crate::host::on_wine() {
             return None;
         }
         // Never request ms.translated(), and never feed the omitted MS to the graphics API.
         let pixel = ps.translated()?;
-        if !layout(&pixel.host, false, which) {
+        if !layout(&pixel.host, false, profile) {
             tracing::warn!(?which, "RET-B: pixel signature metadata mismatch");
             return None;
         }
-        let pixel_plan = sources(pixel, false, which).or_else(|| {
+        let pixel_plan = sources(pixel, false, profile).or_else(|| {
             tracing::warn!(?which, "RET-B: pixel binding plan refused");
             None
         })?;
         let (mut generated, vs) = jaxe_shader::emit::translate_reticle_b(&ms.container)
             .map_err(|e| tracing::warn!(?which, error = %e, "RET-B: alternate producer failed"))
             .ok()?;
-        if !layout(&generated, true, which) || !vs.starts_with(b"DXBC") || vs.len() < 32 {
+        if !layout(&generated, true, profile) || !vs.starts_with(b"DXBC") || vs.len() < 32 {
             tracing::warn!(?which, "RET-B: producer binding metadata mismatch");
             return None;
         }
@@ -319,7 +396,7 @@ impl RetBHost {
         let c = Container::parse(&ms.container).ok()?;
         let programs = jaxe_shader::native_programs(c.part(FourCC::DXIL)?.data).ok()?;
         let producer = crate::pipeline::native_half(generated, programs);
-        let producer_plan = sources(&producer, true, which).or_else(|| {
+        let producer_plan = sources(&producer, true, profile).or_else(|| {
             tracing::warn!(?which, "RET-B: producer inputs refused");
             None
         })?;
@@ -356,7 +433,8 @@ impl RetBHost {
             .map_err(|e| tracing::warn!(?which, error = %e, "RET-B: private graphics PSO refused"))
             .ok()?;
         Some(Self {
-            plane: which,
+            profile,
+            logged: Default::default(),
             cs,
             cs_root,
             gfx,
