@@ -80,6 +80,10 @@ Under **Controls**, choose **Auto** to mix mouse, keyboard and controller, or se
 | **Frame warp** | Update camera turns just before display while keeping the HUD still. Enable **With frame generation** to combine the two. |
 | **System** | Change language, theme, UI scale, window mode, startup screens, F9 startup and position, shader workers and diagnostics. |
 
+Under **System → Window**, **Fullscreen** and **Borderless** both cover the monitor without changing its display mode. Choose **Windowed** for a framed window. Press **Alt+Enter** to switch back and forth.
+
+**Graphics → Resolution** sets the game's output size. The game can still supply a 4K interface layer. Jaxe normally limits the combined picture to the monitor size and scales it to the window. A 4K buffer in a log alone doesn't tell you the resolution of the 3D scene.
+
 **Upgrading?** Your current setup keeps the **Classic** rules, even for choices marked **Profile** or **Monitor**. To try the new rules, choose **Graphics → Automatic profiles → Updated**. Switch back to **Classic** at any time. Either choice keeps your manual settings. New setups also start on **Classic**.
 
 Saved setups and exported settings remember this choice. Older saved setups and complete exports load with **Classic**. Picking a card under **Play** resets settings that offer **Profile**. Hardware fixes still follow the detected GPU. Keep a copy under **Play → Saved setups** or use **Tools → Export Settings** and **Import Settings**.
