@@ -6479,6 +6479,12 @@ sw.genUnknown|generaci\u00f3n desconocida
 g.On foot|A pie
 g.In a vehicle|En veh\u00edculo
 g.Everywhere|En todas partes
+g.Safe drilling and light revs|Taladrar cajas fuertes y acelerar suavemente
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|A pie, suelta el acelerador. Mant\u00e9n pulsada la letra O para usar RT al 50 %.
+g.Keep holding O. Press 9 for less or 0 for more.|Sin soltar O, pulsa 9 para reducir o 0 para aumentar la presi\u00f3n.
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|Mant\u00e9n U para usar LT al 50 %. Pulsa 7 para reducir o 8 para aumentar la presi\u00f3n.
+g.Full RT to hook the cable when the drill is detected.|RT al m\u00e1ximo para enganchar el cable cuando se detecta el taladro.
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|Revisa Light RT y Light LT en Controles. En configuraciones antiguas puede haber teclas sin asignar.
 g.jaxe keys|Teclas de jaxe
 g.Launcher hotkeys|Atajos del launcher
 g.W A S D / Mouse|W A S D / Rat\u00f3n
@@ -6832,6 +6838,12 @@ sw.genUnknown|g\u00e9n\u00e9ration inconnue
 g.On foot|\u00c0 pied
 g.In a vehicle|En v\u00e9hicule
 g.Everywhere|Partout
+g.Safe drilling and light revs|Per\u00e7age de coffres et acc\u00e9l\u00e9ration l\u00e9g\u00e8re
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|\u00c0 pied, rel\u00e2chez l\u2019acc\u00e9l\u00e9rateur. Maintenez la lettre O pour enfoncer RT \u00e0 50 %.
+g.Keep holding O. Press 9 for less or 0 for more.|Gardez O enfonc\u00e9. Appuyez sur 9 pour r\u00e9duire la pression ou sur 0 pour l\u2019augmenter.
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|Maintenez U pour enfoncer LT \u00e0 50 %. R\u00e9duisez la pression avec 7 ou augmentez-la avec 8.
+g.Full RT to hook the cable when the drill is detected.|RT \u00e0 fond pour accrocher le c\u00e2ble quand la perceuse est d\u00e9tect\u00e9e.
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|V\u00e9rifiez Light RT et Light LT dans Commandes. Certaines touches peuvent \u00eatre libres sur les anciennes configurations.
 g.jaxe keys|Touches jaxe
 g.Launcher hotkeys|Raccourcis du launcher
 g.W A S D / Mouse|W A S D / Souris
@@ -7184,6 +7196,12 @@ sw.genUnknown|gera\u00e7\u00e3o desconhecida
 g.On foot|A p\u00e9
 g.In a vehicle|Em ve\u00edculo
 g.Everywhere|Em qualquer lugar
+g.Safe drilling and light revs|Furar cofres e acelerar de leve
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|A p\u00e9, solte o acelerador. Segure a letra O para usar RT a 50%.
+g.Keep holding O. Press 9 for less or 0 for more.|Continue segurando O. Pressione 9 para diminuir ou 0 para aumentar a press\u00e3o.
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|Segure U para usar LT a 50%. Pressione 7 para diminuir ou 8 para aumentar a press\u00e3o.
+g.Full RT to hook the cable when the drill is detected.|RT at\u00e9 o fim para prender o cabo quando a furadeira for detectada.
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|Confira Light RT e Light LT em Controles. Perfis antigos podem ter teclas sem atribui\u00e7\u00e3o.
 g.jaxe keys|Teclas do jaxe
 g.Launcher hotkeys|Atalhos do launcher
 g.W A S D / Mouse|W A S D / Mouse
@@ -7521,6 +7539,12 @@ tooldesc.Check Updates|\u67e5\u627e\u66f4\u65b0\u7684\u7248\u672c\u3002\u4f60\u7
 g.On foot|\u6b65\u884c
 g.In a vehicle|\u9a7e\u9a76\u8f7d\u5177
 g.Everywhere|\u901a\u7528
+g.Safe drilling and light revs|\u94bb\u4fdd\u9669\u7bb1\u4e0e\u8f7b\u8e29\u6cb9\u95e8
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|\u6b65\u884c\u65f6\u677e\u5f00\u6cb9\u95e8\u3002\u6309\u4f4f\u5b57\u6bcd O \u5c06 RT \u6309\u5230 50%\u3002
+g.Keep holding O. Press 9 for less or 0 for more.|\u6309\u4f4f O \u4e0d\u653e\u3002\u6309 9 \u51cf\u5c0f\u529b\u5ea6\uff0c\u6309 0 \u589e\u5927\u529b\u5ea6\u3002
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|\u6309\u4f4f U \u5c06 LT \u6309\u5230 50%\u3002\u6309 7 \u51cf\u5c0f\u529b\u5ea6\uff0c\u6309 8 \u589e\u5927\u529b\u5ea6\u3002
+g.Full RT to hook the cable when the drill is detected.|\u68c0\u6d4b\u5230\u7535\u94bb\u65f6\uff0c\u5c06 RT \u6309\u5230\u5e95\u4ee5\u6302\u4e0a\u7f06\u7ef3\u3002
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|\u5728\u63a7\u5236\u8bbe\u7f6e\u4e2d\u67e5\u770b Light RT \u548c Light LT\u3002\u65e7\u914d\u7f6e\u4e2d\u53ef\u80fd\u6709\u672a\u7ed1\u5b9a\u7684\u6309\u952e\u3002
 g.jaxe keys|jaxe \u6309\u952e
 g.Launcher hotkeys|\u542f\u52a8\u5668\u5feb\u6377\u952e
 g.W A S D / Mouse|W A S D / \u9f20\u6807
@@ -7876,6 +7900,12 @@ tooldesc.Check Updates|\u67e5\u8a62\u66f4\u65b0\u7684\u7248\u672c\u3002\u4f60\u7
 g.On foot|\u6b65\u884c
 g.In a vehicle|\u99d5\u99db\u8f09\u5177
 g.Everywhere|\u901a\u7528
+g.Safe drilling and light revs|\u947d\u4fdd\u96aa\u7bb1\u8207\u8f15\u8e29\u6cb9\u9580
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|\u6b65\u884c\u6642\u653e\u958b\u6cb9\u9580\u3002\u6309\u4f4f\u5b57\u6bcd O \u5c07 RT \u6309\u5230 50%\u3002
+g.Keep holding O. Press 9 for less or 0 for more.|\u6309\u4f4f O \u4e0d\u653e\u3002\u6309 9 \u6e1b\u8f15\u529b\u9053\uff0c\u6309 0 \u52a0\u91cd\u529b\u9053\u3002
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|\u6309\u4f4f U \u5c07 LT \u6309\u5230 50%\u3002\u6309 7 \u6e1b\u8f15\u529b\u9053\uff0c\u6309 8 \u52a0\u91cd\u529b\u9053\u3002
+g.Full RT to hook the cable when the drill is detected.|\u5075\u6e2c\u5230\u96fb\u947d\u6642\uff0c\u5c07 RT \u6309\u5230\u5e95\u4ee5\u639b\u4e0a\u7e9c\u7e69\u3002
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|\u5728\u63a7\u5236\u8a2d\u5b9a\u4e2d\u67e5\u770b Light RT \u548c Light LT\u3002\u820a\u8a2d\u5b9a\u4e2d\u53ef\u80fd\u6709\u672a\u7d81\u5b9a\u7684\u6309\u9375\u3002
 g.jaxe keys|jaxe \u6309\u9375
 g.Launcher hotkeys|\u555f\u52d5\u5668\u5feb\u6377\u9375
 g.W A S D / Mouse|W A S D / \u6ed1\u9f20
@@ -8292,6 +8322,12 @@ ctl.noBindings|bindings.ini\uac00 \uc544\uc9c1 \ub9cc\ub4e4\uc5b4\uc9c0\uc9c0 \u
 g.On foot|\ub3c4\ubcf4
 g.In a vehicle|\ucc28\ub7c9 \ud0d1\uc2b9 \uc911
 g.Everywhere|\uacf5\ud1b5
+g.Safe drilling and light revs|\uae08\uace0 \ub6ab\uae30\uc640 \uac00\ubccd\uac8c \uac00\uc18d\ud558\uae30
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|\ub3c4\ubcf4 \uc0c1\ud0dc\uc5d0\uc11c \uac00\uc18d \ud0a4\ub97c \ub193\uc73c\uc138\uc694. \uc601\ubb38 O\ub97c \ub204\ub974\uace0 \uc788\uc73c\uba74 RT\uac00 50% \ub20c\ub9bd\ub2c8\ub2e4.
+g.Keep holding O. Press 9 for less or 0 for more.|O\ub97c \ub204\ub978 \ucc44 9\ub85c \uac15\ub3c4\ub97c \ub0ae\ucd94\uac70\ub098 0\uc73c\ub85c \ub192\uc774\uc138\uc694.
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|U\ub97c \uae38\uac8c \ub204\ub974\uba74 LT\uac00 50% \ub20c\ub9bd\ub2c8\ub2e4. 7\ub85c \uac15\ub3c4\ub97c \ub0ae\ucd94\uac70\ub098 8\ub85c \ub192\uc774\uc138\uc694.
+g.Full RT to hook the cable when the drill is detected.|\ub4dc\ub9b4\uc774 \uac10\uc9c0\ub418\uba74 RT\ub97c \ub05d\uae4c\uc9c0 \ub20c\ub7ec \ucf00\uc774\ube14\uc744 \uac81\ub2c8\ub2e4.
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|\uc870\uc791 \uc124\uc815\uc5d0\uc11c Light RT\uc640 Light LT\ub97c \ud655\uc778\ud558\uc138\uc694. \uc774\uc804 \uc124\uc815\uc5d0\ub294 \ud0a4\uac00 \uc9c0\uc815\ub418\uc9c0 \uc54a\uc558\uc744 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 g.jaxe keys|jaxe \ud0a4
 g.Launcher hotkeys|\ub7f0\ucc98 \ub2e8\ucd95\ud0a4
 g.W A S D / Mouse|W A S D / \ub9c8\uc6b0\uc2a4
@@ -8647,6 +8683,12 @@ ctl.noBindings|bindings.ini \u306f\u307e\u3060\u4f5c\u6210\u3055\u308c\u3066\u30
 g.On foot|\u5f92\u6b69
 g.In a vehicle|\u4e57\u308a\u7269\u306b\u4e57\u3063\u3066\u3044\u308b\u3068\u304d
 g.Everywhere|\u5171\u901a
+g.Safe drilling and light revs|\u91d1\u5eab\u306e\u7a74\u958b\u3051\u3068\u8efd\u3044\u7a7a\u3076\u304b\u3057
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|\u5f92\u6b69\u6642\u306b\u30a2\u30af\u30bb\u30eb\u3092\u96e2\u3057\u3001\u82f1\u5b57\u306e O \u3092\u62bc\u3057\u7d9a\u3051\u308b\u3068 RT \u304c 50% \u307e\u3067\u5165\u308a\u307e\u3059\u3002
+g.Keep holding O. Press 9 for less or 0 for more.|O \u3092\u62bc\u3057\u305f\u307e\u307e\u30019 \u3067\u5f31\u3081\u30010 \u3067\u5f37\u3081\u307e\u3059\u3002
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|U \u3092\u62bc\u3057\u7d9a\u3051\u308b\u3068 LT \u304c 50% \u307e\u3067\u5165\u308a\u307e\u3059\u30027 \u3067\u5f31\u3081\u30018 \u3067\u5f37\u3081\u307e\u3059\u3002
+g.Full RT to hook the cable when the drill is detected.|\u30c9\u30ea\u30eb\u691c\u51fa\u6642\u306b RT \u3092\u6700\u5927\u307e\u3067\u62bc\u3057\u8fbc\u3093\u3067\u30b1\u30fc\u30d6\u30eb\u3092\u639b\u3051\u307e\u3059\u3002
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|\u64cd\u4f5c\u8a2d\u5b9a\u3067 Light RT \u3068 Light LT \u3092\u78ba\u8a8d\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u53e4\u3044\u8a2d\u5b9a\u3067\u306f\u30ad\u30fc\u304c\u672a\u5272\u308a\u5f53\u3066\u306e\u5834\u5408\u304c\u3042\u308a\u307e\u3059\u3002
 g.jaxe keys|jaxe \u30ad\u30fc
 g.Launcher hotkeys|\u30e9\u30f3\u30c1\u30e3\u30fc\u306e\u30db\u30c3\u30c8\u30ad\u30fc
 g.W A S D / Mouse|W A S D / \u30de\u30a6\u30b9
@@ -8962,6 +9004,12 @@ sw.genUnknown|\u043d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043d\u043e\u0435
 g.On foot|\u041f\u0435\u0448\u043a\u043e\u043c
 g.In a vehicle|\u0412 \u0442\u0440\u0430\u043d\u0441\u043f\u043e\u0440\u0442\u0435
 g.Everywhere|\u0412\u0435\u0437\u0434\u0435
+g.Safe drilling and light revs|\u0421\u0432\u0435\u0440\u043b\u0435\u043d\u0438\u0435 \u0441\u0435\u0439\u0444\u0430 \u0438 \u043b\u0451\u0433\u043a\u0430\u044f \u043f\u043e\u0434\u0433\u0430\u0437\u043e\u0432\u043a\u0430
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|\u041f\u0435\u0448\u043a\u043e\u043c \u043e\u0442\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0433\u0430\u0437. \u0423\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u0439\u0442\u0435 \u043b\u0430\u0442\u0438\u043d\u0441\u043a\u0443\u044e \u0431\u0443\u043a\u0432\u0443 O, \u0447\u0442\u043e\u0431\u044b \u043d\u0430\u0436\u0430\u0442\u044c RT \u043d\u0430 50%.
+g.Keep holding O. Press 9 for less or 0 for more.|\u0423\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u044f O, \u043d\u0430\u0436\u043c\u0438\u0442\u0435 9, \u0447\u0442\u043e\u0431\u044b \u043e\u0441\u043b\u0430\u0431\u0438\u0442\u044c \u043d\u0430\u0436\u0430\u0442\u0438\u0435, \u0438\u043b\u0438 0, \u0447\u0442\u043e\u0431\u044b \u0443\u0441\u0438\u043b\u0438\u0442\u044c.
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|\u0423\u0434\u0435\u0440\u0436\u0438\u0432\u0430\u0439\u0442\u0435 U \u0434\u043b\u044f \u043d\u0430\u0436\u0430\u0442\u0438\u044f LT \u043d\u0430 50%. \u041a\u043b\u0430\u0432\u0438\u0448\u0430 7 \u043e\u0441\u043b\u0430\u0431\u043b\u044f\u0435\u0442 \u043d\u0430\u0436\u0430\u0442\u0438\u0435, \u0430 8 \u0443\u0441\u0438\u043b\u0438\u0432\u0430\u0435\u0442.
+g.Full RT to hook the cable when the drill is detected.|\u041f\u043e\u043b\u043d\u043e\u0435 \u043d\u0430\u0436\u0430\u0442\u0438\u0435 RT \u0434\u043b\u044f \u043a\u0440\u0435\u043f\u043b\u0435\u043d\u0438\u044f \u0442\u0440\u043e\u0441\u0430, \u043a\u043e\u0433\u0434\u0430 Jaxe \u0440\u0430\u0441\u043f\u043e\u0437\u043d\u0430\u0451\u0442 \u0441\u0432\u0435\u0440\u043b\u0435\u043d\u0438\u0435.
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|\u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 Light RT \u0438 Light LT \u0432 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430\u0445 \u0443\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u044f. \u0412 \u0441\u0442\u0430\u0440\u044b\u0445 \u043f\u0440\u043e\u0444\u0438\u043b\u044f\u0445 \u043a\u043b\u0430\u0432\u0438\u0448\u0438 \u043c\u043e\u0433\u0443\u0442 \u0431\u044b\u0442\u044c \u043d\u0435 \u043d\u0430\u0437\u043d\u0430\u0447\u0435\u043d\u044b.
 g.jaxe keys|\u041a\u043b\u0430\u0432\u0438\u0448\u0438 jaxe
 g.Launcher hotkeys|\u0413\u043e\u0440\u044f\u0447\u0438\u0435 \u043a\u043b\u0430\u0432\u0438\u0448\u0438 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430
 g.W A S D / Mouse|W A S D / \u041c\u044b\u0448\u044c
@@ -9317,6 +9365,12 @@ sw.genUnknown|Generation unbekannt
 g.On foot|Zu Fu\u00df
 g.In a vehicle|Im Fahrzeug
 g.Everywhere|\u00dcberall
+g.Safe drilling and light revs|Tresorbohren und leichtes Gasgeben
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|Lass zu Fu\u00df die Gastaste los. Halte den Buchstaben O f\u00fcr 50 % RT gedr\u00fcckt.
+g.Keep holding O. Press 9 for less or 0 for more.|Halte O gedr\u00fcckt. Mit 9 verringerst du den Druck, mit 0 erh\u00f6hst du ihn.
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|Halte U f\u00fcr 50 % LT gedr\u00fcckt. Mit 7 verringerst du den Druck, mit 8 erh\u00f6hst du ihn.
+g.Full RT to hook the cable when the drill is detected.|Volles RT zum Einhaken des Kabels, wenn der Bohrer erkannt wird.
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|Pr\u00fcfe Light RT und Light LT unter Steuerung. In \u00e4lteren Profilen k\u00f6nnen Tasten unbelegt sein.
 g.jaxe keys|jaxe-Tasten
 g.Launcher hotkeys|Launcher-Hotkeys
 g.W A S D / Mouse|W A S D / Maus
@@ -9672,6 +9726,12 @@ sw.genUnknown|bilinmeyen nesil
 g.On foot|Y\u00fcr\u00fcyerek
 g.In a vehicle|Ara\u00e7ta
 g.Everywhere|Her yerde
+g.Safe drilling and light revs|Kasa delme ve hafif gaz verme
+g.On foot, release the accelerator. Hold the letter O for 50% RT.|Yayayken gaz tu\u015funu b\u0131rak\u0131n. RT i\u00e7in O harfini bas\u0131l\u0131 tutarak %50 bas\u0131n\u00e7 uygulay\u0131n.
+g.Keep holding O. Press 9 for less or 0 for more.|O tu\u015funu bas\u0131l\u0131 tutun. Bas\u0131nc\u0131 azaltmak i\u00e7in 9, art\u0131rmak i\u00e7in 0 tu\u015funa bas\u0131n.
+g.Hold U for 50% LT. Press 7 for less or 8 for more.|LT i\u00e7in U tu\u015funu bas\u0131l\u0131 tutarak %50 bas\u0131n\u00e7 uygulay\u0131n. 7 ile azalt\u0131n, 8 ile art\u0131r\u0131n.
+g.Full RT to hook the cable when the drill is detected.|Matkap alg\u0131land\u0131\u011f\u0131nda kabloyu takmak i\u00e7in RT sonuna kadar bas\u0131l\u0131r.
+g.Check Light RT and Light LT in Controls. Older setups may have unbound keys.|Kontrollerde Light RT ve Light LT atamalar\u0131n\u0131 kontrol edin. Eski profillerde baz\u0131 tu\u015flar atanmam\u0131\u015f olabilir.
 g.jaxe keys|jaxe tu\u015flar\u0131
 g.Launcher hotkeys|Ba\u015flat\u0131c\u0131 k\u0131sayollar\u0131
 g.W A S D / Mouse|W A S D / Fare
@@ -12259,15 +12319,15 @@ function Show-Msg($text, $buttons = 'OK', $icon = 'Information', $buttonText = $
 }
 
 # ---- ? Controls: the keyboard and mouse layout and the hotkeys ----
-function New-GuideCard([string]$title, $pairs) {
+function New-GuideCard([string]$title, $pairs, [int]$keyWidth = 170) {
     $card = New-Card '20,18'; $card.Margin = '0,0,0,14'
     $sp = New-Stack
     $h = New-Tb (TL ('g.' + $title) $title) 13 'AccentBrush' 'Bold'; $h.Margin = '0,0,0,12'
     [void]$sp.Children.Add($h)
     foreach ($pr in $pairs) {
-        $r = New-Grid @('170', '*'); $r.Margin = '0,0,0,9'
+        $r = New-Grid @($keyWidth, '*'); $r.Margin = '0,0,0,9'
         $kc = New-Keycap (TL ('g.' + $pr[0]) ([string]$pr[0])); $kc.HorizontalAlignment = 'Left'; $kc.VerticalAlignment = 'Top'
-        $kc.Child.TextWrapping = 'Wrap'; $kc.MaxWidth = 160
+        $kc.Child.TextWrapping = 'Wrap'; $kc.MaxWidth = $keyWidth - 10
         $a = New-Tb (TL ('g.' + $pr[1]) ([string]$pr[1])) 13 'MutedBrush' -Wrap; $a.Margin = '12,2,0,0'
         [void]$r.Children.Add($kc); [void]$r.Children.Add((Set-Cell $a 1))
         [void]$sp.Children.Add($r)
@@ -12468,6 +12528,12 @@ function Show-ControlsGuide {
         @('W / S / A D', 'Gas / Brake-Reverse / Steer'), @('Space', 'Handbrake'), @('F', 'Leave vehicle'), @('H', 'Horn'),
         @('Z', 'Radio (Left Arrow or 3 too)'), @('Left / Right Mouse', 'Vehicle weapons (bumpers)'), @('Shift / Ctrl', 'Lean forward / back'),
         @('Backspace', 'B button (vehicle action)'), @('Aircraft', 'W A S D stick, Shift throttle, Ctrl brake'))
+    $triggers = @(
+        @('O', 'On foot, release the accelerator. Hold the letter O for 50% RT.'),
+        @('O + 9 / 0', 'Keep holding O. Press 9 for less or 0 for more.'),
+        @('U + 7 / 8', 'Hold U for 50% LT. Press 7 for less or 8 for more.'),
+        @('G', 'Full RT to hook the cable when the drill is detected.'),
+        @('F10', 'Check Light RT and Light LT in Controls. Older setups may have unbound keys.'))
     $every = @(
         @('Esc / M', 'Pause menu / Map'), @('Up Arrow / 1', 'Phone'), @('Down Arrow / 2', 'D-pad down'), @('Right Arrow / E / 4', 'D-pad right'),
         @('Enter / Backspace', 'Accept / Back'), @('Alt (hold)', 'Mouse moves the right stick (lockpicking, carjacking, fishing)'), @('I J K L', 'Right stick by keys'))
@@ -12483,7 +12549,8 @@ function Show-ControlsGuide {
     [void]$outer.Children.Add($note)
     $cols = New-Grid @('*', '16', '*')
     $c1 = Add-Kids (New-Stack) @((New-GuideCard 'On foot' $foot), (New-GuideCard 'In a vehicle' $veh))
-    $c2 = Add-Kids (New-Stack) @((New-GuideCard 'Everywhere' $every), (New-GuideCard 'jaxe keys' $jk), (New-GuideCard 'Launcher hotkeys' $lk))
+    $c2 = Add-Kids (New-Stack) @((New-GuideCard 'Everywhere' $every), (New-GuideCard 'Safe drilling and light revs' $triggers -KeyWidth 100),
+        (New-GuideCard 'jaxe keys' $jk), (New-GuideCard 'Launcher hotkeys' $lk))
     [void]$cols.Children.Add($c1); [void]$cols.Children.Add((Set-Cell $c2 2))
     $sv = New-Object Windows.Controls.ScrollViewer; $sv.VerticalScrollBarVisibility = 'Auto'; $sv.Content = $cols; $sv.Padding = '0,0,6,0'
     [void]$outer.Children.Add((Set-Cell $sv 0 1))
