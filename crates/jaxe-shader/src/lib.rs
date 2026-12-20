@@ -166,6 +166,7 @@ mod switches_tests {
     /// ([`crate::emit::rules_for`] digests the rule values they pick).
     const KEYED_PER_PROGRAM: &[&str] = &[
         "JAXE_BLOOM_PRECISION",
+        "JAXE_FOG_FIX",
         "JAXE_FOG_TILE_BOUNDS",
         "JAXE_GI_REFLECT_FIX",
         "JAXE_GLARE_PRECISION",

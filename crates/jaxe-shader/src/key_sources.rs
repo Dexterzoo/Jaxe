@@ -32,6 +32,9 @@ struct Kept {
 }
 
 const KEPT: &[Kept] = &[
+    // Fog reconstruction changes only four code rules (feed_code). Packed
+    // coordinates key the writer and both readers via fog_fix::feed. The
+    // unchanged unsigned-view list carries their slots through the cache.
     // The probe variants key their sources and selected passes in
     // rules_for. Ordinary translations retain the v2026.12.20.1 fingerprint.
     Kept {
@@ -54,7 +57,7 @@ const KEPT: &[Kept] = &[
     },
     Kept {
         path: "lib.rs",
-        ours: 0x8d912eae794c2a31,
+        ours: 0xd8c4e112e2b425fa,
         upstream: include_str!("../key-sources/v2026.12.20.1/lib.rs.txt"),
         upstream_fnv: 0xb675a53ad7d86f0c,
     },
@@ -62,7 +65,7 @@ const KEPT: &[Kept] = &[
     // Extending their input allowlist does not change ordinary translations.
     Kept {
         path: "emit/mod.rs",
-        ours: 0xe5047454648567eb,
+        ours: 0x549a0bd1e79198d9,
         upstream: include_str!("../key-sources/v2026.12.19.2/emit/mod.rs.txt"),
         upstream_fnv: 0xa61776a1f8d479af,
     },
@@ -87,13 +90,13 @@ const KEPT: &[Kept] = &[
     },
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0x9988e754dd730677,
+        ours: 0x6f87bd0fe95e296f,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
     Kept {
         path: "emit/lower.rs",
-        ours: 0x826d50dfb692501c,
+        ours: 0x6de632f7f60e0ab4,
         upstream: include_str!("../key-sources/v2026.12.19.2/emit/lower.rs.txt"),
         upstream_fnv: 0x2dc134d8b861ba06,
     },

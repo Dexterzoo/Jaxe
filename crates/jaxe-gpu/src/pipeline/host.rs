@@ -7,6 +7,9 @@
 
 pub(crate) mod ret_b;
 
+#[cfg(test)]
+mod fog_tests;
+
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
@@ -433,10 +436,11 @@ pub(crate) struct TablePlan {
     pub(crate) named_bits: Vec<u64>,
     /// The views it picks by a root constant (`root_indexed_views`).
     pub(crate) indexed: Vec<jaxe_shader::resource::RootIndexedView>,
-    /// The entries the shader moves halves through (`half_views`), in order,
-    /// each once; and their dwords as the shader gives them.
+    /// Entries needing an unsigned view, in order, and their table dwords.
     pub(crate) halves: Vec<u32>,
     pub(crate) half_dwords: Vec<u32>,
+    /// Only this dword needs R32_UINT. All other twins remain 16-bit.
+    pub(crate) fog_dword: Option<u32>,
     /// The entries whose dword the shader takes as a view's slot alone
     /// (`slot_views`), as bits (entry k is bit k % 64 of word k / 64);
     /// `every_slot`: every entry of the table. At the others a buffer
@@ -451,9 +455,27 @@ pub(crate) struct TablePlan {
 }
 
 impl Translated {
-    pub(super) fn binding_plan(&self) -> Arc<Plan> {
+    pub(super) fn binding_plan(&self, hash: &str) -> Arc<Plan> {
         self.binding_plan
-            .get_or_init(|| Arc::new(Plan::of(self)))
+            .get_or_init(|| {
+                let mut plan = Plan::of(self);
+                // A cache hit carries the same unsigned requests as a new
+                // translation. Never change a replacement's descriptors.
+                if !self.replaced
+                    && !self.host.half_views.is_empty()
+                    && self.host.stage == jaxe_shader::HwStage::Cs
+                    && let Ok(id) = u64::from_str_radix(hash, 16)
+                {
+                    for table in &mut plan.tables {
+                        table.fog_dword = table.used.iter().find_map(|u| {
+                            (jaxe_shader::emit::fog_coordinate(id, u)
+                                && table.half_dwords.contains(&u.table_offset_dwords))
+                                .then_some(u.table_offset_dwords)
+                        });
+                    }
+                }
+                Arc::new(plan)
+            })
             .clone()
     }
 }
@@ -536,6 +558,7 @@ impl Plan {
                         .collect(),
                     halves,
                     half_dwords,
+                    fog_dword: None,
                     slot_bits: {
                         let mut bits = Vec::new();
                         for v in host
@@ -794,7 +817,7 @@ impl HostPipeline {
                         .is_ok_and(jaxe_shader::emit::sites::listed),
                 heap_structures: crate::shader_replace::heap_structures(&shader.hash),
                 quad,
-                plan: translated.binding_plan(),
+                plan: translated.binding_plan(&shader.hash),
             };
             let dwords = t.user_data_dwords();
             if dwords > 0 {

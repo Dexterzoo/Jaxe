@@ -65,6 +65,8 @@ pub(crate) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
 }
 
 const FOG_CODE: &[Code] = include!("by_hash/fog.rs");
+mod fog_fix;
+pub use fog_fix::fog_coordinate;
 
 fn fog_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -105,6 +107,7 @@ fn reflection_rule_enabled(len: usize, fnv: u64) -> bool {
 fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     CODE.iter()
         .chain(if fog_enabled() { FOG_CODE } else { &[] })
+        .chain(fog_fix::history(len, fnv))
         .chain(if reflection_rule_enabled(len, fnv) {
             REFLECTION_CODE
         } else {
@@ -715,6 +718,7 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         f.list(lit, |f, &at| f.usize(at));
         any = true;
     }
+    any |= fog_fix::feed(h, &mut f);
     // (tag 7)
     any |= super::sites::feed(h, &mut f);
     if super::probe::feed(h, &mut f) {

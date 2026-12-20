@@ -7082,12 +7082,18 @@ impl State {
                 noncache_reason = 5;
             }
             let reach = (table_plan.named.len() as u32).max(picks.last().map_or(0, |&k| k + 1));
-            // The entries at which the shader is shown the unsigned twin of
-            // a 16-bit float or signed view (`crate::halves`).
+            // Unsigned views for halves and packed fog coordinates.
             let mut twins = std::mem::take(&mut self.scratch.twins);
             twins.clear();
             if !table_plan.half_dwords.is_empty() {
-                half_twins_into(heap, &self.live, table, &table_plan.half_dwords, &mut twins);
+                half_twins_into(
+                    heap,
+                    &self.live,
+                    table,
+                    &table_plan.half_dwords,
+                    table_plan.fog_dword,
+                    &mut twins,
+                );
             }
             // The entries named by their bytes' place that the stage reads
             // and whose word its program takes as a slot alone
@@ -7147,6 +7153,13 @@ impl State {
                         }
                     }
                 }
+            }
+            // A byte-view fallback must not overwrite the private R32_UINT
+            // descriptor. An already unsigned view still needs its slot.
+            if let Some(dword) = table_plan.fog_dword
+                && twins.iter().any(|t| t.0 == dword / 8)
+            {
+                viewed.retain(|&(k, _)| k != dword / 8);
             }
             if twins.is_empty() && viewed.is_empty() && reach as usize <= len {
                 let built = self.built_ref(compute, at);
@@ -9698,15 +9711,14 @@ fn host_signature_made(kind: u32, stride: u32) -> Option<ID3D12CommandSignature>
     Some(signature)
 }
 
-/// For the table at `table`, the entries among the shader's half places
-/// there (`halves`, their dwords, `HostShader::half_views`) whose view has
-/// an unsigned twin (`crate::halves::twin`): (entry, view, twin). Each half
-/// place's view is counted by its format (`crate::halves::looked`).
+/// Resolve the stage's unsigned view requests, retaining the original
+/// descriptor alongside the private twin for resource tracking.
 fn half_twins_into(
     heap: &crate::descriptor::Heap,
     live: &crate::descriptor::stage::Live,
     table: u64,
     halves: &[u32],
+    fog_dword: Option<u32>,
     twins: &mut Vec<(u32, View, View)>,
 ) {
     twins.clear();
@@ -9723,13 +9735,59 @@ fn half_twins_into(
         } else {
             crate::descriptor::view(handle)
         };
-        if let Some(twin) = crate::halves::looked(view.as_ref())
+        let twin = if fog_dword == Some(dword) {
+            view.as_ref().and_then(crate::halves::fog_twin)
+        } else {
+            crate::halves::looked(view.as_ref())
+        };
+        if let Some(twin) = twin
             && let Some(view) = view
             && !twins.iter().any(|w: &(u32, View, View)| w.0 == k)
         {
             twins.push((k, view, twin));
         }
     }
+}
+
+#[test]
+fn fog_list_twins_leave_the_original_slot_and_adjacent_halves_intact() {
+    use crate::descriptor::{self, stage::Live};
+    let mut heap = descriptor::test_view_heap();
+    let mut slots = [[0u64; 4]; 32];
+    heap.start = slots.as_mut_ptr() as u64;
+    let null = std::ptr::null();
+    let mut srv = [41, 1, 0, 0, 3, 0, 7200, 0, 0, 0];
+    let uav = [43, 1, 3, 0, 7200, 0, 0, 0, 0, 0];
+    let half = [54, 1, 0, 0, 0, 0, 64, 0, 0, 0];
+    descriptor::create_srv(null, null, &srv, heap.start + 32);
+    descriptor::create_srv(null, null, &half, heap.start + 64);
+    descriptor::create_uav(null, null, null, &uav, heap.start + 96);
+    let mut twins = Vec::new();
+    let mut live = Live::default();
+    live.begin();
+    for (dword, expected) in [(Some(8), 1), (Some(24), 3), (None, 0)] {
+        half_twins_into(&heap, &live, heap.start, &[8, 16, 24], dword, &mut twins);
+        assert_eq!(twins.len(), 1 + usize::from(dword.is_some()));
+        for (index, original, twin) in &twins {
+            let handle = heap.start + 32 * u64::from(*index);
+            assert_eq!(descriptor::view(handle).as_ref(), Some(original));
+            let mut want = original.clone();
+            match &mut want {
+                View::Shader(_, Some(desc)) if *index == 2 => desc[0] = 57,
+                View::Shader(_, Some(desc)) | View::Unordered(_, _, Some(desc)) => {
+                    assert_eq!(*index, expected);
+                    desc[0] = 42;
+                }
+                _ => panic!("unexpected view"),
+            }
+            assert_eq!(*twin, want);
+        }
+    }
+    srv[0] = 42;
+    descriptor::create_srv(null, null, &srv, heap.start + 32);
+    half_twins_into(&heap, &live, heap.start, &[8], Some(8), &mut twins);
+    assert!(twins.is_empty());
+    live.end();
 }
 
 /// The kind a list's entry is made readable as: its class in the table's

@@ -1,4 +1,4 @@
-//! Buffer views a translated program moves 16-bit halves through as
+//! Buffer views a program moves halves or packed fog coordinates through as
 //! unsigned integers (`jaxe_shader::emit::HostShader::half_views`).
 //! The translation reads and writes such a view
 //! through an unsigned handle, which an unsigned 16-bit view (the title's
@@ -55,6 +55,20 @@ const UNSIGNED: [u32; 3] = [12, 36, 57];
 /// it is). `None` for every other view.
 pub(crate) fn twin(view: &View) -> Option<View> {
     let unsigned = unsigned_twin(buffer_format(view)?)?;
+    with_format(view, unsigned)
+}
+
+/// Keep every bit of a packed tile coordinate, including subnormal float
+/// patterns. Only the stage's private descriptor changes. Adapted from
+/// whiledos, skuza-oss/vodka a0435c2f (GPL-3.0-or-later).
+pub(crate) fn fog_twin(view: &View) -> Option<View> {
+    match buffer_format(view)? {
+        41 | 43 => with_format(view, 42), // R32_FLOAT or R32_SINT to R32_UINT
+        _ => None,
+    }
+}
+
+fn with_format(view: &View, unsigned: u32) -> Option<View> {
     let mut view = view.clone();
     match &mut view {
         View::Shader(_, Some(desc)) | View::Unordered(_, _, Some(desc)) => desc[0] = unsigned,

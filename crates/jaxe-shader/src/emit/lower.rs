@@ -15785,13 +15785,27 @@ impl<'a> Lower<'a> {
             .copied()
             .ok_or("an untracked buffer")?;
         let used = self.used_kind(src);
-        let scalar_uint = typed
+        let scalar_uint = if typed
             && !d16
-            && used.is_some_and(|u| {
+            && let Some(u) = used
+        {
+            if super::by_hash::fog_coordinate(super::by_hash::current_hash(), u)
+                && let Some(place) = self.table_place(src)
+                && place == (u.slot, u.table_offset_dwords)
+            {
+                // Request the same private unsigned view on a cold translation
+                // and a cache hit. Custom replacements clear these requests.
+                self.half_views.insert(place);
+                self.half_accesses += 1;
+                true
+            } else {
                 u.kind == ResourceType::Uav
                     && super::by_hash::current_lowering().uint_buffer
                         == Some((u.user_data, u.table_offset_dwords))
-            });
+            }
+        } else {
+            false
+        };
         // Sixteen bits a channel through a view loaded from a fixed place of
         // a table, where every access through that place moves halves: the
         // bits go as they are, as unsigned integers through an unsigned

@@ -56,7 +56,9 @@ fn append_lanes(
 
 #[test]
 fn partial_fog_groups_only_reserve_visible_tiles() {
-    const SIZES: [u32; 5] = [1, 2, 159, 160, 161];
+    // Include LARP #5522's open sky. An 80 x 45 grid dispatches 80 x 46
+    // lanes. Even when all tiles belong to one class, 3,600 slots suffice.
+    const SIZES: [u32; 7] = [1, 2, 45, 80, 159, 160, 161];
     let compares = bounds_compares();
     for width in SIZES {
         for height in SIZES {
