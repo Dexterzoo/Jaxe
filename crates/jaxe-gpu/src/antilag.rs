@@ -3,7 +3,8 @@
 //! own extension (`amdxc64.dll`, `AmdExtD3DCreateInterface`), as AMD's Anti-Lag 2 SDK does it
 //! (`ffx_antilag2_dx12.h`, MIT): created on the host device, then one update a frame, at the title's frame start
 //! (right before it reads its input). Nothing happens on a card or driver without it (said once in the log).
-//! Not used with frame generation (the launcher leaves it off there): that needs the SDK's frame-type signals.
+//! Pause with XeSS frame generation. Stop for the run after three frame-start updates longer
+//! than 100 ms in 300 calls unless JAXE_AL2_GUARD=0. A call that never returns cannot be timed.
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -71,13 +72,14 @@ pub fn ask(on: Option<bool>) {
 /// Whether Anti-Lag 2 is asked for.
 fn wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
+    // Every entry point (including FG signals and the overlay) shares this latch.
+    if GAVE_UP.load(Relaxed) {
+        return false;
+    }
     match ASKED.load(Relaxed) {
         1 => false,
         2 => true,
-        _ => *ON.get_or_init(|| {
-            std::env::var_os("JAXE_ANTILAG2_ALLOW").is_some_and(|v| v == "1")
-                && std::env::var_os("JAXE_ANTILAG2").is_some_and(|v| v == "1")
-        }),
+        _ => *ON.get_or_init(|| std::env::var_os("JAXE_ANTILAG2").is_some_and(|v| v == "1")),
     }
 }
 
@@ -225,35 +227,37 @@ pub(crate) fn status() -> (bool, bool, u64) {
 static UPDATES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static PAUSED_FOR_FG: AtomicBool = AtomicBool::new(false);
 
-/// At the title's frame start: the SDK's per-frame update (the driver may wait here).
 static GAVE_UP: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 struct Guard {
-    frames: u32,
-    long: u32,
+    calls: u64,
+    slow: [u64; 2],
 }
 
 impl Guard {
     fn note(&mut self, ms: f64) -> bool {
-        if self.frames >= 300 {
-            *self = Guard::default();
+        self.calls += 1;
+        if ms <= 100.0 {
+            return false;
         }
-        self.frames += 1;
-        if ms > 100.0 {
-            self.long += 1;
-        }
-        self.long >= 3
+        let [first, second] = self.slow;
+        self.slow = [second, self.calls];
+        first != 0 && self.calls - first < 300
     }
 }
 
-static GUARD: std::sync::Mutex<Guard> = std::sync::Mutex::new(Guard { frames: 0, long: 0 });
+static GUARD: std::sync::Mutex<Guard> = std::sync::Mutex::new(Guard {
+    calls: 0,
+    slow: [0; 2],
+});
 
 fn guard_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("JAXE_AL2_GUARD").map_or(true, |v| v.trim() != "0"))
 }
 
+/// At frame start, before input sampling. Time only the driver's per-frame wait.
 pub fn frame_start() {
     if !wanted() {
         // Turned off while the game runs: the driver is told once (the mode the pause for frame generation uses),
@@ -314,12 +318,13 @@ pub fn frame_start() {
             };
             let _ = api.update((&raw mut data).cast());
         }
-        let began = std::time::Instant::now();
+        let began = guard_on().then(std::time::Instant::now);
         if api.update(std::ptr::null_mut()).is_ok() {
             UPDATES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
+        let Some(began) = began else { return };
         let ms = began.elapsed().as_secs_f64() * 1000.0;
-        if guard_on() && GUARD.lock().unwrap_or_else(|e| e.into_inner()).note(ms) {
+        if GUARD.lock().unwrap_or_else(|e| e.into_inner()).note(ms) {
             GAVE_UP.store(true, Relaxed);
             DRIVER_OFF.store(true, Relaxed);
             let mut data = ApiDataV1 {
@@ -331,7 +336,10 @@ pub fn frame_start() {
                 max_fps: 0,
             };
             let _ = api.update((&raw mut data).cast());
-            tracing::warn!(last_ms = format!("{ms:.0}"), "Anti-Lag 2 off for this run: repeated frame-start delays");
+            tracing::warn!(
+                last_ms = format!("{ms:.0}"),
+                "Anti-Lag 2 off for this run: repeated frame-start delays"
+            );
         }
     }
 }
@@ -354,5 +362,102 @@ mod tests {
         for i in 0..500 {
             assert!(!g.note(if i % 200 == 0 { 170.0 } else { 4.0 }));
         }
+    }
+
+    #[test]
+    fn stalls_count_across_window_boundaries() {
+        let mut g = Guard::default();
+        for _ in 0..299 {
+            assert!(!g.note(100.0));
+        }
+        assert!(!g.note(101.0));
+        assert!(!g.note(101.0));
+        assert!(g.note(101.0));
+    }
+
+    #[test]
+    #[ignore = "run alone on a supported AMD device with --exact --ignored"]
+    fn amd_frame_start_respects_live_settings() {
+        // SAFETY: this test process owns the device through the last call.
+        let (device, _) = unsafe { crate::host::create_host_device() }.unwrap();
+        let driver = create(&device).unwrap();
+        assert!(API.set(Some(driver)).is_ok());
+        ask(Some(true));
+        frame_start();
+        assert_eq!(state(), (true, true, 1));
+        ask(Some(false));
+        frame_start();
+        assert_eq!(state(), (false, false, 1));
+        ask(Some(true));
+        frame_start();
+        assert_eq!(state(), (true, true, 2));
+        ask(Some(false));
+        frame_start();
+    }
+
+    // Run in a child so neither the mock nor any settings escape through the global API.
+    #[test]
+    fn frame_start_stays_off_after_stalls_unless_guard_disabled() {
+        const CHILD: &str = "JAXE_TEST_ANTILAG_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            for mode in ["1", "0"] {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "antilag::tests::frame_start_stays_off_after_stalls_unless_guard_disabled",
+                    ])
+                    .env(CHILD, "1")
+                    .env("JAXE_ANTILAG2", "1")
+                    .env_remove("JAXE_ANTILAG2_ALLOW")
+                    .env("JAXE_AL2_GUARD", mode)
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "guard {mode}");
+            }
+            return;
+        }
+        static CALLS: AtomicU8 = AtomicU8::new(0);
+        unsafe extern "system" fn update(_: *mut c_void, data: *mut c_void) -> HRESULT {
+            if data.is_null() {
+                std::thread::sleep(std::time::Duration::from_millis(110));
+            }
+            CALLS.fetch_add(1, Relaxed);
+            HRESULT(0)
+        }
+        static TABLE: Vtbl = Vtbl {
+            _query: 0,
+            _add_ref: 0,
+            _release: 0,
+            update,
+        };
+        static INTERFACE: &Vtbl = &TABLE;
+        assert!(
+            API.set(Some(Api(std::ptr::from_ref(&INTERFACE).cast_mut().cast())))
+                .is_ok()
+        );
+        assert!(wanted(), "preserve JAXE_ANTILAG2=1");
+        ask(Some(true));
+        for _ in 0..3 {
+            frame_start();
+        }
+        assert_eq!(state().2, 3);
+        let calls = CALLS.load(Relaxed);
+        ask(Some(false));
+        frame_start();
+        ask(Some(true));
+        frame_start();
+        end_of_rendering();
+        assert_eq!(state().1, !guard_on());
+        if guard_on() {
+            assert_eq!(CALLS.load(Relaxed), calls, "the driver was contacted again");
+        } else {
+            assert!(CALLS.load(Relaxed) > calls);
+        }
+        ask(None);
+        assert_eq!(
+            wanted(),
+            !guard_on(),
+            "the original environment opt-in still works"
+        );
     }
 }
