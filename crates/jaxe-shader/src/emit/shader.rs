@@ -937,13 +937,15 @@ impl Shader {
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
-            // `JAXE_SPLIT_JOINS` (`bitcode/tree.rs`, by DexterZoo): compute programs only.
-            if self.threads.is_some()
-                && self.mesh.is_none()
-                && super::split_joins()
-                && self.m.split_side_joins()
-            {
-                self.m.tidy_split(passes);
+            if self.threads.is_some() && self.mesh.is_none() {
+                // Merge sibling copies before the split duplicates any join blocks.
+                if super::probe::place(super::by_hash::current_hash()) {
+                    self.m.place_probe_values(passes);
+                }
+                // JAXE_SPLIT_JOINS (bitcode/tree.rs, by DexterZoo).
+                if super::split_joins() && self.m.split_side_joins() {
+                    self.m.tidy_joins(passes);
+                }
             }
             let used = if passes & super::bitcode::opt::NEW != 0 {
                 self.m.usage()

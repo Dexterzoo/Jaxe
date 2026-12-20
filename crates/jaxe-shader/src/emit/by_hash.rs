@@ -692,6 +692,13 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     }
     // (tag 7)
     any |= super::sites::feed(h, &mut f);
+    if super::probe::feed(h, &mut f) {
+        for &(_, source) in crate::PROBE_SOURCES {
+            f.usize(source.len());
+            f.0.update(source.as_bytes());
+        }
+        any = true;
+    }
     if any {
         *f.0.finalize().as_bytes()
     } else {

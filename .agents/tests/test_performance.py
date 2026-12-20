@@ -63,6 +63,8 @@ def fixture(root, mode="flat", *, cli=False, switch=False, runs=8):
             )
             for j in range(96):
                 times = [20000] * 50
+                if b and mode == "fps":
+                    times = [20833] * 47 + [20849]
                 if b and mode == "tail":
                     times = [20000] * 48 + [23800, 16200]
                 if name == "B2" and mode == "freeze" and j == 67:
@@ -79,6 +81,106 @@ def fixture(root, mode="flat", *, cli=False, switch=False, runs=8):
                         0,
                     ]
                 )
+
+
+class MergeTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.drive = self.root / "drive"
+        self.drive.mkdir()
+        self.git("init", "--quiet")
+        self.path = self.root / "crates/jaxe-gpu/src/draw.rs"
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text("before")
+        self.base = self.commit()
+        self.path.write_text("after")
+        self.head = self.commit()
+
+    def git(self, *args):
+        return subprocess.check_output(
+            [
+                "git", "-c", "core.hooksPath=disabled", "-c", "user.name=Fixture",
+                "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", *args,
+            ],
+            cwd=self.root,
+            text=True,
+        ).strip()
+
+    def commit(self):
+        self.git("add", ".")
+        self.git("commit", "-qm", "fix(gpu): handle a missing draw")
+        return self.git("rev-parse", "HEAD")
+
+    def check_merge(self, *args, expected=1):
+        proc = subprocess.run(
+            [
+                sys.executable, "-B", str(SCRIPT.with_name("merge.py")),
+                "--base", self.base, "--head", self.head, *args,
+            ],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, expected, proc.stdout + proc.stderr)
+        return proc.stdout
+
+    def record(self, root, **changes):
+        builds = {"base": self.base, "head": self.head, "A": "a" * 64, "B": "b" * 64}
+        (root / "builds.json").write_text(json.dumps({**builds, **changes}))
+
+    def test_bug_fix_and_removed_engine_file_need_runs_but_docs_do_not(self):
+        self.assertIn("HOLD", self.check_merge())
+        self.assertIn("HOLD", self.check_merge("--no-gameplay", "No speed claim"))
+        self.base = self.head
+        self.path.rename(self.root / "example.md")
+        self.head = self.commit()
+        self.assertIn("HOLD", self.check_merge())
+        self.base = self.head
+        (self.root / "example.md").write_text("documentation")
+        self.head = self.commit()
+        self.assertIn("No engine", self.check_merge("--no-gameplay", "Only documentation", expected=0))
+
+    def test_only_matched_current_builds_can_clear_timing(self):
+        fixture(self.drive)
+        self.check_merge("--drive", "drive")
+        for stale in ({"base": self.head}, {"head": self.base}, {"B": "c" * 64}):
+            self.record(self.drive, **stale)
+            self.assertIn("HOLD", self.check_merge("--drive", "drive"))
+        self.record(self.drive)
+        self.assertIn("TIMING_CLEAR", self.check_merge("--drive", "drive", expected=0))
+
+    def test_one_binary_cannot_clear_an_engine_fix_but_can_compare_a_launcher_setting(self):
+        fixture(self.drive, cli=True, switch=True)
+        change = {"B": "a" * 64, "variable": "JAXE_COPY_SLAB_REUSE"}
+        self.record(self.drive, **change)
+        self.assertIn("HOLD", self.check_merge("--drive", "drive"))
+        self.base = self.head
+        launcher = self.root / "release/jaxe.ps1"
+        launcher.parent.mkdir()
+        launcher.write_text("updated switch")
+        self.git("add", "release/jaxe.ps1")
+        self.git("commit", "-qm", "fix(launcher): apply the new switch")
+        self.head = self.git("rev-parse", "HEAD")
+        self.assertIn("HOLD", self.check_merge())
+        self.record(self.drive, **change)
+        self.assertIn("TIMING_CLEAR", self.check_merge("--drive", "drive", expected=0))
+
+    def test_one_good_route_cannot_hide_missing_runs_or_a_regression(self):
+        fixture(self.drive)
+        self.record(self.drive)
+        cases = (("flat", 4, "REVIEW"), ("fps", 8, "fps"), ("tail", 8, "p99_ms"), ("freeze", 8, "h500"))
+        for name, count, reason in cases:
+            with self.subTest(name=name):
+                other = self.root / name
+                other.mkdir()
+                fixture(other, mode=name, runs=count)
+                self.record(other)
+                result = self.check_merge("--drive", "drive", "--drive", name)
+                self.assertIn("HOLD", result)
+                self.assertIn(reason, result)
 
 
 class DriveTests(unittest.TestCase):

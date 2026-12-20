@@ -43,7 +43,7 @@ pub enum ShaderError {
 /// rebuild that changed no file here keeps them (the fork jaxe-amd,
 /// 4436f8f1). Every source file of the crate but the data files of the
 /// rules by hash (`emit/by_hash/*.rs` and `emit/sites/table.rs`, the
-/// tables read by the code of `emit::by_hash` and `emit::sites`): each
+/// tables read by the code of `emit::by_hash` and `emit::sites`) and the probe files. Each
 /// translation is kept by what of them applies to its program instead
 /// ([`emit::rules_for`]).
 ///
@@ -61,6 +61,16 @@ pub fn sources() -> &'static [&'static str] {
 }
 
 /// The translator's own sources ([`sources`]), by path.
+// Only a probe using the extra passes depends on these files. Hash their
+// contents with its rule in emit::by_hash::rules_for.
+const PROBE_SOURCES: &[(&str, &str)] = &[
+    (
+        "emit/bitcode/opt/place.rs",
+        include_str!("emit/bitcode/opt/place.rs"),
+    ),
+    ("emit/probe.rs", include_str!("emit/probe.rs")),
+];
+
 const OWN_SOURCES: &[(&str, &str)] = &[
     ("bvh.rs", include_str!("bvh.rs")),
     ("dxbc.rs", include_str!("dxbc.rs")),
@@ -162,6 +172,7 @@ mod switches_tests {
         "JAXE_HEAT_HAZE",
         "JAXE_LENS_GHOSTS",
         "JAXE_MASKED_GLARE",
+        "JAXE_PROBE_OPT",
         "JAXE_REFLECTION_RULES",
         "JAXE_STARBURST",
         "JAXE_UNMASKED_GLARE",

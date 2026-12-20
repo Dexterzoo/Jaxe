@@ -3060,6 +3060,10 @@ fn create() -> windows::core::Result<Host> {
         let bytes = desc.as_ref().map_or(0, |d| d.DedicatedVideoMemory as u64);
         crate::cardmem::auto::init(bytes, discrete_device(&device));
         let rx_name = desc.map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
+        // The adaptive shading smoke test can force an RX 6000 profile.
+        // Shader selection must follow the actual adapter, even in that test.
+        let rx6000_card = rdna && crate::cardmem::rx6000::matches_card(&rx_name);
+        jaxe_shader::emit::set_probe_adapter(&rx_name, rdna, rx6000_card);
         let rx6000 = crate::cardmem::rx6000::init(&rx_name, is_amd);
         tracing::info!(
             radeon = is_amd,
