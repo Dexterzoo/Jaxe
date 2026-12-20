@@ -57,10 +57,13 @@ try {
     Write-Fixture "$old\storage\state" 'original'
     Write-Fixture "$old\settings.ini" 'settings'
     Write-Fixture "$old\launcher-wrote.ini" 'legacy choices'
+    Write-Fixture "$old\pad.ini" 'vibration=75'
     # A run outside the launcher left an empty saves folder and stale storage: it must not hide this progress.
     [void][IO.Directory]::CreateDirectory("$here\saves\$account\empty")
     Write-Fixture "$here\storage\state" 'stale'
     Write-Fixture "$here\settings.ini" 'shared'
+    Write-Fixture "$here\pad.ini" 'vibration=0'
+    Write-Fixture "$here\hud.ini" 'fps=off'
     # A locked source must leave the active shared tree exactly where it was.
     $lock = [IO.File]::Open("$old\$slot", 'Open', 'Read', 'None')
     $failed = $false
@@ -74,6 +77,8 @@ try {
     Assert-File "$here\storage\state" 'original'
     if (@(Get-ChildItem -LiteralPath $DataRoot -Directory -Filter "$TitleId-empty-*").Count -ne 1) { throw 'Empty shared folder was not set aside' }
     Assert-File "$here\settings.ini" 'shared'
+    Assert-File "$here\pad.ini" 'vibration=0'
+    Assert-File "$here\hud.ini" 'fps=off'
     if (Test-Path -LiteralPath "$here\launcher-wrote.ini") { throw 'Legacy choices leaked into shared settings' }
     Write-Story $old 'different'
     Initialize-TitleData $TitleId
@@ -92,6 +97,22 @@ try {
     $slotDir.Attributes = $slotDir.Attributes -bor [IO.FileAttributes]::Hidden
     Initialize-TitleData $other
     Assert-File "$DataRoot\$other\$slot" 'new progress'
+    # Pad and HUD choices can exist independently of settings.ini and each other.
+    $padOnly = '7952987C'
+    Write-Story "$Root\data\$padOnly" 'legacy'
+    Write-Fixture "$Root\data\$padOnly\hud.ini" 'gpu=off'
+    [void][IO.Directory]::CreateDirectory("$DataRoot\$padOnly\saves")
+    Write-Fixture "$DataRoot\$padOnly\pad.ini" 'layout=playstation'
+    $lock = [IO.File]::Open("$DataRoot\$padOnly\pad.ini", 'Open', 'Read', 'None')
+    $failed = $false
+    try { Initialize-TitleData $padOnly } catch { $failed = $true } finally { $lock.Dispose() }
+    if (!$failed -or (Test-Path -LiteralPath "$DataRoot\$padOnly\$slot")) { throw 'Replaced a folder with locked pad settings' }
+    Assert-File "$DataRoot\$padOnly\pad.ini" 'layout=playstation'
+    if (Get-ChildItem -LiteralPath $DataRoot -Force -Directory -Filter '.migration-*') { throw 'Leaked pad migration staging folder' }
+    Initialize-TitleData $padOnly
+    Assert-File "$DataRoot\$padOnly\$slot" 'legacy'
+    Assert-File "$DataRoot\$padOnly\pad.ini" 'layout=playstation'
+    Assert-File "$DataRoot\$padOnly\hud.ini" 'gpu=off'
     $source = "$env:LOCALAPPDATA\VIctory\data\$TitleId"
     Write-Story $source 'other'
     Write-Fixture "$source\storage\state" 'imported'
