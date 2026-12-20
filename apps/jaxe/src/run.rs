@@ -259,12 +259,13 @@ pub fn run(
         jaxe_hle::settings::leave_output_size_to_title("the ultrawide output sizes the picture itself");
         tracing::info!("hook: UI memory pool left stock (the ultrawide output sizes its own UI)");
     } else if let Some(res) = jaxe_hle::settings::requested_resolution() {
-        crate::hooks::ui_pool_for_resolution(
+        crate::hooks::custom_resolution(
             &hash,
             image.base(),
             matches!(console, Console::SeriesS),
             res,
-        );
+        )
+        .map_err(anyhow::Error::msg)?;
     }
     jaxe_loader::report_crashes();
     jaxe_loader::log_crashes_to(temp.with_file_name("crashes.log"));

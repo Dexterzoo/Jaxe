@@ -205,16 +205,31 @@ pub fn ui_pool_bytes_for(w: u32, h: u32) -> u32 {
 /// Patches the Series X (`+0x247AD4A`) and Series S (`+0x247AD45`) UI memory
 /// pool sizes in the retail build when a custom output resolution is requested,
 /// preventing the `+0x247AF2D` (`exit -2147483645`) assert at `System Init`.
-pub fn ui_pool_for_resolution(blake3_hex: &str, base: usize, series_s: bool, (w, h): (u32, u32)) {
+/// On Series S also keep the game's fallback compatible with the requested size.
+pub fn custom_resolution(
+    blake3_hex: &str,
+    base: usize,
+    series_s: bool,
+    (w, h): (u32, u32),
+) -> Result<(), String> {
     const RETAIL_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
     const UI_POOL_X: usize = 0x0247_AD4A; // mov ecx, 0x04000000 (64 MiB)
     const UI_POOL_S: usize = 0x0247_AD45; // mov eax, 0x05200000 (82 MiB)
     if blake3_hex != RETAIL_BUILD {
-        return;
+        return Ok(());
     }
     // Stock Series X @ 3840x2160 (legacy flag 0) and Stock Series S @ 1920x1080 need no patch.
     if (!series_s && (w, h) == (3840, 2160)) || (series_s && (w, h) == (1920, 1080)) {
-        return;
+        return Ok(());
+    }
+    // As with ultrawide output, change only the game's own choice. The later
+    // upscaler_mode_picked hook still selects mode 7 when Jaxe answers it.
+    if series_s && let Some((at, old, new)) = jaxe_ultrawide::series_s_upscaler_patch((w, h)) {
+        // SAFETY: the supported image is mapped, no title code runs yet and patch checks the stock bytes.
+        unsafe { jaxe_loader::patch(base + at, &old, &new) }.map_err(|e| {
+            format!("Cannot set the Series S game upscaler for {w}x{h}. Try 1920x1080. ({e})")
+        })?;
+        println!("resolution     Series S game upscaler fallback set to temporal for {w}x{h}");
     }
     let pool = ui_pool_bytes_for(w, h);
     let bytes = pool.to_le_bytes();
@@ -249,11 +264,50 @@ pub fn ui_pool_for_resolution(blake3_hex: &str, base: usize, series_s: bool, (w,
             tracing::warn!("hook: UI pool at title+{rva:#x} not patched: {e}");
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod ui_pool_tests {
     use super::ui_pool_bytes_for;
+
+    #[test]
+    fn series_s_1440p_avoids_the_1080p_only_game_upscaler() {
+        // A disposable image containing only the stock selector and UI pool instructions.
+        const PICK: usize = 0x007e_9426;
+        const POOL: usize = 0x0247_ad45;
+        let stock = [0x0f, 0x45, 0xc1];
+        let mut image = vec![0u8; POOL + 10];
+        let build = jaxe_game::KNOWN_BUILDS[0].blake3;
+        for (hash, series_s, size, expected) in [
+            (build, true, (1920, 1080), stock),
+            (build, false, (2560, 1440), stock),
+            ("unknown", true, (2560, 1440), stock),
+            (build, true, (2560, 1440), [0x90; 3]),
+            (build, true, (1664, 936), [0x90; 3]),
+            (build, true, (1280, 720), [0x90; 3]),
+            (build, true, (3840, 2160), [0x90; 3]),
+        ] {
+            image[PICK..PICK + 3].copy_from_slice(&stock);
+            image[POOL..].copy_from_slice(&[0xb8, 0, 0, 0x20, 5, 0xb9, 0, 0, 0, 4]);
+            super::custom_resolution(hash, image.as_mut_ptr() as usize, series_s, size).unwrap();
+            assert_eq!(
+                image[PICK..PICK + 3],
+                expected,
+                "{hash} S={series_s} {size:?}"
+            );
+            if hash == build && size == (2560, 1440) {
+                let start = if series_s { POOL + 1 } else { POOL + 6 };
+                assert_eq!(image[start..start + 4], (94u32 << 20).to_le_bytes());
+            }
+        }
+        image[PICK..PICK + 3].fill(0);
+        let error =
+            super::custom_resolution(build, image.as_mut_ptr() as usize, true, (2560, 1440))
+                .unwrap_err();
+        assert!(error.contains("1920x1080"));
+        assert_eq!(image[PICK..PICK + 3], [0; 3]);
+    }
 
     #[test]
     fn ui_pool_matches_known_console_and_1440p_sizes() {
