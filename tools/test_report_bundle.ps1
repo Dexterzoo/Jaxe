@@ -192,6 +192,33 @@ try {
         }
         if ($archive.GetEntry('current.jaxe.ini')) { throw 'Current settings replaced the session snapshot' }
     } finally { $archive.Dispose() }
+    # Six newer performance logs also used to displace the crash on Send.
+    # Keep the run chosen for the headline and fill the remaining slots by recency.
+    foreach ($cap in 400000,120000,30000) {
+        $crowdedRelay = New-LogBundle $cap
+        $archive = [IO.Compression.ZipFile]::OpenRead($crowdedRelay)
+        try {
+            $localLogs = @($archive.Entries.Name | Where-Object { $_ -match '^(run-|settings-|perf-)' })
+            $wanted = "run-$stamp.log.err","run-$stamp.log","settings-$stamp.txt",'perf-6.log','perf-5.log','perf-4.log'
+            if (Compare-Object $wanted $localLogs) { throw "Wrong relay files at cap $cap - $localLogs" }
+            if ($archive.Entries.Name -match 'launcher-|crash-prompt|\.bin$|\.json$') { throw 'Private files in crowded upload' }
+            $reader = [IO.StreamReader]::new($archive.GetEntry("run-$stamp.log.err").Open())
+            try {
+                if ($reader.ReadToEnd() -notlike '*device removed user <ip> pc') { throw 'Missing redacted crash in upload' }
+            } finally { $reader.Dispose() }
+        } finally { $archive.Dispose() }
+    }
+    # A run without stdout or settings only needs one slot.
+    $unpaired = "$Root\logs\run-20261218-154400.log.err"
+    [IO.File]::WriteAllText($unpaired, 'jaxe: host abort')
+    [IO.File]::SetLastWriteTimeUtc($unpaired, [IO.File]::GetLastWriteTimeUtc($run).AddSeconds(1))
+    $archive = [IO.Compression.ZipFile]::OpenRead((New-LogBundle 30000))
+    try {
+        $localLogs = @($archive.Entries.Name | Where-Object { $_ -match '^(run-|settings-|perf-)' })
+        $wanted = 'run-20261218-154400.log.err','perf-6.log','perf-5.log','perf-4.log','perf-3.log','perf-2.log'
+        if (Compare-Object $wanted $localLogs) { throw "Wrong relay files for unpaired run - $localLogs" }
+    } finally { $archive.Dispose() }
+    Remove-Item -LiteralPath $unpaired
     Remove-Item -LiteralPath $noise
     $capture = [byte[]]::new(9MB)
     [Random]::new(7).NextBytes($capture)
