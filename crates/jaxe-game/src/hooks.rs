@@ -420,6 +420,9 @@ pub struct CopyBack {
     /// `tex_water_query_readback_step_q` (state 3): a query target's address,
     /// read right after.
     pub query_read: CallSite,
+    /// Image export, full phone photo and cropped thumbnail. These readers
+    /// build a temporary linear layout instead of using the item's getter.
+    pub photo_readers: [CallSite; 3],
     pub calls: CopyBackCalls,
     pub globals: CopyBackGlobals,
     /// The read points the check judges: `tex_water_region_map_sample_q(query,
@@ -492,6 +495,8 @@ pub struct CopyBackCalls {
     pub cmdlist_begin: usize,
     /// `j_j_xmem_free_any_allocator_0(memory)`.
     pub free: usize,
+    /// `tex_linear_layout_init_q(layout, item + 8)`.
+    pub linear_layout_init: usize,
 }
 
 /// Title globals and offsets the copy-back replacements read.
@@ -1956,6 +1961,21 @@ const HOOKS: &[Hooks] = &[Hooks {
             rva: 0x149_1356,
             bytes: [0xE8, 0xE5, 0x15, 0xB4, 0x03],
         },
+        // Photo readers identified by Aintor (VGLALALA/vodka-rdna#118).
+        photo_readers: [
+            CallSite {
+                rva: 0x249_ABBA,
+                bytes: [0xE8, 0x61, 0xF6, 0xAD, 0xFF],
+            },
+            CallSite {
+                rva: 0x249_C28C,
+                bytes: [0xE8, 0x8F, 0xDF, 0xAD, 0xFF],
+            },
+            CallSite {
+                rva: 0x249_C75B,
+                bytes: [0xE8, 0xC0, 0xDA, 0xAD, 0xFF],
+            },
+        ],
         calls: CopyBackCalls {
             bits_per_element: 0x4D9_F3C0,
             thread_id: 0x63F0,
@@ -1968,6 +1988,7 @@ const HOOKS: &[Hooks] = &[Hooks {
             gpu_address: 0x4EC_C8F0,
             cmdlist_begin: 0x18_8430,
             free: 0x4D9_C130,
+            linear_layout_init: 0x1F7_A220,
         },
         globals: CopyBackGlobals {
             region_map_layout: 0x7EC_8940,
@@ -2620,6 +2641,21 @@ pub struct WeatherGlobals {
     pub weather_set_count: usize,
     pub active_cycle_idx: usize,
     pub active_season_idx: usize,
+}
+
+#[test]
+fn photo_readers_call_the_same_linear_layout_initializer() {
+    let c = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
+        .and_then(|h| h.copy_back)
+        .expect("the supported build's copy-back table");
+    for site in c.photo_readers {
+        assert_eq!(site.bytes[0], 0xE8);
+        let delta = i32::from_le_bytes(site.bytes[1..].try_into().unwrap());
+        assert_eq!(
+            (site.rva + 5).wrapping_add_signed(delta as isize),
+            c.calls.linear_layout_init
+        );
+    }
 }
 
 #[cfg(test)]

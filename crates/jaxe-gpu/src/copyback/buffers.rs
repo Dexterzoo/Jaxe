@@ -213,6 +213,8 @@ struct ItemBlock {
     resource: usize,
     subresource: u32,
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    /// Bytes of texels in one row, excluding the host's alignment padding.
+    row_bytes: u64,
     /// The footprint's rows (of blocks, for a block format).
     rows: u32,
 }
@@ -657,6 +659,7 @@ pub fn item_block(
     };
     let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
     let mut rows = 0u32;
+    let mut row_bytes = 0u64;
     // SAFETY: outputs for one subresource.
     unsafe {
         host.device.GetCopyableFootprints(
@@ -666,7 +669,7 @@ pub fn item_block(
             0,
             Some(&raw mut footprint),
             Some(&raw mut rows),
-            None,
+            Some(&raw mut row_bytes),
             None,
         )
     };
@@ -702,10 +705,28 @@ pub fn item_block(
             resource,
             subresource,
             footprint,
+            row_bytes,
             rows,
         },
     );
     Ok(data)
+}
+
+/// Row and slice pitches for a tightly packed reader of this live item's
+/// image. The layout belongs to the reader. Other users of the same block
+/// already know its pitch, so never move the pixels in the shared buffer.
+pub fn photo_pitches(block: usize, row_bytes: u32, rows: u32) -> Option<(u32, u32)> {
+    let live = kept();
+    let item = live.items.get(&block)?;
+    if item.row_bytes != u64::from(row_bytes) || item.rows != rows {
+        return None;
+    }
+    let pitch = item.footprint.Footprint.RowPitch;
+    if row_bytes == 0 || rows == 0 || pitch <= row_bytes {
+        return None;
+    }
+    let slice = pitch.checked_mul(rows)?;
+    (u64::from(slice) <= item.block.size).then_some((pitch, slice))
 }
 
 /// The title records its copy of an item's level at the item's
