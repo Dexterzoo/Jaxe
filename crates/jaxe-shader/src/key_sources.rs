@@ -32,6 +32,9 @@ struct Kept {
 }
 
 const KEPT: &[Kept] = &[
+    // JAXE_AMD_LOD_FIX selects three code ranges in emit/by_hash.rs.
+    // feed_code keys those ranges for both normal and quad-mask translations.
+    // emit/mod.rs re-exports the log query, lib.rs adds the switch to a test.
     // The probe variants key their sources and selected passes in
     // rules_for. Ordinary translations retain the v2026.12.20.1 fingerprint.
     Kept {
@@ -54,7 +57,7 @@ const KEPT: &[Kept] = &[
     },
     Kept {
         path: "lib.rs",
-        ours: 0x8d912eae794c2a31,
+        ours: 0xbc0094db8292b830,
         upstream: include_str!("../key-sources/v2026.12.20.1/lib.rs.txt"),
         upstream_fnv: 0xb675a53ad7d86f0c,
     },
@@ -62,7 +65,7 @@ const KEPT: &[Kept] = &[
     // Extending their input allowlist does not change ordinary translations.
     Kept {
         path: "emit/mod.rs",
-        ours: 0xe5047454648567eb,
+        ours: 0x459959d5febbdb33,
         upstream: include_str!("../key-sources/v2026.12.19.2/emit/mod.rs.txt"),
         upstream_fnv: 0xa61776a1f8d479af,
     },
@@ -87,7 +90,7 @@ const KEPT: &[Kept] = &[
     },
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0x9988e754dd730677,
+        ours: 0xf1c0e2ffd80c5452,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },

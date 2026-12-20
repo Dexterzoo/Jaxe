@@ -165,6 +165,7 @@ mod switches_tests {
     /// Switches the translator reads that are keyed otherwise, by each program's own key
     /// ([`crate::emit::rules_for`] digests the rule values they pick).
     const KEYED_PER_PROGRAM: &[&str] = &[
+        "JAXE_AMD_LOD_FIX",
         "JAXE_BLOOM_PRECISION",
         "JAXE_FOG_TILE_BOUNDS",
         "JAXE_GI_REFLECT_FIX",
