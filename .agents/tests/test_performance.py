@@ -131,7 +131,7 @@ class MergeTests(unittest.TestCase):
         builds = {"base": self.base, "head": self.head, "A": "a" * 64, "B": "b" * 64}
         (root / "builds.json").write_text(json.dumps({**builds, **changes}))
 
-    def test_bug_fix_and_removed_engine_file_need_runs_but_docs_do_not(self):
+    def test_engine_changes_need_explicit_evidence_but_docs_can_use_no_gameplay(self):
         self.assertIn("HOLD", self.check_merge())
         self.assertIn("HOLD", self.check_merge("--no-gameplay", "No speed claim"))
         self.base = self.head
@@ -142,6 +142,23 @@ class MergeTests(unittest.TestCase):
         (self.root / "example.md").write_text("documentation")
         self.head = self.commit()
         self.assertIn("No engine", self.check_merge("--no-gameplay", "Only documentation", expected=0))
+
+    def test_functional_engine_fix_records_evidence_without_claiming_timing(self):
+        evidence = ("Only the error message changes", "Device loss shows the code", "Normal draw still works")
+        result = self.check_merge("--functional", *evidence, expected=0)
+        self.assertIn("FUNCTIONAL", result)
+        self.assertNotIn("TIMING_CLEAR", result)
+        for item in evidence:
+            self.assertIn(item, result)
+
+    def test_functional_review_needs_reason_outcome_and_control_and_cannot_mask_a_drive(self):
+        for missing in range(3):
+            evidence = ["Error handling only", "Rejection reported", "Success unchanged"]
+            evidence[missing] = "   "
+            with self.subTest(missing=missing):
+                self.assertIn("HOLD", self.check_merge("--functional", *evidence))
+        self.check_merge("--functional", "No speed claim", expected=2)
+        self.check_merge("--functional", "Fix", "Works", "Control", "--drive", "drive", expected=2)
 
     def test_only_matched_current_builds_can_clear_timing(self):
         fixture(self.drive)

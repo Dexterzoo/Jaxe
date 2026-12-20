@@ -44,14 +44,14 @@ Confirm the intended path ran and inspect test counts and skips. Separate your o
 
 **4. Check what will land.** Use an isolated checkout of the proposed result on the current target. Compare it with the target SHA using `git diff $base --` and inspect untracked files with `git status --short`. For cherry-picks and copied files, check for missing callers, initialization, configuration, migrations, tests, licenses and attribution. Inspect conflict resolutions and rerun affected checks on this tree. If you only reviewed the source patch, say so.
 
-**5. Check performance before merging.** Always run the [performance merge check](../jaxe-performance/SKILL.md#before-merging) from the trusted target. Classify the integrated diff by its effect, including launcher settings, defaults and dependencies. Require measured A/B results for every engine, rendering, CPU, GPU, memory, streaming or scheduling change, including fixes, refactors and opt-in features. A disclaimer, functional tests or the submission checker cannot clear this requirement. Record the results per workload or explain why the diff has no runtime effect.
+**5. Choose the evidence before merging.** Run the trusted target's [performance merge check](../jaxe-performance/SKILL.md#before-merging). For a low-risk change with no performance goal or claim, record why, the observed result and a nearby control. This includes engine fixes. Require matched A/B evidence for optimizations, performance claims, performance-sensitive default changes or material regression risks. Inspect the integrated diff, including launcher settings and dependencies. Record any observed regressions.
 
 **6. Give a decision.** Lead with blocking findings. Give severity, file and line, trigger, consequence and the smallest confirming test. For each claim or closing reference, state the expected and observed behavior, evidence and any gap. Check closing keywords in the PR and commits. Recommend `Refs #N` for partial work. Distinguish stale, skipped, pending and failed checks.
 
 | Recommendation | When to use it |
 |---|---|
 | Request changes | A defect, exceeded performance limit, other regression or unsupported closing claim needs correction. |
-| Hold for verification | A required outcome, check or integration result is unknown, including missing, stale or inconclusive benchmarks. Give the next specific check. |
+| Hold for verification | A required outcome, check or integration result is unknown, including missing, stale or inconclusive benchmarks when required. Give the next specific check. |
 | Ready to merge | The reviewed result matches the intended target, required checks passed, claims are supported and no blocker remains. Disclose remaining risks. |
 
 A recommendation grants no permission to approve, post, push or merge. For an authorized merge, recheck branch rules, unresolved threads and both SHAs immediately beforehand. If either revision moved, review the delta, repeat required benchmarks on the new pair and rerun affected checks first. Merge only a verified pair. After merging, confirm the resulting commit and linked issue states.

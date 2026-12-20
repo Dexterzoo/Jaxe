@@ -1,4 +1,4 @@
-"""Read-only pre-merge timing check. Run the trusted target's copy from the repository root."""
+"""Check pre-merge evidence. Run the trusted target's copy from the repository root."""
 
 import argparse
 import csv
@@ -55,17 +55,27 @@ def main():
     parser.add_argument("--head", required=True, help="Full reviewed source SHA")
     evidence = parser.add_mutually_exclusive_group()
     evidence.add_argument("--no-gameplay", metavar="REASON", help="Explain a non-engine change with no gameplay effect")
+    evidence.add_argument(
+        "--functional", nargs=3, metavar=("REASON", "OUTCOME", "CONTROL"),
+        help="For a low-risk change with no performance goal, explain why and give two observed results",
+    )
     evidence.add_argument("--drive", action="append", type=Path, help="Private comparison directory")
     args = parser.parse_args()
     if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (args.base, args.head)):
         parser.error("Use full lowercase base and head commit IDs.")
     try:
         engine = engine_changed(args.base, args.head)
+        if args.functional:
+            reason, outcome, control = (item.strip() for item in args.functional)
+            compare.require(reason and outcome and control, "give a functional rationale, outcome and control")
+            print("FUNCTIONAL - reviewer evidence only. Timing was not evaluated.")
+            print(f"Reason: {reason}\nOutcome: {outcome}\nControl: {control}")
+            return 0
         if args.no_gameplay and args.no_gameplay.strip():
-            compare.require(not engine, "engine changes always require matched benchmarks")
+            compare.require(not engine, "engine changes need --functional evidence or matched benchmarks")
             print("No engine paths detected. Verify the stated reason and any non-gameplay benchmarks.")
             return 0
-        compare.require(args.drive, "missing matched A/B gameplay benchmarks")
+        compare.require(args.drive, "supply --functional evidence, --drive benchmarks or a --no-gameplay reason")
         clear = True
         for index, root in enumerate(args.drive, 1):
             print(f"Drive {index}", end=" ")
