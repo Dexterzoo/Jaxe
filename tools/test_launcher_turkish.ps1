@@ -90,6 +90,37 @@ try {
     $s.Language = 'English'
     Apply-Language
     Assert-Ui ($pFx.NavText.Text -eq 'Fixes' -and $row.Label.Text -eq 'Memory management') 'English switch failed'
+    if ($Mode -eq 'clean') {
+        function Get-GuideText($node) {
+            if ($node -is [Windows.Controls.TextBlock]) { return $node.Text }
+            foreach ($child in [Windows.LogicalTreeHelper]::GetChildren($node)) {
+                if ($child -is [Windows.DependencyObject]) { Get-GuideText $child }
+            }
+        }
+        $title = 'Safe drilling and light revs'
+        $bindings = ConvertFrom-StringData (Get-Content -LiteralPath "$PSScriptRoot\..\bindings.ini" -Raw)
+        $english = @{}
+        $rt = $bindings.LightRT
+        $keys = $rt, "$rt + $($bindings.RTLess) / $($bindings.RTMore)",
+            "$($bindings.LightLT) + $($bindings.LTLess) / $($bindings.LTMore)", $bindings.FullRT, 'F10'
+        foreach ($lang in @('English') + @($LangShow.Keys | Where-Object { $_ -ne 'English' })) {
+            $s.Language = $lang
+            Show-ControlsGuide
+            $text = @(Get-GuideText $script:capturedDialog.Body)
+            $script:capturedDialog.Win.Close()
+            $heading = TL "g.$title" $title
+            Assert-Ui ($lang -eq 'English' -or $heading -ne $title) "Untranslated light trigger heading in $lang"
+            $start = [array]::IndexOf($text, $heading)
+            Assert-Ui ($start -ge 0) "Missing light trigger guide in $lang"
+            for ($i = 0; $i -lt $keys.Count; $i++) {
+                $key = $text[$start + 1 + 2 * $i]
+                $action = $text[$start + 2 + 2 * $i]
+                Assert-Ui ($key -eq $keys[$i] -and $action) "Wrong trigger key or action for $($keys[$i]) in $lang"
+                if ($lang -eq 'English') { $english[$key] = $action }
+                else { Assert-Ui ($action -ne $english[$key]) "Untranslated trigger action for $key in $lang" }
+            }
+        }
+    }
     "PASS Turkish launcher $Mode"
     foreach ($job in $script:uiReads.Values) {try {$job.Ps.Stop(); $job.Ps.Dispose()} catch {}}
 } finally {
