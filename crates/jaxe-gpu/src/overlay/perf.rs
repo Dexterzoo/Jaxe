@@ -20,7 +20,7 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-/// Toggles of the panel so far, or [`UNREAD`] until the environment was read.
+/// A mode change advances this counter so the sampler can discard stale panels.
 static TOGGLES: AtomicU32 = AtomicU32::new(UNREAD);
 const UNREAD: u32 = u32::MAX;
 
@@ -35,21 +35,22 @@ fn toggles() -> u32 {
     TOGGLES.load(Ordering::Acquire)
 }
 
-/// The panel's states, [`TOGGLES`] modulo this (see [`state`]).
+/// Keep the public HUD identifiers independent of the order of the F9 cycle.
 const STATES: u32 = 5;
-const STRIP: u32 = 4;
+pub const COMPACT: u32 = 1;
+pub const FULL: u32 = 2;
+pub const FPS_ONLY: u32 = 3;
+pub const STRIP: u32 = 4;
 
-/// F9 cycles through compact, full, frame rate only, strip and hidden.
-/// [`TOGGLES`] counts the presses (the panel's state is its count modulo [`STATES`]; a sampler is made again at each
-/// change of count).
+/// F9 cycles from the largest panel down to the transparent FPS counter, then hides it.
 pub fn toggle() {
-    toggles();
-    // Under the sampler's lock, so that a panel being made as it is hidden
-    // is not shown after.
-    let mut sampler = sampler::lock();
-    if TOGGLES.fetch_add(1, Ordering::AcqRel).wrapping_add(1) % STATES == 0 {
-        off(&mut sampler);
-    }
+    change_mode(|mode| match mode {
+        0 => FULL,
+        FULL => COMPACT,
+        COMPACT => STRIP,
+        STRIP => FPS_ONLY,
+        _ => 0,
+    });
 }
 
 /// The panel goes off: nothing of it is drawn, and what only it kept is let go (the last frames' and minute's
@@ -61,7 +62,16 @@ fn off(sampler: &mut Option<sampler::Sampler>) {
 }
 
 pub(super) fn with_cpu() -> bool {
-    matches!(state(), 1 | 2) && on(CPU)
+    matches!(state(), COMPACT | FULL) && on(CPU)
+}
+
+/// The strip can request a process sample without enabling the thread list or sensors.
+pub(super) fn needs_samples() -> bool {
+    match state() {
+        COMPACT | FULL => true,
+        STRIP => on(CPU),
+        _ => false,
+    }
 }
 
 /// F10 HUD mode: 0 hidden, 1 compact, 2 full, 3 frame rate only, 4 strip.
@@ -69,17 +79,22 @@ pub fn state() -> u32 {
     toggles() % STATES
 }
 
-/// Puts the panel in state `n` ([`state`]'s numbers), as that many presses of F9 would.
+/// Select a HUD mode directly, independently of the F9 cycle.
 pub fn set_state(n: u32) {
+    change_mode(|_| n % STATES);
+}
+
+fn change_mode(select: impl FnOnce(u32) -> u32) {
     toggles();
+    // Select and publish under the sampler lock so a stale frame cannot reappear.
     let mut sampler = sampler::lock();
-    let t = TOGGLES.load(Ordering::Acquire);
-    let presses = (n % STATES + STATES - t % STATES) % STATES;
-    if presses == 0 {
+    let current = TOGGLES.load(Ordering::Acquire) % STATES;
+    let next = select(current);
+    if current == next {
         return;
     }
-    TOGGLES.fetch_add(presses, Ordering::AcqRel);
-    if n % STATES == 0 {
+    TOGGLES.fetch_add((next + STATES - current) % STATES, Ordering::AcqRel);
+    if next == 0 {
         off(&mut sampler);
     }
 }
@@ -328,9 +343,16 @@ mod sampler {
         super::super::show_in_corner(s.panel());
     }
 
-    /// One row from existing frame and GPU counters. OUT counts all presents,
+    /// One row from existing frame, CPU and GPU counters. OUT counts all presents,
     /// including generated frames. Milliseconds always refer to game frames.
-    fn frame_strip(n: u32, sum: f32, shown: Option<f64>, busy: f32, mask: u32) -> Panel {
+    fn frame_strip(
+        n: u32,
+        sum: f32,
+        shown: Option<f64>,
+        cpu: f32,
+        busy: f32,
+        mask: u32,
+    ) -> Panel {
         let mut spans = Vec::new();
         let mut column = 0;
         let mut push = |text: String, tone, gap| {
@@ -355,12 +377,15 @@ mod sampler {
                 push(format!("OUT {rate:>3.0} FPS"), Tone::Rgb(GENERATED), 2);
             }
         }
-        if mask & GPU != 0 {
-            push("GPU".into(), Tone::Value, 1);
-            if busy.is_finite() {
-                push(format!("{busy:>3.0}%"), Tone::Rgb(WHITE), 0);
+        for (bit, label, load) in [(CPU, "CPU", cpu), (GPU, "GPU", busy)] {
+            if mask & bit == 0 {
+                continue;
+            }
+            push(label.into(), Tone::Value, 1);
+            if load.is_finite() {
+                push(format!("{load:>3.0}%"), Tone::Rgb(WHITE), 2);
             } else {
-                push(" --%".into(), Tone::Dim, 0);
+                push(" --%".into(), Tone::Dim, 2);
             }
         }
         if spans.is_empty() {
@@ -1094,9 +1119,15 @@ mod sampler {
             let mode = self.toggles % STATES;
             if mode == super::STRIP {
                 let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
-                return frame_strip(n, sum, shown, busy, super::items());
+                let mask = super::items();
+                let cpu = if mask & CPU != 0 {
+                    threads::process_load().unwrap_or(f32::NAN)
+                } else {
+                    f32::NAN
+                };
+                return frame_strip(n, sum, shown, cpu, busy, mask);
             }
-            if mode == 1 {
+            if mode == super::COMPACT {
                 return self.compact_panel(n, sum, shown);
             }
             let longest = self.times.iter().copied().fold(0.0f32, f32::max);
@@ -1117,7 +1148,7 @@ mod sampler {
                 head.push(span(0, "-", Tone::Dim));
                 head.push(span(3, "fps", Tone::Dim));
             }
-            if mode == 3 {
+            if mode == super::FPS_ONLY {
                 // The number and "fps" only: no frame time, sized to the text (drawn with nothing behind it).
                 head.retain(|s| !s.text.ends_with(" ms"));
                 let columns = head
@@ -1532,28 +1563,41 @@ mod sampler {
         use super::*;
 
         #[test]
-        fn f9_reaches_the_frame_strip_after_fps_only_and_then_hides() {
-            use crate::overlay::{self, Place, perf};
+        fn f9_cycles_full_compact_load_strip_transparent_counter_then_hidden() {
+            use crate::overlay::{self, Look, Place, perf};
 
             let original = perf::state();
             perf::set_state(0);
-            for mode in [1, 2, 3, 4] {
+            let slot = &overlay::SLOTS[Place::Corner as usize];
+            // Existing F10 IDs stay stable even though the order changes.
+            for mode in [2, 1, 4, 3] {
                 perf::toggle();
                 assert_eq!(perf::state(), mode);
-            }
-            frame();
-            let slot = &overlay::SLOTS[Place::Corner as usize];
-            assert!(slot.shown.load(Ordering::Acquire));
-            {
+                assert_eq!(perf::needs_samples(), mode != perf::FPS_ONLY);
+                if mode <= 2 {
+                    continue;
+                }
+                frame();
+                assert!(slot.shown.load(Ordering::Acquire));
                 let held = slot.panel.lock().unwrap();
                 let (_, panel) = held.as_ref().unwrap();
                 assert_eq!(panel.rows.len(), 1);
                 let row = &panel.rows[0];
-                assert!(row.spans.iter().any(|s| s.text.contains("FPS")));
-                assert!(row.spans.iter().any(|s| s.text.contains("ms")));
+                if mode == 4 {
+                    assert_eq!(row.band, Band::Strip);
+                    let labels: Vec<_> = row.spans.iter().map(|s| s.text.as_str()).collect();
+                    assert!(labels[0].contains("FPS"));
+                    assert!(labels[0..2].iter().any(|text| text.contains("ms")));
+                    assert_eq!((labels[labels.len() - 4], labels[labels.len() - 2]), ("CPU", "GPU"));
+                } else {
+                    assert_eq!(row.band, Band::Counter);
+                    assert!(Look::performance(1.0, panel).bare);
+                    assert!(row.spans.iter().all(|s| !s.text.contains("ms")));
+                }
             }
             perf::toggle();
             assert_eq!(perf::state(), 0);
+            assert!(!perf::needs_samples());
             assert!(!slot.shown.load(Ordering::Acquire));
             assert!(lock().is_none());
             perf::set_state(original);
@@ -1563,13 +1607,13 @@ mod sampler {
         fn frame_strip_separates_game_time_from_output_and_respects_hud_choices() {
             use crate::overlay::{Look, raster};
 
-            let panel = frame_strip(60, 1000.0, Some(120.0), 97.0, ALL_ITEMS);
+            let panel = frame_strip(60, 1000.0, Some(120.0), 32.0, 97.0, ALL_ITEMS);
             let row = &panel.rows[0];
             assert_eq!(row.band, Band::Strip);
             let labels: Vec<_> = row.spans.iter().map(|s| s.text.trim()).collect();
             assert_eq!(
                 labels,
-                ["GAME", "60 FPS", "16.7 ms", "OUT 120 FPS", "GPU", "97%"]
+                ["GAME", "60 FPS", "16.7 ms", "OUT 120 FPS", "CPU", "32%", "GPU", "97%"]
             );
             assert_ne!(row.spans[1].tone, row.spans[3].tone);
             for pair in row.spans.windows(2) {
@@ -1580,13 +1624,20 @@ mod sampler {
                 assert!(picture.height <= 36);
                 assert!(picture.pixels.iter().any(|&p| p != picture.pixels[0]));
             }
-            let fps = frame_strip(60, 1000.0, None, 97.0, FPS);
+            let fps = frame_strip(60, 1000.0, None, 32.0, 97.0, FPS);
             assert_eq!(fps.rows[0].spans.len(), 2);
             assert_eq!(fps.rows[0].spans[0].text.trim(), "60 FPS");
-            let gpu = frame_strip(60, 1000.0, Some(120.0), 97.0, GPU);
+            let gpu = frame_strip(60, 1000.0, Some(120.0), 32.0, 97.0, GPU);
             assert_eq!(gpu.rows[0].spans.len(), 2);
             assert_eq!(gpu.rows[0].spans[0].text, "GPU");
-            let empty = frame_strip(0, 0.0, None, f32::NAN, 0);
+            let cpu = frame_strip(60, 1000.0, None, 32.0, 97.0, CPU);
+            assert_eq!(cpu.rows[0].spans.len(), 2);
+            assert_eq!(cpu.rows[0].spans[0].text, "CPU");
+            assert_eq!(cpu.rows[0].spans[1].text.trim(), "32%");
+            let missing = frame_strip(0, 0.0, None, f32::NAN, 97.0, CPU | GPU);
+            assert_eq!(missing.rows[0].spans[1].text.trim(), "--%");
+            assert_eq!(missing.rows[0].spans[3].text.trim(), "97%");
+            let empty = frame_strip(0, 0.0, None, f32::NAN, f32::NAN, 0);
             assert_eq!(empty.rows[0].spans[0].text, "F10 > HUD");
         }
 

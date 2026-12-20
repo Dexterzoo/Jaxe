@@ -85,7 +85,7 @@
     "menu.hud.item.vram.label": "VRAM",
     "menu.hud.item.vram_bar.about": "The bar of the card's memory in use, by pool, with a mark at the budget, under the VRAM row.",
     "menu.hud.item.vram_bar.label": "VRAM bar",
-    "menu.hud.mode.about": "Cycle with F9. The strip shows frame rate, frame time and GPU load in one row. OUT includes generated frames.",
+    "menu.hud.mode.about": "Cycle with F9. The strip shows frame rate, frame time, CPU load and GPU load in one row. OUT includes generated frames.",
     "menu.hud.mode.compact": "compact",
     "menu.hud.mode.effect": "Takes effect immediately. Not saved: each start begins as the launcher sets it.",
     "menu.hud.mode.fps": "frame rate only",

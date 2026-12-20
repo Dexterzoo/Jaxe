@@ -87,7 +87,7 @@
     "menu.hud.item.vram.label": "顯示記憶體",
     "menu.hud.item.vram_bar.about": "顯示卡已用記憶體的分池長條，附預算標記，位於顯示記憶體行下方。",
     "menu.hud.item.vram_bar.label": "顯示記憶體條",
-    "menu.hud.mode.about": "按 F9 切換顯示模式。橫條在同一列顯示幀率、幀時間和 GPU 負載。OUT 包含生成的影格。",
+    "menu.hud.mode.about": "按 F9 切換顯示模式。橫條在同一列顯示幀率、幀時間、CPU 和 GPU 負載。OUT 包含生成的影格。",
     "menu.hud.mode.compact": "精簡",
     "menu.hud.mode.effect": "立即生效。不儲存：每次啟動都依啟動器的設定開始。",
     "menu.hud.mode.fps": "僅幀率",

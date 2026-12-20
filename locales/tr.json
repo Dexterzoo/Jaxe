@@ -85,7 +85,7 @@
     "menu.hud.item.vram.label": "VRAM",
     "menu.hud.item.vram_bar.about": "Kartın kullanılan belleğinin havuzlara göre çubuğu, bütçe işaretiyle, VRAM satırının altında.",
     "menu.hud.item.vram_bar.label": "VRAM çubuğu",
-    "menu.hud.mode.about": "F9 ile görünümü değiştirin. Şerit, FPS, kare süresi ve GPU yükünü tek satırda gösterir. OUT, üretilen kareleri de içerir.",
+    "menu.hud.mode.about": "F9 ile görünümü değiştirin. Şerit, FPS, kare süresi ve CPU ile GPU yüklerini tek satırda gösterir. OUT, üretilen kareleri de içerir.",
     "menu.hud.mode.compact": "kompakt",
     "menu.hud.mode.effect": "Hemen etkili olur. Kaydedilmez: her başlatma başlatıcının ayarıyla başlar.",
     "menu.hud.mode.fps": "yalnızca FPS",

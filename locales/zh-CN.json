@@ -88,7 +88,7 @@
     "menu.hud.item.vram.label": "显存",
     "menu.hud.item.vram_bar.about": "显卡已用显存的分池条形图，带预算标记，位于显存行下方。",
     "menu.hud.item.vram_bar.label": "显存条",
-    "menu.hud.mode.about": "按 F9 切换显示模式。横条在一行内显示帧率、帧时间和 GPU 负载。OUT 包含生成的帧。",
+    "menu.hud.mode.about": "按 F9 切换显示模式。横条在一行内显示帧率、帧时间、CPU 和 GPU 负载。OUT 包含生成的帧。",
     "menu.hud.mode.compact": "紧凑",
     "menu.hud.mode.effect": "立即生效。不保存：每次启动都按启动器的设置开始。",
     "menu.hud.mode.fps": "仅帧率",

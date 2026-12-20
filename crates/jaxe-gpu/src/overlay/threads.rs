@@ -56,7 +56,7 @@ pub(crate) fn submitter_is(thread: u32) {
 /// Send a tick at the first present and once per second thereafter. Never
 /// block a present on a driver, a slow counter provider or a backlog.
 pub(crate) fn tick(hitch: Option<Hitch>) {
-    if !matches!(super::perf::state(), 1 | 2)
+    if !super::perf::needs_samples()
         && !crate::perflog::on()
         && !tracing::enabled!(tracing::Level::INFO)
     {
@@ -76,11 +76,20 @@ pub(crate) fn tick(hitch: Option<Hitch>) {
 }
 
 pub(crate) fn figures() -> Option<Figures> {
+    latest_figures(Clone::clone)
+}
+
+/// The strip only needs a number. Avoid cloning thread names for every refresh.
+pub(super) fn process_load() -> Option<f32> {
+    latest_figures(|f| f.process)
+}
+
+fn latest_figures<T>(get: impl FnOnce(&Figures) -> T) -> Option<T> {
     LAST.lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .filter(|(at, ..)| at.elapsed() < Duration::from_secs(3))
-        .and_then(|(_, figures, _)| figures.clone())
+        .and_then(|(_, figures, _)| figures.as_ref().map(get))
 }
 
 pub(super) fn readings() -> Readings {
@@ -117,7 +126,7 @@ fn run(rx: mpsc::Receiver<Option<Hitch>>) {
                 || last_report.is_none_or(|t| at.duration_since(t) >= Duration::from_secs(5)));
         let mask = if hitch.is_some() || snapshot {
             super::perf::ALL_ITEMS
-        } else if matches!(super::perf::state(), 1 | 2) {
+        } else if matches!(super::perf::state(), super::perf::COMPACT | super::perf::FULL) {
             super::perf::items()
         } else {
             0
@@ -311,7 +320,15 @@ impl Sampler {
     /// The figures since the last sample (`None` at the first).
     fn sample(&mut self) -> Option<Figures> {
         let now = Instant::now();
-        let threads = threads();
+        // The strip needs only GetProcessTimes. Keep thread details for logs and charts.
+        let threads = if super::perf::state() == super::perf::STRIP
+            && !crate::perflog::on()
+            && !tracing::enabled!(tracing::Level::INFO)
+        {
+            Vec::new()
+        } else {
+            threads()
+        };
         let process = process_time();
         let before = std::mem::replace(&mut self.times, threads.iter().copied().collect());
         let process_before = std::mem::replace(&mut self.process, process);
