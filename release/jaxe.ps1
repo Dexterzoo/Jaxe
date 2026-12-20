@@ -6024,6 +6024,39 @@ function Initialize-ProfileHardware {
     if ($s.ProfileRules -eq 'Classic') { $script:hw = $script:classicHardware }
 }
 
+# PowerShell's localized exception text can include the entire command and path.
+# Keep only the failing command, parameter and line for a support report.
+function Get-LauncherParameterError($exception, $invocation, $stage) {
+    for ($ex = $exception; $ex; $ex = $ex.InnerException) {
+        $record = $ex.ErrorRecord
+        if ($ex -is [Management.Automation.ParameterBindingException]) {
+            $reason = 'binding'
+            if ($ex.ParameterName -match '^[a-z][a-z0-9]{0,63}$') { $reason += " -$($ex.ParameterName)" }
+        } elseif ($ex.NativeErrorCode -eq 87 -or $record.Exception.NativeErrorCode -eq 87 -or
+                  ($ex -is [IO.IOException] -and $ex.HResult -eq -2147024809) -or
+                  ($record.Exception -is [IO.IOException] -and $record.Exception.HResult -eq -2147024809)) {
+            # ERROR_INVALID_PARAMETER, also wrapped as an IO error (0x80070057).
+            # Ordinary ArgumentException uses the same HRESULT.
+            $reason = 'win32=87'
+        } else { continue }
+        if ($record.InvocationInfo) { $invocation = $record.InvocationInfo }
+        $command = $invocation.MyCommand.Name
+        if ($command -notmatch '^[a-z]+-[a-z][a-z0-9]{0,63}$') { $command = 'unknown' }
+        $line = if ($invocation.ScriptLineNumber) { $invocation.ScriptLineNumber } else { 'unknown' }
+        $details = "$stage $command $reason line=$line PowerShell=$($PSVersionTable.PSVersion)"
+        try {
+            $dir = [IO.Directory]::CreateDirectory((Join-Path $Root 'logs\launcher'))
+            [IO.File]::WriteAllText((Join-Path $dir.FullName 'last-error.txt'), "$([DateTime]::UtcNow.ToString('o')) $details")
+        } catch { Write-Verbose 'Could not save launcher diagnostics' }
+        # Startup can fail before the language tables are loaded.
+        $hint = 'PowerShell could not run a launcher command. Check that the drive is available. Extract the full Jaxe ZIP to a new writable folder and retry. If it happens again, report the details below.'
+        if ($script:i18n -and $s -and (Get-Command TL -CommandType Function -ErrorAction SilentlyContinue)) {
+            $hint = TL 'msg.parameterError' $hint
+        }
+        return "$hint`n`n$details"
+    }
+}
+
 # ---------- window ----------
 try {
 $hw = Get-Hardware
@@ -6333,6 +6366,7 @@ msg.slotSaved|Opciones actuales guardadas en la ranura {0}.
 msg.slotLoaded|Ranura {0} cargada.
 msg.slotEmpty|La ranura {0} est\u00e1 vac\u00eda. Configura todo a tu gusto y pulsa antes Guardar ranura {0}.
 msg.slotFail|No se pudo guardar la ranura: {0}
+msg.parameterError|PowerShell no pudo ejecutar un comando del lanzador. Comprueba que la unidad est\u00e9 disponible. Extrae el ZIP completo de Jaxe en una carpeta nueva con permiso de escritura y vuelve a intentarlo. Si se repite, incluye estos datos en tu informe.
 ui.close|Cerrar
 ctl.title|Controles - teclado, rat\u00f3n y atajos
 ctl.note|Distribuci\u00f3n predeterminada (v2026.12.09.2) para la disposici\u00f3n de mando 1/3. Reasigna en vivo en el juego con F10 -> Controls (F10 -> Controls -> Reset restaura los valores predeterminados) o edita bin\\bindings.ini (teclas separadas por comas).
@@ -6673,6 +6707,7 @@ msg.slotSaved|Choix actuels enregistr\u00e9s dans l'emplacement {0}.
 msg.slotLoaded|Emplacement {0} charg\u00e9.
 msg.slotEmpty|L'emplacement {0} est vide. R\u00e9glez tout \u00e0 votre go\u00fbt, puis cliquez d'abord sur Enregistrer l'emplacement {0}.
 msg.slotFail|Impossible d'enregistrer l'emplacement : {0}
+msg.parameterError|PowerShell n\u2019a pas pu ex\u00e9cuter une commande du lanceur. V\u00e9rifiez que le lecteur est accessible. Extrayez tout le ZIP de Jaxe dans un nouveau dossier accessible en \u00e9criture et r\u00e9essayez. Si le probl\u00e8me persiste, joignez les d\u00e9tails ci-dessous \u00e0 votre rapport.
 ui.close|Fermer
 ctl.title|Commandes - clavier, souris et raccourcis
 ctl.note|Disposition par d\u00e9faut (v2026.12.09.2) pour la disposition de manette 1/3. R\u00e9assignez en direct en jeu via F10 -> Controls (F10 -> Controls -> Reset r\u00e9tablit les valeurs par d\u00e9faut) ou modifiez bin\\bindings.ini (touches s\u00e9par\u00e9es par des virgules).
@@ -7012,6 +7047,7 @@ msg.slotSaved|Escolhas atuais salvas no Slot {0}.
 msg.slotLoaded|Slot {0} carregado.
 msg.slotEmpty|O Slot {0} est\u00e1 vazio. Configure tudo do seu jeito e clique antes em Salvar Slot {0}.
 msg.slotFail|N\u00e3o foi poss\u00edvel salvar o slot: {0}
+msg.parameterError|O PowerShell n\u00e3o conseguiu executar um comando do inicializador. Verifique se a unidade est\u00e1 dispon\u00edvel. Extraia todo o ZIP do Jaxe em uma nova pasta com permiss\u00e3o de grava\u00e7\u00e3o e tente novamente. Se o erro persistir, inclua os dados abaixo no relat\u00f3rio.
 ui.close|Fechar
 ctl.title|Controles - teclado, mouse e atalhos
 ctl.note|Layout padr\u00e3o (v2026.12.09.2) para o layout de controle 1/3. Reatribua ao vivo no jogo com F10 -> Controls (F10 -> Controls -> Reset restaura o padr\u00e3o) ou edite bin\\bindings.ini (teclas separadas por v\u00edrgula).
@@ -7250,6 +7286,7 @@ msg.slotSaved|\u5df2\u5c06\u5f53\u524d\u9009\u62e9\u4fdd\u5b58\u5230\u5b58\u6863
 msg.slotLoaded|\u5df2\u8bfb\u53d6\u5b58\u6863\u69fd {0}\u3002
 msg.slotEmpty|\u5b58\u6863\u69fd {0} \u4e3a\u7a7a\u3002\u8bf7\u5148\u6309\u559c\u597d\u8bbe\u7f6e\u597d\uff0c\u518d\u70b9\u51fb\u201c\u4fdd\u5b58 \u5b58\u6863\u69fd {0}\u201d\u3002
 msg.slotFail|\u65e0\u6cd5\u4fdd\u5b58\u5b58\u6863\u69fd\uff1a{0}
+msg.parameterError|PowerShell \u65e0\u6cd5\u6267\u884c\u542f\u52a8\u5668\u547d\u4ee4\u3002\u8bf7\u68c0\u67e5\u9a71\u52a8\u5668\u662f\u5426\u53ef\u7528\u3002\u5c06 Jaxe ZIP \u538b\u7f29\u5305\u5b8c\u6574\u89e3\u538b\u5230\u4e00\u4e2a\u65b0\u7684\u53ef\u5199\u6587\u4ef6\u5939\uff0c\u7136\u540e\u91cd\u8bd5\u3002\u5982\u679c\u95ee\u9898\u518d\u6b21\u51fa\u73b0\uff0c\u8bf7\u5728\u62a5\u544a\u4e2d\u9644\u4e0a\u4ee5\u4e0b\u4fe1\u606f\u3002
 ui.close|\u5173\u95ed
 ctl.title|\u64cd\u4f5c - \u952e\u76d8\u3001\u9f20\u6807\u4e0e\u5feb\u6377\u952e
 ctl.open|\u6253\u5f00 bindings.ini
@@ -7592,6 +7629,7 @@ msg.slotSaved|\u5df2\u5c07\u76ee\u524d\u7684\u9078\u64c7\u5132\u5b58\u5230\u5b58
 msg.slotLoaded|\u5df2\u8b80\u53d6\u5b58\u6a94\u69fd {0}\u3002
 msg.slotEmpty|\u5b58\u6a94\u69fd {0} \u662f\u7a7a\u7684\u3002\u8acb\u5148\u4f9d\u559c\u597d\u8a2d\u5b9a\u597d\uff0c\u518d\u9ede\u64ca\u300c\u5132\u5b58 \u5b58\u6a94\u69fd {0}\u300d\u3002
 msg.slotFail|\u7121\u6cd5\u5132\u5b58\u5b58\u6a94\u69fd\uff1a{0}
+msg.parameterError|PowerShell \u7121\u6cd5\u57f7\u884c\u555f\u52d5\u5668\u547d\u4ee4\u3002\u8acb\u78ba\u8a8d\u78c1\u789f\u6a5f\u53ef\u7528\u3002\u5c07 Jaxe ZIP \u58d3\u7e2e\u6a94\u5b8c\u6574\u89e3\u58d3\u7e2e\u5230\u65b0\u7684\u53ef\u5beb\u5165\u8cc7\u6599\u593e\u5f8c\u518d\u8a66\u4e00\u6b21\u3002\u5982\u679c\u554f\u984c\u518d\u6b21\u767c\u751f\uff0c\u8acb\u5728\u56de\u5831\u6642\u9644\u4e0a\u4e0b\u5217\u8cc7\u8a0a\u3002
 ui.close|\u95dc\u9589
 ctl.title|\u64cd\u4f5c - \u9375\u76e4\u3001\u6ed1\u9f20\u8207\u5feb\u901f\u9375
 ctl.open|\u958b\u555f bindings.ini
@@ -7935,6 +7973,7 @@ msg.slotSaved|\ud604\uc7ac \uc120\ud0dd\uc744 \uc2ac\ub86f {0}\uc5d0 \uc800\uc7a
 msg.slotLoaded|\uc2ac\ub86f {0}\uc744(\ub97c) \ubd88\ub7ec\uc654\uc2b5\ub2c8\ub2e4.
 msg.slotEmpty|\uc2ac\ub86f {0}\uc774(\uac00) \ube44\uc5b4 \uc788\uc2b5\ub2c8\ub2e4. \uc6d0\ud558\ub294 \ub300\ub85c \uc124\uc815\ud55c \ub4a4 \uba3c\uc800 \u201c\uc800\uc7a5 \uc2ac\ub86f {0}\u201d\uc744(\ub97c) \ud074\ub9ad\ud558\uc138\uc694.
 msg.slotFail|\uc2ac\ub86f\uc744 \uc800\uc7a5\ud558\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4: {0}
+msg.parameterError|PowerShell\uc5d0\uc11c \ub7f0\ucc98 \uba85\ub839\uc744 \uc2e4\ud589\ud560 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4. \ub4dc\ub77c\uc774\ube0c\ub97c \uc0ac\uc6a9\ud560 \uc218 \uc788\ub294\uc9c0 \ud655\uc778\ud558\uc138\uc694. \uc4f0\uae30 \uad8c\ud55c\uc774 \uc788\ub294 \uc0c8 \ud3f4\ub354\uc5d0 Jaxe ZIP \ud30c\uc77c \uc804\uccb4\ub97c \uc555\ucd95 \ud574\uc81c\ud55c \ud6c4 \ub2e4\uc2dc \uc2dc\ub3c4\ud558\uc138\uc694. \ubb38\uc81c\uac00 \ubc18\ubcf5\ub418\uba74 \uc544\ub798 \uc815\ubcf4\ub97c \ucca8\ubd80\ud574 \uc2e0\uace0\ud574 \uc8fc\uc138\uc694.
 ui.close|\ub2eb\uae30
 ctl.title|\uc870\uc791 - \ud0a4\ubcf4\ub4dc, \ub9c8\uc6b0\uc2a4, \ub2e8\ucd95\ud0a4
 ctl.open|bindings.ini \uc5f4\uae30
@@ -8277,6 +8316,7 @@ msg.slotSaved|\u73fe\u5728\u306e\u9078\u629e\u3092\u30b9\u30ed\u30c3\u30c8 {0} \
 msg.slotLoaded|\u30b9\u30ed\u30c3\u30c8 {0} \u3092\u8aad\u307f\u8fbc\u307f\u307e\u3057\u305f\u3002
 msg.slotEmpty|\u30b9\u30ed\u30c3\u30c8 {0} \u306f\u7a7a\u3067\u3059\u3002\u597d\u307f\u306b\u8a2d\u5b9a\u3057\u3066\u304b\u3089\u3001\u5148\u306b\u300c\u30bb\u30fc\u30d6 \u30b9\u30ed\u30c3\u30c8 {0}\u300d\u3092\u30af\u30ea\u30c3\u30af\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 msg.slotFail|\u30b9\u30ed\u30c3\u30c8\u3092\u4fdd\u5b58\u3067\u304d\u307e\u305b\u3093\u3067\u3057\u305f: {0}
+msg.parameterError|PowerShell \u3067\u30e9\u30f3\u30c1\u30e3\u30fc\u306e\u30b3\u30de\u30f3\u30c9\u3092\u5b9f\u884c\u3067\u304d\u307e\u305b\u3093\u3067\u3057\u305f\u3002\u30c9\u30e9\u30a4\u30d6\u304c\u5229\u7528\u53ef\u80fd\u304b\u78ba\u8a8d\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u66f8\u304d\u8fbc\u307f\u53ef\u80fd\u306a\u65b0\u3057\u3044\u30d5\u30a9\u30eb\u30c0\u30fc\u306b Jaxe \u306e ZIP \u30d5\u30a1\u30a4\u30eb\u3092\u3059\u3079\u3066\u5c55\u958b\u3057\u3001\u518d\u8a66\u884c\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u518d\u767a\u3059\u308b\u5834\u5408\u306f\u3001\u4ee5\u4e0b\u306e\u60c5\u5831\u3092\u6dfb\u3048\u3066\u5831\u544a\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 ui.close|\u9589\u3058\u308b
 ctl.title|\u64cd\u4f5c - \u30ad\u30fc\u30dc\u30fc\u30c9\u3001\u30de\u30a6\u30b9\u3001\u30db\u30c3\u30c8\u30ad\u30fc
 ctl.open|bindings.ini \u3092\u958b\u304f
@@ -8620,6 +8660,7 @@ msg.slotSaved|\u0422\u0435\u043a\u0443\u0449\u0438\u0439 \u0432\u044b\u0431\u043
 msg.slotLoaded|\u0421\u043b\u043e\u0442 {0} \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d.
 msg.slotEmpty|\u0421\u043b\u043e\u0442 {0} \u043f\u0443\u0441\u0442. \u041d\u0430\u0441\u0442\u0440\u043e\u0439\u0442\u0435 \u0432\u0441\u0451 \u043a\u0430\u043a \u043d\u0443\u0436\u043d\u043e, \u0437\u0430\u0442\u0435\u043c \u0441\u043d\u0430\u0447\u0430\u043b\u0430 \u043d\u0430\u0436\u043c\u0438\u0442\u0435 \u00ab\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u043b\u043e\u0442 {0}\u00bb.
 msg.slotFail|\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0441\u043b\u043e\u0442: {0}
+msg.parameterError|PowerShell \u043d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0432\u044b\u043f\u043e\u043b\u043d\u0438\u0442\u044c \u043a\u043e\u043c\u0430\u043d\u0434\u0443 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430. \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u043e\u0441\u0442\u044c \u0434\u0438\u0441\u043a\u0430. \u041f\u043e\u043b\u043d\u043e\u0441\u0442\u044c\u044e \u0440\u0430\u0441\u043f\u0430\u043a\u0443\u0439\u0442\u0435 ZIP-\u0430\u0440\u0445\u0438\u0432 Jaxe \u0432 \u043d\u043e\u0432\u0443\u044e \u043f\u0430\u043f\u043a\u0443 \u0441 \u043f\u0440\u0430\u0432\u043e\u043c \u0437\u0430\u043f\u0438\u0441\u0438 \u0438 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435 \u043f\u043e\u043f\u044b\u0442\u043a\u0443. \u0415\u0441\u043b\u0438 \u043e\u0448\u0438\u0431\u043a\u0430 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0441\u044f, \u043f\u0440\u0438\u043b\u043e\u0436\u0438\u0442\u0435 \u043a \u043e\u0442\u0447\u0451\u0442\u0443 \u0441\u0432\u0435\u0434\u0435\u043d\u0438\u044f \u043d\u0438\u0436\u0435.
 ui.close|\u0417\u0430\u043a\u0440\u044b\u0442\u044c
 ctl.title|\u0423\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u0435 - \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0430, \u043c\u044b\u0448\u044c \u0438 \u0433\u043e\u0440\u044f\u0447\u0438\u0435 \u043a\u043b\u0430\u0432\u0438\u0448\u0438
 ctl.open|\u041e\u0442\u043a\u0440\u044b\u0442\u044c bindings.ini
@@ -8962,6 +9003,7 @@ msg.slotSaved|Aktuelle Auswahl in Slot {0} gespeichert.
 msg.slotLoaded|Slot {0} geladen.
 msg.slotEmpty|Slot {0} ist leer. Stell alles nach Wunsch ein und klicke zuerst auf \u201eSpeichern Slot {0}\u201c.
 msg.slotFail|Slot konnte nicht gespeichert werden: {0}
+msg.parameterError|PowerShell konnte einen Launcher-Befehl nicht ausf\u00fchren. Pr\u00fcfe, ob das Laufwerk verf\u00fcgbar ist. Entpacke die gesamte ZIP-Datei von Jaxe in einen neuen Ordner mit Schreibzugriff und versuche es erneut. Wenn der Fehler erneut auftritt, melde ihn mit den folgenden Angaben.
 ui.close|Schlie\u00dfen
 ctl.title|Steuerung - Tastatur, Maus und Hotkeys
 ctl.open|bindings.ini \u00f6ffnen
@@ -9412,6 +9454,7 @@ msg.slotSaved|Ge\u00e7erli se\u00e7imler Yuva {0}'a kaydedildi.
 msg.slotLoaded|Yuva {0} y\u00fcklendi.
 msg.slotEmpty|Yuva {0} bo\u015f. Ayarlar\u0131 istedi\u011fin gibi yap, sonra \u00f6nce Yuva {0}'\u0131 Kaydet'e t\u0131kla.
 msg.slotFail|Yuva kaydedilemedi: {0}
+msg.parameterError|PowerShell bir ba\u015flat\u0131c\u0131 komutunu \u00e7al\u0131\u015ft\u0131ramad\u0131. S\u00fcr\u00fcc\u00fcn\u00fcn eri\u015filebilir oldu\u011funu kontrol edin. Jaxe ZIP dosyas\u0131n\u0131n tamam\u0131n\u0131 yazma izniniz olan yeni bir klas\u00f6re \u00e7\u0131kar\u0131p yeniden deneyin. Sorun tekrarlan\u0131rsa raporunuza a\u015fa\u011f\u0131daki bilgileri ekleyin.
 ctl.note|Kumanda d\u00fczeni 1/3 i\u00e7in varsay\u0131lan d\u00fczen (v2026.12.09.2). Oyun i\u00e7inde F10 -> Controls ile canl\u0131 yeniden ata (F10 -> Controls -> Reset varsay\u0131lanlar\u0131 geri getirir) veya bin\\bindings.ini dosyas\u0131n\u0131 d\u00fczenle (virg\u00fclle ayr\u0131lm\u0131\u015f tu\u015flar).
 ctl.noBindings|bindings.ini hen\u00fcz olu\u015fturulmad\u0131. Oyunda bir tu\u015fu de\u011fi\u015ftirdi\u011finde (F10 > Controls) ya da bu s\u00fcr\u00fcmle oyunun ilk a\u00e7\u0131l\u0131\u015f\u0131ndan sonra bin klas\u00f6r\u00fcnde belirir.
 sw.title|Anahtarlar - JAXE_ ba\u015fvurusu
@@ -16123,9 +16166,13 @@ $script:uiWin.Add_ContentRendered({
 $script:uiApp.Add_DispatcherUnhandledException({
     param($snd, $ev)
     $ev.Handled = $true
-    $ex = $ev.Exception; while ($ex.InnerException -and $ex -is [Management.Automation.MethodInvocationException]) { $ex = $ex.InnerException }
-    $pos = ''; try { if ($ex.ErrorRecord) { $pos = "`n`n" + $ex.ErrorRecord.InvocationInfo.PositionMessage } } catch { }
-    try { Show-Msg ("Something went wrong:`n`n" + $ex.Message + $pos) 'OK' 'Error' | Out-Null } catch { }
+    $hint = Get-LauncherParameterError $ev.Exception $null 'window'
+    if (!$hint) {
+        $ex = $ev.Exception; while ($ex.InnerException -and $ex -is [Management.Automation.MethodInvocationException]) { $ex = $ex.InnerException }
+        $pos = ''; try { if ($ex.ErrorRecord) { $pos = "`n`n" + $ex.ErrorRecord.InvocationInfo.PositionMessage } } catch { }
+        $hint = "Something went wrong:`n`n" + $ex.Message + $pos
+    }
+    try { Show-Msg $hint 'OK' 'Error' | Out-Null } catch { }
 })
 
 $script:ready = $true
@@ -16145,6 +16192,8 @@ $script:uiWin.Show()
 [Environment]::Exit(0)
 
 } catch {
-    [void][Windows.Forms.MessageBox]::Show("The launcher hit an error:`n`n$($_.Exception.Message)`n`n$($_.InvocationInfo.PositionMessage)", 'jaxe', 'OK', 'Error')
+    $hint = Get-LauncherParameterError $_.Exception $_.InvocationInfo 'startup'
+    if (!$hint) { $hint = "The launcher hit an error:`n`n$($_.Exception.Message)`n`n$($_.InvocationInfo.PositionMessage)" }
+    [void][Windows.Forms.MessageBox]::Show($hint, 'jaxe', 'OK', 'Error')
     [Environment]::Exit(1)
 }

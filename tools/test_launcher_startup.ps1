@@ -87,7 +87,8 @@ $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path -Literal
 if ($errors) { throw $errors[0] }
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-    $n.Name -in 'Read-TitleInfo','Set-Title','Get-Hardware','Get-GpuGeneration','Get-CpuLayout','Get-SeriesProfile','Get-Series','Save-Settings'
+    $n.Name -in 'Read-TitleInfo','Set-Title','Get-Hardware','Get-GpuGeneration','Get-CpuLayout','Get-SeriesProfile','Get-Series','Save-Settings',
+        'Get-LauncherParameterError','TL'
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
 
 # A wildcard match can either miss the file or silently use a sibling install.
@@ -117,6 +118,47 @@ foreach ($node in $ast.FindAll({param($n)
         . ([scriptblock]::Create($versionNode.Extent.Text))
         if ($Version -ne '2026.12.09.2') { throw 'Lost legacy version correction' }
         'PASS version and settings isolated across neighboring installs'
+
+        # A missing drive leaves Set-Content without its dynamic Encoding parameter.
+        # Exercise the window callback without opening a dialog or starting the game.
+        $handler = $ast.Find({param($n)
+            $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and
+            $n.Member.Value -eq 'Add_DispatcherUnhandledException'
+        }, $true)
+        $onError = $handler.Arguments[0].ScriptBlock.GetScriptBlock()
+        function Show-Msg($text) { $script:dialog = $text }
+        $script:Ini = 'MissingJaxeDrive:\private-folder\jaxe.ini'
+        try { Save-Settings ([ordered]@{ FrameRate='30' }); throw 'Expected a binding failure' }
+        catch [Management.Automation.ParameterBindingException] { $failure = $_ }
+        $eventArgs = [pscustomobject]@{ Handled=$false; Exception=$failure.Exception }
+        & $onError $null $eventArgs
+        $file = "$Root\logs\launcher\last-error.txt"
+        if (!$eventArgs.Handled -or $dialog -notmatch 'ZIP' -or ![IO.File]::Exists($file)) {
+            throw 'Missing launcher recovery advice or diagnostic'
+        }
+        $line = $failure.InvocationInfo.ScriptLineNumber
+        $details = [IO.File]::ReadAllText($file)
+        if ($details -notmatch "window.*Set-Content.*Encoding.*line=$line\b" -or
+            "$details $dialog" -match 'private-folder|FrameRate|Save-Settings|MissingJaxeDrive') {
+            throw 'Missing binding details or exposed the failing script'
+        }
+        $script:i18n = @{Test=@{'msg.parameterError'='Localized advice'}}
+        $s = @{Language='Test'}
+        $wrapped = [Exception]::new('private-folder', $failure.Exception)
+        $text = Get-LauncherParameterError $wrapped $null 'startup'
+        if ($text -notmatch '^Localized advice' -or $text -notmatch 'startup.*Set-Content.*Encoding') {
+            throw 'Lost localized startup advice or wrapped binding details'
+        }
+        # A read-only installation must still show the recovery message.
+        $Root = "$neighbor\jaxe.ini"
+        $text = Get-LauncherParameterError ([ComponentModel.Win32Exception]::new(87)) $null 'window'
+        if ($text -notmatch 'win32=87') { throw 'Lost invalid parameter with unavailable log directory' }
+        $text = Get-LauncherParameterError ([IO.IOException]::new('private-folder', -2147024809)) $null 'window'
+        if ($text -notmatch 'win32=87' -or $text -match 'private-folder') { throw 'Lost Windows IO error 87' }
+        $eventArgs.Exception = [ArgumentException]::new('ordinary failure')
+        & $onError $null $eventArgs
+        if ($dialog -notmatch 'ordinary failure') { throw 'Hid an unrelated error' }
+        'PASS parameter diagnostics, localization, unavailable log and ordinary error'
     } finally {
         if ([IO.Path]::GetDirectoryName($fixture) -eq $env:TEMP.TrimEnd('\') -and [IO.Path]::GetFileName($fixture) -match '^jx-path-[a-f0-9]{32}$') {
             Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue
@@ -188,7 +230,7 @@ if ([regex]::Matches($source, '(?m)^g\.FasterMP server browser \(when enabled\)\
     $failures += 'Missing translation or stale multiplayer instructions'
 }
 foreach ($line in ($source -split '\r?\n')) {
-    if ($line -match '^(?:msg\.(?:softwareAdapter|shaderFolder|d3dRuntime|unsupportedBuild|commitLimit)|g\.FasterMP[^|]*|ui\.folderMissing|sw\.JAXE_FIRST_PERSON)\|(.*)$') {
+    if ($line -match '^(?:msg\.(?:softwareAdapter|shaderFolder|d3dRuntime|unsupportedBuild|commitLimit|parameterError)|g\.FasterMP[^|]*|ui\.folderMissing|sw\.JAXE_FIRST_PERSON)\|(.*)$') {
         [void][regex]::Unescape($Matches[1])
     }
 }
