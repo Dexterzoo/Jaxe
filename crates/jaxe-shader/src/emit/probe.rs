@@ -31,7 +31,7 @@ const BOTH: Passes = Passes {
 
 // Entries require a matched drive, frame tails, stability and separate
 // lighting and motion checks on this adapter with this effective mask.
-// Unknown adapters, changed masks and unqualified combinations stay on BASE.
+// Exact per-adapter decisions take precedence over the family default.
 struct Profile {
     adapter: &'static str,
     mask: u32,
@@ -40,21 +40,35 @@ struct Profile {
 
 const VERIFIED: &[Profile] = &[];
 
-fn automatic(profiles: &[Profile], adapter: &str, mask: u32) -> Passes {
+// Only the launcher's stable RX 6000 mask. A custom optimizer or a host
+// capability fallback must not silently opt into the family trial.
+const RX6000_MASK: u32 = 196_863;
+
+fn automatic(profiles: &[Profile], adapter: &str, mask: u32, rx6000: bool) -> Passes {
+    let default = if rx6000 && mask == RX6000_MASK {
+        PLACE
+    } else {
+        BASE
+    };
     profiles
         .iter()
         .find(|p| p.adapter.eq_ignore_ascii_case(adapter.trim()) && p.mask == mask)
-        .map_or(BASE, |p| p.passes)
+        .map_or(default, |p| p.passes)
 }
 
 static HOST: OnceLock<Passes> = OnceLock::new();
 
 /// Called with the actual DXGI adapter after setting vendor, RDNA and
 /// native-half support and before opening the shader cache.
-pub fn set_probe_adapter(name: &str, rdna: bool) {
+pub fn set_probe_adapter(name: &str, rdna: bool, rx6000: bool) {
     let _ = HOST.get_or_init(|| {
         if rdna {
-            automatic(VERIFIED, name.trim_end_matches('\0'), super::shader_opt())
+            automatic(
+                VERIFIED,
+                name.trim_end_matches('\0'),
+                super::shader_opt(),
+                rx6000,
+            )
         } else {
             BASE
         }
@@ -107,16 +121,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_requires_the_measured_adapter_and_mask() {
+    fn exact_profiles_override_the_family_only_for_the_matching_mask() {
         let profiles = [Profile {
             adapter: "Test Radeon",
-            mask: 16711935,
-            passes: BOTH,
+            mask: RX6000_MASK,
+            passes: BASE,
         }];
-        assert_eq!(automatic(&profiles, "test radeon ", 16711935), BOTH);
-        assert_eq!(automatic(&profiles, "Test Radeon", 196863), BASE);
-        assert_eq!(automatic(&profiles, "Other Radeon", 16711935), BASE);
-        assert_eq!(automatic(&[], "Test Radeon", 16711935), BASE);
+        assert_eq!(
+            automatic(&profiles, "test radeon ", RX6000_MASK, true),
+            BASE
+        );
+        assert_eq!(
+            automatic(&profiles, "Other Radeon", RX6000_MASK, true),
+            PLACE
+        );
+        assert_eq!(automatic(&profiles, "Test Radeon", 16711935, true), BASE);
+    }
+
+    #[test]
+    fn auto_uses_only_place_on_rx6000_with_the_stable_mask() {
+        let adapter = "AMD Radeon RX 6600";
+        let auto = automatic(VERIFIED, adapter, RX6000_MASK, true);
+        assert_eq!(auto, PLACE);
+        assert_eq!(requested(Some("auto"), auto), PLACE);
+        assert_eq!(requested(Some("base"), auto), BASE);
+        assert_eq!(automatic(VERIFIED, "RX 7600", RX6000_MASK, false), BASE);
+        assert_eq!(automatic(VERIFIED, "", RX6000_MASK, false), BASE);
+        for mask in [0, RX6000_MASK & !super::super::OPT_NATIVE_F16, 16_716_031] {
+            assert_eq!(automatic(VERIFIED, adapter, mask, true), BASE);
+        }
     }
 
     #[test]

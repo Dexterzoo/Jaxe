@@ -32,7 +32,7 @@ struct Kept {
 }
 
 const KEPT: &[Kept] = &[
-    // The opt-in probe variants key their sources and selected passes in
+    // The probe variants key their sources and selected passes in
     // rules_for. Ordinary translations retain the v2026.12.20.1 fingerprint.
     Kept {
         path: "emit/bitcode/opt.rs",
