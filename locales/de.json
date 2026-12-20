@@ -418,6 +418,8 @@
     "setting.weapon_max_texture_quality.label": "Waffen-Texturen",
     "setting.world_height_shadow_quality.about": "Qualität der Welt-Höhenkarten-Schatten.",
     "setting.world_height_shadow_quality.label": "Höhenkarten-Schatten",
+    "status.antilag_guard": "Anti-Lag 2 pausiert nach wiederholten Hängern. Zum Zurücksetzen neu starten.",
+    "status.antilag_refused": "Anti-Lag 2 gestoppt. Der Treiber lehnte das Abschalten ab.",
     "status.antilag_missing": "Anti-Lag 2 angefordert, aber der Treiber hat es nicht (nur AMD-Karten).",
     "status.antilag_on": "Anti-Lag 2 ist im Treiber aktiv.",
     "status.borderless_off": "Ein Fenster mit Rahmen.",

@@ -582,6 +582,12 @@ fn ours_status(target: Target) -> String {
         Target::FsrVersion => jaxe_gpu::dlss::status(),
         Target::FrameGen => jaxe_gpu::dlssfg::line_status(),
         Target::Ultrawide | Target::InterfaceColour => String::new(),
+        Target::AntiLag if jaxe_gpu::antilag::driver_disable_failed() => {
+            jaxe_core::i18n::text("status.antilag_refused").to_owned()
+        }
+        Target::AntiLag if jaxe_gpu::antilag::guard_tripped() => {
+            jaxe_core::i18n::text("status.antilag_guard").to_owned()
+        }
         Target::AntiLag => match jaxe_gpu::antilag::state() {
             (true, true, _) => jaxe_core::i18n::text("status.antilag_on").to_owned(),
             (true, false, _) => jaxe_core::i18n::text("status.antilag_missing").to_owned(),

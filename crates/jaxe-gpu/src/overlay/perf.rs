@@ -1493,6 +1493,8 @@ mod sampler {
                 // Anti-Lag 2: on, with the driver's per-frame updates (they grow while it works, in the world only: the
                 // update runs at the start of each simulation tick).
                 let al = match crate::antilag::status() {
+                    _ if crate::antilag::driver_disable_failed() => ("OFF FAILED".to_owned(), Tone::Dim),
+                    _ if crate::antilag::guard_tripped() => ("OFF (GUARD)".to_owned(), Tone::Dim),
                     (true, true, n) => (format!("ON ({n})"), Tone::Rgb(GENERATED)),
                     (true, false, _) => ("NOT IN DRIVER".to_owned(), Tone::Dim),
                     _ => ("OFF".to_owned(), Tone::Dim),

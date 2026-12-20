@@ -417,6 +417,8 @@
     "setting.weapon_max_texture_quality.label": "武器紋理上限",
     "setting.world_height_shadow_quality.about": "世界高度圖陰影品質。",
     "setting.world_height_shadow_quality.label": "高度圖陰影品質",
+    "status.antilag_guard": "多次卡頓後已暫停 Anti-Lag 2。請重新啟動遊戲以恢復。",
+    "status.antilag_refused": "Anti-Lag 2 更新已停止。驅動程式拒絕關閉。",
     "status.antilag_missing": "已要求 Anti-Lag 2，但驅動程式不支援（僅限 AMD 顯示卡）。",
     "status.antilag_on": "驅動程式中 Anti-Lag 2 已開啟。",
     "status.borderless_off": "有邊框的視窗。",

@@ -415,6 +415,8 @@
     "setting.weapon_max_texture_quality.label": "Silah doku sınırı",
     "setting.world_height_shadow_quality.about": "Dünya yükseklik haritası gölge kalitesi.",
     "setting.world_height_shadow_quality.label": "Yükseklik gölgeleri",
+    "status.antilag_guard": "Tekrarlanan takılmalar nedeniyle Anti-Lag 2 duraklatıldı. Sıfırlamak için yeniden başlatın.",
+    "status.antilag_refused": "Anti-Lag 2 güncellemeleri durdu. Sürücü kapatma isteğini reddetti.",
     "status.antilag_missing": "Anti-Lag 2 istendi ama sürücüde yok (yalnızca AMD kartlar).",
     "status.antilag_on": "Anti-Lag 2 sürücüde açık.",
     "status.borderless_off": "Çerçeveli pencere.",

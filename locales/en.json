@@ -415,6 +415,8 @@
     "setting.weapon_max_texture_quality.label": "Weapon texture limit",
     "setting.world_height_shadow_quality.about": "Quality of the world height-map shadows.",
     "setting.world_height_shadow_quality.label": "Height-map shadow quality",
+    "status.antilag_guard": "Anti-Lag 2 paused after repeated stalls. Restart to reset.",
+    "status.antilag_refused": "Anti-Lag 2 updates stopped. The driver refused to turn it off.",
     "status.antilag_missing": "Anti-Lag 2 asked for, but the driver has none (AMD cards only).",
     "status.antilag_on": "Anti-Lag 2 is on in the driver.",
     "status.borderless_off": "A window with its frame.",

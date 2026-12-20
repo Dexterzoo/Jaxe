@@ -418,6 +418,8 @@
     "setting.weapon_max_texture_quality.label": "Textures armes",
     "setting.world_height_shadow_quality.about": "Qualité des ombres de carte de hauteur.",
     "setting.world_height_shadow_quality.label": "Ombres relief monde",
+    "status.antilag_guard": "Anti-Lag 2 suspendu après plusieurs blocages. Redémarrez pour réinitialiser.",
+    "status.antilag_refused": "Mises à jour Anti-Lag 2 arrêtées. Le pilote a refusé la désactivation.",
     "status.antilag_missing": "Anti-Lag 2 demandé, mais le pilote ne l'a pas (cartes AMD seulement).",
     "status.antilag_on": "Anti-Lag 2 est actif dans le pilote.",
     "status.borderless_off": "Fenêtre avec son cadre.",
