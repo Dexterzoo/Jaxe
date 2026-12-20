@@ -1031,11 +1031,17 @@ function Get-RebarDetails($result, $system) {
     $tip = @($result.Tip, $os, "Windows boot mode: $($system.Boot)")
     $driver = Get-RebarDriver $result $hw
     $tip += $driver.Text
+    if ($result.Pci) {
+        $tip += "DirectX PCI vendor/device: $($result.Pci)"
+        if ($driver.Name -and $driver.Name -ne $result.Gpu) {
+            $tip += "Windows name for this PCI device: $($driver.Name)"
+        }
+    }
     $notice = @()
     if ($hw.Gpu -and $result.Gpu -and $hw.Gpu -ne $result.Gpu -and $hw.Gpu -ne $driver.Name) {
         $notice += "Jaxe uses $($result.Gpu)"
         $tip += "Launcher profile GPU: $($hw.Gpu). DirectX selected a different adapter."
-    } elseif ($hw.VideoControllers.Count -gt 1) {
+    } elseif ($hw.VideoControllers.Count -gt 1 -or ($result.Pci -and !$driver.Name)) {
         $others = $hw.VideoControllers | Where-Object { $_.Name -notin $result.Gpu,$driver.Name } | ForEach-Object { $_.Name }
         if ($others) { $tip += 'Also detected by Windows: ' + ($others -join ', ') }
     }
@@ -12508,23 +12514,29 @@ function New-RebarButton {
 }
 
 function Set-RebarStatus($result, $system = (Get-RebarSystem), [string]$Failure = 'The GPU check did not return a result.') {
+    # Only a new probe may change the hardware used by Updated profiles.
+    if ($result -and $script:ready -and !$script:Rx6700Test -and (Update-ProfileAdapter $script:updatedHardware $result) -and
+        $s.ProfileRules -eq 'Updated') {
+        Update-ProfileHardware
+        Update-NeuralChoices
+        Show-Tier -FromEdit
+    }
+    $script:barSnapshot = @{ Result=$result; System=$system; Failure=$Failure }
+    Update-RebarDisplay
+}
+
+function Update-RebarDisplay {
+    $result = $script:barSnapshot.Result
     # A missing engine, timeout or failed driver query cannot establish that ReBAR is off.
     if (!$result) {
-        $tip = $Failure
+        $tip = $script:barSnapshot.Failure
         if ($hw.Gpu) { $tip += [Environment]::NewLine + "Launcher GPU: $($hw.Gpu) (DirectX selection unverified)" }
         $result = [pscustomobject]@{
             Label='ReBAR: Check failed'; Tip=$tip; Color='TextBrush'
             State='unknown'; Gpu=$hw.Gpu; Upload='unknown'
         }
     }
-    # Refresh the active hardware without rewriting any saved choices.
-    if ($script:ready -and !$script:Rx6700Test -and (Update-ProfileAdapter $script:updatedHardware $result) -and
-        $s.ProfileRules -eq 'Updated') {
-        Update-ProfileHardware
-        Update-NeuralChoices
-        Show-Tier -FromEdit
-    }
-    $result = Get-RebarDetails $result $system
+    $result = Get-RebarDetails $result $script:barSnapshot.System
     $button = $script:barChip
     $button.Tag = $result
     $button.Label.Text = $result.Label
@@ -15870,6 +15882,8 @@ function Show-Tier([switch]$FromEdit) {
         $script:hw = $active
         Update-ProfileHardware
         Update-NeuralChoices
+        # A retry clears Tag until the new check finishes.
+        if ($script:barChip.Tag -and $script:barSnapshot) { Update-RebarDisplay }
     }
     if ($script:editTimer.IsEnabled) { $script:editTimer.Stop() }
     if ($script:fixExtra -ne $s.Extra) { Update-FixRows }
