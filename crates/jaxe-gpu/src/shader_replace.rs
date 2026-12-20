@@ -471,6 +471,13 @@ const RX6000_SHADOWS: &[(&str, &str, bool)] = &[
     ("c07823591d4c66c0", "fa485cd3ac288e2b", false),
 ];
 
+// Bindings alone cannot distinguish the older packed atlas from a lit byte.
+// Check the file actually selected, which can be a Radeon lighting override.
+fn lit_shadow_file(hash: &str, file: &File) -> bool {
+    let expected = format!("{hash}.compute.dxil {}", blake3::hash(&file.bytes));
+    std::fs::read_to_string(file.path.with_extension("lit-v1")).is_ok_and(|s| s == expected)
+}
+
 fn rx6000_shadow_set(dir: &Path, files: &mut Files) -> Option<()> {
     let main = dir.with_file_name("shader-replace");
     let mut updates = Vec::with_capacity(RX6000_SHADOWS.len());
@@ -495,6 +502,7 @@ fn rx6000_shadow_set(dir: &Path, files: &mut Files) -> Option<()> {
         }
         let (_, new) = load(&path).ok()?;
         if old.bindings != new.bindings
+            || !lit_shadow_file(hash, &new)
             || old.bytes == new.bytes
             || (tracer && (old.views.is_empty() || old.interface.is_none()))
         {
@@ -561,6 +569,10 @@ fn rx6000_incomplete_or_custom_shadows_keep_the_entire_original_set() {
         std::fs::create_dir(folder).unwrap();
         let src = root.join(folder.file_name().unwrap());
         for &(hash, _, tracer) in RX6000_SHADOWS {
+            if folder == &main {
+                let stamp = format!("{hash}.compute.lit-v1");
+                std::fs::copy(src.join(&stamp), folder.join(stamp)).unwrap();
+            }
             for ext in ["dxil", "views", "interface"] {
                 if tracer || ext == "dxil" {
                     let name = format!("{hash}.compute.{ext}");
@@ -576,11 +588,31 @@ fn rx6000_incomplete_or_custom_shadows_keep_the_entire_original_set() {
         assert!(files.values().all(|f| f.path.parent() == Some(&rx)));
     };
     assert!(read(&rx).unwrap().1);
+    assert!(read(&main).unwrap().1);
+    // Keep an otherwise valid denoiser and substitute a stale format stamp.
+    let stamp = main.join("b1eb5db361c10621.compute.lit-v1");
+    let good = std::fs::read(&stamp).unwrap();
+    std::fs::write(&stamp, b"old compiler output").unwrap();
+    check_originals();
+    assert!(read(&main).is_err());
+    std::fs::remove_file(&stamp).unwrap();
+    check_originals();
+    assert!(read(&main).is_err());
+    std::fs::write(stamp, good).unwrap();
+    // Keep the new stamp and substitute valid, incompatible DXIL.
+    let denoiser = main.join("b1eb5db361c10621.compute.dxil");
+    let good = std::fs::read(&denoiser).unwrap();
+    std::fs::copy(rx.join("c07823591d4c66c0.compute.dxil"), &denoiser).unwrap();
+    check_originals();
+    assert!(read(&main).is_err());
+    std::fs::write(denoiser, good).unwrap();
+    assert!(read(&main).unwrap().1);
     // Fail on the last candidate, after validating all five tracers.
     let last = "c07823591d4c66c0.compute.dxil";
     let bytes = std::fs::read(main.join(last)).unwrap();
     std::fs::remove_file(main.join(last)).unwrap();
     check_originals();
+    assert!(read(&main).is_err());
     std::fs::write(main.join(last), bytes).unwrap();
     let views = main.join("07c93bfb77fecebb.compute.views");
     let original = std::fs::read(&views).unwrap();
@@ -605,7 +637,8 @@ fn read(dir: &Path) -> Result<(Files, bool), String> {
     let mut paths: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_file() && !(retire_rt() && retired_rt_file(p)))
+        .filter(|p| p.is_file() && !p.extension().is_some_and(|ext| ext == "lit-v1"))
+        .filter(|p| !(retire_rt() && retired_rt_file(p)))
         .collect();
     // Change only DXIL paths. The root's .views and .interface files
     // must still attach to the same keys, and gather verification stays usable.
@@ -851,7 +884,22 @@ fn read(dir: &Path) -> Result<(Files, bool), String> {
         tracing::info!(updated, "RX 6000 local shadow atlas selection");
         updated
     } else {
-        true
+        let mut count = 0;
+        for &(hash, _, tracer) in RX6000_SHADOWS {
+            if let Some(file) = files.get(&(hash.to_owned(), "compute")) {
+                if !lit_shadow_file(hash, file)
+                    || (tracer && (file.views.is_empty() || file.interface.is_none()))
+                {
+                    return Err(format!("incompatible local shadow shader {hash}. Extract the complete shader-replace folder from this release or rebuild it."));
+                }
+                count += 1;
+            }
+        }
+        // A custom folder with no shadow replacements uses the original encoding.
+        if count != 0 && count != RX6000_SHADOWS.len() {
+            return Err("incomplete local shadow shaders. Restore the complete shader-replace folder.".to_owned());
+        }
+        count != 0
     };
     if crate::lighting_probe::stats::configured() || crate::lighting_probe::guard::enabled() {
         for ((hash, stage), file) in &mut files {

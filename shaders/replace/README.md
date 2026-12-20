@@ -306,3 +306,12 @@ its own cumulative `tested`, `triangle_hits` and `misses_skipping_triangle_reads
 A positive `skipped_delta` means lanes took the miss branch in that interval.
 The counters cover the seven sites per shader that read a triangle record.
 A missing counter line provides no coverage. GPU instrumentation can affect timing.
+
+## Local shadow atlas
+
+Keep the seven local shadow programs and their `*.compute.lit-v1` files together.
+The build records the filename and BLAKE3 digest after compiling each program
+that uses `shadow_atlas_byte.hlsli`, including the two Radeon lighting variants.
+A missing or mismatched stamp prevents a mixed atlas from loading. Restore the
+complete folder or build `jaxe` again. RX 6000 package 3 keeps its original
+seven programs and packed atlas if the standard set fails validation.

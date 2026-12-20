@@ -28,6 +28,9 @@ jaxe-ultrawide.workspace = true
 tracing.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
 
+[build-dependencies]
+blake3.workspace = true
+
 [features]
 default = ["steam-input"]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,

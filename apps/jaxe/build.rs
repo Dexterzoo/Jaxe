@@ -148,6 +148,24 @@ fn dxc() -> PathBuf {
     "dxc".into()
 }
 
+// Tie the atlas format to the actual compiler output, including Radeon
+// variants. Never issue a new stamp for a previously compiled file.
+fn lit_atlas_source(path: &Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|s| s.contains("shadow_atlas_byte.hlsli"))
+}
+
+fn atlas_stamp(path: &Path) -> std::io::Result<String> {
+    let digest = blake3::hash(&std::fs::read(path)?);
+    Ok(format!("{} {digest}", path.file_name().unwrap().to_string_lossy()))
+}
+
+fn atlas_current(source: &Path, output: &Path) -> bool {
+    !lit_atlas_source(source)
+        || atlas_stamp(output).is_ok_and(|expected| {
+            std::fs::read_to_string(output.with_extension("lit-v1")).is_ok_and(|s| s == expected)
+        })
+}
+
 /// One file compiled; written beside the output and renamed, so a reader
 /// never sees half a file, and on failure the old output stays.
 fn compile(
@@ -195,7 +213,13 @@ fn compile(
             String::from_utf8_lossy(&run.stderr)
         ));
     }
-    std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
+    std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))?;
+    if lit_atlas_source(from) {
+        atlas_stamp(to)
+            .and_then(|stamp| std::fs::write(to.with_extension("lit-v1"), stamp))
+            .map_err(|e| format!("{}: {e}", to.display()))?;
+    }
+    Ok(())
 }
 
 fn replacements() {
@@ -255,7 +279,9 @@ fn radeon_lighting(src: &Path, out: &Path) {
         std::fs::create_dir_all(&dest).expect("create Radeon lighting folder");
         let to = dest.join(format!("{hash}.compute.dxil"));
         let stamp = modified(&path).max(newest).max(modified(dxc));
-        if !changed && modified(&to).is_some_and(|made| Some(made) >= stamp) {
+        if !changed && modified(&to).is_some_and(|made| Some(made) >= stamp)
+            && atlas_current(&path, &to)
+        {
             return;
         }
         compile(dxc, src, &path, &to, "cs_6_6", flags).unwrap_or_else(|e| panic!("{e}"));
@@ -376,7 +402,9 @@ fn replacements_in(sources: &Path, out: &Path) {
             }
         }
         let to = out.join(format!("{name}.dxil"));
-        if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+        if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include)
+            && atlas_current(path, &to)
+        {
             continue;
         }
         if let Err(e) = compile(
