@@ -1,0 +1,46 @@
+# Run the real scorer against a synthetic lap without touching running games.
+$ErrorActionPreference = 'Stop'
+$root = Join-Path ([IO.Path]::GetTempPath()) ('jaxe-ab-' + [guid]::NewGuid())
+$logs = New-Item -ItemType Directory -Path (Join-Path $root 'logs') -Force
+$compare = Join-Path $PSScriptRoot 'compare_perf.ps1'
+$output = Join-Path $root 'report.md'
+function Get-Process { return }
+function Stop-Process {}
+function Start-Sleep {}
+$oldCulture = [Threading.Thread]::CurrentThread.CurrentCulture
+try {
+    $paths = foreach ($fps in 50, 90, 60, 75) {
+        $path = Join-Path $root "$fps.txt"
+        @("FPS average: $fps", '1% low: 0', '0x1% low: 1', 'VRAM: 7junk', 'frame time ms: average: 16.5') |
+            Set-Content -LiteralPath $path
+        $path
+    }
+    & $compare -A $paths[0..2] -B $paths[1..2] -Out $output
+    $report = Get-Content -LiteralPath $output -Raw
+    foreach ($row in '| FPS | 60.00 | 75.00 | +25.0% |', '| Low1 | 0.00 | 0.00 | n/a |',
+        '| Low01 | n/a | n/a | n/a |', '| VRAM | n/a | n/a | n/a |', '| FrameMs | 16.50 | 16.50 | 0.0% |') {
+        if (!$report.Contains($row)) { throw "Expected $row in $report" }
+    }
+    'VRAM: 1..2', 'card busy: 80%', '0.1% low: 24' | Set-Content -LiteralPath $paths[3]
+    $lap = New-Item -ItemType Directory -Path (Join-Path $logs.FullName 'bench-01')
+    'lap 1 start unix=100.0', 'fly: finished unix=125.0' | Set-Content (Join-Path $lap.FullName 'tp-log.txt')
+    'done' | Set-Content (Join-Path $lap.FullName 'done.txt')
+    $rows = foreach ($s in 100..125) { "$($s * 1000),48.5,23,80,10,5" }
+    @('unix_ms,fps,present_p99_ms,process_cpu_pct,preparing_ms,gpu_wait_ms') + $rows |
+        Set-Content -LiteralPath (Join-Path $logs.FullName 'perf-test.csv')
+    [Threading.Thread]::CurrentThread.CurrentCulture = [cultureinfo]'de-DE'
+    & "$PSScriptRoot\..\release\bench-watch.ps1" -Root $root -Dir $lap.FullName -Quiet
+    & $compare -A (Join-Path $lap.FullName 'result.txt') -B $paths[3] -Out $output
+    $report = Get-Content -LiteralPath $output -Raw
+    foreach ($row in '- bench-01/result.txt', '| FPS | 48.50 | n/a | n/a |', '| Low1 | 48.50 | n/a | n/a |',
+        '| Low01 | n/a | 24.00 | n/a |', '| GPU | n/a | 80.00 | n/a |', '| VRAM | n/a | n/a | n/a |') {
+        if (!$report.Contains($row)) { throw "Expected $row in $report" }
+    }
+    'Comparison checks passed'
+} finally {
+    [Threading.Thread]::CurrentThread.CurrentCulture = $oldCulture
+    if ((Split-Path -Leaf $root) -match '^jaxe-ab-[0-9a-f-]{36}$' -and
+        (Split-Path -Parent $root) -eq [IO.Path]::GetTempPath().TrimEnd('\','/')) {
+        [IO.Directory]::Delete($root, $true)
+    }
+}
