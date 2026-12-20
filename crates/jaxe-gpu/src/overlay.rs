@@ -906,6 +906,7 @@ mod copy {
 
     /// Between the corner's panel and the output's edges, before scaling.
     const CORNER_INSET: u32 = 16;
+    const MIN_CORNER_SCALE: f32 = 0.5;
 
     /// The scale the corner's panel is drawn at: the monitor's scale for
     /// text (its DPI over 96) times how much the picture is stretched into
@@ -921,7 +922,86 @@ mod copy {
         } else {
             1.0
         };
-        ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(0.5, 4.0)
+        ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(MIN_CORNER_SCALE, 4.0)
+    }
+
+    // The full F9 panel grows as pools cross the reporting threshold. Use
+    // the largest scale that fits, in the same eighths as corner_scale.
+    fn fit_corner(
+        place: Place,
+        panel: &Panel,
+        mut look: Look,
+        width: u32,
+        height: u32,
+    ) -> Option<Look> {
+        let (w, h) = size(panel, &look);
+        while look.px(w + 2 * CORNER_INSET) > width || look.px(h + 2 * CORNER_INSET) > height {
+            if place != Place::Corner || look.scale <= MIN_CORNER_SCALE {
+                return None;
+            }
+            look.scale -= 0.125;
+        }
+        Some(look)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::overlay::{Band, Row, corner_at};
+
+        fn full_panel(pools: usize) -> Panel {
+            let row = |band| Row {
+                band,
+                spans: Vec::new(),
+            };
+            let mut rows = vec![row(Band::Plain); 34];
+            for _ in 0..pools {
+                rows.push(row(Band::Plain));
+                rows.push(row(Band::Meter {
+                    parts: Vec::new(),
+                    mark: None,
+                    thick: 2,
+                }));
+            }
+            Panel { columns: 38, rows }
+        }
+
+        #[test]
+        fn adding_pool_rows_keeps_the_full_panel_inside_every_corner() {
+            let panel = full_panel(12);
+            for (width, height, scale, expected) in [
+                (1920, 1080, 1.125, 0.875),
+                (3440, 1440, 1.5, 1.25),
+                (1280, 720, 0.75, 0.625),
+                (384, 1080, 1.0, 0.75),
+            ] {
+                let look = fit_corner(Place::Corner, &panel, Look::corner(scale), width, height)
+                    .expect("full F9 with VRAM by pool");
+                assert_eq!(look.scale, expected);
+                let (w, h) = size(&panel, &look);
+                let (w, h) = (look.px(w), look.px(h));
+                let inset = look.px(CORNER_INSET);
+                for right in [false, true] {
+                    for bottom in [false, true] {
+                        let (x, y) = corner_at((right, bottom), [width, height], [w, h], inset);
+                        assert!(x >= inset && x + w + inset <= width);
+                        assert!(y >= inset && y + h + inset <= height);
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn fitting_panels_keep_their_scale_and_notices_keep_their_limit() {
+            let preferred = Look::corner(1.125);
+            assert_eq!(
+                fit_corner(Place::Corner, &full_panel(0), preferred, 1920, 1080),
+                Some(preferred)
+            );
+            let panel = full_panel(12);
+            assert!(fit_corner(Place::Top, &panel, preferred, 1920, 1080).is_none());
+            assert!(fit_corner(Place::Corner, &panel, preferred, 160, 90).is_none());
+        }
     }
 
     static DRAWN: [Mutex<Option<Drawn>>; 3] = [const { Mutex::new(None) }; 3];
@@ -1005,9 +1085,12 @@ mod copy {
                     bare: place == Place::Corner && super::perf::fps_only(),
                     ..Look::corner(corner_scale(height))
                 };
-                let (w, h) = size(panel, &look);
-                (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height)
-                    .then_some(look)
+                let fit = fit_corner(place, panel, look, width, height);
+                if fit.is_none() && place == Place::Corner {
+                    // This is a new panel. Never replay a smaller, stale F9 reading.
+                    d.buffer = None;
+                }
+                fit
             }
         };
         if let Some((number, picture, look)) = picture(place, d.number, look_of) {
