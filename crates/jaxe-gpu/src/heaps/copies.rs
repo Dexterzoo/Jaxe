@@ -661,7 +661,7 @@ mod tests {
         assert_eq!(FALLBACK.load(Ordering::Relaxed), 0);
         assert_eq!(RETRIED.load(Ordering::Relaxed), 0);
         assert_eq!(published(), reserved());
-        super::super::trim_empty(u64::MAX, 0);
+        super::super::trim_empty(u64::MAX, Some(0), false);
         assert_eq!((published(), reserved()), (0, 0));
         finish();
     }

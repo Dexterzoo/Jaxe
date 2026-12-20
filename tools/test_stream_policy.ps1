@@ -15,7 +15,7 @@ try {
         [Environment]::SetEnvironmentVariable($key,$null)
     }
     foreach ($gen in 'RDNA1','RDNA2','RDNA3','NVIDIA','Intel') {
-        foreach ($size in 0,6,8,10,12,16) {
+        foreach ($size in 0,2,4,5,6,7,8,9,10,11,12,14,16,24,32) {
             foreach ($mode in 'Series X','Series S') {
                 foreach ($budget in 'Auto','3000 MB',"Game's own") {
                     foreach ($management in 'Auto','Off') {
@@ -35,7 +35,7 @@ try {
         }
     }
     $map = @{}
-    Set-StreamPolicy @{VramGB=4} @{StreamBudget='Auto'} 'Series S' $map
+    Set-StreamPolicy @{VramGB=4} @{StreamBudget='Auto'} 'Series S' $map $true
     if ($map.JAXE_STREAM_AUTO -ne 1 -or $map.JAXE_VRAM_TARGET_PCT -ne 88) { throw 'Legacy small-card behavior changed' }
     $map = @{JAXE_MEMORY_AUTO=0; JAXE_STREAM_FLOOR_MB=3800; JAXE_VRAM_TARGET_PCT=82}
     Set-StreamPolicy $hw @{StreamBudget='Auto'} 'Series X' $map

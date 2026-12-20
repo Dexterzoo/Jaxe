@@ -309,10 +309,17 @@ fn lower_budget() {
     let physical = crate::cardmem::auto::pool_capacity(
         crate::host::host().map_or(0, |h| h.adapter_memory()),
     );
-    // Managed (`JAXE_STREAM_AUTO`) with no budget asked: from its floor, the size that streams fastest (a bigger pool
-    // cost about 3 fps by itself on a 16 GB card), grown only while the pool is full and the card has room.
+    // Preserve native detail on roomy cards until pressure actually occurs.
+    // The worker still uses the console floor when shrinking and recovering.
     if asked == 0 && auto::on() && own != 0 {
-        asked = auto::floor(own & !0xFFFF);
+        let native = own & !0xFFFF;
+        asked = if physical >= 14 << 30 && crate::cardmem::auto::enabled()
+            && std::env::var_os("JAXE_STREAM_FLOOR_MB").is_none()
+        {
+            native
+        } else {
+            auto::floor(native)
+        };
         let process = crate::cardmem::figures().map_or(0, |f| f.budget);
         let cap = small_card_cap(physical, process);
         if cap < asked {
@@ -421,7 +428,7 @@ fn is_small_card(physical: u64) -> bool {
     physical != 0 && physical < 10 << 30
 }
 
-fn manage_dynamically(auto_on: bool, physical: u64) -> bool {
+fn use_pool_worker(auto_on: bool, physical: u64) -> bool {
     auto_on && !is_small_card(physical)
 }
 
@@ -434,9 +441,16 @@ fn auto_ceiling(own: u64, floor: u64, physical: u64) -> u64 {
 }
 
 fn start_management(own: u64, asked: u64, physical: u64) {
-    if manage_dynamically(auto::on(), physical) {
+    if use_pool_worker(auto::on(), physical) {
         let floor = auto::floor(asked);
         auto::start(own, floor, auto_ceiling(own, floor, physical));
+    } else if crate::cardmem::auto::enabled() && auto::on() {
+        let pool = SmallPool::new(own, asked, physical);
+        tracing::info!(
+            floor_mb = asked >> 20, ceiling_mb = pool.ceiling >> 20,
+            "adaptive VRAM: bounded streaming categories"
+        );
+        *SMALL_POOL.lock().unwrap_or_else(|e| e.into_inner()) = Some(pool);
     } else if is_small_card(physical) && auto::on() {
         tracing::info!(
             card_mb = physical >> 20,
@@ -480,6 +494,77 @@ fn small_card_cap(physical: u64, process: u64) -> u64 {
 
 /// The title's own category budgets, kept for [`auto`]'s rescaling.
 static CATEGORY_OWN: [AtomicU64; CATEGORIES] = [const { AtomicU64::new(0) }; CATEGORIES];
+
+// The small-card policy runs on the one-second memory sample. This lets a
+// budget refusal request growth before that same sample can reduce quality.
+// Only start_management installs one, after all category budgets are saved.
+static SMALL_POOL: Mutex<Option<SmallPool>> = Mutex::new(None);
+
+struct SmallPool {
+    floor: u64,
+    ceiling: u64,
+    full: u8,
+    tight: u8,
+    cooldown: u8,
+}
+
+impl SmallPool {
+    const STEP: u64 = 128 << 20;
+    const RESERVE: u64 = 512 << 20;
+
+    fn new(own: u64, floor: u64, physical: u64) -> Self {
+        // Keep the process-budget cap at launch. Earn at most another
+        // 512 MiB, never beyond the title or a third of physical memory.
+        let ceiling = auto_ceiling(own, floor, physical).min(floor + (512 << 20));
+        Self { floor, ceiling, full: 0, tight: 0, cooldown: 0 }
+    }
+
+    /// Whether a budget refusal can wait for growth. Arena misses and
+    /// failures at the native total always remain visible to the controller.
+    fn adjust(&mut self, spare: Option<u64>, room: u64, budget: u64, fg: u64) -> bool {
+        let Some(spare) = spare else {
+            self.full = 0;
+            self.tight = 0;
+            return false;
+        };
+        let now = LOWERED.load(Relaxed);
+        let tight = spare <= fg;
+        // A refusal at the title's original total cannot be fixed by giving
+        // the world categories a larger share of that same total.
+        let can_grow = room == 0 && (budget == 0 || !keep_total());
+        let growing = can_grow && now < self.ceiling && self.cooldown == 0
+            && spare >= Self::RESERVE + Self::STEP + fg
+            && (budget != 0 || auto::pool_used().saturating_add(Self::STEP) >= now);
+        self.cooldown = self.cooldown.saturating_sub(1);
+        self.full = if growing { self.full + 1 } else { 0 };
+        self.tight = if tight { self.tight.saturating_add(1) } else { 0 };
+        let to = if self.tight >= 2 && now > self.floor {
+            self.cooldown = 16;
+            self.tight = 0;
+            now.saturating_sub(Self::STEP).max(self.floor)
+        } else if self.full >= 5 {
+            self.full = 0;
+            (now + Self::STEP).min(self.ceiling)
+        } else {
+            now
+        };
+        if to != now {
+            auto::rescale(OWN.load(Relaxed), to);
+            LOWERED.store(to, Relaxed);
+            tracing::info!(
+                from_mb = now >> 20, to_mb = to >> 20, spare_mb = spare >> 20,
+                fg_reserve_mb = fg >> 20, room, budget,
+                "adaptive VRAM: streaming category target changed"
+            );
+        }
+        growing
+    }
+}
+
+pub(crate) fn adjust_small_pool(spare: Option<u64>, room: u64, budget: u64) -> bool {
+    let mut pool = SMALL_POOL.lock().unwrap_or_else(|e| e.into_inner());
+    pool.as_mut().is_some_and(|p| p.adjust(spare, room, budget, crate::cardmem::auto::fg_reserve()))
+}
 
 /// `JAXE_STREAM_AUTO=1`: the lowered pool budget moves while the game runs,
 /// by the card's memory. Up toward the title's own while the card has
@@ -570,13 +655,13 @@ mod auto {
     }
 
     /// The pool's use as the title counts it (read without its lock: a figure a step may be off by a hand-out).
-    fn pool_used() -> u64 {
+    pub(super) fn pool_used() -> u64 {
         // SAFETY: the title's counter, eight bytes in its mapped image.
         unsafe { (title().used as *const u64).read_volatile() }
     }
 
     /// Category budgets in the pool's new ratio to the title's own.
-    fn rescale(own: u64, to: u64) {
+    pub(super) fn rescale(own: u64, to: u64) {
         let t = title();
         for (i, c) in CATEGORY_OWN.iter().enumerate() {
             let v = scaled(c.load(Relaxed), to, own);
@@ -626,7 +711,11 @@ mod auto {
                     continue;
                 };
                 let now = LOWERED.load(Relaxed);
-                let target = f.target();
+                let target = if crate::cardmem::auto::enabled() {
+                    f.target().saturating_sub(crate::cardmem::auto::fg_reserve())
+                } else {
+                    f.target()
+                };
                 let candidate = if target == 0 || in_pause() {
                     pressure = Pressure::default();
                     now
@@ -2030,9 +2119,9 @@ mod tests {
     }
 
     #[test]
-    fn six_gib_pool_is_fixed_and_bounded() {
+    fn six_gib_starting_pool_is_bounded_without_a_worker() {
         let physical = 6_u64 << 30;
-        assert!(!manage_dynamically(true, physical));
+        assert!(!use_pool_worker(true, physical));
         assert_eq!(small_card_cap(physical, 5226 * MIB), 1742 * MIB);
         assert_eq!(small_card_cap(physical, 3 << 30), 1536 * MIB);
         assert_eq!(small_card_cap(physical, 0), 2048 * MIB);
@@ -2049,11 +2138,11 @@ mod tests {
         );
         assert_eq!(small_card_cap(8 << 30, 0), ((8u64 << 30) / 3) & !0xFFFF);
         assert_eq!(small_card_cap(8 << 30, 3 << 30), 1536 * MIB);
-        assert!(!manage_dynamically(true, 8 << 30));
-        assert!(manage_dynamically(true, 10 << 30));
-        assert!(manage_dynamically(true, 16 << 30));
-        assert!(manage_dynamically(true, 0));
-        assert!(!manage_dynamically(false, 16 << 30));
+        assert!(!use_pool_worker(true, 8 << 30));
+        assert!(use_pool_worker(true, 10 << 30));
+        assert!(use_pool_worker(true, 16 << 30));
+        assert!(use_pool_worker(true, 0));
+        assert!(!use_pool_worker(false, 16 << 30));
         assert_eq!(scaled(16 * MIB, 2000 * MIB, 6236 * MIB), 16 * MIB);
         assert_eq!(scaled(64 * MIB, 2366 * MIB, 6236 * MIB), 64 * MIB);
         assert_eq!(scaled(80 * MIB, 3118 * MIB, 6236 * MIB), 40 * MIB);
@@ -2202,6 +2291,122 @@ mod tests {
         unarm_lend();
         crate::cardmem::set_room(Some(4096 * MIB));
         serial
+    }
+
+    // Use the real adapter init and a disposable title. The floor fixes the
+    // starting size irrespective of how much VRAM other processes are using.
+    #[test]
+    #[ignore = "isolated D3D12 host, 6/8 GB profile, JAXE_STREAM_KEEP_TOTAL=1, JAXE_STREAM_FLOOR_MB=1536"]
+    fn adaptive_launch_grows_world_categories_and_preserves_ui_and_native_total() {
+        let own = 3977 * MIB;
+        let floor = 1536 * MIB;
+        let _serial = title_of_statics(floor, own);
+        T_CATEGORIES[0].store(1029 * MIB, Relaxed);
+        T_CATEGORIES[5].store(16 * MIB, Relaxed);
+        assert!(keep_total());
+        lower_budget();
+        assert_eq!(LOWERED.load(Relaxed), floor);
+        assert_eq!(T_BUDGET.load(Relaxed), own);
+        let safe = Some(1024 * MIB);
+        for _ in 0..6 {
+            assert!(!adjust_small_pool(safe, 0, 1));
+        }
+        assert_eq!(LOWERED.load(Relaxed), floor);
+        for _ in 0..5 {
+            adjust_small_pool(safe, 0, 0);
+        }
+        assert!(crate::cardmem::auto::enabled());
+        let to = floor + SmallPool::STEP;
+        assert_eq!(LOWERED.load(Relaxed), to);
+        Locked::take().settle();
+        assert_eq!(T_BUDGET.load(Relaxed), own);
+        assert_eq!(T_CATEGORIES[0].load(Relaxed), scaled(1029 * MIB, to, own));
+        assert_eq!(T_CATEGORIES[5].load(Relaxed), 16 * MIB);
+        // An explicit stream size takes precedence over automatic management.
+        *SMALL_POOL.lock().unwrap() = None;
+        ASKED.store(1700 * MIB, Relaxed);
+        lower_budget();
+        assert_eq!(LOWERED.load(Relaxed), 1700 * MIB);
+        assert!(SMALL_POOL.lock().unwrap().is_none());
+    }
+
+    #[test]
+    #[ignore = "isolated D3D12 host, 14+ GB, default settings"]
+    fn roomy_auto_starts_at_native_detail_with_pressure_management_enabled() {
+        let own = 6236 * MIB;
+        let _serial = title_of_statics(2000 * MIB, own);
+        T_CATEGORIES[0].store(1855 * MIB, Relaxed);
+        lower_budget();
+        assert!(crate::cardmem::auto::enabled() && auto::on());
+        assert!(SMALL_POOL.lock().unwrap().is_none());
+        assert_eq!(LOWERED.load(Relaxed), own);
+        assert_eq!(T_BUDGET.load(Relaxed), own);
+        assert_eq!(T_CATEGORIES[0].load(Relaxed), 1855 * MIB);
+    }
+
+    #[test]
+    #[ignore = "isolated D3D12 host, JAXE_MEMORY_AUTO=0"]
+    fn memory_off_leaves_original_pool_and_categories_unmanaged() {
+        let own = 3977 * MIB;
+        let _serial = title_of_statics(1536 * MIB, own);
+        T_CATEGORIES[0].store(1029 * MIB, Relaxed);
+        lower_budget();
+        assert!(!crate::cardmem::auto::enabled());
+        assert!(SMALL_POOL.lock().unwrap().is_none());
+        assert_eq!(LOWERED.load(Relaxed), own);
+        assert_eq!(T_BUDGET.load(Relaxed), own);
+        assert_eq!(T_CATEGORIES[0].load(Relaxed), 1029 * MIB);
+    }
+
+    #[test]
+    fn small_pool_scales_the_title_only_with_sustained_demand_and_recovers() {
+        let floor = 1742 * MIB;
+        let _serial = title_of_statics(floor, floor);
+        let own = OWN.load(Relaxed);
+        let mut pool = SmallPool::new(own, floor, 6 << 30);
+        assert_eq!(pool.ceiling, 2048 * MIB);
+        assert_eq!(SmallPool::new(own, 2000 * MIB, 8 << 30).ceiling, 2512 * MIB);
+        assert_eq!(SmallPool::new(2200 * MIB, 2000 * MIB, 8 << 30).ceiling, 2200 * MIB);
+        CATEGORY_OWN[0].store(1029 * MIB, Relaxed);
+        CATEGORY_OWN[5].store(16 * MIB, Relaxed);
+        auto::rescale(own, floor);
+        let safe = Some(800 * MIB);
+        let hot = Some(0);
+        for _ in 0..6 {
+            assert!(!pool.adjust(safe, 0, 0, 256 * MIB)); // FG reserve
+            assert!(!pool.adjust(safe, 1, 0, 0)); // arena exhausted
+            assert!(!pool.adjust(hot, 0, 0, 0));
+        }
+        for _ in 0..4 {
+            assert!(pool.adjust(safe, 0, 0, 0));
+        }
+        assert!(!pool.adjust(None, 0, 0, 0)); // menu or missing figures
+        for _ in 0..4 {
+            assert!(pool.adjust(safe, 0, 0, 0));
+        }
+        assert_eq!(LOWERED.load(Relaxed), floor);
+        assert!(pool.adjust(safe, 0, 0, 0));
+        let raised = floor + SmallPool::STEP;
+        assert_eq!(T_CATEGORIES[0].load(Relaxed), scaled(1029 * MIB, raised, own));
+        assert_eq!(T_CATEGORIES[5].load(Relaxed), 16 * MIB);
+        Locked::take().settle();
+        assert_eq!(T_BUDGET.load(Relaxed), raised);
+        assert!(!pool.adjust(hot, 0, 0, 0));
+        assert_eq!(LOWERED.load(Relaxed), raised);
+        assert!(!pool.adjust(hot, 0, 0, 0));
+        assert_eq!(LOWERED.load(Relaxed), floor);
+        for _ in 0..16 {
+            assert!(!pool.adjust(safe, 0, 1, 0));
+        }
+        T_USED.store(100 * MIB, Relaxed);
+        for _ in 0..8 {
+            assert!(!pool.adjust(safe, 0, 0, 0));
+        }
+        for _ in 0..15 {
+            assert!(pool.adjust(safe, 0, 1, 0));
+        }
+        assert_eq!(LOWERED.load(Relaxed), pool.ceiling);
+        assert!(!pool.adjust(safe, 0, 1, 0));
     }
 
     #[test]
