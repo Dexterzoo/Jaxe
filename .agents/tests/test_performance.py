@@ -83,6 +83,23 @@ def fixture(root, mode="flat", *, cli=False, switch=False, runs=8):
                 )
 
 
+class LauncherSettingsTests(unittest.TestCase):
+    def test_engine_line_after_launcher_cpu_policy_line_is_found_and_policy_kept(self):
+        base = (
+            "CPU | GPU\n1080p, BENCHMARK RUN\n{extra}engine=jaxe.exe sha256=" + "a" * 64
+            + " rxStamp= flareControl=True\nshaderDirectory=bin\ncommand: run fixture\ngame: detail = High\n"
+            "JAXE_DRIVE_BENCH=1\nJAXE_DRIVE_LAPS=1\nJAXE_PERF_LOG=1\n"
+            "JAXE_DRIVE_DIR=X\nJAXE_DRIVE_DONE=X\\done.txt\n"
+        )
+        plain, _ = gate.settings(base.format(extra=""))
+        policy, _ = gate.settings(base.format(extra="cpuPolicy=Ryzen off vendor=AuthenticAMD\n"))
+        self.assertEqual(plain["engine"], "a" * 64)
+        self.assertEqual(policy["engine"], "a" * 64)
+        self.assertIn("cpuPolicy=Ryzen off vendor=AuthenticAMD", policy)
+        with self.assertRaises(ValueError):
+            gate.settings(base.format(extra="").replace("engine=", "motor="))
+
+
 class MergeTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

@@ -52,7 +52,10 @@ def settings(text, cli=False):
         result = {"engine": lines[0].lower(), "command": lines[1]}
         rest = lines[2:]
     else:
-        engine = re.fullmatch(r"engine=.+ sha256=([0-9a-fA-F]{64}) (.*)", lines[2])
+        # The launcher may write extra lines (such as cpuPolicy=) before the engine.
+        # They stay in rest, so both arms must still match on them.
+        at = next((i for i, line in enumerate(lines[2:6], 2) if line.startswith("engine=")), None)
+        engine = at and re.fullmatch(r"engine=.+ sha256=([0-9a-fA-F]{64}) (.*)", lines[at])
         require(engine and "BENCHMARK RUN" in lines[1], "missing launcher benchmark or engine identity")
         result = {
             "machine": lines[0],
@@ -60,7 +63,7 @@ def settings(text, cli=False):
             "engine": engine[1].lower(),
             "engineOptions": engine[2],
         }
-        rest = lines[3:]
+        rest = lines[2:at] + lines[at + 1 :]
     for line in rest:
         if line.startswith(("JAXE_", "game: ", "shaderDirectory=")):
             key, eq, value = line.partition("=")
