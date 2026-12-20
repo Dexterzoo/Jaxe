@@ -33,6 +33,7 @@ pub mod benchfly;
 pub mod coopui;
 pub mod drillhook;
 pub mod firstperson;
+pub mod fov;
 mod host;
 pub mod iconswap;
 pub mod joinwake;

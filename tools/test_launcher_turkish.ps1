@@ -61,7 +61,7 @@ try {
     $s.Engine = 'Newest'
     $s.LensEffects = 'Native'
     Update-LensEffectsView
-    foreach ($key in 'LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','ShaderOptimizer','MemoryManagement') {
+    foreach ($key in 'LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','Resolution','CameraFov','ShaderOptimizer','MemoryManagement') {
         $row = $script:uiRows[$key]
         Select-Page $row.Page.Index
         Assert-Ui ($row.Label.Text -eq $dict["lbl.$key"]) "Wrong label for $key"
@@ -74,6 +74,19 @@ try {
         Assert-Ui ($hint -match 'Fullscreen' -and $hint -match 'Borderless') "Missing fullscreen alias in $language"
         Assert-Ui ($guide -match 'Windowed' -and $guide -match 'Alt\+Enter') "Missing window toggle in $language"
     }
+    $resolution = $boxes.Resolution
+    Assert-Ui ($resolution.Items.Count -eq 15) 'Resolution choices missing'
+    foreach ($size in @('2560x1080 (21:9)', '5120x1440 (32:9)', 'Auto (this monitor)', '1080p')) {
+        $resolution.SelectedIndex = [array]::IndexOf([object[]]$choices.Resolution, $size)
+        Read-Form
+        $expected = if ($size -eq '1080p') { 'Off' } else { $size }
+        Assert-Ui ($s.Ultrawide -eq $expected) "Resolution mapping for $size"
+        Set-Val 'Resolution'
+        Assert-Ui ((Get-Val $resolution) -eq $size) "Reloading $size"
+    }
+    $boxes.CameraFov.SelectedIndex = 10
+    Read-Form
+    Assert-Ui ($s.CameraFov -eq '1.25') 'Camera FOV selection lost'
     $picker = $boxes.ShaderOptimizer
     $expectedMode = if ($Mode -eq 'restart') { 'Combined' } else { 'Auto' }
     Assert-Ui ($picker.SelectedItem.Tag -ceq $expectedMode) "Optimizer selection lost on $Mode"

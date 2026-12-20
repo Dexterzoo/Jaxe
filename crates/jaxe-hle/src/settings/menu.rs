@@ -176,6 +176,7 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
 /// with them; `fsr_version`, `upscaler_mode`, `frame_gen`, `frame_rate`, `display_mode`, `anti_lag`, `resolution` and
 /// `ultrawide` are the menu's, shared with the launcher through the settings file.
 const HIDDEN: &[&str] = &[
+    "ultrawide", // retained on disk, selected through Resolution
     "upscaler",
     "frame_generation",
     "frame_generator",
@@ -994,7 +995,20 @@ fn change(s: &mut State, o: usize, to: Pick) {
     let (was, def) = (opt.text(opt.wanted), opt.def);
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
-    s.file.set(def.key, text, def.page);
+    if matches!(def.target, Target::OutputSize { .. })
+        && let Some(wide) = s.opts.iter_mut().find(|o| o.def.target == Target::Ultrawide)
+    {
+        let mode = wide.def.choices.iter().find(|c| c.text == text).map_or("off", |c| c.text);
+        wide.wanted = super::parse(wide.def, mode).unwrap();
+        s.file.set(wide.def.key, mode, wide.def.page);
+        // Keep the previous ordinary size as Auto's cap. Files from the
+        // preview may still have the wide size in the resolution field.
+        let cap = s.opts[o].running.map_or("default", |i| def.choices[i].text);
+        let value = match mode { "off" => text, "auto" => cap, _ => "default" };
+        s.file.set(def.key, value, def.page);
+    } else {
+        s.file.set(def.key, text, def.page);
+    }
     // Keep the restart-only master in step with the quality row, including
     // switches away from Ultra. Running shader choices stay fixed until restart.
     if def.key == "reflection_quality"
@@ -2504,5 +2518,87 @@ mod flare_tests {
         act_on(&mut s, BACK);
         assert_eq!(s.opts[0].wanted, Some(20));
         crate::screenfx::set_flare_strength(crate::screenfx::DEFAULT_FLARE);
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::*;
+    use crate::settings::{load, parse, requested_resolution, state, ultrawide_requested};
+
+    #[test]
+    fn resolution_menu_survives_restart_and_keeps_wide_sizes_out_of_title_fields() {
+        const NAME: &str = "settings::menu::display_tests::resolution_menu_survives_restart_and_keeps_wide_sizes_out_of_title_fields";
+        const CHILD: &str = "JAXE_TEST_DISPLAY_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            for mode in ["file", "env", "off"] {
+                let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+                cmd.args(["--exact", NAME]).env(CHILD, mode);
+                for (key, _) in std::env::vars_os() {
+                    if key.to_string_lossy().starts_with("JAXE_") {
+                        cmd.env_remove(key);
+                    }
+                }
+                if mode == "env" {
+                    cmd.env("JAXE_RESOLUTION", "3440x1440");
+                } else if mode == "off" {
+                    cmd.env("JAXE_ULTRAWIDE", "off");
+                }
+                let output = cmd.output().unwrap();
+                assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                    "{mode} {} {}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            }
+            return;
+        }
+        let mode = std::env::var(CHILD).unwrap();
+        let dir = std::env::temp_dir().join(format!("jaxe-display-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.ini");
+        let start = |resolution: &str, wide: &str| {
+            std::fs::write(&path, format!("[picture]\nresolution = {resolution}\nultrawide = {wide}\nfov_scale = 1.25\n")).unwrap();
+            load(path.clone());
+        };
+        start(if mode == "env" { "1920x1080" } else { "3440x1440" }, "off");
+        assert_eq!(ultrawide_requested(), (mode != "off").then_some(Some((3440, 1440))));
+        if mode != "env" { assert_eq!(requested_resolution(), None); }
+        if mode == "file" {
+            let choose = |key: &str, text: &str| {
+                let mut locked = state();
+                let s = locked.as_mut().unwrap();
+                let at = s.opts.iter().position(|o| o.def.key == key).unwrap();
+                assert!(on_page(s, TAB_PICTURE).contains(&at));
+                let to = parse(s.opts[at].def, text).unwrap();
+                change(s, at, to);
+            };
+            assert_eq!(crate::fov::requested(), Some(1.25));
+            static INPUT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            crate::fov::installed(&INPUT, Some(1.1));
+            let read = || f32::from_bits(INPUT.load(std::sync::atomic::Ordering::Relaxed));
+            assert_eq!(read(), 1.25);
+            choose("fov_scale", "0.8");
+            assert_eq!(read(), 0.8);
+            choose("fov_scale", "default");
+            assert_eq!(read(), 1.1);
+            start("1920x1080", "auto");
+            assert_eq!(ultrawide_requested(), Some(None));
+            assert_eq!(requested_resolution(), Some((1920, 1080)));
+            start("1920x1080", "2560x1080");
+            assert_eq!(ultrawide_requested(), Some(Some((2560, 1080))));
+            for (w, h) in [(3440,1440),(3840,1600),(5120,2160),(3840,1080),(5120,1440),(2560,1080)] {
+                choose("resolution", &format!("{w}x{h}"));
+                load(path.clone());
+                assert_eq!(ultrawide_requested(), Some(Some((w,h))));
+                assert_eq!(requested_resolution(), None);
+            }
+            choose("resolution", "1920x1080");
+            load(path.clone());
+            assert_eq!(requested_resolution(), Some((1920, 1080)));
+            assert_eq!(ultrawide_requested(), None);
+            choose("resolution", "auto");
+            load(path.clone());
+            assert_eq!(ultrawide_requested(), Some(None));
+            assert_eq!(requested_resolution(), Some((1920, 1080)));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

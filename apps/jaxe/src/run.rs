@@ -645,13 +645,30 @@ unsafe fn native_ultrawide(hash: &str, base: usize, exe: &Path) -> Option<jaxe_u
     if std::env::var_os("JAXE_ULTRAWIDE_DLL").is_some_and(|p| !p.is_empty()) {
         return None;
     }
-    let size = jaxe_hle::settings::ultrawide_requested()?;
+    let camera = jaxe_hle::fov::requested();
+    let Some(size) = jaxe_hle::settings::ultrawide_requested() else {
+        // A camera-only request must leave ordinary resolution and UI sizing alone.
+        let scale = camera?;
+        let options = jaxe_ultrawide::Options { fov: Some(scale), ..Default::default() };
+        // SAFETY: the caller's mapped image, before any title thread runs.
+        match unsafe { jaxe_ultrawide::patch(&options, base, exe.parent(), Default::default()) } {
+            Ok(_) => {
+                if let Some(input) = jaxe_ultrawide::fov_input() {
+                    jaxe_hle::fov::installed(input, None);
+                }
+            }
+            Err(why) => tracing::warn!(%why, "camera scale unavailable"),
+        }
+        return None;
+    };
     let options = std::env::var_os("JAXE_ULTRAWIDE_OPTIONS")
         .filter(|p| !p.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| Some(std::env::current_exe().ok()?.parent()?.join(jaxe_ultrawide::INI_NAME)))
         .unwrap_or_else(|| jaxe_ultrawide::INI_NAME.into());
     let mut o = jaxe_ultrawide::options(&options, Some(size));
+    let original = o.fov;
+    o.fov = camera.or(original);
     if size.is_none() {
         let resolution = jaxe_hle::settings::requested_resolution();
         o.res = o.res.map(|monitor| jaxe_ultrawide::auto_size(monitor, resolution));
@@ -664,6 +681,9 @@ unsafe fn native_ultrawide(hash: &str, base: usize, exe: &Path) -> Option<jaxe_u
     // SAFETY: the caller's.
     match unsafe { jaxe_ultrawide::patch(&o, base, exe.parent(), jaxe) } {
         Ok(n) => {
+            if let Some(input) = jaxe_ultrawide::fov_input() {
+                jaxe_hle::fov::installed(input, original);
+            }
             jaxe_hle::settings::set_ultrawide_output((w, h));
             println!("ultrawide      {w}x{h}: the title patched for it ({n} patches, VI-Ultrawide's; options {})", options.display());
             tracing::info!(width = w, height = h, patches = n, "ultrawide: title patched");

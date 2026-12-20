@@ -82,6 +82,9 @@ impl Opt {
         {
             return When::Start("reflection settings are applied at startup");
         }
+        if self.def.target == Target::FovScale && !crate::fov::available() {
+            return When::Start("restart to enable camera scaling on supported builds");
+        }
         match self.def.when {
             When::Now | When::Reset if !live && self.def.target.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
@@ -330,6 +333,11 @@ fn env(s: &Setting) -> Option<(String, f64, bool)> {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
+        Target::FovScale => text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| (0.8..=2.0).contains(v)),
         // One of the option's own values, by its text.
         Target::Reflex => s
             .choices
@@ -423,6 +431,7 @@ fn ours(target: Target, value: Option<f64>) {
         }
         Target::Sharpening => jaxe_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Exposure => jaxe_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
+        Target::FovScale => crate::fov::ask(value),
         Target::Borderless => jaxe_gpu::ask_borderless(value.map(|v| v >= 0.5)),
         Target::FrameGenerator => jaxe_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         // Its digits as the value: 31 asks for 3.1, 41 for 4.1; the default leaves JAXE_FSR_VERSION's or the newest.
@@ -567,6 +576,7 @@ fn ours_status(target: Target) -> String {
         Target::LensFlareIntensity => crate::screenfx::flare_status(),
         Target::Sharpening => jaxe_gpu::sharpen::status(),
         Target::Exposure => jaxe_gpu::planes::exposure_status(),
+        Target::FovScale => crate::fov::status(),
         Target::Borderless => jaxe_gpu::borderless_status(),
         Target::FrameGenerator => jaxe_gpu::dlssfg::status(),
         Target::FsrVersion => jaxe_gpu::dlss::status(),
@@ -632,6 +642,35 @@ pub fn leave_output_size_to_title(why: &str) {
 pub fn set_ultrawide_output(size: (u32, u32)) {
     if let Some(s) = state().as_mut() {
         s.ultrawide_output = Some(size);
+    }
+}
+
+// Keep legacy files and the F10 selector in sync. The title accepts only its
+// stock size table. A wide choice must never become an ordinary output write,
+// even when the native patch is unavailable or the launcher explicitly says off.
+fn resolve_output(opts: &mut [Opt]) {
+    let Some(wide) = opts.iter().position(|o| o.def.target == Target::Ultrawide) else { return };
+    let Some(out) = opts.iter().position(|o| matches!(o.def.target, Target::OutputSize { .. })) else { return };
+    let mode = opts[wide].def;
+    let size = opts[out].def;
+    let wide_pick = |text: &str| mode.choices.iter().position(|c| c.text.eq_ignore_ascii_case(text) && c.text != "off");
+    let file = opts[out].wanted.and_then(|i| wide_pick(size.choices[i].text));
+    if file.is_some() {
+        opts[out].running = None;
+    }
+    let fixed = opts[out].env.as_ref().and_then(|(text, _, _)| wide_pick(text.trim()));
+    if fixed.is_some() {
+        opts[out].env = None;
+    }
+    if let Some(i) = fixed.or(file) {
+        opts[wide].running = Some(i);
+        opts[wide].wanted = Some(i);
+    }
+    if let Some(i) = opts[wide].wanted {
+        let text = mode.choices[i].text;
+        if let Some(j) = size.choices.iter().position(|c| c.text == text) {
+            opts[out].wanted = Some(j);
+        }
     }
 }
 
@@ -793,6 +832,7 @@ pub fn load(path: PathBuf) {
             ours(o.def.target, o.written());
         }
     }
+    resolve_output(&mut opts);
     let set: Vec<String> = opts
         .iter()
         .filter(|o| o.wanted.is_some())
@@ -1010,6 +1050,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::LensFlareIntensity
             | Target::Sharpening
             | Target::Exposure
+            | Target::FovScale
             | Target::Borderless
             | Target::FrameGeneration
             | Target::FrameGenerator
@@ -1062,6 +1103,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::LensFlareIntensity
             | Target::Sharpening
             | Target::Exposure
+            | Target::FovScale
             | Target::Borderless
             | Target::FrameGeneration
             | Target::FrameGenerator

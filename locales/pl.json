@@ -220,6 +220,8 @@
     "setting.dualsense.about": "Adaptacyjne spusty, zapadka R2 i haptyka DualSense. Wył. zwalnia je od razu; wibracje zostają. Wspólne z launcherem.",
     "setting.dualsense.label": "Efekty DualSense (PS5)",
     "setting.exposure.about": "Korekta jasności w EV na żywo (-2,0 do +2,0 EV). Działa od razu bez restartu.",
+    "setting.fov_scale.about": "Po ponownym uruchomieniu zmień przez F10. 1.0 przywraca oryginalną skalę.",
+    "setting.fov_scale.label": "Pole widzenia",
     "setting.exposure.label": "Ekspozycja (EV)",
     "setting.frame_gen.about": "Jedna klatka między każdymi dwiema klatkami gry: XeSS 2x lub FSR 3.1 2x, albo wył. Płynniej od ok. 40 prawdziwych FPS. Wspólne z launcherem.",
     "setting.frame_gen.label": "Generowanie klatek",

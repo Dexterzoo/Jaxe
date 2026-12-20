@@ -392,6 +392,7 @@ function Get-Hardware {
 
 $Defaults = [ordered]@{
     ShaderOptimizer = 'Auto'
+    CameraFov = 'Default'
     UploadMode = 'Auto'; DirectObjects = 'Auto'; DirectPieces = 'Off'; UploadReserve = 'Off'
     LensEffects = 'Native'; StarburstStrength = '100%'; GhostStrength = '100%'
     LensBloom = 'Native'; LensPrecision = 'Default'; LensExposure = 'Default'
@@ -478,6 +479,12 @@ function Load-Settings {
         if ($s.ProfileRules -ne 'Updated') { $s.ProfileRules = 'Classic' }
     }
     if ($s.Contains('Language')) { $s['Language'] = ([string]$s['Language'] -replace '\s*\([^)]+\)$', '') }
+    # Read profiles saved by the single-selector preview too. Keep the two
+    # established keys on disk so Auto can retain its numeric height limit.
+    if ($LinkedUw.Contains("$($s.Resolution)") -and $s.Resolution -ne 'Off') {
+        $s.Ultrawide = $s.Resolution
+        $s.Resolution = 'Profile'
+    }
     if (-not $s.GameDir) {
         foreach ($d in @((Split-Path $Root), $Root)) { if (Read-TitleInfo $d) { $s.GameDir = $d; break } }
     }
@@ -1503,13 +1510,15 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
         $fgPick -match '^XeSS ([34])x$' -and $s.AmdNrFgMode -eq "XeFG $($Matches[1])x") {
         $fgPick = Get-LinkedFrameGen AmdNrFgMode $s.AmdNrFgMode
     }
-    $uw = Get-UltrawideSize $s.Ultrawide
+    $wide = if ($LinkedUw.Contains("$res") -and $res -ne 'Off') { $res } else { $s.Ultrawide }
+    $uw = Get-UltrawideSize $wide
+    $game['fov_scale'] = if ($s.CameraFov -and $LinkedFov.Contains("$($s.CameraFov)")) { $LinkedFov["$($s.CameraFov)"] } else { 'default' }
     # The output size and the ultrawide size go to the game's settings file (resolution, ultrawide), shared with F10
     # like the upscaler's lines; Auto uses the selected resolution as a height limit. jaxe.exe patches
     # the game for the size itself (jaxe-ultrawide: VI-Ultrawide's patches); its other options: ultrawide\uw-options.ini.
-    $game['ultrawide'] = Get-GameUltrawide $s.Ultrawide
+    $game['ultrawide'] = Get-GameUltrawide $wide
     # Off (or Auto on a 16:9 monitor) says so, over the file's line.
-    if (!$uw -or $uw -eq 'auto') { $game['resolution'] = Get-GameResolution $res }
+    $game['resolution'] = if (!$uw -or $uw -eq 'auto') { Get-GameResolution $res } else { 'default' }
     if ($uw) { $e.JAXE_ULTRAWIDE = $uw; $e.JAXE_ULTRAWIDE_OPTIONS = $UwIni; $res = "$uw ultrawide" }
     else { $e.JAXE_ULTRAWIDE = 'off' }
     $taa = if ($s.Contains('Taa') -and $s.Taa) { [string]$s.Taa } else { 'Default' }
@@ -2039,6 +2048,7 @@ $LinkedUw = [ordered]@{ 'Off' = 'off'; 'Auto (this monitor)' = 'auto'; '2560x108
 $LinkedDisplay = [ordered]@{ 'Windowed' = 'windowed'; 'Borderless' = 'borderless'; 'Fullscreen' = 'fullscreen' }
 function Get-GameDisplay($w) { if ($LinkedDisplay.Contains("$w")) { $LinkedDisplay["$w"] } else { 'borderless' } }
 $LinkedRate = [ordered]@{ 'Uncapped' = '0'; '30' = '30'; '40' = '40'; '45' = '45'; '60' = '60'; '70' = '70'; '75' = '75'; '90' = '90'; '120' = '120'; '240' = '240' }
+$LinkedFov = [ordered]@{ 'Default' = 'default'; '0.8' = '0.8'; '0.85' = '0.85'; '0.9' = '0.9'; '0.95' = '0.95'; '1.0' = '1.0'; '1.05' = '1.05'; '1.1' = '1.1'; '1.15' = '1.15'; '1.2' = '1.2'; '1.25' = '1.25'; '1.3' = '1.3'; '1.4' = '1.4'; '1.5' = '1.5'; '1.6' = '1.6'; '1.8' = '1.8'; '2.0' = '2.0' }
 $LinkedAntiLag = [ordered]@{ 'Off' = 'off'; 'On' = 'on' }
 $LinkedSharpening = @('off', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1.0')
 # F10 writes the maximum as 1. Its default is off, unlike the launcher profile.
@@ -2070,7 +2080,7 @@ function Sync-FromGameNow {
     $file = Join-Path $dir 'settings.ini'; $wroteFile = Join-Path $dir 'launcher-wrote.ini'
     if (-not (Test-Path -LiteralPath $file) -or -not (Test-Path -LiteralPath $wroteFile)) { return $false }
     $inFile = @{}; $wrote = @{}
-    foreach ($line in [IO.File]::ReadAllLines($file)) { if ($line -match '^[ \t]*(upscaler_mode|fsr_version|frame_gen|resolution|ultrawide|display_mode|frame_rate|anti_lag|upscaler_sharpening|lens_flare_intensity|reflection_quality|full_size_glass|full_size_water)[ \t]*=[ \t]*(.*?)[ \t]*$') { $inFile[$Matches[1]] = $Matches[2] } }
+    foreach ($line in [IO.File]::ReadAllLines($file)) { if ($line -match '^[ \t]*(upscaler_mode|fsr_version|frame_gen|resolution|ultrawide|fov_scale|display_mode|frame_rate|anti_lag|upscaler_sharpening|lens_flare_intensity|reflection_quality|full_size_glass|full_size_water)[ \t]*=[ \t]*(.*?)[ \t]*$') { $inFile[$Matches[1]] = $Matches[2] } }
     foreach ($line in [IO.File]::ReadAllLines($wroteFile)) { if ($line -match '^(\w+)=(.*)$') { $wrote[$Matches[1]] = $Matches[2] } }
     # The launcher's picks as its window shows them (a pick changed there and not yet played counts as changed).
     if ($boxes) { try { Read-Form } catch { } }
@@ -2090,6 +2100,7 @@ function Sync-FromGameNow {
         @{ Key = 'upscaler_mode'; Pick = 'UpscaleQuality'; Map = $LinkedQuality },
         @{ Key = 'fsr_version'; Pick = 'FsrVersion'; Map = $LinkedFsr },
         @{ Key = 'frame_gen'; Pick = 'FrameGen'; Map = $LinkedFrameGen },
+        @{ Key = 'fov_scale'; Pick = 'CameraFov'; Map = $LinkedFov },
         @{ Key = 'resolution'; Pick = 'Resolution'; Map = $LinkedRes },
         @{ Key = 'ultrawide'; Pick = 'Ultrawide'; Map = $LinkedUw },
         @{ Key = 'display_mode'; Pick = 'Window'; Map = $LinkedDisplay },
@@ -2097,8 +2108,13 @@ function Sync-FromGameNow {
         @{ Key = 'anti_lag'; Pick = 'AntiLag'; Map = $LinkedAntiLag })
     $taken = $false
     $sharpChanged = $false
+    # The single Resolution row owns both saved picks. A new launcher
+    # selection wins over older F10 edits to either part of the pair.
+    $displayEdited = ($wrote.ContainsKey('pick_Resolution') -and $s.Resolution -ne $wrote.pick_Resolution) -or
+        ($wrote.ContainsKey('pick_Ultrawide') -and $s.Ultrawide -ne $wrote.pick_Ultrawide)
     foreach ($ln in $links) {
         $k = $ln.Key
+        if ($displayEdited -and $k -in 'resolution','ultrawide') { continue }
         if (-not $inFile.ContainsKey($k) -or -not $wrote.ContainsKey($k)) { continue }
         $f10 = $inFile[$k]
         # Unchanged in game, or changed in the launcher since its last write (its pick wins at the next Play).
@@ -2128,7 +2144,8 @@ function Sync-FromGameNow {
         if (-not $pick) { continue }
         if ($k -eq 'upscaler_sharpening') { $sharpChanged = $true }
         $s[$ln.Pick] = $pick; $taken = $true
-        if ($boxes -and $boxes.Contains($ln.Pick)) { Set-Val $ln.Pick }
+        if ($ln.Pick -eq 'Ultrawide' -and $boxes -and $boxes.Contains('Resolution')) { Set-Val 'Resolution' }
+        elseif ($boxes -and $boxes.Contains($ln.Pick)) { Set-Val $ln.Pick }
     }
     if ($taken) {
         Save-Settings $s
@@ -2230,7 +2247,7 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
             $flareStamp = if ($game.Contains('lens_flare_intensity')) { "pick_D_lens_flare_intensity=$($s.D_lens_flare_intensity)" }
                 else { foreach ($k in 'lens_flare_intensity','pick_D_lens_flare_intensity') { if ($wrote.ContainsKey($k)) { "$k=$($wrote[$k])" } } }
             [IO.File]::WriteAllLines($wroteFile, [string[]](@($flareStamp | Where-Object { $_ }) + @($game.Keys | ForEach-Object { "$_=$($game[$_])" }) +
-                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'Window', 'FrameRate', 'AntiLag', 'D_upscaler_sharpening', 'D_reflection_quality', 'D_full_size_glass', 'D_full_size_water' | ForEach-Object { "pick_$_=$($s[$_])" })))
+                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'CameraFov', 'Window', 'FrameRate', 'AntiLag', 'D_upscaler_sharpening', 'D_reflection_quality', 'D_full_size_glass', 'D_full_size_water' | ForEach-Object { "pick_$_=$($s[$_])" })))
             break
         } catch { if ($try -eq 5) { throw }; Start-Sleep -Milliseconds 200 }
     }
@@ -6460,7 +6477,9 @@ lbl.Mods|Mods (carpeta mods)
 lbl.CrashData|Datos de fallos
 lbl.Extra|Variables avanzadas
 help.Console|La opci\u00f3n Perfil usa Series X. Prueba Series S si falta memoria de v\u00eddeo.
-help.Resolution|El modo cl\u00e1sico sigue el monitor. El actualizado limita la resoluci\u00f3n a 1440p seg\u00fan la pantalla y la memoria. Juego usa la resoluci\u00f3n del juego.
+help.Resolution|El modo cl\u00e1sico sigue el monitor. El actualizado limita la resoluci\u00f3n a 1440p seg\u00fan la pantalla y la memoria. Juego usa la resoluci\u00f3n del juego. Auto conserva el \u00faltimo l\u00edmite de altura est\u00e1ndar.
+lbl.CameraFov|Campo de visi\u00f3n
+help.CameraFov|Reinicia para ajustar en F10. 1.0 restaura la escala original.
 help.Upscaler|Perfil usa FSR. Tambi\u00e9n puedes usar XeSS, el escalado del juego o desactivar el escalado. La generaci\u00f3n de fotogramas requiere FSR o XeSS.
 help.UpscaleQuality|Escala de resoluci\u00f3n interna antes del escalado FSR o XeSS:\n- Native (1.0x): resoluci\u00f3n de salida completa (solo antialiasing \u2014 la imagen m\u00e1s n\u00edtida, mayor coste de GPU)\n- Ultra Quality (0.77x / escala 1.3x): claridad casi nativa con una ligera mejora de fps\n- Quality (0.67x / escala 1.5x): 2/3 por eje (1440p -> 960p, 4K -> 1440p) \u2014 el mejor equilibrio\n- Balanced (0.58x / escala 1.72x): buen punto medio para escenas exigentes\n- Performance (0.50x / escala 2.0x): mitad de resoluci\u00f3n por eje (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / escala 3.0x): un tercio por eje \u2014 m\u00e1ximos fps, imagen m\u00e1s suave\nCon FSR o XeSS, Perfil ajusta la escala seg\u00fan la GPU y la pantalla.
 help.FsrVersion|Auto solicita FSR 4.1 para el escalado. La versi\u00f3n disponible depende del controlador. Fuera de la serie RX 9000, FSR 2x genera fotogramas con la versi\u00f3n 3.1.
@@ -6823,7 +6842,9 @@ lbl.Mods|Mods (dossier mods)
 lbl.CrashData|Donn\u00e9es de plantage
 lbl.Extra|Variables avanc\u00e9es
 help.Console|Le profil utilise Series X. Essayez Series S si la m\u00e9moire vid\u00e9o manque.
-help.Resolution|Le mode classique suit l\u2019\u00e9cran. Le mode actualis\u00e9 adapte la r\u00e9solution \u00e0 l\u2019\u00e9cran et \u00e0 la m\u00e9moire, jusqu\u2019\u00e0 1440p. Jeu utilise la r\u00e9solution du jeu.
+help.Resolution|Le mode classique suit l\u2019\u00e9cran. Le mode actualis\u00e9 adapte la r\u00e9solution \u00e0 l\u2019\u00e9cran et \u00e0 la m\u00e9moire, jusqu\u2019\u00e0 1440p. Jeu utilise la r\u00e9solution du jeu. Auto conserve la derni\u00e8re limite de hauteur standard.
+lbl.CameraFov|Champ de vision
+help.CameraFov|Red\u00e9marrez pour ajuster avec F10. 1.0 r\u00e9tablit la valeur initiale.
 help.Upscaler|Le profil utilise FSR. Vous pouvez choisir XeSS, la mise \u00e0 l\u2019\u00e9chelle du jeu ou la d\u00e9sactiver. La g\u00e9n\u00e9ration d\u2019images n\u00e9cessite FSR ou XeSS.
 help.UpscaleQuality|\u00c9chelle de la r\u00e9solution interne avant l'upscaling FSR ou XeSS :\n- Native (1.0x) : r\u00e9solution de sortie compl\u00e8te (anti-aliasing seul \u2014 l'image la plus nette, co\u00fbt GPU maximal)\n- Ultra Quality (0.77x / \u00e9chelle 1.3x) : clart\u00e9 quasi native avec un l\u00e9ger gain de FPS\n- Quality (0.67x / \u00e9chelle 1.5x) : 2/3 par axe (1440p -> 960p, 4K -> 1440p) \u2014 le meilleur compromis\n- Balanced (0.58x / \u00e9chelle 1.72x) : bon compromis pour les sc\u00e8nes exigeantes\n- Performance (0.50x / \u00e9chelle 2.0x) : la moiti\u00e9 de la r\u00e9solution par axe (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / \u00e9chelle 3.0x) : un tiers par axe \u2014 FPS maximaux, image la plus douce\nAvec FSR ou XeSS, le profil adapte l\u2019\u00e9chelle au GPU et \u00e0 l\u2019\u00e9cran.
 help.FsrVersion|Auto demande FSR 4.1 pour la mise \u00e0 l\u2019\u00e9chelle. La version disponible d\u00e9pend du pilote. Hors RX 9000, la g\u00e9n\u00e9ration d\u2019images FSR 2x utilise la version 3.1.
@@ -7185,7 +7206,9 @@ lbl.Mods|Mods (pasta mods)
 lbl.CrashData|Dados de falhas
 lbl.Extra|Vari\u00e1veis avan\u00e7adas
 help.Console|O perfil usa o Series X. Tente o Series S se faltar mem\u00f3ria de v\u00eddeo.
-help.Resolution|O modo cl\u00e1ssico segue o monitor. O atualizado ajusta a resolu\u00e7\u00e3o \u00e0 tela e \u00e0 mem\u00f3ria, at\u00e9 1440p. Jogo usa a resolu\u00e7\u00e3o do jogo.
+help.Resolution|O modo cl\u00e1ssico segue o monitor. O atualizado ajusta a resolu\u00e7\u00e3o \u00e0 tela e \u00e0 mem\u00f3ria, at\u00e9 1440p. Jogo usa a resolu\u00e7\u00e3o do jogo. Auto mant\u00e9m o \u00faltimo limite de altura padr\u00e3o.
+lbl.CameraFov|Campo de vis\u00e3o
+help.CameraFov|Reinicie para ajustar com F10. 1.0 restaura a escala original.
 help.Upscaler|O perfil usa FSR. Tamb\u00e9m \u00e9 poss\u00edvel usar XeSS, a amplia\u00e7\u00e3o do jogo ou desativar a amplia\u00e7\u00e3o. A gera\u00e7\u00e3o de quadros requer FSR ou XeSS.
 help.UpscaleQuality|Escala da resolu\u00e7\u00e3o interna antes do upscaling FSR ou XeSS:\n- Native (1.0x): resolu\u00e7\u00e3o de sa\u00edda completa (s\u00f3 antialiasing \u2014 a imagem mais n\u00edtida, maior custo de GPU)\n- Ultra Quality (0.77x / escala 1.3x): clareza quase nativa com um pequeno ganho de FPS\n- Quality (0.67x / escala 1.5x): 2/3 por eixo (1440p -> 960p, 4K -> 1440p) \u2014 o melhor equil\u00edbrio\n- Balanced (0.58x / escala 1.72x): bom meio-termo para cenas pesadas\n- Performance (0.50x / escala 2.0x): metade da resolu\u00e7\u00e3o por eixo (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / escala 3.0x): um ter\u00e7o por eixo \u2014 FPS m\u00e1ximo, imagem mais suave\nCom FSR ou XeSS, o perfil ajusta a escala \u00e0 GPU e \u00e0 tela.
 help.FsrVersion|Auto solicita FSR 4.1 para amplia\u00e7\u00e3o. A vers\u00e3o dispon\u00edvel depende do driver. Fora da s\u00e9rie RX 9000, a gera\u00e7\u00e3o de quadros FSR 2x usa a vers\u00e3o 3.1.
@@ -7565,7 +7588,9 @@ foreach ($ZhSLn in ($ZhSData -split "`r?`n")) { if ($ZhSLn -match '^([^|]+)\|(.*
 # Simplified Chinese Part 2: help texts, Tools, Controls guide, Switches and Launcher Mods changelog.
 $ZhSP2Data = @'
 help.Console|\u914d\u7f6e\u4f7f\u7528 Series X\u3002\u663e\u5b58\u4e0d\u8db3\u65f6\u53ef\u5c1d\u8bd5 Series S\u3002
-help.Resolution|\u7ecf\u5178\u914d\u7f6e\u8ddf\u968f\u663e\u793a\u5668\u3002\u65b0\u7248\u6839\u636e\u5c4f\u5e55\u548c\u663e\u5b58\u8c03\u6574\u5206\u8fa8\u7387\uff0c\u6700\u9ad8 1440p\u3002\u201c\u6e38\u620f\u201d\u4f7f\u7528\u6e38\u620f\u81ea\u8eab\u7684\u5206\u8fa8\u7387\u3002
+help.Resolution|\u7ecf\u5178\u914d\u7f6e\u8ddf\u968f\u663e\u793a\u5668\u3002\u65b0\u7248\u6839\u636e\u5c4f\u5e55\u548c\u663e\u5b58\u8c03\u6574\u5206\u8fa8\u7387\uff0c\u6700\u9ad8 1440p\u3002\u201c\u6e38\u620f\u201d\u4f7f\u7528\u6e38\u620f\u81ea\u8eab\u7684\u5206\u8fa8\u7387\u3002 \u81ea\u52a8\u4fdd\u7559\u4e0a\u6b21\u6807\u51c6\u5206\u8fa8\u7387\u7684\u9ad8\u5ea6\u9650\u5236\u3002
+lbl.CameraFov|\u76f8\u673a\u89c6\u91ce
+help.CameraFov|\u91cd\u542f\u540e\u53ef\u7528 F10 \u8c03\u6574\u30021.0 \u6062\u590d\u539f\u59cb\u6bd4\u4f8b\u3002
 help.Upscaler|\u914d\u7f6e\u6587\u4ef6\u4f7f\u7528 FSR\u3002\u4e5f\u53ef\u4ee5\u9009\u62e9 XeSS\u3001\u6e38\u620f\u81ea\u5e26\u7684\u653e\u5927\u529f\u80fd\u6216\u5173\u95ed\u653e\u5927\u3002\u5e27\u751f\u6210\u9700\u8981 FSR \u6216 XeSS\u3002
 help.UpscaleQuality|FSR \u6216 XeSS \u653e\u5927\u4e4b\u524d\u7684\u5185\u90e8\u6e32\u67d3\u5206\u8fa8\u7387\u6bd4\u4f8b\uff1a\n- Native (1.0x)\uff1a\u5b8c\u6574\u8f93\u51fa\u5206\u8fa8\u7387\uff08\u4ec5\u6297\u952f\u9f7f\u2014\u753b\u9762\u6700\u9510\u5229\uff0cGPU \u5f00\u9500\u6700\u9ad8\uff09\n- Ultra Quality (0.77x / 1.3x \u7f29\u653e)\uff1a\u63a5\u8fd1\u539f\u751f\u7684\u6e05\u6670\u5ea6\uff0c\u5e27\u6570\u7565\u6709\u63d0\u5347\n- Quality (0.67x / 1.5x \u7f29\u653e)\uff1a\u6bcf\u8f74 2/3\uff081440p -> 960p\uff0c4K -> 1440p\uff09\u2014\u6700\u4f73\u5e73\u8861\n- Balanced (0.58x / 1.72x \u7f29\u653e)\uff1a\u9762\u5bf9\u5403\u914d\u7f6e\u7684\u573a\u666f\u662f\u4e0d\u9519\u7684\u6298\u4e2d\n- Performance (0.50x / 2.0x \u7f29\u653e)\uff1a\u6bcf\u8f74\u4e00\u534a\u5206\u8fa8\u7387\uff081080p -> 540p\uff0c4K -> 1080p\uff09\n- Ultra Performance (0.33x / 3.0x \u7f29\u653e)\uff1a\u6bcf\u8f74\u4e09\u5206\u4e4b\u4e00\u2014\u5e27\u6570\u6700\u9ad8\uff0c\u753b\u9762\u6700\u8f6f\n\u4f7f\u7528 FSR \u6216 XeSS \u65f6\uff0c\u914d\u7f6e\u4f1a\u6839\u636e\u663e\u5361\u548c\u5c4f\u5e55\u9009\u62e9\u6e32\u67d3\u6bd4\u4f8b\u3002
 help.FsrVersion|\u81ea\u52a8\u6a21\u5f0f\u8bf7\u6c42\u4f7f\u7528 FSR 4.1 \u653e\u5927\u753b\u9762\u3002\u53ef\u7528\u7248\u672c\u53d6\u51b3\u4e8e\u9a71\u52a8\u7a0b\u5e8f\u3002\u9664 RX 9000 \u7cfb\u5217\u5916\uff0cFSR 2x \u5e27\u751f\u6210\u4f7f\u7528 3.1 \u7248\u3002
@@ -7930,7 +7955,9 @@ foreach ($ZhTLn in ($ZhTData -split "`r?`n")) { if ($ZhTLn -match '^([^|]+)\|(.*
 # Traditional Chinese Part 2: help texts, Tools, Controls guide, Switches and Launcher Mods changelog.
 $ZhTP2Data = @'
 help.Console|\u8a2d\u5b9a\u6a94\u4f7f\u7528 Series X\u3002\u986f\u793a\u8a18\u61b6\u9ad4\u4e0d\u8db3\u6642\u53ef\u5617\u8a66 Series S\u3002
-help.Resolution|\u7d93\u5178\u8a2d\u5b9a\u6a94\u4f9d\u7167\u986f\u793a\u5668\u8abf\u6574\u3002\u65b0\u7248\u4f9d\u87a2\u5e55\u548c\u8a18\u61b6\u9ad4\u8abf\u6574\u89e3\u6790\u5ea6\uff0c\u6700\u9ad8 1440p\u3002\u300c\u904a\u6232\u300d\u4f7f\u7528\u904a\u6232\u672c\u8eab\u7684\u89e3\u6790\u5ea6\u3002
+help.Resolution|\u7d93\u5178\u8a2d\u5b9a\u6a94\u4f9d\u7167\u986f\u793a\u5668\u8abf\u6574\u3002\u65b0\u7248\u4f9d\u87a2\u5e55\u548c\u8a18\u61b6\u9ad4\u8abf\u6574\u89e3\u6790\u5ea6\uff0c\u6700\u9ad8 1440p\u3002\u300c\u904a\u6232\u300d\u4f7f\u7528\u904a\u6232\u672c\u8eab\u7684\u89e3\u6790\u5ea6\u3002 \u81ea\u52d5\u4fdd\u7559\u4e0a\u6b21\u6a19\u6e96\u89e3\u6790\u5ea6\u7684\u9ad8\u5ea6\u9650\u5236\u3002
+lbl.CameraFov|\u76f8\u6a5f\u8996\u91ce
+help.CameraFov|\u91cd\u65b0\u555f\u52d5\u5f8c\u53ef\u7528 F10 \u8abf\u6574\u30021.0 \u6062\u5fa9\u539f\u59cb\u6bd4\u4f8b\u3002
 help.Upscaler|\u8a2d\u5b9a\u6a94\u4f7f\u7528 FSR\u3002\u4e5f\u53ef\u4ee5\u9078\u64c7 XeSS\u3001\u904a\u6232\u5167\u5efa\u7684\u653e\u5927\u529f\u80fd\u6216\u95dc\u9589\u653e\u5927\u3002\u5f71\u683c\u751f\u6210\u9700\u8981 FSR \u6216 XeSS\u3002
 help.UpscaleQuality|FSR \u6216 XeSS \u653e\u5927\u4e4b\u524d\u7684\u5167\u90e8\u6e32\u67d3\u89e3\u6790\u5ea6\u6bd4\u4f8b\uff1a\n- Native (1.0x)\uff1a\u5b8c\u6574\u8f38\u51fa\u89e3\u6790\u5ea6\uff08\u50c5\u6297\u92f8\u9f52\u2014\u756b\u9762\u6700\u92b3\u5229\uff0cGPU \u958b\u92b7\u6700\u9ad8\uff09\n- Ultra Quality (0.77x / 1.3x \u7e2e\u653e)\uff1a\u63a5\u8fd1\u539f\u751f\u7684\u6e05\u6670\u5ea6\uff0c\u5e40\u6578\u7565\u6709\u63d0\u5347\n- Quality (0.67x / 1.5x \u7e2e\u653e)\uff1a\u6bcf\u8ef8 2/3\uff081440p -> 960p\uff0c4K -> 1440p\uff09\u2014\u6700\u4f73\u5e73\u8861\n- Balanced (0.58x / 1.72x \u7e2e\u653e)\uff1a\u9762\u5c0d\u5403\u914d\u7f6e\u7684\u5834\u666f\u662f\u4e0d\u932f\u7684\u6298\u4e2d\n- Performance (0.50x / 2.0x \u7e2e\u653e)\uff1a\u6bcf\u8ef8\u4e00\u534a\u89e3\u6790\u5ea6\uff081080p -> 540p\uff0c4K -> 1080p\uff09\n- Ultra Performance (0.33x / 3.0x \u7e2e\u653e)\uff1a\u6bcf\u8ef8\u4e09\u5206\u4e4b\u4e00\u2014\u5e40\u6578\u6700\u9ad8\uff0c\u756b\u9762\u6700\u8edf\n\u4f7f\u7528 FSR \u6216 XeSS \u6642\uff0c\u8a2d\u5b9a\u6a94\u6703\u6839\u64da\u986f\u793a\u5361\u548c\u87a2\u5e55\u9078\u64c7\u6e32\u67d3\u6bd4\u4f8b\u3002
 help.FsrVersion|\u81ea\u52d5\u6a21\u5f0f\u8981\u6c42\u4f7f\u7528 FSR 4.1 \u653e\u5927\u756b\u9762\u3002\u53ef\u7528\u7248\u672c\u53d6\u6c7a\u65bc\u9a45\u52d5\u7a0b\u5f0f\u3002\u9664 RX 9000 \u7cfb\u5217\u5916\uff0cFSR 2x \u5f71\u683c\u751f\u6210\u4f7f\u7528 3.1 \u7248\u3002
@@ -8296,7 +8323,9 @@ foreach ($KoLn in ($KoData -split "`r?`n")) { if ($KoLn -match '^([^|]+)\|(.*)$'
 # Korean Part 2: help texts, Tools, Controls guide, Switches and Launcher Mods changelog.
 $KoP2Data = @'
 help.Console|\ud504\ub85c\ud544\uc740 Series X\ub97c \uc0ac\uc6a9\ud569\ub2c8\ub2e4. \ube44\ub514\uc624 \uba54\ubaa8\ub9ac\uac00 \ubd80\uc871\ud558\uba74 Series S\ub97c \uc0ac\uc6a9\ud574 \ubcf4\uc138\uc694.
-help.Resolution|\uae30\uc874 \ud504\ub85c\ud544\uc740 \ubaa8\ub2c8\ud130\ub97c \ub530\ub985\ub2c8\ub2e4. \uc2e0\uaddc \ud504\ub85c\ud544\uc740 \ud654\uba74\uacfc \uba54\ubaa8\ub9ac\uc5d0 \ub530\ub77c \ucd5c\ub300 1440p\ub85c \uc870\uc815\ud569\ub2c8\ub2e4. \uac8c\uc784 \uc635\uc158\uc740 \uac8c\uc784 \uc790\uccb4 \ud574\uc0c1\ub3c4\ub97c \uc0ac\uc6a9\ud569\ub2c8\ub2e4.
+help.Resolution|\uae30\uc874 \ud504\ub85c\ud544\uc740 \ubaa8\ub2c8\ud130\ub97c \ub530\ub985\ub2c8\ub2e4. \uc2e0\uaddc \ud504\ub85c\ud544\uc740 \ud654\uba74\uacfc \uba54\ubaa8\ub9ac\uc5d0 \ub530\ub77c \ucd5c\ub300 1440p\ub85c \uc870\uc815\ud569\ub2c8\ub2e4. \uac8c\uc784 \uc635\uc158\uc740 \uac8c\uc784 \uc790\uccb4 \ud574\uc0c1\ub3c4\ub97c \uc0ac\uc6a9\ud569\ub2c8\ub2e4. \uc790\ub3d9\uc740 \ub9c8\uc9c0\ub9c9 \ud45c\uc900 \ud574\uc0c1\ub3c4\uc758 \ub192\uc774 \uc81c\ud55c\uc744 \uc720\uc9c0\ud569\ub2c8\ub2e4.
+lbl.CameraFov|\uce74\uba54\ub77c \uc2dc\uc57c\uac01
+help.CameraFov|\ub2e4\uc2dc \uc2dc\uc791\ud558\uba74 F10\uc73c\ub85c \uc870\uc815\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4. 1.0\uc740 \uc6d0\ub798 \ubc30\uc728\uc785\ub2c8\ub2e4.
 help.Upscaler|\ud504\ub85c\ud544\uc740 FSR\uc744 \uc0ac\uc6a9\ud569\ub2c8\ub2e4. XeSS\ub098 \uac8c\uc784 \uc790\uccb4 \uc5c5\uc2a4\ucf00\uc77c\ub9c1\uc744 \uc120\ud0dd\ud558\uac70\ub098 \uc5c5\uc2a4\ucf00\uc77c\ub9c1\uc744 \ub04c \uc218 \uc788\uc2b5\ub2c8\ub2e4. \ud504\ub808\uc784 \uc0dd\uc131\uc5d0\ub294 FSR \ub610\ub294 XeSS\uac00 \ud544\uc694\ud569\ub2c8\ub2e4.
 help.UpscaleQuality|FSR \ub610\ub294 XeSS \uc5c5\uc2a4\ucf00\uc77c \uc804\uc758 \ub0b4\ubd80 \ub80c\ub354\ub9c1 \ud574\uc0c1\ub3c4 \ube44\uc728\uc785\ub2c8\ub2e4.\n- Native (1.0x): \ucd9c\ub825 \ud574\uc0c1\ub3c4 \uadf8\ub300\ub85c(\uc548\ud2f0\uc568\ub9ac\uc5b4\uc2f1\ub9cc \uc801\uc6a9. \uac00\uc7a5 \uc120\uba85\ud558\uc9c0\ub9cc GPU \ubd80\ub2f4 \ucd5c\ub300)\n- Ultra Quality (0.77x / 1.3x \ubc30\uc728): \ub124\uc774\ud2f0\ube0c\uc5d0 \uac00\uae4c\uc6b4 \uc120\uba85\ub3c4\uc5d0 \uc57d\uac04\uc758 FPS \ud5a5\uc0c1\n- Quality (0.67x / 1.5x \ubc30\uc728): \ucd95\ub9c8\ub2e4 2/3(1440p -> 960p, 4K -> 1440p). \uac00\uc7a5 \uade0\ud615 \uc7a1\ud78c \uc120\ud0dd\n- Balanced (0.58x / 1.72x \ubc30\uc728): \ubb34\uac70\uc6b4 \uc7a5\uba74\uc5d0 \uc54c\ub9de\uc740 \uc808\ucda9\uc548\n- Performance (0.50x / 2.0x \ubc30\uc728): \ucd95\ub9c8\ub2e4 \uc808\ubc18(1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / 3.0x \ubc30\uc728): \ucd95\ub9c8\ub2e4 1/3. FPS \ucd5c\ub300, \ud654\uba74\uc740 \uac00\uc7a5 \ud750\ub9bc\nFSR \ub610\ub294 XeSS\ub97c \uc0ac\uc6a9\ud560 \ub54c \ud504\ub85c\ud544\uc740 GPU\uc640 \ud654\uba74\uc5d0 \ub9de\ucdb0 \ubc30\uc728\uc744 \uc815\ud569\ub2c8\ub2e4.
 help.FsrVersion|\uc790\ub3d9 \ubaa8\ub4dc\ub294 \uc5c5\uc2a4\ucf00\uc77c\ub9c1\uc5d0 FSR 4.1\uc744 \uc694\uccad\ud569\ub2c8\ub2e4. \uc0ac\uc6a9 \uac00\ub2a5\ud55c \ubc84\uc804\uc740 \ub4dc\ub77c\uc774\ubc84\uc5d0 \ub530\ub77c \ub2e4\ub985\ub2c8\ub2e4. RX 9000 \uc2dc\ub9ac\uc988 \uc774\uc678\uc5d0\uc11c\ub294 FSR 2x \ud504\ub808\uc784 \uc0dd\uc131\uc5d0 3.1\uc744 \uc0ac\uc6a9\ud569\ub2c8\ub2e4.
@@ -8661,7 +8690,9 @@ foreach ($JaLn in ($JaData -split "`r?`n")) { if ($JaLn -match '^([^|]+)\|(.*)$'
 # Japanese Part 2: help texts, Tools, Controls guide, Switches and Launcher Mods changelog.
 $JaP2Data = @'
 help.Console|\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u306f Series X \u3092\u4f7f\u3044\u307e\u3059\u3002\u30d3\u30c7\u30aa\u30e1\u30e2\u30ea\u304c\u4e0d\u8db3\u3059\u308b\u5834\u5408\u306f Series S \u3092\u304a\u8a66\u3057\u304f\u3060\u3055\u3044\u3002
-help.Resolution|\u5f93\u6765\u7248\u306f\u30e2\u30cb\u30bf\u30fc\u306b\u5408\u308f\u305b\u307e\u3059\u3002\u65b0\u7248\u306f\u753b\u9762\u3068\u30e1\u30e2\u30ea\u306b\u5fdc\u3058\u3066\u6700\u5927 1440p \u307e\u3067\u8abf\u6574\u3057\u307e\u3059\u3002\u300c\u30b2\u30fc\u30e0\u300d\u306f\u30b2\u30fc\u30e0\u672c\u6765\u306e\u89e3\u50cf\u5ea6\u3092\u4f7f\u3044\u307e\u3059\u3002
+help.Resolution|\u5f93\u6765\u7248\u306f\u30e2\u30cb\u30bf\u30fc\u306b\u5408\u308f\u305b\u307e\u3059\u3002\u65b0\u7248\u306f\u753b\u9762\u3068\u30e1\u30e2\u30ea\u306b\u5fdc\u3058\u3066\u6700\u5927 1440p \u307e\u3067\u8abf\u6574\u3057\u307e\u3059\u3002\u300c\u30b2\u30fc\u30e0\u300d\u306f\u30b2\u30fc\u30e0\u672c\u6765\u306e\u89e3\u50cf\u5ea6\u3092\u4f7f\u3044\u307e\u3059\u3002 \u81ea\u52d5\u3067\u306f\u76f4\u524d\u306e\u6a19\u6e96\u89e3\u50cf\u5ea6\u306e\u9ad8\u3055\u5236\u9650\u3092\u7dad\u6301\u3057\u307e\u3059\u3002
+lbl.CameraFov|\u30ab\u30e1\u30e9\u8996\u91ce\u89d2
+help.CameraFov|\u518d\u8d77\u52d5\u5f8c\u306b F10 \u3067\u8abf\u6574\u3067\u304d\u307e\u3059\u30021.0 \u3067\u5143\u306e\u500d\u7387\u306b\u623b\u308a\u307e\u3059\u3002
 help.Upscaler|\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u3067\u306f FSR \u3092\u4f7f\u3044\u307e\u3059\u3002XeSS \u3084\u30b2\u30fc\u30e0\u5185\u306e\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30ea\u30f3\u30b0\u3092\u9078\u3076\u304b\u3001\u7121\u52b9\u306b\u3067\u304d\u307e\u3059\u3002\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u306b\u306f FSR \u307e\u305f\u306f XeSS \u304c\u5fc5\u8981\u3067\u3059\u3002
 help.UpscaleQuality|FSR \u307e\u305f\u306f XeSS \u3067\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30eb\u3059\u308b\u524d\u306e\u5185\u90e8\u63cf\u753b\u89e3\u50cf\u5ea6\u306e\u6bd4\u7387\u3067\u3059\u3002\n- Native (1.0x): \u51fa\u529b\u89e3\u50cf\u5ea6\u305d\u306e\u307e\u307e\uff08\u30a2\u30f3\u30c1\u30a8\u30a4\u30ea\u30a2\u30b9\u306e\u307f\u3002\u6700\u3082\u30b7\u30e3\u30fc\u30d7\u3060\u304cGPU\u8ca0\u8377\u306f\u6700\u5927\uff09\n- Ultra Quality (0.77x / 1.3x \u62e1\u5927): \u30cd\u30a4\u30c6\u30a3\u30d6\u306b\u8fd1\u3044\u9bae\u660e\u3055\u3067\u3001FPS\u304c\u5c11\u3057\u5411\u4e0a\n- Quality (0.67x / 1.5x \u62e1\u5927): \u5404\u8ef8 2/3\uff081440p -> 960p\u30014K -> 1440p\uff09\u3002\u6700\u3082\u30d0\u30e9\u30f3\u30b9\u304c\u826f\u3044\u8a2d\u5b9a\n- Balanced (0.58x / 1.72x \u62e1\u5927): \u8ca0\u8377\u306e\u9ad8\u3044\u30b7\u30fc\u30f3\u5411\u3051\u306e\u307b\u3069\u3088\u3044\u59a5\u5354\u70b9\n- Performance (0.50x / 2.0x \u62e1\u5927): \u5404\u8ef8 \u534a\u5206\uff081080p -> 540p\u30014K -> 1080p\uff09\n- Ultra Performance (0.33x / 3.0x \u62e1\u5927): \u5404\u8ef8 1/3\u3002FPS\u6700\u5927\u3001\u6620\u50cf\u306f\u6700\u3082\u307c\u3084\u3051\u308b\nFSR \u307e\u305f\u306f XeSS \u4f7f\u7528\u6642\u306f GPU \u3068\u753b\u9762\u306b\u5408\u308f\u305b\u3066\u63cf\u753b\u500d\u7387\u3092\u9078\u3073\u307e\u3059\u3002
 help.FsrVersion|\u81ea\u52d5\u3067\u306f\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30ea\u30f3\u30b0\u306b FSR 4.1 \u3092\u8981\u6c42\u3057\u307e\u3059\u3002\u4f7f\u7528\u3067\u304d\u308b\u30d0\u30fc\u30b8\u30e7\u30f3\u306f\u30c9\u30e9\u30a4\u30d0\u30fc\u306b\u3088\u3063\u3066\u7570\u306a\u308a\u307e\u3059\u3002RX 9000 \u30b7\u30ea\u30fc\u30ba\u4ee5\u5916\u3067\u306f FSR 2x \u306e\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u306b 3.1 \u3092\u4f7f\u3044\u307e\u3059\u3002
@@ -9028,7 +9059,9 @@ foreach ($RuLn in ($RuData -split "`r?`n")) { if ($RuLn -match '^([^|]+)\|(.*)$'
 $RuP2Data = @'
 help.UiScale|\u041c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u0443\u0435\u0442 \u0432\u0435\u0441\u044c \u0438\u043d\u0442\u0435\u0440\u0444\u0435\u0439\u0441 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430 (\u0448\u0440\u0438\u0444\u0442\u044b, \u0432\u044b\u0441\u043e\u0442\u0443 \u0441\u0442\u0440\u043e\u043a, \u0431\u043e\u043a\u043e\u0432\u0443\u044e \u043f\u0430\u043d\u0435\u043b\u044c, \u043a\u0430\u0440\u0442\u043e\u0447\u043a\u0438 \u0438 \u043a\u043d\u043e\u043f\u043a\u0438) \u0434\u043b\u044f \u0434\u0438\u0441\u043f\u043b\u0435\u0435\u0432 1080p, 1440p \u0438\u043b\u0438 4K. Auto \u043f\u043b\u0430\u0432\u043d\u043e \u043c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u0443\u0435\u0442 \u043f\u043e \u0448\u0438\u0440\u0438\u043d\u0435 \u043e\u043a\u043d\u0430.
 help.Console|\u041f\u0440\u043e\u0444\u0438\u043b\u044c \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 Series X. \u0415\u0441\u043b\u0438 \u043d\u0435 \u0445\u0432\u0430\u0442\u0430\u0435\u0442 \u0432\u0438\u0434\u0435\u043e\u043f\u0430\u043c\u044f\u0442\u0438, \u043f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 Series S.
-help.Resolution|\u041a\u043b\u0430\u0441\u0441\u0438\u0447\u0435\u0441\u043a\u0438\u0439 \u043f\u0440\u043e\u0444\u0438\u043b\u044c \u043e\u0440\u0438\u0435\u043d\u0442\u0438\u0440\u0443\u0435\u0442\u0441\u044f \u043d\u0430 \u043c\u043e\u043d\u0438\u0442\u043e\u0440. \u041e\u0431\u043d\u043e\u0432\u043b\u0451\u043d\u043d\u044b\u0439 \u0443\u0447\u0438\u0442\u044b\u0432\u0430\u0435\u0442 \u044d\u043a\u0440\u0430\u043d \u0438 \u043f\u0430\u043c\u044f\u0442\u044c, \u043c\u0430\u043a\u0441\u0438\u043c\u0443\u043c 1440p. \u0412\u0430\u0440\u0438\u0430\u043d\u0442 \u00ab\u0418\u0433\u0440\u0430\u00bb \u043e\u0441\u0442\u0430\u0432\u043b\u044f\u0435\u0442 \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0435 \u0441\u0430\u043c\u043e\u0439 \u0438\u0433\u0440\u044b.
+help.Resolution|\u041a\u043b\u0430\u0441\u0441\u0438\u0447\u0435\u0441\u043a\u0438\u0439 \u043f\u0440\u043e\u0444\u0438\u043b\u044c \u043e\u0440\u0438\u0435\u043d\u0442\u0438\u0440\u0443\u0435\u0442\u0441\u044f \u043d\u0430 \u043c\u043e\u043d\u0438\u0442\u043e\u0440. \u041e\u0431\u043d\u043e\u0432\u043b\u0451\u043d\u043d\u044b\u0439 \u0443\u0447\u0438\u0442\u044b\u0432\u0430\u0435\u0442 \u044d\u043a\u0440\u0430\u043d \u0438 \u043f\u0430\u043c\u044f\u0442\u044c, \u043c\u0430\u043a\u0441\u0438\u043c\u0443\u043c 1440p. \u0412\u0430\u0440\u0438\u0430\u043d\u0442 \u00ab\u0418\u0433\u0440\u0430\u00bb \u043e\u0441\u0442\u0430\u0432\u043b\u044f\u0435\u0442 \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0435 \u0441\u0430\u043c\u043e\u0439 \u0438\u0433\u0440\u044b. \u0410\u0432\u0442\u043e \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u0442 \u043e\u0433\u0440\u0430\u043d\u0438\u0447\u0435\u043d\u0438\u0435 \u0432\u044b\u0441\u043e\u0442\u044b \u043f\u043e\u0441\u043b\u0435\u0434\u043d\u0435\u0433\u043e \u0441\u0442\u0430\u043d\u0434\u0430\u0440\u0442\u043d\u043e\u0433\u043e \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u044f.
+lbl.CameraFov|\u0423\u0433\u043e\u043b \u043e\u0431\u0437\u043e\u0440\u0430
+help.CameraFov|\u041f\u043e\u0441\u043b\u0435 \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a\u0430 \u043c\u043e\u0436\u043d\u043e \u043c\u0435\u043d\u044f\u0442\u044c \u0447\u0435\u0440\u0435\u0437 F10. \u0417\u043d\u0430\u0447\u0435\u043d\u0438\u0435 1.0 \u0432\u043e\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442 \u0438\u0441\u0445\u043e\u0434\u043d\u044b\u0439 \u043c\u0430\u0441\u0448\u0442\u0430\u0431.
 help.Upscaler|\u041f\u0440\u043e\u0444\u0438\u043b\u044c \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 FSR. \u041c\u043e\u0436\u043d\u043e \u0432\u044b\u0431\u0440\u0430\u0442\u044c XeSS, \u0432\u0441\u0442\u0440\u043e\u0435\u043d\u043d\u043e\u0435 \u043c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u0435 \u0438\u0433\u0440\u044b \u0438\u043b\u0438 \u043e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u044c \u043c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u0435. \u0414\u043b\u044f \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0438 \u043a\u0430\u0434\u0440\u043e\u0432 \u043d\u0443\u0436\u0435\u043d FSR \u0438\u043b\u0438 XeSS.
 help.UpscaleQuality|\u0412\u043d\u0443\u0442\u0440\u0435\u043d\u043d\u0438\u0439 \u043c\u0430\u0441\u0448\u0442\u0430\u0431 \u0440\u0435\u043d\u0434\u0435\u0440\u0430 \u043f\u0435\u0440\u0435\u0434 \u0430\u043f\u0441\u043a\u0435\u0439\u043b\u043e\u043c FSR \u0438\u043b\u0438 XeSS:\n- Native (1.0x): \u043f\u043e\u043b\u043d\u043e\u0435 \u0432\u044b\u0445\u043e\u0434\u043d\u043e\u0435 \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u0435 (\u0442\u043e\u043b\u044c\u043a\u043e \u0441\u0433\u043b\u0430\u0436\u0438\u0432\u0430\u043d\u0438\u0435) \u2014 \u0441\u0430\u043c\u0430\u044f \u0447\u0451\u0442\u043a\u0430\u044f \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430, \u043c\u0430\u043a\u0441\u0438\u043c\u0430\u043b\u044c\u043d\u0430\u044f \u043d\u0430\u0433\u0440\u0443\u0437\u043a\u0430 \u043d\u0430 GPU\n- Ultra Quality (0.77x / \u043c\u0430\u0441\u0448\u0442\u0430\u0431 1.3x): \u043f\u043e\u0447\u0442\u0438 \u043d\u0430\u0442\u0438\u0432\u043d\u0430\u044f \u0447\u0451\u0442\u043a\u043e\u0441\u0442\u044c \u0441 \u043d\u0435\u0431\u043e\u043b\u044c\u0448\u0438\u043c \u043f\u0440\u0438\u0440\u043e\u0441\u0442\u043e\u043c FPS\n- Quality (0.67x / \u043c\u0430\u0441\u0448\u0442\u0430\u0431 1.5x): 2/3 \u043f\u043e \u043a\u0430\u0436\u0434\u043e\u0439 \u043e\u0441\u0438 (1440p -> 960p, 4K -> 1440p) \u2014 \u043b\u0443\u0447\u0448\u0438\u0439 \u0431\u0430\u043b\u0430\u043d\u0441\n- Balanced (0.58x / \u043c\u0430\u0441\u0448\u0442\u0430\u0431 1.72x): \u0445\u043e\u0440\u043e\u0448\u0438\u0439 \u043a\u043e\u043c\u043f\u0440\u043e\u043c\u0438\u0441\u0441 \u0434\u043b\u044f \u0442\u044f\u0436\u0451\u043b\u044b\u0445 \u0441\u0446\u0435\u043d\n- Performance (0.50x / \u043c\u0430\u0441\u0448\u0442\u0430\u0431 2.0x): \u043f\u043e\u043b\u043e\u0432\u0438\u043d\u0430 \u043f\u043e \u043a\u0430\u0436\u0434\u043e\u0439 \u043e\u0441\u0438 (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / \u043c\u0430\u0441\u0448\u0442\u0430\u0431 3.0x): \u0442\u0440\u0435\u0442\u044c \u043f\u043e \u043a\u0430\u0436\u0434\u043e\u0439 \u043e\u0441\u0438 \u2014 \u043c\u0430\u043a\u0441\u0438\u043c\u0443\u043c FPS, \u0441\u0430\u043c\u0430\u044f \u043c\u044f\u0433\u043a\u0430\u044f \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430\n\u041f\u0440\u0438 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u043d\u0438\u0438 FSR \u0438\u043b\u0438 XeSS \u043f\u0440\u043e\u0444\u0438\u043b\u044c \u043f\u043e\u0434\u0431\u0438\u0440\u0430\u0435\u0442 \u043c\u0430\u0441\u0448\u0442\u0430\u0431 \u043f\u043e\u0434 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0443 \u0438 \u044d\u043a\u0440\u0430\u043d.
 help.FsrVersion|\u0412 \u0440\u0435\u0436\u0438\u043c\u0435 \u00ab\u0410\u0432\u0442\u043e\u00bb \u0437\u0430\u043f\u0440\u0430\u0448\u0438\u0432\u0430\u0435\u0442\u0441\u044f FSR 4.1 \u0434\u043b\u044f \u043c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u044f. \u0414\u043e\u0441\u0442\u0443\u043f\u043d\u0430\u044f \u0432\u0435\u0440\u0441\u0438\u044f \u0437\u0430\u0432\u0438\u0441\u0438\u0442 \u043e\u0442 \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u0430. \u041d\u0430 \u043a\u0430\u0440\u0442\u0430\u0445 \u0432\u043d\u0435 \u0441\u0435\u0440\u0438\u0438 RX 9000 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u044f \u043a\u0430\u0434\u0440\u043e\u0432 FSR 2x \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 \u0432\u0435\u0440\u0441\u0438\u044e 3.1.
@@ -9393,7 +9426,9 @@ foreach ($DeLn in ($DeData -split "`r?`n")) { if ($DeLn -match '^([^|]+)\|(.*)$'
 $DeP2Data = @'
 help.UiScale|Skaliert die gesamte Launcher-Oberfl\u00e4che (Schriften, Zeilenh\u00f6hen, Seitenleiste, Karten und Buttons) f\u00fcr 1080p-, 1440p- oder 4K-Displays. Auto skaliert gleichm\u00e4\u00dfig mit der Fensterbreite.
 help.Console|Das Profil verwendet Series X. Probiere bei knappem Grafikspeicher Series S aus.
-help.Resolution|Das klassische Profil folgt dem Monitor. Das aktualisierte Profil passt die Aufl\u00f6sung an Bildschirm und Speicher an, bis 1440p. Spiel verwendet die Aufl\u00f6sung des Spiels.
+help.Resolution|Das klassische Profil folgt dem Monitor. Das aktualisierte Profil passt die Aufl\u00f6sung an Bildschirm und Speicher an, bis 1440p. Spiel verwendet die Aufl\u00f6sung des Spiels. Auto beh\u00e4lt die letzte Standardh\u00f6he als Grenze bei.
+lbl.CameraFov|Sichtfeld
+help.CameraFov|Nach Neustart mit F10 anpassen. 1.0 stellt die urspr\u00fcngliche Skalierung wieder her.
 help.Upscaler|Das Profil nutzt FSR. Du kannst XeSS oder die Skalierung des Spiels w\u00e4hlen oder die Skalierung ausschalten. Frame Generation erfordert FSR oder XeSS.
 help.UpscaleQuality|Interne Render-Skalierung vor dem FSR- oder XeSS-Upscaling:\n- Native (1.0x): volle Ausgabeaufl\u00f6sung (nur Kantengl\u00e4ttung) \u2014 sch\u00e4rfstes Bild, h\u00f6chste GPU-Last\n- Ultra Quality (0.77x / 1.3x Skalierung): fast native Sch\u00e4rfe mit leichtem FPS-Plus\n- Quality (0.67x / 1.5x Skalierung): 2/3 pro Achse (1440p -> 960p, 4K -> 1440p) \u2014 beste Balance\n- Balanced (0.58x / 1.72x Skalierung): guter Mittelweg f\u00fcr fordernde Szenen\n- Performance (0.50x / 2.0x Skalierung): halbe Aufl\u00f6sung pro Achse (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / 3.0x Skalierung): ein Drittel pro Achse \u2014 maximale FPS, weichstes Bild\nBei FSR oder XeSS w\u00e4hlt das Profil die Skalierung je nach Grafikkarte und Bildschirm.
 help.FsrVersion|Auto fordert FSR 4.1 f\u00fcr die Skalierung an. Die verf\u00fcgbare Version h\u00e4ngt vom Treiber ab. Au\u00dferhalb der RX-9000-Serie nutzt FSR 2x f\u00fcr Frame Generation die Version 3.1.
@@ -9743,7 +9778,9 @@ ctl.title|Kontroller - klavye, fare ve k\u0131sayollar
 ctl.open|bindings.ini'yi a\u00e7
 help.UiScale|T\u00fcm ba\u015flat\u0131c\u0131 aray\u00fcz\u00fcn\u00fc (yaz\u0131 tipleri, sat\u0131r y\u00fckseklikleri, kenar \u00e7ubu\u011fu, kartlar ve d\u00fc\u011fmeler) 1080p, 1440p veya 4K ekranlara g\u00f6re \u00f6l\u00e7ekler. Auto, pencere geni\u015fli\u011fiyle birlikte d\u00fczg\u00fcnce \u00f6l\u00e7eklenir.
 help.Console|Profil, Series X kullan\u0131r. Ekran kart\u0131 belle\u011fi yetersizse Series S deneyin.
-help.Resolution|Klasik profil monit\u00f6re uyar. G\u00fcncel profil ekran ve belle\u011fe g\u00f6re \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc en fazla 1440p olacak \u015fekilde ayarlar. Oyun se\u00e7ene\u011fi oyunun kendi \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fcn\u00fc kullan\u0131r.
+help.Resolution|Klasik profil monit\u00f6re uyar. G\u00fcncel profil ekran ve belle\u011fe g\u00f6re \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc en fazla 1440p olacak \u015fekilde ayarlar. Oyun se\u00e7ene\u011fi oyunun kendi \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fcn\u00fc kullan\u0131r. Otomatik mod son standart y\u00fckseklik s\u0131n\u0131r\u0131n\u0131 korur.
+lbl.CameraFov|G\u00f6r\u00fc\u015f alan\u0131
+help.CameraFov|F10 ile ayarlamak i\u00e7in yeniden ba\u015flat\u0131n. 1.0 \u00f6zg\u00fcn \u00f6l\u00e7e\u011fi geri y\u00fckler.
 help.Upscaler|Profil FSR kullan\u0131r. XeSS veya oyunun \u00f6l\u00e7eklemesini se\u00e7ebilir ya da \u00f6l\u00e7eklemeyi kapatabilirsiniz. Kare \u00fcretimi i\u00e7in FSR veya XeSS gerekir.
 help.UpscaleQuality|FSR veya XeSS \u00f6l\u00e7eklemesinden \u00f6nceki i\u00e7 \u00e7izim \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc \u00f6l\u00e7e\u011fi:\n- Native (1.0x): Tam \u00e7\u0131k\u0131\u015f \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc (yaln\u0131zca anti-aliasing \u2014 en keskin g\u00f6r\u00fcnt\u00fc, en y\u00fcksek GPU maliyeti)\n- Ultra Quality (0.77x / 1.3x \u00f6l\u00e7ek): Yerele yak\u0131n netlik, hafif FPS art\u0131\u015f\u0131\n- Quality (0.67x / 1.5x \u00f6l\u00e7ek): Eksen ba\u015f\u0131na 2/3 (1440p -> 960p, 4K -> 1440p) \u2014 en iyi denge\n- Balanced (0.58x / 1.72x \u00f6l\u00e7ek): Zorlu sahneler i\u00e7in iyi bir orta yol\n- Performance (0.50x / 2.0x \u00f6l\u00e7ek): Eksen ba\u015f\u0131na yar\u0131 \u00e7\u00f6z\u00fcn\u00fcrl\u00fck (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / 3.0x \u00f6l\u00e7ek): Eksen ba\u015f\u0131na \u00fc\u00e7te bir \u2014 maksimum FPS, en yumu\u015fak g\u00f6r\u00fcnt\u00fc\nFSR veya XeSS ile profil, \u00f6l\u00e7e\u011fi ekran kart\u0131na ve monit\u00f6re g\u00f6re belirler.
 help.FsrVersion|Otomatik mod \u00f6l\u00e7ekleme i\u00e7in FSR 4.1 ister. Kullan\u0131labilen s\u00fcr\u00fcm s\u00fcr\u00fcc\u00fcye ba\u011fl\u0131d\u0131r. RX 9000 serisi d\u0131\u015f\u0131nda FSR 2x kare \u00fcretimi 3.1 s\u00fcr\u00fcm\u00fcn\u00fc kullan\u0131r.
@@ -10613,7 +10650,8 @@ function TL($key, $en) {
 $help = @{
     ProfileRules   = "Classic keeps the previous automatic settings. Updated uses the GPU selected by the engine and adjusts detail, output, render scale and frame cap. Manual picks stay in place. Switch back at any time."
     Console        = "Profile uses Series X with detail adjusted for your PC. Try Series S if video memory runs short. Restart the game to apply changes."
-    Resolution     = "Classic follows the monitor. Updated fits the display and memory budget, up to 1440p. Monitor allows up to 4K, capped at 1440p below 10 GB VRAM. Game uses the game's own output size."
+    CameraFov      = "Camera field of view multiplier. Select 1.0 to use the original scale. Restart to enable live F10 adjustment. Default uses the ultrawide options file when active."
+    Resolution     = "Classic follows the monitor. Updated fits the display and memory budget, up to 1440p. Monitor allows up to 4K, capped at 1440p below 10 GB VRAM. Game uses the game's own output size. Auto keeps the last standard height limit on wide monitors."
     Upscaler       = "Profile uses FSR. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR or XeSS."
     UpscaleQuality = "Internal render resolution scale before FSR or XeSS upscaling:`n- Native (1.0x): Full output resolution (anti-aliasing only $([char]0x2014) sharpest image, highest GPU cost)`n- Ultra Quality (0.77x / 1.3x scale): Near-native clarity with a modest FPS boost`n- Quality (0.67x / 1.5x scale): 2/3 per axis (1440p -> 960p, 4K -> 1440p) $([char]0x2014) best balance`n- Balanced (0.58x / 1.72x scale): Good middle ground for demanding scenes`n- Performance (0.50x / 2.0x scale): Half resolution per axis (1080p -> 540p, 4K -> 1080p)`n- Ultra Performance (0.33x / 3.0x scale): One-third per axis $([char]0x2014) maximum FPS, softest image`nWith FSR or XeSS, Profile chooses the scale based on your GPU and display."
     FsrVersion     = "Auto requests FSR 4.1 for upscaling. The available version depends on the driver. FSR 2x frame generation uses 3.1 outside the RX 9000 series. Choosing 3.1 also requests that version on RX 9000."
@@ -13712,6 +13750,9 @@ function Set-Val($key) {
     $c = $boxes[$key]; $rec = $script:uiRows[$key]
     if (!$rec -or !$choices.ContainsKey($key)) { return }
     $items = @($choices[$key]); $v = "$($s[$key])"; if ($key -eq 'Language') { $v = Get-LangLabel $v }
+    if ($key -eq 'Resolution' -and $s.Ultrawide -ne 'Off' -and $LinkedUw.Contains("$($s.Ultrawide)")) {
+        $v = $s.Ultrawide
+    }
     # The engine uses High for this run. Keep the saved pick for leaving Ultra,
     # including when the Detail controls are created after a profile was loaded.
     if ($c -and $key -eq 'D_global_illumination_quality') {
@@ -13770,6 +13811,14 @@ function Set-Val($key) {
 function Read-Form {
     foreach ($k in @($boxes.Keys)) {
         if ($k -eq 'D_global_illumination_quality' -and !$boxes[$k].IsEnabled) { continue }
+        if ($k -eq 'Resolution' -and $s.Contains('Ultrawide') -and $LinkedUw) {
+            $value = Get-Val $boxes[$k]
+            if ($value -and $LinkedUw.Contains("$value") -and $value -ne 'Off') {
+                $s.Ultrawide = $value
+                continue
+            }
+            $s.Ultrawide = 'Off'
+        }
         # The displayed preset values must never replace saved Custom choices.
         if (!$script:nrOverrides -or !$script:nrOverrides.ContainsKey($k)) { $s[$k] = Get-Val $boxes[$k] }
     }
@@ -14535,8 +14584,8 @@ $pGr = New-UiPage 'Graphics' "On top of the profile ('Profile' keeps the profile
 $sec = New-UiSection $pGr 'Picture'
 Add-Choice $sec 'Automatic profiles' 'ProfileRules' @('Classic', 'Updated') -Combo
 Add-Choice $sec 'Console profile' 'Console' @('Profile', 'Series X', 'Series S')
-Add-Choice $sec 'Resolution' 'Resolution' @('Profile', 'Monitor', 'Game', '4K', '1440p', '1080p', '936p', '720p')
-Add-Choice $sec 'Ultrawide' 'Ultrawide' @('Off', 'Auto (this monitor)', '2560x1080 (21:9)', '3440x1440 (21:9)', '3840x1600 (21:9)', '5120x2160 (21:9)', '3840x1080 (32:9)', '5120x1440 (32:9)')
+Add-Choice $sec 'Resolution' 'Resolution' (@('Profile', 'Monitor', 'Game', '4K', '1440p', '1080p', '936p', '720p') + @($LinkedUw.Keys | Where-Object { $_ -ne 'Off' })) -Combo
+Add-Choice $sec 'Camera FOV' 'CameraFov' @($LinkedFov.Keys) -Combo
 Add-Choice $sec 'HDR' 'Hdr' @('Auto', 'Off', 'On')
 Add-Choice $sec 'HDR paper white (nits)' 'HdrPaperWhite' @('100', '150', '200', '250', '300', '400', '500')
 Add-Choice $sec 'Texture filtering' 'Anisotropy' @('Game', '4x', '8x', '16x', '16x (all textures)')
@@ -15131,7 +15180,8 @@ Add-Tool 'Settings' 'E8C8' 'Copy Launch Info' "Copies your detected GPU/VRAM, ac
         [void]$liRows.Add('VRAM: ' + $(if ($hw.VramGB -and !$hw.ClassicVramGB) { "$($hw.VramGB) GB" } else { 'unknown' }))
         [void]$liRows.Add('RAM: ' + [string]$hw.RamGB + ' GB, CPU threads: ' + [string]$hw.Threads)
         [void]$liRows.Add('Profile: ' + [string](Get-Profile $hw $s) + ' (setting: ' + [string]$s.Profile + ')')
-        [void]$liRows.Add('Resolution: ' + [string]$s.Resolution)
+        $shownSize = if ($s.Ultrawide -ne 'Off') { $s.Ultrawide } else { $s.Resolution }
+        [void]$liRows.Add('Resolution: ' + [string]$shownSize)
         [void]$liRows.Add('Upscaler: ' + [string]$s.Upscaler + ', quality: ' + [string]$s.UpscaleQuality)
         [void]$liRows.Add('Frame rate: ' + [string]$s.FrameRate + ', frame generation: ' + [string]$s.FrameGen)
         [void]$liRows.Add('Launch summary: ' + [string]$liL.Summary)

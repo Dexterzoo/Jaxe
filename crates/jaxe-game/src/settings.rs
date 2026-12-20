@@ -43,6 +43,8 @@ pub enum Target {
     LensFlareIntensity,
     /// Live exposure brightness offset in EV (`jaxe_gpu::planes`): -2.0 to +2.0.
     Exposure,
+    /// Field-of-view multiplier for ultrawide/native camera rendering.
+    FovScale,
     /// The window as a borderless one over its monitor (`jaxe_gpu::host::ask_borderless`):
     /// 0 off, 1 on.
     Borderless,
@@ -107,6 +109,7 @@ impl Target {
             Target::LensFlareIntensity => Some("1.0"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
+            Target::FovScale => Some("1.0"),
             Target::Borderless => Some("as the window is (Alt+Enter switches)"),
             Target::Reflex => Some("on"),
             Target::FrameGeneration => Some("off"),
@@ -138,6 +141,7 @@ impl Target {
             | Target::LensFlareIntensity
             | Target::Sharpening
             | Target::Exposure
+            | Target::FovScale
             | Target::Borderless
             | Target::FrameGeneration
             | Target::FrameGenerator
@@ -336,6 +340,14 @@ pub const SETTINGS: &[Setting] = &[
             c("1920x1080", size(1920, 1080)),
             c("1664x936", size(1664, 936)),
             c("1280x720", size(1280, 720)),
+            // The layer consumes these before the ordinary output setting is applied.
+            c("auto", 0.0),
+            c("2560x1080", size(2560, 1080)),
+            c("3440x1440", size(3440, 1440)),
+            c("3840x1600", size(3840, 1600)),
+            c("5120x2160", size(5120, 2160)),
+            c("3840x1080", size(3840, 1080)),
+            c("5120x1440", size(5120, 1440)),
         ],
         when: When::Start(
             "the title makes its window and back buffers at this size once, at start",
@@ -503,6 +515,20 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Now,
         env: Some("JAXE_EXPOSURE"),
+    },
+    Setting {
+        key: "fov_scale",
+        page: Page::Picture,
+        label: "Field of view",
+        about: "Camera multiplier. Restart to enable. Default restores the ultrawide options file.",
+        target: Target::FovScale,
+        choices: &[
+            c("0.8", 0.8), c("0.85", 0.85), c("0.9", 0.9), c("0.95", 0.95), c("1.0", 1.0),
+            c("1.05", 1.05), c("1.1", 1.1), c("1.15", 1.15), c("1.2", 1.2), c("1.25", 1.25),
+            c("1.3", 1.3), c("1.4", 1.4), c("1.5", 1.5), c("1.6", 1.6), c("1.8", 1.8), c("2.0", 2.0),
+        ],
+        when: When::Now,
+        env: Some("JAXE_FOV_SCALE"),
     },
     Setting {
         key: "borderless",

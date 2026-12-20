@@ -224,6 +224,8 @@
     "setting.dualsense.about": "Gâchettes adaptatives, cran R2 et haptique d'une DualSense. Désactivé les relâche aussitôt ; les vibrations restent. Partagé avec le lanceur.",
     "setting.dualsense.label": "Effets DualSense (PS5)",
     "setting.exposure.about": "Décalage de luminosité en direct en EV pour l'image finale (-2,0 à +2,0 EV). Sans redémarrage.",
+    "setting.fov_scale.about": "Redémarrez pour ajuster avec F10. 1.0 rétablit la valeur initiale.",
+    "setting.fov_scale.label": "Champ de vision",
     "setting.exposure.label": "Exposition (EV)",
     "setting.frame_gen.about": "Une image créée entre deux images du jeu : XeSS 2x ou FSR 3.1 2x, ou désactivé. Plus fluide dès 40 FPS réels. Partagé avec le lanceur.",
     "setting.frame_gen.label": "Génération d'images",

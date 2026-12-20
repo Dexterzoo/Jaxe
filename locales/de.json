@@ -224,6 +224,8 @@
     "setting.dualsense.about": "Adaptive Trigger, R2-Rastung und Haptik eines DualSense. Aus gibt sie sofort frei; Vibration bleibt. Mit dem Launcher geteilt.",
     "setting.dualsense.label": "DualSense-Effekte (PS5)",
     "setting.exposure.about": "Live-Helligkeitskorrektur in EV für das fertige Bild (-2,0 bis +2,0 EV). Wirkt sofort.",
+    "setting.fov_scale.about": "Nach Neustart mit F10 anpassen. 1.0 stellt die ursprüngliche Skalierung wieder her.",
+    "setting.fov_scale.label": "Sichtfeld",
     "setting.exposure.label": "Belichtung (EV)",
     "setting.frame_gen.about": "Ein Bild zwischen je zwei des Spiels: XeSS 2x oder FSR 3.1 2x, oder aus. Flüssiger ab etwa 40 echten FPS. Mit dem Launcher geteilt.",
     "setting.frame_gen.label": "Bildgenerierung",

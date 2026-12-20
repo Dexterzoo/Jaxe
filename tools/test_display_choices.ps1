@@ -1,0 +1,90 @@
+# Use the actual profile, synchronization and launch functions with private settings.
+param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1")
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile(
+    (Resolve-Path -LiteralPath $Launcher).Path, [ref]$null, [ref]$errors)
+if ($errors) { throw $errors[0] }
+foreach ($node in $ast.EndBlock.Statements) {
+    if ($node -is [Management.Automation.Language.FunctionDefinitionAst] -or
+        ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles|BenchPreset|FlareChoices)$')) {
+        . ([scriptblock]::Create($node.Extent.Text))
+    }
+}
+foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Read-Form'}, $true)) {
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+function Set-Title { $true }
+function Get-Val($box) { $box.Value }
+$Root = Join-Path ([IO.Path]::GetTempPath()) ('jaxe-display-' + [guid]::NewGuid())
+$Ini = Join-Path $Root 'jaxe.ini'
+$DataRoot = Join-Path $Root 'data'
+$TitleId = 'AABBCCDD'
+$dir = Join-Path $DataRoot $TitleId
+$UwIni = Join-Path $Root 'uw-options.ini'
+$hw = @{ Gen='RDNA3'; Gpu='RX 7800 XT'; VramGB=16; RamGB=32; Threads=16; IsAMD=$true }
+$NoGui = $true
+$errorsFound = @()
+try {
+    [void][IO.Directory]::CreateDirectory($dir)
+    $s = $Defaults
+    $s.GameDir = $Root
+    $s.UpscaleQuality = 'Quality'
+    $s.ModMenu = 'Off'
+    $s.Profile = 'High'
+    foreach ($key in $LinkedUw.Keys) {
+        if ($key -eq 'Off' -or $key -like 'Auto*') { continue }
+        $s.Ultrawide = 'Off'
+        $s.Resolution = $key
+        Save-Settings $s
+        $s = Load-Settings
+        $l = Get-Launch $hw $s
+        $want = $LinkedUw[$key]
+        if ($l.Game.ultrawide -ne $want -or $l.Env.JAXE_ULTRAWIDE -ne $want) {
+            $errorsFound += "$key emitted $($l.Game.resolution), $($l.Env.JAXE_ULTRAWIDE)"
+        }
+    }
+    $s.Ultrawide = 'Auto (this monitor)'
+    $s.Resolution = '1080p'
+    # Stand in for a 3440x1440 primary desktop only.
+    $original = (Get-Command Get-UltrawideSize).ScriptBlock
+    function Get-UltrawideSize($pick) {
+        if ($pick -like 'Auto*') { return 'auto' }
+        & $original $pick
+    }
+    Save-Settings $s
+    $s = Load-Settings
+    $l = Get-Launch $hw $s
+    if ($l.Game.resolution -ne '1920x1080' -or $l.Env.JAXE_ULTRAWIDE -ne 'auto') {
+        $errorsFound += "Auto uses $($l.Game.resolution) instead of 1920x1080"
+    }
+    if ($errorsFound.Count) { throw ($errorsFound -join ', ') }
+    $boxes = @{ Resolution = @{Value='5120x1440 (32:9)'} }
+    Read-Form
+    Save-Settings $s
+    $s = Load-Settings
+    $l = Get-Launch $hw $s
+    if ($l.Game.ultrawide -ne '5120x1440') { throw 'New size lost to legacy Auto' }
+    $boxes.Resolution.Value = '1080p'
+    Read-Form
+    Save-Settings $s
+    $s = Load-Settings
+    $l = Get-Launch $hw $s
+    if ($l.Game.resolution -ne '1920x1080' -or $l.Env.JAXE_ULTRAWIDE -ne 'off') { throw 'Legacy override survived normal choice' }
+    $boxes = @{}
+    Set-GameSettings $l.Game
+    $path = Join-Path $dir 'settings.ini'
+    $text = [IO.File]::ReadAllText($path) -replace '(?m)^ultrawide[ \t]*=.*','ultrawide=3440x1440'
+    [IO.File]::WriteAllText($path,$text)
+    if (!(Sync-FromGameNow)) { throw 'Missed F10 wide change' }
+    $s = Load-Settings
+    if ((Get-Launch $hw $s).Env.JAXE_ULTRAWIDE -ne '3440x1440') { throw 'F10 size did not survive restart' }
+    'All six fixed choices, legacy Auto, mode switches, F10 and restart passed'
+} finally {
+    if ((Split-Path -Leaf $Root) -match '^jaxe-display-[0-9a-f-]{36}$' -and
+        (Split-Path -Parent $Root) -eq [IO.Path]::GetTempPath().TrimEnd('\','/')) {
+        [IO.Directory]::Delete($Root, $true)
+    }
+}
