@@ -2,7 +2,7 @@
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
-fn matches_card(name: &str) -> bool {
+pub(crate) fn matches_card(name: &str) -> bool {
     let name = name.to_ascii_uppercase();
     name.split_once("RX").is_some_and(|(_, model)| {
         let digits = model
@@ -44,7 +44,7 @@ mod tests {
     use super::*;
     #[test]
     fn generation_is_specific() {
-        for name in ["AMD Radeon RX 6700 XT", "RX6600M", "RX 6950 XT"] {
+        for name in ["AMD Radeon RX 6700 XT", "RX6600M", "RX 6950 XT", "rx 6400"] {
             assert!(matches_card(name));
         }
         for name in [
