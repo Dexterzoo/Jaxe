@@ -243,6 +243,12 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         about: "An instant full pull of the right trigger while cracking a safe, for hooking the cable.",
         default_text: "G",
     },
+    ControlMeta {
+        key: "OnFootHold",
+        label: "menu.controls.on_foot.label",
+        about: "menu.controls.on_foot.about",
+        default_text: "none",
+    },
 ];
 
 /// Default PC-style `bindings.ini` contents.
@@ -733,6 +739,8 @@ pub(crate) struct Bindings {
     pub(crate) focus: Vec<u8>,
     /// Modifier key(s) held to steer the analog Right Stick with the mouse.
     pub(crate) right_stick_mouse: Vec<u8>,
+    /// Temporarily use on-foot bindings in the driver seat. Unbound unless the player opts in.
+    pub(crate) on_foot_hold: Vec<u8>,
     /// Keys that cycle the camera distances and first person (`crate::firstperson::camera`).
     pub(crate) camera: Vec<u8>,
     /// Keys of the partial-trigger controls, in [`ANALOG`]'s order.
@@ -755,6 +763,7 @@ impl Bindings {
                 &self.handbrake,
                 &self.focus,
                 &self.right_stick_mouse,
+                &self.on_foot_hold,
                 &self.camera,
             ]
             .into_iter()
@@ -775,6 +784,9 @@ impl Bindings {
         }
         if name.eq_ignore_ascii_case("RightStickMouse") {
             return self.right_stick_mouse.clone();
+        }
+        if name.eq_ignore_ascii_case("OnFootHold") {
+            return self.on_foot_hold.clone();
         }
         if let Some((_, bit)) = BUTTONS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
             return self
@@ -809,6 +821,10 @@ impl Bindings {
         }
         if name.eq_ignore_ascii_case("RightStickMouse") {
             self.right_stick_mouse = keys;
+            return true;
+        }
+        if name.eq_ignore_ascii_case("OnFootHold") {
+            self.on_foot_hold = keys;
             return true;
         }
         if let Some((_, bit)) = BUTTONS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
@@ -854,6 +870,10 @@ impl Bindings {
         out.push_str(&format!("Sensitivity = {:.3}\n", self.sensitivity));
         for c in CONTROLS {
             let keys = self.keys_for(c.key);
+            // Older versions reject unknown entries. Keep unmodified and cleared profiles portable.
+            if c.key == "OnFootHold" && keys.is_empty() {
+                continue;
+            }
             if keys.is_empty() {
                 out.push_str(&format!("{} = none\n", c.key));
             } else {
@@ -934,6 +954,7 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
         handbrake: Vec::new(),
         focus: Vec::new(),
         right_stick_mouse: Vec::new(),
+        on_foot_hold: Vec::new(),
         camera: Vec::new(),
         analog: Default::default(),
     };
@@ -1016,6 +1037,10 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
             b.right_stick_mouse.extend(keys);
             continue;
         }
+        if out.eq_ignore_ascii_case("OnFootHold") {
+            b.on_foot_hold.extend(keys);
+            continue;
+        }
         if let Some(i) = ANALOG.iter().position(|(n, _)| n.eq_ignore_ascii_case(out)) {
             seen_analog[i] = true;
             b.analog[i].extend(keys);
@@ -1092,11 +1117,21 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
     // player already uses for something else.
     for (i, &(_, default_vk)) in ANALOG.iter().enumerate() {
         let taken = b.buttons.iter().any(|&(vk, _)| vk == default_vk)
-            || b.axes.iter().chain(&b.analog).flatten().any(|&vk| vk == default_vk)
-            || [&b.handbrake, &b.focus, &b.right_stick_mouse, &b.camera]
-                .into_iter()
+            || b.axes
+                .iter()
+                .chain(&b.analog)
                 .flatten()
-                .any(|&vk| vk == default_vk);
+                .any(|&vk| vk == default_vk)
+            || [
+                &b.handbrake,
+                &b.focus,
+                &b.right_stick_mouse,
+                &b.camera,
+                &b.on_foot_hold,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|&vk| vk == default_vk);
         if !seen_analog[i] && !taken {
             b.analog[i].push(default_vk);
         }
@@ -1687,6 +1722,22 @@ mod tests {
     }
 
     #[test]
+    fn on_foot_hold_is_opt_in_and_clearing_it_restores_the_old_file_format() {
+        let mut b = Bindings::default();
+        let old = b.to_ini();
+        assert!(!old.contains("OnFootHold"));
+        assert!(parse(&old).unwrap().on_foot_hold.is_empty());
+        assert!(standard_fps().on_foot_hold.is_empty());
+        assert!(b.set_keys_for("OnFootHold", vec![b'P', 6]));
+        let mut loaded = parse(&b.to_ini()).unwrap();
+        assert_eq!(loaded.keys_for("OnFootHold"), [b'P', 6]);
+        assert!(loaded.set_keys_for("OnFootHold", vec![]));
+        assert_eq!(loaded.to_ini(), old);
+        let upgraded = parse("OnFootHold = U").unwrap();
+        assert!(upgraded.keys_for("LightLT").is_empty());
+    }
+
+    #[test]
     fn explicit_scroll_bindings_reserve_the_wheel() {
         assert!(!Bindings::default().uses_wheel());
         for key in [
@@ -1696,6 +1747,7 @@ mod tests {
             "Handbrake",
             "Focus",
             "RightStickMouse",
+            "OnFootHold",
         ] {
             for direction in [WHEEL_UP, WHEEL_DOWN] {
                 let mut bindings = Bindings::default();

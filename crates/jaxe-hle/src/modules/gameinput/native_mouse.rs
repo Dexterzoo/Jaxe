@@ -168,6 +168,7 @@ static SWALLOW_LMB: AtomicBool = AtomicBool::new(false);
 static SWALLOW_RMB: AtomicBool = AtomicBool::new(false);
 static SWALLOW_MMB: AtomicBool = AtomicBool::new(false);
 static WHEEL_HOLD_LATCH: AtomicBool = AtomicBool::new(false);
+static ON_FOOT_HELD: AtomicBool = AtomicBool::new(false);
 static GAME_HWND: AtomicUsize = AtomicUsize::new(0);
 static RAW_DX: AtomicI32 = AtomicI32::new(0);
 static RAW_DY: AtomicI32 = AtomicI32::new(0);
@@ -914,27 +915,47 @@ pub fn adjust_mouse_sensitivity(factor: f32) -> f32 {
     next
 }
 
+/// Fixed keyboard icons are selected outside the input poll. The actual seat
+/// still belongs to the camera and other game systems.
+pub(crate) fn on_foot_held() -> bool {
+    ON_FOOT_HELD.load(Ordering::Relaxed)
+}
+
+fn control_seat(
+    seat: VehicleSeat,
+    mode: InputMode,
+    bindings: &mnk::Bindings,
+    keys: &[KeyState],
+    mouse_held: impl Fn(u8) -> bool,
+) -> VehicleSeat {
+    if seat == VehicleSeat::Driver
+        && matches!(mode, InputMode::Gameplay | InputMode::RadialWheel)
+        && bindings.on_foot_hold.iter().any(|&vk| {
+            if mnk::is_mouse_button(vk) || matches!(vk, mnk::WHEEL_UP | mnk::WHEEL_DOWN) {
+                mouse_held(vk)
+            } else {
+                keys.iter().any(|key| binding_held(vk, key))
+            }
+        })
+    {
+        VehicleSeat::None
+    } else {
+        seat
+    }
+}
+
 /// Evaluates all bound mouse buttons (`Mouse1`..`Mouse5`) and scroll wheel
 /// (`WheelUp`/`WheelDown`) from `bindings.ini` during live gameplay capture,
 /// honoring click-to-capture swallow and driver-seat aiming/firing rules.
 fn overlay_mouse_mapping(
+    b: &mnk::Bindings,
     seat: VehicleSeat,
     cinematic: bool,
     wheel_active: bool,
     stick_camera: bool,
-    swallow_lmb: bool,
-    swallow_rmb: bool,
-    swallow_mmb: bool,
+    wheel_key: Option<u8>,
+    held: impl Fn(u8) -> bool + Copy,
 ) -> (u32, f32, f32, bool) {
-    let b = mnk::current();
-    let wheel_key = if wheel_active {
-        None
-    } else {
-        mnk::poll_wheel_key()
-    };
-    let held =
-        |vk: u8| mnk::mouse_or_wheel_held(vk, wheel_key, swallow_lmb, swallow_rmb, swallow_mmb);
-
     let handbrake_active = seat == VehicleSeat::Driver && !cinematic;
     let mut buttons = b
         .buttons
@@ -1792,6 +1813,7 @@ pub fn toggle_user_mouse_capture(hwnd: windows_sys::Win32::Foundation::HWND) {
 }
 
 pub fn on_window_unfocused(destroyed_hwnd: windows_sys::Win32::Foundation::HWND) {
+    ON_FOOT_HELD.store(false, Ordering::Relaxed);
     if !destroyed_hwnd.is_null() {
         let _ = GAME_HWND.compare_exchange(
             destroyed_hwnd as usize,
@@ -2201,6 +2223,7 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
 
     if !native_mouse_enabled() {
         jaxe_gpu::set_lighting_ui(crate::mousehook::menu_or_paused_cause());
+        ON_FOOT_HELD.store(false, Ordering::Relaxed);
         CACHED_RADIAL_WHEEL_ACTIVE.store(false, Ordering::Relaxed);
         apply_effective_capture(std::ptr::null_mut(), false, false);
         return PadOverlay::default();
@@ -2250,17 +2273,6 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
         mouse_captured(),
     );
 
-    let radio = if *RADIO_SCROLL {
-        radio_buttons(
-            &mut lock(&RADIO),
-            mode,
-            seat == VehicleSeat::Driver && !cinematic && focused.is_some(),
-            now() / 1000,
-        )
-    } else {
-        0
-    };
-
     // Serialize the physical snapshot with button messages so an old "up"
     // sample cannot consume a new press.
     let mut ui = lock(&UI_STATE);
@@ -2307,6 +2319,12 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
         notify_window_cursor(hwnd);
     }
 
+    if !matches!(mode, InputMode::Gameplay | InputMode::RadialWheel) {
+        ON_FOOT_HELD.store(false, Ordering::Relaxed);
+        if *RADIO_SCROLL {
+            *lock(&RADIO) = None;
+        }
+    }
     match mode {
         InputMode::SettingsMenu | InputMode::Idle => {
             RIGHT_STICK_MOUSE_HELD.store(false, Ordering::Relaxed);
@@ -2361,6 +2379,16 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
             let sw_lmb = SWALLOW_LMB.load(Ordering::Relaxed);
             let sw_rmb = SWALLOW_RMB.load(Ordering::Relaxed);
             let sw_mmb = SWALLOW_MMB.load(Ordering::Relaxed);
+            let b = mnk::current();
+            let wheel_key = if wheel_active {
+                None
+            } else {
+                mnk::poll_wheel_key()
+            };
+            let held = |vk| mnk::mouse_or_wheel_held(vk, wheel_key, sw_lmb, sw_rmb, sw_mmb);
+            let actual_seat = seat;
+            let seat = control_seat(actual_seat, mode, &b, keys, held);
+            ON_FOOT_HELD.store(seat != actual_seat, Ordering::Relaxed);
             let now_us = now();
             let last_look = LAST_LOOK_PULL_US.load(Ordering::Relaxed);
             let auto_rs =
@@ -2369,15 +2397,22 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                 && seat == VehicleSeat::None
                 && crate::mousehook::is_script_camera_active();
             let (mut buttons, left_trigger, right_trigger, lt_mouse) = overlay_mouse_mapping(
+                &b,
                 seat,
                 cinematic,
                 wheel_active,
                 script_look,
-                sw_lmb,
-                sw_rmb,
-                sw_mmb,
+                wheel_key,
+                held,
             );
-            buttons |= radio;
+            if *RADIO_SCROLL {
+                buttons |= radio_buttons(
+                    &mut lock(&RADIO),
+                    mode,
+                    seat == VehicleSeat::Driver && !cinematic && focused.is_some(),
+                    now_us / 1000,
+                );
+            }
             if *WHEEL_HOLD_ON && seat == VehicleSeat::Driver {
                 let mut latch = WHEEL_HOLD_LATCH.load(Ordering::Relaxed);
                 if wheel_hold_step(&mut latch, lt_mouse, wheel_active) {
@@ -2420,7 +2455,6 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                 *lock(&RIGHT_STICK_STATE) = RightStickMouseState::default();
                 (wheel.right_x, wheel.right_y)
             } else {
-                let b = mnk::current();
                 let manual_rs = b.right_stick_mouse.iter().copied().any(|vk| {
                     if mnk::is_mouse_button(vk) {
                         mnk::mouse_or_wheel_held(vk, None, sw_lmb, sw_rmb, sw_mmb)
@@ -2496,6 +2530,89 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_foot_hold_routes_driver_aim_and_fire_to_triggers_until_release() {
+        let mut b = mnk::Bindings::default();
+        let w = KeyState {
+            virtual_key: b'W',
+            scan_code: 0x11,
+            ..Default::default()
+        };
+        let p = KeyState {
+            virtual_key: b'P',
+            scan_code: 0x19,
+            ..Default::default()
+        };
+        let sample = |b: &mnk::Bindings, keys: &[KeyState], wheel: bool| {
+            let held = |vk| matches!(vk, 1 | 2);
+            let mode = resolve_input_mode(false, false, false, wheel, true);
+            let seat = control_seat(VehicleSeat::Driver, mode, b, keys, held);
+            let typed = fallback_with_bindings(b, keys, seat, false, false, None);
+            let (buttons, left_trigger, right_trigger, _) =
+                overlay_mouse_mapping(b, seat, false, wheel, false, None, held);
+            merged(
+                typed,
+                PadState {
+                    buttons,
+                    left_trigger,
+                    right_trigger,
+                    ..Default::default()
+                },
+            )
+        };
+        let shoulders = LEFT_SHOULDER | RIGHT_SHOULDER;
+        assert_eq!(sample(&b, &[p], false).buttons, shoulders);
+        assert!(b.set_keys_for("OnFootHold", vec![b'P']));
+        for wheel in [false, true, false] {
+            let driving = sample(&b, &[], wheel);
+            assert_eq!(driving.buttons, shoulders);
+            assert_eq!([driving.left_trigger, driving.right_trigger], [0.0, 0.0]);
+            let aim = sample(&b, &[p, w], wheel);
+            assert_eq!(aim.buttons & shoulders, 0);
+            assert_eq!([aim.left_trigger, aim.right_trigger, aim.left_y], [1.0; 3]);
+            let released = sample(&b, &[w], wheel);
+            assert_eq!(released.buttons, shoulders);
+            assert_eq!(
+                [
+                    released.left_trigger,
+                    released.right_trigger,
+                    released.left_y
+                ],
+                [0.0, 1.0, 0.0]
+            );
+        }
+    }
+
+    #[test]
+    fn on_foot_hold_respects_capture_and_leaves_other_seats_alone() {
+        let mut b = mnk::Bindings::default();
+        assert!(b.set_keys_for("OnFootHold", vec![6]));
+        let seat = |seat, mode, down| control_seat(seat, mode, &b, &[], |vk| down && vk == 6);
+        for mode in [
+            InputMode::Menu,
+            InputMode::SettingsMenu,
+            InputMode::Map,
+            InputMode::Idle,
+        ] {
+            assert_eq!(seat(VehicleSeat::Driver, mode, true), VehicleSeat::Driver);
+        }
+        for actual in [
+            VehicleSeat::AircraftPilot,
+            VehicleSeat::Passenger,
+            VehicleSeat::None,
+        ] {
+            assert_eq!(seat(actual, InputMode::Gameplay, true), actual);
+        }
+        assert_eq!(
+            seat(VehicleSeat::Driver, InputMode::Gameplay, false),
+            VehicleSeat::Driver
+        );
+        assert_eq!(
+            seat(VehicleSeat::Driver, InputMode::Gameplay, true),
+            VehicleSeat::None
+        );
+    }
 
     #[test]
     fn map_click_survives_polled_release_before_message() {

@@ -42,6 +42,8 @@
     "menu.effect.start": "Wirkt beim nächsten Start ({0}).",
     "menu.hints.browse": "Hoch/Runter bewegen   Links/Rechts Seite   A/Enter ändern   B/Esc schließen   F10 aus",
     "menu.hints.edit": "Links/Rechts wählen   A/Enter setzen   B/Esc abbrechen",
+    "menu.controls.on_foot.about": "Bei Fahrzeugsteuerung in einer Mission eine freie Taste halten, um wie zu Fuß zu zielen und zu feuern. Zum Fahren loslassen.",
+    "menu.controls.on_foot.label": "Zu Fuß (halten)",
     "menu.hud.about_page": "Was das F9-Panel zeigt; es passt sich dem Rest an.",
     "menu.hud.effect": "Wirkt sofort und wird in hud.ini gespeichert (neben settings.ini).",
     "menu.hud.file": "Datei: {0}",

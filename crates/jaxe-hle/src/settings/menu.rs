@@ -349,7 +349,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             mnk::set_capturing_rebind(false);
             s.menu.rebind_swallow = true;
             s.menu.held = held;
-            let meta = mnk::CONTROLS[rb.control_idx];
+            let meta = control_meta(rb.control_idx);
             if vk == 0x1B {
                 s.menu.note = Some("Rebind cancelled.".to_owned());
             } else if vk == 0x2E {
@@ -1185,6 +1185,15 @@ fn title_row(page: usize) -> Row {
     row(Band::Title, title)
 }
 
+fn control_meta(i: usize) -> mnk::ControlMeta {
+    let m = mnk::CONTROLS[i];
+    mnk::ControlMeta {
+        label: jaxe_core::i18n::text(m.label),
+        about: jaxe_core::i18n::text(m.about),
+        ..m
+    }
+}
+
 fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'static str) {
     let b = mnk::current();
     let on_off = |v: bool| if v { "on".to_owned() } else { "off".to_owned() };
@@ -1226,7 +1235,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "On-screen HUD/menu button icons: auto (keycaps when MnK is on), keyboard, or stock xbox.",
         ),
         ControlRow::Bind(i) => {
-            let m = mnk::CONTROLS[i];
+            let m = control_meta(i);
             (m.label, mnk::format_binding(m.key), "rebind", m.about)
         }
         ControlRow::Restart => (

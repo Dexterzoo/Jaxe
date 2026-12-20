@@ -38,6 +38,8 @@
     "menu.effect.start": "Działa od następnego uruchomienia ({0}).",
     "menu.hints.browse": "Góra/Dół wybór   Lewo/Prawo strona   A/Enter zmień   B/Esc zamknij   F10 ukryj",
     "menu.hints.edit": "Lewo/Prawo wybierz   A/Enter ustaw   B/Esc anuluj",
+    "menu.controls.on_foot.about": "Gdy misja wymusza jazdę, przytrzymaj wolny klawisz, aby celować i strzelać jak pieszo. Puść, aby prowadzić.",
+    "menu.controls.on_foot.label": "Pieszo (przytrzymaj)",
     "menu.hud.about_page": "Co pokazuje panel F9; dopasowuje się do tego, co zostało.",
     "menu.hud.effect": "Działa od razu i zapisuje się w hud.ini (obok settings.ini).",
     "menu.hud.file": "Plik: {0}",

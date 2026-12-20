@@ -39,6 +39,8 @@
     "menu.effect.start": "Sonraki başlatmada etkili olur ({0}).",
     "menu.hints.browse": "Yukarı/Aşağı gez   Sol/Sağ sayfa   A/Enter değiştir   B/Esc kapat   F10 gizle",
     "menu.hints.edit": "Sol/Sağ seç   A/Enter onayla   B/Esc iptal",
+    "menu.controls.on_foot.about": "Görev sürüş kontrolüne geçerse yaya gibi nişan alıp ateş etmek için boş bir tuşu basılı tut. Sürmek için bırak.",
+    "menu.controls.on_foot.label": "Yaya kontrolleri (basılı tut)",
     "menu.hud.about_page": "F9 panelinin gösterdikleri; kalana göre boyutlanır.",
     "menu.hud.effect": "Hemen etkili olur ve hud.ini dosyasına kaydedilir (settings.ini yanında).",
     "menu.hud.file": "Dosya: {0}",

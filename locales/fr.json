@@ -42,6 +42,8 @@
     "menu.effect.start": "Prend effet au prochain démarrage ({0}).",
     "menu.hints.browse": "Haut/Bas déplacer   Gauche/Droite page   A/Entrée modifier   B/Échap fermer   F10 masquer",
     "menu.hints.edit": "Gauche/Droite choisir   A/Entrée valider   B/Échap annuler",
+    "menu.controls.on_foot.about": "Si une mission impose la conduite, maintenez une touche libre pour viser et tirer comme à pied. Relâchez pour conduire.",
+    "menu.controls.on_foot.label": "À pied (maintenir)",
     "menu.hud.about_page": "Ce qu'affiche le panneau F9 (il s'ajuste à ce qui reste).",
     "menu.hud.effect": "Prend effet immédiatement et s'enregistre dans hud.ini (à côté de settings.ini).",
     "menu.hud.file": "Fichier : {0}",
