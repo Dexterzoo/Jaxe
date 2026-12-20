@@ -10650,7 +10650,7 @@ function TL($key, $en) {
 $help = @{
     ProfileRules   = "Classic keeps the previous automatic settings. Updated uses the GPU selected by the engine and adjusts detail, output, render scale and frame cap. Manual picks stay in place. Switch back at any time."
     Console        = "Profile uses Series X with detail adjusted for your PC. Try Series S if video memory runs short. Restart the game to apply changes."
-    CameraFov      = "Camera field of view multiplier. Select 1.0 to use the original scale. Restart to enable live F10 adjustment. Default uses the ultrawide options file when active."
+    CameraFov      = "Gameplay field of view. Select 1.0 to restore the original scale. Restart to enable live F10 changes. Default uses your ultrawide options when active. Tight scopes and separate cinematic cameras keep their own view."
     Resolution     = "Classic follows the monitor. Updated fits the display and memory budget, up to 1440p. Monitor allows up to 4K, capped at 1440p below 10 GB VRAM. Game uses the game's own output size. Auto keeps the last standard height limit on wide monitors."
     Upscaler       = "Profile uses FSR. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR or XeSS."
     UpscaleQuality = "Internal render resolution scale before FSR or XeSS upscaling:`n- Native (1.0x): Full output resolution (anti-aliasing only $([char]0x2014) sharpest image, highest GPU cost)`n- Ultra Quality (0.77x / 1.3x scale): Near-native clarity with a modest FPS boost`n- Quality (0.67x / 1.5x scale): 2/3 per axis (1440p -> 960p, 4K -> 1440p) $([char]0x2014) best balance`n- Balanced (0.58x / 1.72x scale): Good middle ground for demanding scenes`n- Performance (0.50x / 2.0x scale): Half resolution per axis (1080p -> 540p, 4K -> 1080p)`n- Ultra Performance (0.33x / 3.0x scale): One-third per axis $([char]0x2014) maximum FPS, softest image`nWith FSR or XeSS, Profile chooses the scale based on your GPU and display."
@@ -13679,6 +13679,10 @@ function New-ChoiceControl($rec) {
     Set-Val $key
 }
 function Get-SliderText($key, $v) {
+    if ($key -eq 'CameraFov') {
+        if ($v -eq 'Default') { return (Get-OptDisplay $key $v) }
+        return ([string]$v + [char]0xD7)
+    }
     if ($v -eq 'Profile' -and $key -eq 'D_lens_flare_intensity') { return '100%' }
     if ($v -eq 'Profile') { return (TL 'opt.Profile' 'Profile') }
     if ($v -eq 'off') { return (TL 'ui.sliderOff' '0% (Off)') }
@@ -13701,7 +13705,14 @@ function New-SliderControl($rec) {
     $pb = New-Btn 'Profile' 'Pill'; $pb.Tag = $key; $pb.Margin = '0,0,14,0'
     if ($items -notcontains 'Profile') { $pb.Visibility = 'Collapsed' }
     Reg-T $pb.Label 'opt.Profile' 'Profile'
-    $pb.Add_Click({ $r = $script:uiRows[[string]$this.Tag]; if ($r.State -eq 'Profile') { Set-SliderState $r ([string]$r.Steps[$r.Last]) } else { Set-SliderState $r 'Profile' }; Invoke-RowChanged $r.Key })
+    $pb.Add_Click({
+        $r = $script:uiRows[[string]$this.Tag]
+        # Gamepad confirm also invokes this action on a slider without a Profile button.
+        if ($r.Key -eq 'CameraFov') { Set-SliderState $r 'Default' }
+        elseif ($r.State -eq 'Profile') { Set-SliderState $r ([string]$r.Steps[$r.Last]) }
+        else { Set-SliderState $r 'Profile' }
+        Invoke-RowChanged $r.Key
+    })
     $sl = New-Object Windows.Controls.Slider; $sl.Style = Sty 'Sld'
     $sl.Minimum = 0; $sl.Maximum = [math]::Max(1, $rec.Steps.Count - 1); $sl.TickFrequency = 1; $sl.IsSnapToTickEnabled = $true; $sl.IsMoveToPointEnabled = $true
     $sl.SmallChange = 1; $sl.LargeChange = 1; $sl.Tag = $key; $sl.VerticalAlignment = 'Center'
@@ -14585,7 +14596,7 @@ $sec = New-UiSection $pGr 'Picture'
 Add-Choice $sec 'Automatic profiles' 'ProfileRules' @('Classic', 'Updated') -Combo
 Add-Choice $sec 'Console profile' 'Console' @('Profile', 'Series X', 'Series S')
 Add-Choice $sec 'Resolution' 'Resolution' (@('Profile', 'Monitor', 'Game', '4K', '1440p', '1080p', '936p', '720p') + @($LinkedUw.Keys | Where-Object { $_ -ne 'Off' })) -Combo
-Add-Choice $sec 'Camera FOV' 'CameraFov' @($LinkedFov.Keys) -Combo
+Add-Slider $sec 'Camera FOV' 'CameraFov' @($LinkedFov.Keys)
 Add-Choice $sec 'HDR' 'Hdr' @('Auto', 'Off', 'On')
 Add-Choice $sec 'HDR paper white (nits)' 'HdrPaperWhite' @('100', '150', '200', '250', '300', '400', '500')
 Add-Choice $sec 'Texture filtering' 'Anisotropy' @('Game', '4x', '8x', '16x', '16x (all textures)')

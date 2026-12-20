@@ -84,9 +84,18 @@ try {
         Set-Val 'Resolution'
         Assert-Ui ((Get-Val $resolution) -eq $size) "Reloading $size"
     }
-    $boxes.CameraFov.SelectedIndex = 10
+    $camera = $boxes.CameraFov
+    Assert-Ui ($camera -is [Windows.Controls.Slider]) 'Missing camera slider'
+    $cameraRow = $script:uiRows.CameraFov
+    foreach ($scale in '0.8', '2.0', '1.0', '1.25') {
+        $camera.Value = [array]::IndexOf([object[]]$cameraRow.Steps, $scale)
+        Read-Form
+        Assert-Ui ($s.CameraFov -eq $scale) "Camera FOV selection lost at $scale"
+        Assert-Ui ($cameraRow.ValText.Text -eq ($scale + [char]0xD7)) 'Missing camera multiplier'
+    }
+    $cameraRow.ProfBtn.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
     Read-Form
-    Assert-Ui ($s.CameraFov -eq '1.25') 'Camera FOV selection lost'
+    Assert-Ui ($s.CameraFov -eq 'Default' -and $cameraRow.ValText.Text -eq $dict['opt.Default']) 'Camera reset lost'
     $picker = $boxes.ShaderOptimizer
     $expectedMode = if ($Mode -eq 'restart') { 'Combined' } else { 'Auto' }
     Assert-Ui ($picker.SelectedItem.Tag -ceq $expectedMode) "Optimizer selection lost on $Mode"
