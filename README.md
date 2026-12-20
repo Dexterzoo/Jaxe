@@ -68,6 +68,8 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 
 Under **Controls**, choose **Auto** to mix mouse, keyboard and controller, or select **Steam Controller Support**. Set **Button icons** to Keyboard, PlayStation or Xbox. Adjust layout, vibration and dead zones in **F10 → Pad**.
 
+For Steam Link, run Steam and select **Steam Controller Support**. Look for **Game Controls** in the touch layout editor. If you only see **Spacewar Ship Controls**, check the same run’s `.log.err` for `requested GameControls`, missing actions or `trying SDL/XInput`. The request shows what Jaxe asked Steam to activate. The phone may still show a different layout.
+
 ## Launcher settings
 
 | Page | What you can change |
