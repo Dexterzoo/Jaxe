@@ -74,7 +74,10 @@ fn wanted() -> bool {
     match ASKED.load(Relaxed) {
         1 => false,
         2 => true,
-        _ => *ON.get_or_init(|| std::env::var_os("JAXE_ANTILAG2").is_some_and(|v| v == "1")),
+        _ => *ON.get_or_init(|| {
+            std::env::var_os("JAXE_ANTILAG2_ALLOW").is_some_and(|v| v == "1")
+                && std::env::var_os("JAXE_ANTILAG2").is_some_and(|v| v == "1")
+        }),
     }
 }
 
@@ -223,6 +226,34 @@ static UPDATES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 static PAUSED_FOR_FG: AtomicBool = AtomicBool::new(false);
 
 /// At the title's frame start: the SDK's per-frame update (the driver may wait here).
+static GAVE_UP: AtomicBool = AtomicBool::new(false);
+
+#[derive(Default)]
+struct Guard {
+    frames: u32,
+    long: u32,
+}
+
+impl Guard {
+    fn note(&mut self, ms: f64) -> bool {
+        if self.frames >= 300 {
+            *self = Guard::default();
+        }
+        self.frames += 1;
+        if ms > 100.0 {
+            self.long += 1;
+        }
+        self.long >= 3
+    }
+}
+
+static GUARD: std::sync::Mutex<Guard> = std::sync::Mutex::new(Guard { frames: 0, long: 0 });
+
+fn guard_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_AL2_GUARD").map_or(true, |v| v.trim() != "0"))
+}
+
 pub fn frame_start() {
     if !wanted() {
         // Turned off while the game runs: the driver is told once (the mode the pause for frame generation uses),
@@ -283,8 +314,45 @@ pub fn frame_start() {
             };
             let _ = api.update((&raw mut data).cast());
         }
+        let began = std::time::Instant::now();
         if api.update(std::ptr::null_mut()).is_ok() {
             UPDATES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let ms = began.elapsed().as_secs_f64() * 1000.0;
+        if guard_on() && GUARD.lock().unwrap_or_else(|e| e.into_inner()).note(ms) {
+            GAVE_UP.store(true, Relaxed);
+            DRIVER_OFF.store(true, Relaxed);
+            let mut data = ApiDataV1 {
+                size: 32,
+                version: 1,
+                mode: 2,
+                control: std::ptr::null(),
+                control_len: 0,
+                max_fps: 0,
+            };
+            let _ = api.update((&raw mut data).cast());
+            tracing::warn!(last_ms = format!("{ms:.0}"), "Anti-Lag 2 off for this run: repeated frame-start delays");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_long_frame_starts_trigger_give_up() {
+        let mut g = Guard::default();
+        assert!(!g.note(150.0));
+        assert!(!g.note(170.0));
+        assert!(g.note(120.0));
+    }
+
+    #[test]
+    fn long_starts_far_apart_do_not_trigger() {
+        let mut g = Guard::default();
+        for i in 0..500 {
+            assert!(!g.note(if i % 200 == 0 { 170.0 } else { 4.0 }));
         }
     }
 }
