@@ -18650,7 +18650,9 @@ impl Host {
         if (p.width, p.height, p.format) != (width, height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
-            crate::fsrfg::proxy_off();
+            if !crate::fsrfg::proxy_off() {
+                return None;
+            }
             crate::dlssfg::before_resize();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
@@ -18743,7 +18745,9 @@ impl Host {
             return Some(false);
         }
         // Not generated this frame: AMD's swap chain (if any) presents plainly.
-        crate::fsrfg::proxy_off();
+        if !crate::fsrfg::proxy_off() {
+            return None;
+        }
         // The base plane is copied where it has the picture's size and no
         // adjustment or conversion is active; otherwise it is drawn.
         // Frame warp draws the scene plane (it turns it); the plain copy cannot.

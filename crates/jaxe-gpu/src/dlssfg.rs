@@ -2239,7 +2239,17 @@ pub(crate) fn present(
                             up,
                             right,
                             forward,
-                            hudless: scene,
+                            // The proxy reads the composed back buffer. A raw capture
+                            // is only comparable when show() copies the picture as is.
+                            hudless: scene.filter(|_| {
+                                !proxy
+                                    || (crate::fsrfg::proxy_hudless_requested()
+                                        && !warp
+                                        && out.is_none()
+                                        && size == window
+                                        && !crate::planes::exposure_active()
+                                        && crate::planes::aspect_viewport(window).is_none())
+                            }),
                             hdr10,
                         };
                         failure = context.generate(list, &frame).err();

@@ -26,6 +26,10 @@
 //! safety"): it is made, used and destroyed under [`crate::dlssfg`]'s lock
 //! of its presenting side.
 
+mod hudless;
+
+pub(crate) use hudless::requested as proxy_hudless_requested;
+
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -240,6 +244,7 @@ pub(crate) struct Context {
     pub(crate) memory: u64,
     /// The size it generates at (AMD's swap chain: its buffers', not the title's picture's).
     display: [u32; 2],
+    proxy_scenes: hudless::Scenes,
 }
 
 // SAFETY: the runtime's handle, used under [`crate::dlssfg`]'s lock.
@@ -251,22 +256,23 @@ impl Drop for Context {
     fn drop(&mut self) {
         if let Some(p) = PROXY.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
             && p.configured.is_some_and(|(h, _)| h == self.handle)
+            && !off(p)
         {
-            off(p);
+            // The presenter can still call the effect or read its textures.
+            // Only one effect can be attached. Retry on the next detach.
+            p.retired = Some(std::mem::take(&mut self.proxy_scenes));
+            return;
         }
-        let Some(api) = ffx::api() else { return };
-        // Every list of ours that named the context has run (as for NGX's
-        // feature, `crate::dlssfg`). The SDK's shutdown configures the
-        // context off first to flush its replacement swap chain's work,
-        // which there is none of here.
-        // SAFETY: a context the runtime made.
-        let result = unsafe { (api.destroy)(&mut self.handle, std::ptr::null()) };
-        if result != OK {
-            tracing::warn!(
-                result,
-                "FSR frame generation: the context could not be destroyed"
-            );
-        }
+        destroy_effect(self.handle);
+    }
+}
+
+fn destroy_effect(mut handle: ffx::Context) {
+    let Some(api) = ffx::api() else { return };
+    // SAFETY: our lists have finished and the effect is no longer attached.
+    let result = unsafe { (api.destroy)(&mut handle, std::ptr::null()) };
+    if result != OK {
+        tracing::warn!(result, "FSR frame generation: the context could not be destroyed");
     }
 }
 
@@ -409,6 +415,7 @@ impl Context {
                         provider: String::new(),
                         memory: 0,
                         display: size,
+                        proxy_scenes: hudless::Scenes::default(),
                     });
                     (result, context)
                 },
@@ -456,14 +463,27 @@ impl Context {
         let on_proxy = proxy.as_ref().is_some_and(|p| p.chain.as_raw() == f.swap_chain);
         if let Some(p) = proxy.as_mut().filter(|_| on_proxy)
             && p.configured.is_some_and(|(h, _)| h != self.handle)
+            && !off(p)
         {
-            off(p);
+            return Err("AMD's swap chain still has the previous effect attached".to_owned());
         }
         let sc_flags = if on_proxy { 0 } else { NO_SWAP_CHAIN };
         // A context made for another size than the chain's buffers (a resize since): not generated on it.
-        if on_proxy && proxy.as_ref().and_then(|p| chain_size(&p.chain)) != Some(self.display) {
-            return Err("AMD's swap chain changed size since the context was made".to_owned());
-        }
+        let scene = if let Some(p) = proxy.as_mut().filter(|_| on_proxy) {
+            // SAFETY: the proxy lock keeps the swap chain live during this query.
+            let chain = unsafe { p.chain.GetDesc1() }
+                .map_err(|_| "could not query AMD's swap chain".to_owned())?;
+            if [chain.Width, chain.Height] != self.display {
+                return Err("AMD's swap chain changed size since the context was made".to_owned());
+            }
+            f.hudless
+                .filter(|_| f.size == self.display && f.format == chain.Format)
+                .and_then(|source| {
+                    self.proxy_scenes.prepare(list, source, &chain, || wait_for_presents(p))
+                })
+        } else {
+            f.hudless
+        };
         let rect = if on_proxy { [0, 0, self.display[0] as i32, self.display[1] as i32] } else { rect };
         let configure = Configure {
             header: Header::new(ffx::CONFIGURE_FRAMEGENERATION),
@@ -474,12 +494,7 @@ impl Context {
             generation_callback_context: if on_proxy { handle } else { std::ptr::null_mut() },
             enabled: true,
             allow_async: false,
-            // AMD's swap chain reads the composed back buffer; a HUD-less picture of another size would not match.
-            hudless: if on_proxy {
-                Resource::NONE
-            } else {
-                f.hudless.map_or(Resource::NONE, |t| ffx::resource(t, ffx::STATE_COMPUTE_READ))
-            },
+            hudless: scene.map_or(Resource::NONE, |t| ffx::resource(t, ffx::STATE_COMPUTE_READ)),
             flags: sc_flags,
             only_generated: false,
             rect,
@@ -593,6 +608,9 @@ struct Proxy {
     handle: ffx::Context,
     chain: windows::Win32::Graphics::Dxgi::IDXGISwapChain3,
     configured: Option<(ffx::Context, u64)>,
+    // When the owning Context drops before detach succeeds, keep both
+    // configured (the live effect handle) and its scene textures here.
+    retired: Option<hudless::Scenes>,
 }
 // SAFETY: used under `PROXY`; AMD synchronises its own presenting threads.
 unsafe impl Send for Proxy {}
@@ -601,7 +619,8 @@ static PROXY: std::sync::Mutex<Option<Proxy>> = std::sync::Mutex::new(None);
 
 impl Drop for Proxy {
     fn drop(&mut self) {
-        off(self);
+        // The global proxy is only replaced after a successful detach.
+        debug_assert!(self.configured.is_none());
         if let Some(api) = ffx::api().filter(|_| !self.handle.is_null()) {
             // SAFETY: our swap chain context; its presents were waited for (`off`).
             unsafe { (api.destroy)(&mut self.handle, std::ptr::null()) };
@@ -670,12 +689,16 @@ pub(crate) fn make_proxy(
         let chain4 = unsafe { windows::Win32::Graphics::Dxgi::IDXGISwapChain4::from_raw(raw) };
         let chain: windows::Win32::Graphics::Dxgi::IDXGISwapChain3 = chain4.cast().map_err(|e| e.to_string())?;
         tracing::info!(version = %name, "FSR frame generation: AMD's swap chain made (it paces the generated frames)");
-        Ok(Proxy { handle, chain, configured: None })
+        Ok(Proxy { handle, chain, configured: None, retired: None })
     })();
     match made {
         Ok(p) => {
             let chain = p.chain.clone();
-            *PROXY.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+            let mut slot = PROXY.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.as_mut().is_some_and(|previous| !off(previous)) {
+                return None;
+            }
+            *slot = Some(p);
             Some(chain)
         }
         Err(why) => {
@@ -687,23 +710,95 @@ pub(crate) fn make_proxy(
 
 /// Frame generation off on AMD's swap chain (resize, generation turned off): its presents are waited for and the
 /// frame generation context is detached. Nothing when none is configured.
-pub(crate) fn proxy_off() {
-    if let Some(p) = PROXY.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        off(p);
-    }
+pub(crate) fn proxy_off() -> bool {
+    PROXY.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_none_or(off)
 }
 
-fn off(p: &mut Proxy) {
-    let Some((effect, frame)) = p.configured else { return };
-    let Some(api) = ffx::api() else { return };
+fn wait_for_presents(p: &mut Proxy) -> bool {
+    let Some(api) = ffx::api() else { return false };
     // SAFETY: the live swap chain context; this waits for its outstanding presents.
     let result = unsafe { (api.dispatch)(&mut p.handle, &Header::new(WAIT_FOR_PRESENTS)) };
     if result != OK {
         tracing::warn!(result, "FSR frame generation: waiting for AMD's presents failed");
     }
+    result == OK
+}
+
+fn off(p: &mut Proxy) -> bool {
+    if p.configured.is_none() {
+        return true;
+    }
+    let drained = wait_for_presents(p);
+    detach(
+        &mut p.configured,
+        &mut p.retired,
+        drained,
+        |effect, frame| disable(effect, frame, p.chain.as_raw()),
+        destroy_effect,
+    )
+}
+
+// Even if the Context is gone, keep its effect and textures together until
+// the last reader has finished and the callback has been removed.
+fn detach<T>(
+    configured: &mut Option<(ffx::Context, u64)>,
+    retired: &mut Option<T>,
+    drained: bool,
+    disable: impl FnOnce(ffx::Context, u64) -> bool,
+    destroy: impl FnOnce(ffx::Context),
+) -> bool {
+    let Some((effect, frame)) = *configured else { return true };
+    if !drained || !disable(effect, frame) {
+        return false;
+    }
+    *configured = None;
+    if let Some(_scenes) = retired.take() {
+        destroy(effect);
+    }
+    true
+}
+
+#[test]
+fn failed_drain_or_detach_keeps_the_retired_effect_until_retry() {
+    use std::rc::Rc;
+    let effect = std::ptr::dangling_mut();
+    let mut configured = Some((effect, 12));
+    let scenes = Rc::new(());
+    let mut retired = Some(scenes.clone());
+    for (wait, disabled) in [(false, true), (true, false), (true, true)] {
+        let mut destroyed = false;
+        let done = detach(
+            &mut configured,
+            &mut retired,
+            wait,
+            |h, frame| {
+                assert!(wait);
+                assert_eq!((h, frame), (effect, 12));
+                disabled
+            },
+            |h| {
+                assert_eq!(h, effect);
+                assert_eq!(Rc::strong_count(&scenes), 2);
+                destroyed = true;
+            },
+        );
+        assert_eq!(done, wait && disabled);
+        assert_eq!(destroyed, done);
+        assert_eq!(configured.is_some(), !done);
+        assert_eq!(Rc::strong_count(&scenes), if done { 1 } else { 2 });
+    }
+
+    // Detaching a context that is still owned must not destroy it.
+    configured = Some((effect, 15));
+    assert!(detach(&mut configured, &mut retired, true, |_, _| true, |_| panic!()));
+    assert!(configured.is_none());
+}
+
+fn disable(effect: ffx::Context, frame: u64, chain: *mut c_void) -> bool {
+    let Some(api) = ffx::api() else { return false };
     let off = Configure {
         header: Header::new(ffx::CONFIGURE_FRAMEGENERATION),
-        swap_chain: p.chain.as_raw(),
+        swap_chain: chain,
         present_callback: std::ptr::null(),
         present_callback_context: std::ptr::null_mut(),
         generation_callback: std::ptr::null(),
@@ -721,8 +816,9 @@ fn off(p: &mut Proxy) {
     let result = unsafe { (api.configure)(&mut handle, &off.header) };
     if result != OK {
         tracing::warn!(result, "FSR frame generation: detaching from AMD's swap chain failed");
+        return false;
     }
-    p.configured = None;
+    true
 }
 
 /// AMD's presenter calls this with its own list, back buffer and output: the generation itself.
