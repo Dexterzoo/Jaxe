@@ -5481,8 +5481,22 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact, $Session) {
             Get-Item -LiteralPath "$logs\run-$stamp.log", "$logs\settings-$stamp.txt", "$logs\launcher\launcher-$stamp.jaxe.ini" -ErrorAction SilentlyContinue
         })
     } elseif ($TailChars -gt 0) {
-        $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -cmatch $relayName } | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 6)
+        # Keep the run used for the crash headline within the six relay slots.
+        # Newer performance logs can otherwise crowd out the entire run.
+        $recent = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -cmatch $relayName } | Sort-Object LastWriteTimeUtc, Name -Descending)
+        $files = @($recent | Select-Object -First 6)
+        if ($recent.Count -gt 6) {
+            $run = $recent | Where-Object { $_.Name -like 'run-*.log.err' } | Select-Object -First 1
+            if ($run) {
+                $paired = @($run.Name)
+                if ($run.Name -match '^run-(\d{8}-\d{6})\.log\.err$') {
+                    $paired += "run-$($Matches[1]).log", "settings-$($Matches[1]).txt"
+                }
+                $files = @($recent | Where-Object { $_.Name -in $paired })
+                $files += @($recent | Where-Object { $_.Name -notin $paired } | Select-Object -First (6 - $files.Count))
+            }
+        }
     } else {
         # Keep the six recent files and complete the newest run from the
         # same listing. A small desktop report has no separate sharing ZIP.
