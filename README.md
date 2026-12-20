@@ -68,6 +68,8 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 
 Under **Controls**, choose **Auto** to mix mouse, keyboard and controller, or select **Steam Controller Support**. Set **Button icons** to Keyboard, PlayStation or Xbox. Adjust layout, vibration and dead zones in **F10 → Pad**.
 
+If a mission uses driving controls when you need to shoot on foot, open **F10 → Controls** and bind **On-foot controls (hold)** to an unused key. Hold it to aim and fire with your on-foot bindings. Release it to drive again. This only changes keyboard and mouse controls in a driver seat. It starts unbound. Before switching to an older build, clear it with Delete while rebinding so the older build can read `bindings.ini`.
+
 ## Launcher settings
 
 | Page | What you can change |

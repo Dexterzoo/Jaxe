@@ -42,6 +42,8 @@
     "menu.effect.start": "将在下次启动时生效（{0}）。",
     "menu.hints.browse": "上/下移动   左/右翻页   A/Enter 修改   B/Esc 关闭   F10 隐藏",
     "menu.hints.edit": "左/右选择   A/Enter 确认   B/Esc 取消",
+    "menu.controls.on_foot.about": "如果任务切换到驾驶操作，请绑定一个空闲按键。按住该键即可像步行时一样瞄准和开火，松开恢复驾驶。",
+    "menu.controls.on_foot.label": "步行操作（按住）",
     "menu.hud.about_page": "F9 面板显示的内容；它会按剩余项目调整大小。",
     "menu.hud.effect": "立即生效，并保存到 hud.ini（与 settings.ini 同目录）。",
     "menu.hud.file": "文件：{0}",

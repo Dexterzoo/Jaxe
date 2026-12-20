@@ -96,7 +96,9 @@ enum Context {
 fn context() -> Context {
     if crate::mousehook::is_map_active() {
         Context::Map
-    } else if crate::mousehook::vehicle_seat() == VehicleSeat::Driver {
+    } else if !crate::modules::gameinput::on_foot_held()
+        && crate::mousehook::vehicle_seat() == VehicleSeat::Driver
+    {
         Context::Driving
     } else {
         Context::OnFoot

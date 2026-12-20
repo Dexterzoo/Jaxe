@@ -39,6 +39,8 @@
     "menu.effect.start": "Takes effect at the next start ({0}).",
     "menu.hints.browse": "Up/Down move   Left/Right page   A/Enter change   B/Esc close   F10 hide",
     "menu.hints.edit": "Left/Right choose   A/Enter set   B/Esc cancel",
+    "menu.controls.on_foot.about": "If a mission uses driving controls, hold an unused key to aim and fire as on foot. Release it to drive.",
+    "menu.controls.on_foot.label": "On-foot controls (hold)",
     "menu.hud.about_page": "What the F9 panel shows; it resizes to what is left.",
     "menu.hud.effect": "Takes effect immediately and is saved to hud.ini (beside settings.ini).",
     "menu.hud.file": "File: {0}",

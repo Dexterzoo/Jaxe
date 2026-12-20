@@ -222,6 +222,7 @@ pub(super) fn camera_key_down(vk: u8, lparam: isize) {
     }
 }
 
+pub(crate) use native_mouse::on_foot_held;
 pub use native_mouse::{
     MapDragStep, adjust_mouse_sensitivity, apply_effective_capture, cached_radial_wheel_active,
     has_pending_menu_hover, is_map_dragging, is_ui_map_button_held, map_drag_invert,
