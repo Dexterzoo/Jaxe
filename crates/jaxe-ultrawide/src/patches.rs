@@ -249,6 +249,13 @@ fn pool_px(o: &Options) -> Option<u64> {
     (render > 3840 * 2160 || ui > 6450 * 2700).then_some(render.max(ui))
 }
 
+/// Series S's built-in FSR4 (mode 7) only has tables for 1920x1080. At any other
+/// size it rejects maxUpscaleSize and divides by zero at +0x28f03e8. Keep the
+/// title's temporal pass (mode 6) as the fallback for both regular and wide output.
+pub fn series_s_upscaler_patch(size: (u32, u32)) -> Option<Patch> {
+    (size != (1920, 1080)).then(|| (0x7e9426, hex("0f45c1"), hex("909090")))
+}
+
 /// Resolution and aspect: preset table, pool assert, UI composite projection, default viewport, in-game screen
 /// rectangle, camera aspect (3D and cutscenes), FOV aspect factor.
 fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, jaxe: JaxeSizes, read: Read) -> Option<Vec<Patch>> {
@@ -314,11 +321,10 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     if !jaxe.alias_pool && pool_px.is_none() && read(0x1d488ac, 5) == Some(hex("b890120000")) {
         p.push((0x1d488ac, hex("b890120000"), hex("b8602c0000")));
     }
-    // Series S upscales with FSR4 (type 7, chosen at +0x7e93f0 when capability bit 0x40 is set), which only ships
-    // 1920x1080 tables: any other output logs "maxUpscaleSize must be 1920x1080" and divides by zero at +0x28f03e8.
-    // Take the title's own upscaler (type 6, what Series X uses) instead.
-    if (rx, ry) != (1920, 1080) && read(0x7e9426, 3) != Some(hex("909090")) {
-        p.push((0x7e9426, hex("0f45c1"), hex("909090")));
+    if let Some((at, old, new)) = series_s_upscaler_patch((rx, ry))
+        && read(at, old.len()).as_ref() != Some(&new)
+    {
+        p.push((at, old, new));
     }
     // UI_SIZE is the output size, except on Series S (flag +0xa9438f4) where +0x1de411f takes a fixed 3840x2160 and the
     // HUD came out 1.5x at 2560x1080. Always take the output size (Series X's branch).
@@ -1395,6 +1401,20 @@ mod pool_tests {
 #[cfg(test)]
 mod jaxe_sizes_tests {
     use super::*;
+
+    #[test]
+    fn wide_output_keeps_the_game_upscaler_fallback_once() {
+        let patch = series_s_upscaler_patch((2560, 1080)).unwrap();
+        for (size, installed, expected) in [
+            ((1920, 1080), false, 0),
+            ((2560, 1080), false, 1),
+            ((2560, 1080), true, 0),
+        ] {
+            let read = |at, n| Some(if installed && at == patch.0 { patch.2.clone() } else { vec![0; n] });
+            let edits = resolution(size, (5120, 2160), None, JaxeSizes::default(), &read).unwrap();
+            assert_eq!(edits.iter().filter(|e| **e == patch).count(), expected);
+        }
+    }
 
     /// jaxe's capacities hook for this build: the write-combined heap's rows, the alias pool's two counts and the four
     /// uses of its page table (jaxe-game's table), as (rva, bytes).
