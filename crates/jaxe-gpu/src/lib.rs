@@ -192,7 +192,7 @@ mod writers;
 
 pub use host::{
     alt_enter, ask_borderless, borderless_status, on_every_report, on_failure, on_frame_thread,
-    on_hang, on_report,
+    on_hang, on_report, require_gameplay_device,
 };
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;

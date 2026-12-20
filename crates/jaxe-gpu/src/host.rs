@@ -2781,25 +2781,41 @@ fn vkd3d_reports_faults() -> Option<String> {
         .then_some(config)
 }
 
-/// The host GPU, created on first use; `None` without one (a run then
-/// behaves as before: nothing executes).
+/// Probes and optional upscalers can decline to run without a host.
 pub(crate) fn host() -> Option<&'static Host> {
-    static HOST: OnceLock<Option<Host>> = OnceLock::new();
-    HOST.get_or_init(|| match create() {
-        Ok(host) => Some(host),
-        Err(e) => {
+    host_result().ok()
+}
+
+/// Play must stop before starting a title thread if all adapters failed.
+/// An optional upscaler may already have tried to initialize the same host.
+pub fn require_gameplay_device() -> Result<(), &'static str> {
+    host_result().map(|_| ())
+}
+
+fn host_result() -> Result<&'static Host, &'static str> {
+    static HOST: OnceLock<Result<Host, String>> = OnceLock::new();
+    initialize_host(&HOST, create)
+}
+
+fn initialize_host<T>(
+    slot: &OnceLock<Result<T, String>>,
+    create: impl FnOnce() -> windows::core::Result<T>,
+) -> Result<&T, &str> {
+    slot.get_or_init(|| {
+        create().map_err(|e| {
             tracing::error!(error = %e, "host device: no D3D12 device; command lists will not run");
-            // Game runs register a terminal failure handler. Standalone
-            // precompile and hardware probes return errors to their caller.
-            if e.code() == DXGI_ERROR_UNSUPPORTED && e.message().contains(SOFTWARE_ONLY)
-                && let Some(report) = ON_FAILURE.get()
-            {
-                report(SOFTWARE_ONLY);
+            let code = e.code().0 as u32;
+            match code {
+                0x887a_0004 if e.message() == MISSING_BARRIERS => {
+                    "Jaxe requires D3D12 enhanced barriers (0x887A0004).".into()
+                }
+                0x887a_0004 if e.message() == SOFTWARE_ONLY => SOFTWARE_ONLY.into(),
+                _ => format!("Jaxe could not initialize Direct3D 12 (0x{code:08X})."),
             }
-            None
-        }
+        })
     })
     .as_ref()
+    .map_err(String::as_str)
 }
 
 fn create() -> windows::core::Result<Host> {
@@ -3304,8 +3320,55 @@ pub(crate) unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device
     let device =
         device.ok_or_else(|| last_err.clone().unwrap_or_else(windows::core::Error::empty))?;
     check_hardware_device(&device, None)?;
-    let dynamic_depth_bias = enhanced_barriers(&device).map_err(|e| last_err.unwrap_or(e))?;
+    // The fallback is real hardware. Its feature check is more specific
+    // than a previous adapter's failure (possibly even a software device).
+    let dynamic_depth_bias = enhanced_barriers(&device)?;
     Ok((device, dynamic_depth_bias))
+}
+
+const MISSING_BARRIERS: &str =
+    "the host device has no D3D12 enhanced barriers (D3D12_OPTIONS12.EnhancedBarriersSupported), which the layer requires";
+
+fn check_barrier_support(query: windows::core::Result<bool>) -> windows::core::Result<()> {
+    if query? {
+        Ok(())
+    } else {
+        Err(windows::core::Error::new(
+            DXGI_ERROR_UNSUPPORTED,
+            MISSING_BARRIERS,
+        ))
+    }
+}
+
+#[test]
+fn play_keeps_the_device_failure_seen_by_an_optional_upscaler() {
+    let slot = OnceLock::new();
+    assert!(initialize_host(&slot, || check_barrier_support(Ok(false))).ok().is_none());
+    let play = initialize_host(&slot, || panic!("retried device creation"));
+    assert_eq!(play, Err("Jaxe requires D3D12 enhanced barriers (0x887A0004)."));
+}
+
+#[test]
+fn failed_query_and_software_device_keep_distinct_diagnoses() {
+    for (reason, expected) in [
+        ("query failed", "Jaxe could not initialize Direct3D 12 (0x887A0004)."),
+        (SOFTWARE_ONLY, SOFTWARE_ONLY),
+    ] {
+        let err = windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, reason);
+        let slot = OnceLock::new();
+        let play = initialize_host(&slot, || check_barrier_support(Err(err)));
+        assert_eq!(play, Err(expected));
+    }
+}
+
+#[test]
+fn rejected_first_adapter_does_not_poison_a_supported_second_adapter() {
+    let slot = OnceLock::new();
+    let result = initialize_host(&slot, || {
+        check_barrier_support(Ok(false)).or_else(|_| check_barrier_support(Ok(true)))
+    });
+    assert!(result.is_ok());
+    assert!(initialize_host(&slot, || panic!("created a second device")).is_ok());
 }
 
 /// What the host device must have for the layer's barriers: D3D12 enhanced
@@ -3318,22 +3381,14 @@ pub(crate) unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device
 fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<bool> {
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
     // SAFETY: writes `options` of the given size.
-    let ok = unsafe {
-        device
-            .CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS12,
-                (&raw mut options).cast(),
-                size_of_val(&options) as u32,
-            )
-            .is_ok()
+    let query = unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_D3D12_OPTIONS12,
+            (&raw mut options).cast(),
+            size_of_val(&options) as u32,
+        )
     };
-    if !ok || !options.EnhancedBarriersSupported.as_bool() {
-        return Err(windows::core::Error::new(
-            DXGI_ERROR_UNSUPPORTED,
-            "the host device has no D3D12 enhanced barriers (D3D12_OPTIONS12.EnhancedBarriersSupported), which \
-             the layer requires",
-        ));
-    }
+    check_barrier_support(query.map(|()| options.EnhancedBarriersSupported.as_bool()))?;
     device.cast::<ID3D12Device10>().map_err(|e| {
         windows::core::Error::new(
             e.code(),

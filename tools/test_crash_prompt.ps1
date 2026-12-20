@@ -96,9 +96,17 @@ try {
     Check-Case '' 0 0
 
     $unsupported = "Error: no table of the pieces' functions for this build (pieces): streamed buffers cannot be bound"
+    $barriers = 'Error: Jaxe requires D3D12 enhanced barriers (0x887A0004).'
+    foreach ($other in 'Error: Jaxe could not initialize Direct3D 12 (0x887A0004).',
+                       'host device: skipping adapter without enhanced barriers',
+                       'Error: Jaxe requires D3D12 enhanced barriers (0x887A0005).') {
+        if (Get-LaunchDiagnosis $other) { throw "Incorrect barrier diagnosis for $other" }
+    }
     $commit = 'streamed memory: the host refused to commit pages of the arena; the hand-out is refused error=Windows (os error 1455)'
     foreach ($case in @(
         @{ Log="$unsupported (build 0123456789abcdef)"; Match='unsupported.*0123456789abcdef' },
+        @{ Log=$barriers; Match='enhanced barriers.*driver' },
+        @{ Log='Error: Jaxe could not initialize Direct3D 12 (0x887E0003).'; Match='bin\\D3D12' },
         @{ Log='jaxe: host GPU failure: no compatible hardware adapter selected; D3D12 returned a software adapter'; Match='hardware GPU' },
         @{ Log='Error: no replacement shaders: none of these folders exists: bin\shader-replace'; Match='shader-replace' },
         @{ Log="Error: the replacement shaders' folder custom cannot be read: error"; Match='JAXE_SHADER_REPLACE' },

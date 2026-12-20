@@ -297,6 +297,9 @@ pub fn run(
     // SAFETY: the image is mapped at its base and no title code runs yet.
     unsafe { jaxe_hle::benchfly::install(image.base()) };
     dlss(&hash, &image)?;
+    // The upscaler can be unavailable. A failed host device leaves the
+    // title unable to run any command lists, even with upscaling off.
+    jaxe_gpu::require_gameplay_device().map_err(anyhow::Error::msg)?;
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
