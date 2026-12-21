@@ -244,6 +244,66 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         default_text: "G",
     },
     ControlMeta {
+        key: "AircraftThrottleUp",
+        label: "Aircraft throttle up",
+        about: "Throttle up while piloting a plane or helicopter (right trigger).",
+        default_text: "W",
+    },
+    ControlMeta {
+        key: "AircraftThrottleDown",
+        label: "Aircraft throttle down",
+        about: "Throttle down / brake while piloting (left trigger).",
+        default_text: "S",
+    },
+    ControlMeta {
+        key: "AircraftYawLeft",
+        label: "Aircraft yaw left",
+        about: "Rudder left while piloting (sends Xbox X).",
+        default_text: "A",
+    },
+    ControlMeta {
+        key: "AircraftYawRight",
+        label: "Aircraft yaw right",
+        about: "Rudder right while piloting (sends Xbox B).",
+        default_text: "D",
+    },
+    ControlMeta {
+        key: "AircraftPitchDown",
+        label: "Aircraft nose down",
+        about: "Pitch forward while piloting (left stick up).",
+        default_text: "Num8",
+    },
+    ControlMeta {
+        key: "AircraftPitchUp",
+        label: "Aircraft nose up",
+        about: "Pitch back while piloting (left stick down).",
+        default_text: "Num5",
+    },
+    ControlMeta {
+        key: "AircraftRollLeft",
+        label: "Aircraft roll left",
+        about: "Roll left while piloting (left stick left).",
+        default_text: "Num4",
+    },
+    ControlMeta {
+        key: "AircraftRollRight",
+        label: "Aircraft roll right",
+        about: "Roll right while piloting (left stick right).",
+        default_text: "Num6",
+    },
+    ControlMeta {
+        key: "AircraftGear",
+        label: "Aircraft landing gear",
+        about: "Toggle the landing gear while piloting (left stick click).",
+        default_text: "G",
+    },
+    ControlMeta {
+        key: "AircraftFire",
+        label: "Aircraft fire weapons",
+        about: "Fire the aircraft's mounted weapons while piloting (right bumper).",
+        default_text: "Mouse1, Space",
+    },
+    ControlMeta {
         key: "OnFootHold",
         label: "menu.controls.on_foot.label",
         about: "menu.controls.on_foot.about",
@@ -300,6 +360,16 @@ LTMore = 8
 RTLess = 9
 RTMore = 0
 FullRT = G
+AircraftThrottleUp = W
+AircraftThrottleDown = S
+AircraftYawLeft = A
+AircraftYawRight = D
+AircraftPitchDown = Num8
+AircraftPitchUp = Num5
+AircraftRollLeft = Num4
+AircraftRollRight = Num6
+AircraftGear = G
+AircraftFire = Mouse1, Space
 ";
 
 /// US-QWERTY scan codes of the letters used for layout-independent controls
@@ -390,6 +460,7 @@ pub(crate) fn vk_name(vk: u8) -> String {
         40 => "Down".to_owned(),
         45 => "Insert".to_owned(),
         46 => "Delete".to_owned(),
+        0x60..=0x69 => format!("Num{}", vk - 0x60),
         0x70..=0x7B => format!("F{}", vk - 0x70 + 1),
         b'A'..=b'Z' | b'0'..=b'9' => (vk as char).to_string(),
         other => format!("0x{other:02X}"),
@@ -509,6 +580,31 @@ const ANALOG: [(&str, u8); 7] = [
     ("RTMore", b'0'),
     ("FullRT", b'G'),
 ];
+
+/// The aircraft controls and their default keys, in the order of [`Bindings::aircraft`] and the
+/// `AC_*` indices. They act only at a plane's or helicopter's controls (`native_mouse`).
+pub(super) const AIRCRAFT: [(&str, &[u8]); 10] = [
+    ("AircraftThrottleUp", &[b'W']),
+    ("AircraftThrottleDown", &[b'S']),
+    ("AircraftYawLeft", &[b'A']),
+    ("AircraftYawRight", &[b'D']),
+    ("AircraftPitchDown", &[0x68]), // Num8
+    ("AircraftPitchUp", &[0x65]),   // Num5
+    ("AircraftRollLeft", &[0x64]),  // Num4
+    ("AircraftRollRight", &[0x66]), // Num6
+    ("AircraftGear", &[b'G']),
+    ("AircraftFire", &[1, 32]), // Mouse1, Space
+];
+pub(super) const AC_THROTTLE_UP: usize = 0;
+pub(super) const AC_THROTTLE_DOWN: usize = 1;
+pub(super) const AC_YAW_LEFT: usize = 2;
+pub(super) const AC_YAW_RIGHT: usize = 3;
+pub(super) const AC_PITCH_DOWN: usize = 4;
+pub(super) const AC_PITCH_UP: usize = 5;
+pub(super) const AC_ROLL_LEFT: usize = 6;
+pub(super) const AC_ROLL_RIGHT: usize = 7;
+pub(super) const AC_GEAR: usize = 8;
+pub(super) const AC_FIRE: usize = 9;
 
 pub(super) const WHEEL_UP: u8 = 0x0E;
 pub(super) const WHEEL_DOWN: u8 = 0x0F;
@@ -745,6 +841,8 @@ pub(crate) struct Bindings {
     pub(crate) camera: Vec<u8>,
     /// Keys of the partial-trigger controls, in [`ANALOG`]'s order.
     pub(crate) analog: [Vec<u8>; 7],
+    /// Keys of the aircraft controls, in [`AIRCRAFT`]'s order.
+    pub(crate) aircraft: [Vec<u8>; 10],
 }
 
 impl Default for Bindings {
@@ -802,6 +900,9 @@ impl Bindings {
         if let Some(i) = ANALOG.iter().position(|(n, _)| n.eq_ignore_ascii_case(name)) {
             return self.analog[i].clone();
         }
+        if let Some(i) = AIRCRAFT.iter().position(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            return self.aircraft[i].clone();
+        }
         Vec::new()
     }
 
@@ -842,6 +943,10 @@ impl Bindings {
             self.analog[i] = keys;
             return true;
         }
+        if let Some(i) = AIRCRAFT.iter().position(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            self.aircraft[i] = keys;
+            return true;
+        }
         false
     }
 
@@ -852,7 +957,7 @@ impl Bindings {
              # Editable live in-game via F10 -> Controls, or by editing this file.\n\
              # Multiple keys per action are comma-separated (e.g. A = Shift, Enter).\n\
              # Names: A-Z, 0-9, Mouse1..Mouse5, WheelUp, WheelDown, Shift, Ctrl, Alt,\n\
-             # Space, Tab, Enter, Esc, Backspace, Up, Down, Left, Right, F1..F12, or 0xXX.\n",
+             # Space, Tab, Enter, Esc, Backspace, Up, Down, Left, Right, F1..F12, Num0..Num9, or 0xXX.\n",
         );
         let on_off = |b: bool| if b { "on" } else { "off" };
         out.push_str(&format!("Enabled = {}\n", on_off(self.enabled)));
@@ -915,6 +1020,16 @@ fn key(name: &str) -> Option<u8> {
         "MOUSE3" => 4,
         "MOUSE4" => 5,
         "MOUSE5" => 6,
+        "NUM0" | "NUMPAD0" => 0x60,
+        "NUM1" | "NUMPAD1" => 0x61,
+        "NUM2" | "NUMPAD2" => 0x62,
+        "NUM3" | "NUMPAD3" => 0x63,
+        "NUM4" | "NUMPAD4" => 0x64,
+        "NUM5" | "NUMPAD5" => 0x65,
+        "NUM6" | "NUMPAD6" => 0x66,
+        "NUM7" | "NUMPAD7" => 0x67,
+        "NUM8" | "NUMPAD8" => 0x68,
+        "NUM9" | "NUMPAD9" => 0x69,
         "WHEELUP" => WHEEL_UP,
         "WHEELDOWN" => WHEEL_DOWN,
         "BACKSPACE" => 8,
@@ -957,8 +1072,10 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
         on_foot_hold: Vec::new(),
         camera: Vec::new(),
         analog: Default::default(),
+        aircraft: Default::default(),
     };
     let mut seen_analog = [false; 7];
+    let mut seen_aircraft = [false; 10];
     let mut seen_handbrake = false;
     let mut seen_focus = false;
     let mut seen_right_stick_mouse = false;
@@ -1044,6 +1161,11 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
         if let Some(i) = ANALOG.iter().position(|(n, _)| n.eq_ignore_ascii_case(out)) {
             seen_analog[i] = true;
             b.analog[i].extend(keys);
+            continue;
+        }
+        if let Some(i) = AIRCRAFT.iter().position(|(n, _)| n.eq_ignore_ascii_case(out)) {
+            seen_aircraft[i] = true;
+            b.aircraft[i].extend(keys);
             continue;
         }
         if let Some((_, bit)) = BUTTONS
@@ -1134,6 +1256,12 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
             .any(|&vk| vk == default_vk);
         if !seen_analog[i] && !taken {
             b.analog[i].push(default_vk);
+        }
+    }
+    // Files from before the aircraft controls get the defaults: they act only in a pilot's seat.
+    for (i, &(_, defaults)) in AIRCRAFT.iter().enumerate() {
+        if !seen_aircraft[i] {
+            b.aircraft[i].extend_from_slice(defaults);
         }
     }
     Ok(b)
@@ -1693,6 +1821,43 @@ fn look(keys: f32, mouse: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn numpad_keys_round_trip_and_aircraft_defaults_fill_old_files() {
+        for n in 0..=9u8 {
+            let vk = key(&format!("Num{n}")).unwrap();
+            assert_eq!(vk, 0x60 + n);
+            assert_eq!(key(&format!("numpad{n}")), Some(vk));
+            assert_eq!(vk_name(vk), format!("Num{n}"));
+        }
+        // A file from before the aircraft controls gets the defaults.
+        let old = parse("MoveUp = W\n").unwrap();
+        let keys = |name| old.keys_for(name);
+        assert_eq!(keys("AircraftThrottleUp"), [b'W']);
+        assert_eq!(keys("AircraftYawRight"), [b'D']);
+        assert_eq!(keys("AircraftPitchDown"), [0x68]);
+        assert_eq!(keys("AircraftRollRight"), [0x66]);
+        assert_eq!(keys("AircraftGear"), [b'G']);
+        assert_eq!(keys("AircraftFire"), [1, 32]);
+        // An explicit entry replaces them, `none` clears, and the file reads back the same.
+        let mut b = parse("AircraftGear = P\nAircraftFire = none\nAircraftPitchUp = Num2\n").unwrap();
+        assert_eq!(b.keys_for("AircraftGear"), [b'P']);
+        assert!(b.keys_for("AircraftFire").is_empty());
+        assert_eq!(b.keys_for("AircraftPitchUp"), [0x62]);
+        assert!(b.set_keys_for("AircraftYawLeft", vec![b'Q', 0x67]));
+        let again = parse(&b.to_ini()).unwrap();
+        for (name, _) in AIRCRAFT {
+            assert_eq!(again.keys_for(name), b.keys_for(name), "{name}");
+        }
+        // The built-in defaults list every aircraft control once.
+        let defaults = Bindings::default();
+        for (i, (name, keys)) in AIRCRAFT.iter().enumerate() {
+            assert_eq!(defaults.aircraft[i], *keys, "{name}");
+            assert!(CONTROLS.iter().any(|c| c.key == *name), "{name} has no F10 row");
+        }
+    }
+
     use super::*;
 
     #[test]
