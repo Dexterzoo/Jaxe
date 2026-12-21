@@ -15,9 +15,10 @@ names another. The mechanism, the folder's lookup and what it checks: `crates/ja
 
 ## Dots under moving vehicles
 
-Set `JAXE_MOTION_DENOISE=1` in the launcher's Advanced variables and restart. Remove the entry or set it
-to `0` to restore the previous behavior. This experiment is off by default. It costs extra texture
-reads and can soften small details. It works independently of frame generation and Radeon lighting.
+The motion filter is on by default. To disable it, set `JAXE_MOTION_DENOISE=0` in the launcher's
+Advanced variables and restart. Remove the entry or set it to `1` and restart to enable it again.
+The filter costs extra texture reads and can soften small details. It works independently of
+frame generation and Radeon lighting.
 
 The [motion report](https://github.com/skuza-oss/vodka/issues/1196) and
 [sanleesam's investigation](https://github.com/skuza-oss/vodka/pull/3801) point to diffuse light on

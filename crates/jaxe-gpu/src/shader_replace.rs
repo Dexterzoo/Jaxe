@@ -526,7 +526,8 @@ fn rx6000_package_3_uses_only_the_ray_and_shadow_fixes_from_the_main_pack() {
     let root = PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_PACK").unwrap());
     let rx = root.join("shader-replace-rx6000");
     let main = root.join("shader-replace");
-    let (files, lit_atlas) = read(&rx).unwrap();
+    // Isolate the original ray and shadow overlays from the temporal filter.
+    let (files, lit_atlas) = read_with_motion(&rx, false).unwrap();
     assert!(lit_atlas);
     assert_eq!(files.len(), 86);
     for hash in [
@@ -681,6 +682,13 @@ fn motion_denoise_keeps_the_selected_temporal_path_and_falls_back_atomically() {
         path
     };
     let default = copy(MOTION_DIR);
+    let stability = copy("motion-denoise/stability");
+    let (enabled, _) = read_with_motion(&dir, true).unwrap();
+    assert_eq!(enabled[&key].path, default);
+    let (disabled, _) = read_with_motion(&dir, false).unwrap();
+    assert!(!disabled.contains_key(&key));
+    std::fs::remove_file(stability).unwrap();
+
     let fast = copy("motion-denoise/fast");
     let original = copy("fast-cs");
     let base = copy("radeon-lighting/lighting-history");
@@ -722,6 +730,10 @@ fn motion_denoise_keeps_the_selected_temporal_path_and_falls_back_atomically() {
 }
 
 fn read(dir: &Path) -> Result<(Files, bool), String> {
+    read_with_motion(dir, std::env::var("JAXE_MOTION_DENOISE").as_deref() != Ok("0"))
+}
+
+fn read_with_motion(dir: &Path, motion: bool) -> Result<(Files, bool), String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
     let entries = std::fs::read_dir(dir).map_err(|e| {
@@ -1021,7 +1033,7 @@ fn read(dir: &Path) -> Result<(Files, bool), String> {
             }
         }
     }
-    if std::env::var("JAXE_MOTION_DENOISE").as_deref() == Ok("1")
+    if motion
         && let Err(why) = motion_denoise(dir, &mut files, crate::lighting_probe::guard::enabled())
     {
         tracing::warn!(%why, "motion denoise unavailable, keeping previous temporal shader");
