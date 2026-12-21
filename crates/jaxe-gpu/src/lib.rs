@@ -189,6 +189,7 @@ mod vmcalls;
 mod watch;
 pub mod wcdemand;
 pub mod wcheap;
+pub mod gpu_decode;
 pub mod work;
 #[cfg(feature = "diagnostics")]
 mod writers;

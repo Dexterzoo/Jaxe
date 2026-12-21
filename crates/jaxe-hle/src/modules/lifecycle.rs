@@ -486,6 +486,7 @@ pub fn closed_by_user() {
 }
 
 pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
+    crate::settings::activity::flush();
     static ENDING: AtomicBool = AtomicBool::new(false);
     if ENDING.swap(true, Ordering::SeqCst) {
         return;

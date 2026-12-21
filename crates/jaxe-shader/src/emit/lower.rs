@@ -3843,6 +3843,11 @@ impl<'a> Lower<'a> {
             }
             if console_lanes || one_wave && s.lds_dwords > 0 {
                 s.wave_size = Some(wave);
+            } else if auto_wave32(x.native.wave64, group) {
+                s.wave_size = Some(32);
+                if SELECTED_WAVE32.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                    eprintln!("shader: first automatic wave32 selection for small compute group");
+                }
             }
         }
         let mut no_barrier = HashSet::new();
@@ -18402,4 +18407,16 @@ mod covered_tests {
         assert_eq!(not_covered(&seen, &[3, 1]), None);
         assert_eq!(not_covered(&HashSet::new(), &[3, 1, 3]), Some(vec![1, 3]));
     }
+}
+
+// No forced width for an original wave64 program, or a program where
+// inactive lanes in another wave could participate in group communication.
+static SELECTED_WAVE32: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn auto_wave32(wave64: bool, group: u32) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    !wave64
+        && (1..=32).contains(&group)
+        && host_runs_wave64()
+        && super::host_is_amd()
+        && *ON.get_or_init(|| std::env::var("JAXE_AUTO_WAVE").as_deref() != Ok("0"))
 }

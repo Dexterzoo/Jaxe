@@ -48,7 +48,10 @@ const ABOUT_ROWS: usize = 2;
 /// Rows of when its change takes effect.
 const EFFECT_ROWS: usize = 2;
 
-const PAGE_COUNT: usize = 5;
+mod quick;
+pub const QUICK: u32 = 0x400;
+const PAGE_COUNT: usize = 6;
+const TAB_QUICK: usize = 5;
 const TAB_PICTURE: usize = 0;
 const TAB_CONTROLS: usize = 1;
 const TAB_UNTESTED: usize = 2;
@@ -61,6 +64,7 @@ const TAB_NAMES: [&str; PAGE_COUNT] = [
     "menu.tab.untested",
     "menu.tab.hud",
     "menu.tab.pad",
+    "quick.tab",
 ];
 
 /// Rows of the `HUD` tab: the F9 panel's state, each of its parts, and all of them back on.
@@ -493,6 +497,9 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             close(s);
         } else {
             s.menu.open = true;
+            if held & QUICK != 0 {
+                s.menu.page = TAB_QUICK;
+            }
             super::set_menu_open(true);
             show(s);
         }
@@ -567,6 +574,9 @@ fn act_on(s: &mut State, act: u32) {
     if page == TAB_HUD {
         act_on_hud(s, act);
         return;
+    }
+    if page == TAB_QUICK {
+        return quick::act(s, act);
     }
     if page == TAB_PAD {
         act_on_pad(s, act);
@@ -1259,6 +1269,19 @@ fn title_row(page: usize) -> Row {
     // The tabs against the right edge, a column apart, after the heading whatever the language's words.
     let width = |text: &str| jaxe_core::i18n::display_width(text) as u16;
     let total: u16 = names.iter().map(|t| width(t) + 1).sum();
+    if total + width(heading) + 4 > COLUMNS {
+        return row(
+            Band::Plain,
+            vec![
+                span(1, heading, Tone::Heading),
+                span(
+                    width(heading) + 3,
+                    format!("< {} > {}/{}", names[page], page + 1, PAGE_COUNT),
+                    Tone::Value,
+                ),
+            ],
+        );
+    }
     let mut column = COLUMNS.saturating_sub(total + 1).max(width(heading) + 3);
     for (i, text) in names.into_iter().enumerate() {
         let tone = if i == page { Tone::Value } else { Tone::Dim };
@@ -1512,6 +1535,9 @@ fn show(s: &State) {
     if page == TAB_HUD {
         show_hud(s);
         return;
+    }
+    if page == TAB_QUICK {
+        return quick::show(s);
     }
     if page == TAB_PAD {
         show_pad(s);
@@ -2504,6 +2530,29 @@ mod reflection_tests {
             applied: false,
             ultrawide_output: None,
         }
+    }
+
+    #[test]
+    fn quick_page_applies_a_picture_slot_and_bumpers_return_to_regular_pages() {
+        let mut s = reflection_state();
+        let dir = std::env::temp_dir().join(format!("jaxe-quick-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        s.path = dir.join("settings.ini");
+        let p = on_page(&s, TAB_PICTURE)[0];
+        s.opts[p].wanted = Some(0);
+        save_profile(&s, 1);
+        s.opts[p].wanted = None;
+        s.menu.page = TAB_PAD;
+        act_on(&mut s, NEXT_PAGE);
+        assert_eq!(s.menu.page, TAB_QUICK);
+        act_on(&mut s, DOWN);
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.opts[p].wanted, Some(0));
+        act_on(&mut s, NEXT_PAGE);
+        assert_eq!(s.menu.page, TAB_PICTURE);
+        act_on(&mut s, PREV_PAGE);
+        assert_eq!(s.menu.page, TAB_QUICK);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

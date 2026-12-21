@@ -189,6 +189,11 @@ struct Stats {
 static STATS: LazyLock<Mutex<Stats>> = LazyLock::new(Mutex::default);
 /// When the poll thread last finished reading the host, by `now`.
 static POLLED: AtomicU64 = AtomicU64::new(0);
+// Always-on interval peaks. No sample history or state lock on the normal path.
+static LAST_POLL_US: AtomicU64 = AtomicU64::new(0);
+static PEAK_GAP_US: AtomicU64 = AtomicU64::new(0);
+static PEAK_AGE_US: AtomicU64 = AtomicU64::new(0);
+static READS: AtomicU64 = AtomicU64::new(0);
 
 fn stats() -> MutexGuard<'static, Stats> {
     STATS.lock().unwrap_or_else(PoisonError::into_inner)
@@ -243,6 +248,10 @@ pub(super) fn pad_reading(
     newest: u64,
     current: bool,
 ) {
+    if current && timestamp != 0 {
+        PEAK_AGE_US.fetch_max(now().saturating_sub(timestamp), Ordering::Relaxed);
+        READS.fetch_add(1, Ordering::Relaxed);
+    }
     if !collecting() {
         return;
     }
@@ -272,6 +281,11 @@ pub(super) fn pad_reading(
 
 /// The poll thread begins a poll.
 pub(super) fn poll_begins() {
+    let us = now();
+    let previous = LAST_POLL_US.swap(us, Ordering::Relaxed);
+    if previous != 0 {
+        PEAK_GAP_US.fetch_max(us.saturating_sub(previous), Ordering::Relaxed);
+    }
     if !collecting() {
         return;
     }
@@ -451,6 +465,17 @@ pub(super) fn presented() {
 
 /// The report's line (`jaxe_gpu::on_every_report`).
 pub(super) fn report() {
+    let reads = READS.swap(0, Ordering::Relaxed);
+    let age_us = PEAK_AGE_US.swap(0, Ordering::Relaxed);
+    let gap_us = PEAK_GAP_US.swap(0, Ordering::Relaxed);
+    if reads != 0 || gap_us > 16000 {
+        tracing::info!(
+            reads,
+            age_us,
+            gap_us,
+            "controller: peak reading age and poll gap (not display latency)"
+        );
+    }
     if !collecting() {
         return;
     }
@@ -713,7 +738,7 @@ mod tests {
     }
 
     #[test]
-    fn info_level_skips_stats_collection_and_report_without_panicking() {
+    fn info_level_reports_only_controller_peaks_without_debug_collection() {
         let _serial = serial();
         let before = Snapshot::capture();
         let lines = Arc::new(Mutex::new(Vec::new()));
@@ -742,12 +767,10 @@ mod tests {
             report();
         });
 
-        assert!(
-            lines
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_empty()
-        );
+        let messages = lines.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].starts_with("controller: peak reading age and poll gap"));
+        assert_eq!(READS.load(Ordering::Relaxed), 0);
         assert_eq!(Snapshot::capture(), before);
     }
 
@@ -782,7 +805,9 @@ mod tests {
         });
 
         let lines = lines.lock().unwrap_or_else(PoisonError::into_inner);
-        assert_eq!(lines.len(), 2, "{lines:#?}");
+        assert_eq!(lines.len(), 3, "{lines:#?}");
+        assert!(lines[0].starts_with("controller: peak reading age and poll gap"));
+        let lines = &lines[1..];
         assert!(
             lines[0].starts_with("host pads since the last line: "),
             "{}",

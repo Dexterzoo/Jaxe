@@ -203,10 +203,23 @@ COUNTERS = ("texture_allocations", "decode_deferrals", "strip_bytes", "idle_read
             "shader_retries", "manifest_queued", "classified_drops")
 
 
+RUNTIME_COUNTERS = ("avx512_strips", "idle", "decode", "manifest", "gpu_samples", "reserved",
+                    "bc7_hits", "upload_schedule", "geometry", "groups", "lighting", "waitable", "gpu_decode")
+
+
 def activation(text):
     """Cumulative engine work, including startup. Never infer activity from a requested setting."""
-    latest = {}
+    latest, runtime, reasons = {}, {}, {}
     for line in text.splitlines():
+        if "runtime activity" in line:
+            plain = re.sub(r"\x1b\[[\d;]*m", "", line)
+            fields = dict(re.findall(r"\b(\w+)=(\d+)\b", plain))
+            require(all(k in fields for k in RUNTIME_COUNTERS), "incomplete runtime sample")
+            current = {k: int(fields[k]) for k in RUNTIME_COUNTERS}
+            require(all(current[k] >= runtime.get(k, 0) for k in current), "runtime counters reset")
+            runtime = current
+            reasons = {k: v for k, v in re.findall(r"\b(\w+) \(([^()]+)\)", plain)
+                       if runtime.get(k) == 0}
         if "optimization work" not in line:
             continue
         plain = re.sub(r"\x1b\[[\d;]*m", "", line)
@@ -215,7 +228,10 @@ def activation(text):
         current = {k: int(fields[k]) for k in COUNTERS}
         require(all(current[k] >= latest.get(k, 0) for k in COUNTERS), "counter reset or mixed logs")
         latest = current
-    return {"totals": latest, "inactive": [k for k in COUNTERS if latest.get(k) == 0]}
+    # Older builds do not emit runtime samples. Missing is distinct from zero.
+    if latest and runtime:
+        latest.update(runtime)
+    return {"totals": latest, "inactive": [k for k, n in latest.items() if not n], "reasons": reasons}
 
 
 def activity_log(folder, hashes):
@@ -394,14 +410,15 @@ def main():
         "--inspect", action="store_true", help="diagnostics for one run, always requires review"
     )
     parser.add_argument("--activity", action="store_true", help="check execution counters in one run folder")
-    parser.add_argument("--require", action="append", choices=COUNTERS, default=[])
+    parser.add_argument("--require", action="append", choices=COUNTERS + RUNTIME_COUNTERS, default=[])
     args = parser.parse_args()
     try:
         if args.activity:
             work = activity_log(args.root, {})
             require(work["totals"], "missing optimization counters")
             for key in args.require:
-                require(work["totals"][key] > 0, f"{key} was inactive")
+                require(key in work["totals"], f"{key} was not measured")
+                require(work["totals"][key] > 0, work["reasons"].get(key, f"{key} was inactive"))
             print(json.dumps(work, indent=2))
             return 0
         require(not args.require, "--require needs --activity")

@@ -17706,7 +17706,47 @@ pub(crate) fn present_flags() -> DXGI_PRESENT {
     }
 }
 
+fn frames_in_flight(v: Option<&str>) -> u32 {
+    v.and_then(|s| s.parse::<u32>().ok())
+        .filter(|n| (1..=3).contains(n))
+        .unwrap_or(2)
+}
+
+#[test]
+fn latency_range_keeps_a_bounded_default() {
+    assert_eq!(frames_in_flight(Some("1")), 1);
+    assert_eq!(frames_in_flight(Some("3")), 3);
+    for v in [None, Some("0"), Some("4"), Some("invalid")] {
+        assert_eq!(frames_in_flight(v), 2)
+    }
+}
+
+struct Latency(HANDLE);
+impl Drop for Latency {
+    fn drop(&mut self) {
+        // SAFETY: this wrapper owns the handle returned by DXGI.
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+impl Latency {
+    fn new(chain: &IDXGISwapChain3) -> Option<Self> {
+        let depth = frames_in_flight(std::env::var("JAXE_FRAMES_IN_FLIGHT").ok().as_deref());
+        // SAFETY: called only for a native waitable swap chain.
+        unsafe {
+            chain.SetMaximumFrameLatency(depth).ok()?;
+            let event = chain.GetFrameLatencyWaitableObject();
+            if event.is_invalid() {
+                return None;
+            }
+            tracing::info!(depth, "DXGI frame latency limit");
+            Some(Self(event))
+        }
+    }
+}
+
 struct Presenter {
+    latency: Option<Latency>,
+    flags: DXGI_SWAP_CHAIN_FLAG,
     swap_chain: IDXGISwapChain3,
     width: u32,
     height: u32,
@@ -18709,7 +18749,7 @@ impl Host {
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
-                    .ResizeBuffers(BUFFERS, width, height, format, swap_chain_flags())
+                    .ResizeBuffers(BUFFERS, width, height, format, p.flags)
             };
             match resized {
                 Ok(()) => {
@@ -18799,6 +18839,19 @@ impl Host {
         // Not generated this frame: AMD's swap chain (if any) presents plainly.
         if !crate::fsrfg::proxy_off() {
             return None;
+        }
+        // Proxies and generated presents own their own pacing. Do not retain
+        // a failed wait across a display transition or an occluded window.
+        if let Some(event) = p.latency.as_ref() {
+            // SAFETY: the presenter owns the event through this wait.
+            if unsafe { WaitForSingleObject(event.0, 50) }
+                == windows::Win32::Foundation::WAIT_OBJECT_0
+            {
+                crate::work::WAITABLE.fetch_add(1, Ordering::Relaxed);
+            } else {
+                tracing::warn!("frame latency wait did not complete, resuming ordinary present");
+                p.latency = None;
+            }
         }
         // The base plane is copied where it has the picture's size and no
         // adjustment or conversion is active; otherwise it is drawn.
@@ -19203,6 +19256,7 @@ impl Host {
                 ..Default::default()
             };
             // XeSS frame generation's proxy swap chain where it is asked for and can be made.
+            let mut flags = swap_chain_flags();
             let swap_chain = match crate::xefg::swap_chain(
                 &factory,
                 &self.device,
@@ -19216,15 +19270,36 @@ impl Host {
                     .flatten()
                 {
                     Some(chain) => chain,
-                    None => factory
-                        .CreateSwapChainForHwnd(
-                            &self.queues[crate::queues::GRAPHICS],
-                            hwnd,
-                            &desc,
-                            None,
-                            None,
-                        )?
-                        .cast::<IDXGISwapChain3>()?,
+                    None => {
+                        let create = |d: &DXGI_SWAP_CHAIN_DESC1| {
+                            factory.CreateSwapChainForHwnd(
+                                &self.queues[crate::queues::GRAPHICS],
+                                hwnd,
+                                d,
+                                None,
+                                None,
+                            )
+                        };
+                        let mut native = desc;
+                        let wait = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+                        native.Flags |= wait.0 as u32;
+                        let chain = if std::env::var("JAXE_WAITABLE_PRESENT").as_deref() != Ok("0")
+                        {
+                            match create(&native) {
+                                Ok(c) => {
+                                    flags.0 |= wait.0;
+                                    c
+                                }
+                                Err(e) => {
+                                    tracing::info!(%e,"native waitable chain unavailable");
+                                    create(&desc)?
+                                }
+                            }
+                        } else {
+                            create(&desc)?
+                        };
+                        chain.cast::<IDXGISwapChain3>()?
+                    }
                 },
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
@@ -19284,6 +19359,12 @@ impl Host {
             );
             self.log_video_memory("right after the swap chain is made");
             Ok(Presenter {
+                latency: if flags.0 & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT.0 != 0 {
+                    Latency::new(&swap_chain)
+                } else {
+                    None
+                },
+                flags,
                 swap_chain,
                 width,
                 height,

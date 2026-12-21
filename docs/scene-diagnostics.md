@@ -1,0 +1,59 @@
+# Scene diagnostics and performance controls
+
+The renderer samples automatically. There is no new gameplay overlay. To inspect a problem later, keep the run log and use the **Quick** page in F10. A controller opens that page directly with **LB + RB + View**. Use the D-pad to move, A to choose, B to close and the bumpers to change pages. The existing View + Menu shortcut still opens settings.
+
+## Revisit a slow area
+
+1. While playing, select **Bookmark this scene**. This records the current world position locally and sends a performance marker. An unreadable player position leaves the previous list intact.
+2. Select a saved position on the same page. This selects the area for the next launcher benchmark. Choosing another position replaces the selection.
+3. Exit the game and start the launcher benchmark. It uses a separate copy of the active save. Once the benchmark reaches the world, it consumes the selected position and flies a short fixed loop through the area. Subsequent runs use the normal route.
+4. Reopen Quick to see results. A star indicates a custom route. Compare runs with the same route, settings, driver, worker count and cache state. A bookmark does not capture missions, traffic, camera input or RNG state.
+
+Quick also loads the three named picture presets. Its history keeps up to 16 positions and 32 completed, death-free benchmark results. FPS here is the number of frame intervals between the first and last route callbacks divided by elapsed route time. Use the frame log for tails and stalls. Setting `JAXE_DRIVE_SETTLE=0` skips the pre-lap settle, including its input tap.
+
+## Local history
+
+Session time starts when title settings load and includes menus. Lifetime time is saved about every 30 seconds and on normal shutdown. Automated drives do not count toward playtime. A hard exit can lose the last interval.
+
+The offline user provider records completed numeric achievement IDs the title reports, once each, with a timestamp. It ignores partial progress and leaves the existing offline service result unchanged. No account data, requests or controller states are saved. It cannot retroactively discover awards the game never reports. These records live in the active title's local history folder. They do not sync online.
+
+## Settings and transfers
+
+- **Detail** offers independent shadow distance and sun cascade controls. Auto preserves title values. Low reduces extended distance. The count can be limited to 1, 2 or 3. Overrides require the supported 1.0.2.1 build and matching instructions, then take effect at launch.
+- **Tools → Portable Profile** transfers supported launcher choices, saved setups, title settings, picture presets, HUD layout, default keyboard and pad bindings and mod order. The launcher backs up replaced files first. Game paths, arbitrary Advanced switches, crash consent, saves, history and mod binaries stay local. Keep a separate copy of custom binding files selected by an override.
+- **Tools → Shader Archive** backs up translated shader entries. Restore requires a matching title, engine binary, GPU and driver. The launcher validates the archive before adding missing files. Existing entries and driver pipeline binaries stay untouched. Only restore trusted personal backups. The integrity checks cannot authenticate an archive's origin.
+- A RAM notice means Windows reported one populated module or modules with different sizes or configured speeds. Firmware reporting can be incomplete. The notice cannot establish channel mode and does not change settings.
+
+## Read the logs
+
+| Log message | Interpretation |
+| --- | --- |
+| `top skipped pipeline` | Up to eight leading pipeline and reason pairs per report, with shader identifiers and intentional exclusions. The registry tracks up to 4,096 entries. Check the overflow count. A skipped dispatch alone does not establish a visual defect. |
+| `sampled GPU ms` | Top timestamp zones per queue on one recording frame in sixteen. Graphics and compute can overlap. Do not sum queue times as frame time. |
+| `memory growth MiB/min` | Signed changes in private resident memory, committed memory, local and shared video memory over recent samples, plus budget headroom. A rising cache during loading can look like growth. Check repeated traversals for sustained pressure. |
+| `controller: peak reading age and poll gap` | Peak age of the latest reading at game consumption and the longest polling interval, in microseconds. An idle controller can have an old reading. Neither measures input-to-photon latency. |
+| `runtime activity` | Cumulative execution counts and explanations for zeroes. A compatible build with no matching work can remain idle. |
+
+Run the checker against a saved run folder. Use `--require` for a path that should have executed. Older logs can lack the runtime sample.
+
+```powershell
+python -B .agents/skills/jaxe-performance/scripts/compare.py --activity $run
+python -B .agents/skills/jaxe-performance/scripts/compare.py --activity $run --require gpu_samples
+```
+
+## Automatic paths
+
+| Work | Scope and fallback |
+| --- | --- |
+| BC7 uploads | Cache up to 64 MiB or 512 upload-ready entries for 64 KiB to 4 MiB copies. The key includes committed content, layout and footprints. Set `JAXE_BC7_ROWS=0` to skip this cache. |
+| Texture uploads | Prefer shorter jobs within the first eight waiting reads of a frame. Older jobs retain priority. The GPU submission order and drain fallback stay intact. |
+| Geometry and descriptors | During a ray-tracing reconstruction batch, identical index or vertex decodes can share output. New builds still run. A command list can reuse an identical small descriptor group after view checks. Neither optimization carries GPU addresses across recordings. |
+| Compiler workers | While a pipeline is awaited, reserve up to a quarter of larger pools from speculative work. Requested pipelines still run. |
+| AVX-512 | Eligible BC6/7 payloads use 16-lane arithmetic on compatible x86-64 CPUs. `JAXE_BCPACK_AVX512=0` disables the path. |
+| GPU decompression | For 256 KiB to 2 MiB BC1 outputs the CPU decodes entropy and a compute queue reconstructs blocks. Unsupported streams, queue contention and device errors use the CPU. Set `JAXE_GPU_BCPACK=0` to disable. |
+| Compute wave width | Eligible small native wave32 compute programs on compatible AMD hosts request wave32. Existing mandatory wave sizes take precedence. `JAXE_AUTO_WAVE=0` disables automatic selection. The new translator and decoder versions can require rebuilding existing caches. |
+| Presentation | The native DXGI chain attempts waitable presentation with a queue depth of 2. `JAXE_FRAMES_IN_FLIGHT=1`, `2` or `3` selects a depth. `JAXE_WAITABLE_PRESENT=0` disables the attempt. Frame generation proxies own their pacing. These settings do not set an FPS limit. |
+| Async compute | Eligible RDNA launches allow native compute lists for lighting. Above 16 logical processors the launcher selects five recording workers when no worker override applies. Recording workers are independent of preload workers. The irradiance guard still requires ordered execution. Use `JAXE_ASYNC_COMPUTE=0` for the older RDNA queue policy. |
+| GPU timestamps | `JAXE_CARD_TIMES=0` disables profiling. `sample` selects the default sparse capture. `1` enables the heavier full capture. |
+
+For a full rollback, return to the previous engine and launcher together. Keep the original data and caches separate when comparing builds.

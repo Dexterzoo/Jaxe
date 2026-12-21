@@ -1093,7 +1093,7 @@ fn read_late(late: &Late, by_drain: bool) {
             if check_on() {
                 hash = Some(hash_runs(tiled, &late.shape.runs));
             }
-            crate::texture::detile_into(&late.shape.layout, tiled, at, &f.parts)
+            ready_rows(&late.shape, f, tiled, at, &mut hash)
         },
     );
     let counted = if by_drain { 0 } else { f.total };
@@ -1153,9 +1153,133 @@ fn read_late(late: &Late, by_drain: bool) {
 
 /// Hands `late` to a small pool of texture worker threads (started on first
 /// use) so streamed textures detile across cores ahead of submissions.
+#[derive(PartialEq, Eq)]
+struct ReadyKey {
+    digest: blake3::Hash,
+    layout: jaxe_formats::texture::Desc,
+    desc: [u32; 14],
+    base: u32,
+    held: u32,
+    levels: u32,
+    runs: Vec<(u64, u64)>,
+    parts: Vec<(u64, [u32; 8])>,
+}
+
+#[derive(Default)]
+struct ReadyRows {
+    entries: std::collections::VecDeque<(ReadyKey, Arc<Vec<u8>>)>,
+    bytes: usize,
+}
+
+impl ReadyRows {
+    fn insert(&mut self, key: ReadyKey, bytes: Arc<Vec<u8>>) {
+        if self.entries.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        self.bytes += bytes.len();
+        self.entries.push_front((key, bytes));
+        while self.bytes > 64 * 1024 * 1024 || self.entries.len() > 512 {
+            self.bytes -= self.entries.pop_back().unwrap().1.len();
+        }
+    }
+}
+
+// Hash only committed runs. Never read back from mapped write-combined memory.
+fn ready_rows(
+    shape: &Shape,
+    f: &Footprints,
+    tiled: &[u8],
+    at: *mut u8,
+    hash: &mut Option<blake3::Hash>,
+) -> bool {
+    static CACHE: OnceLock<Mutex<ReadyRows>> = OnceLock::new();
+    static ENABLE: OnceLock<bool> = OnceLock::new();
+    if !(65536..=4194304).contains(&f.total)
+        || !f
+            .parts
+            .first()
+            .is_some_and(|p| matches!(p.footprint.Footprint.Format.0, 97..=99))
+        || !*ENABLE.get_or_init(|| std::env::var("JAXE_BC7_ROWS").as_deref() != Ok("0"))
+    {
+        return crate::texture::detile_into(&shape.layout, tiled, at, &f.parts);
+    }
+    let key = ReadyKey {
+        digest: *hash.get_or_insert_with(|| hash_runs(tiled, &shape.runs)),
+        desc: shape.desc,
+        layout: shape.layout.desc,
+        base: shape.base,
+        held: shape.held,
+        levels: shape.levels,
+        runs: shape.runs.clone(),
+        parts: f
+            .parts
+            .iter()
+            .map(|p| {
+                let d = p.footprint.Footprint;
+                (
+                    p.footprint.Offset,
+                    [
+                        p.mip,
+                        p.slice,
+                        p.rows,
+                        d.Format.0 as u32,
+                        d.Width,
+                        d.Height,
+                        d.Depth,
+                        d.RowPitch,
+                    ],
+                )
+            })
+            .collect(),
+    };
+    let lock = || {
+        CACHE
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    };
+    let hit = lock()
+        .entries
+        .iter()
+        .find(|(k, b)| *k == key && b.len() == f.total as usize)
+        .map(|(_, b)| Arc::clone(b));
+    let bytes = if let Some(b) = hit {
+        crate::work::ROW_HITS.fetch_add(1, Relaxed);
+        b
+    } else {
+        crate::work::ROW_MISSES.fetch_add(1, Relaxed);
+        let mut b = vec![0; f.total as usize];
+        if !crate::texture::detile_into(&shape.layout, tiled, b.as_mut_ptr(), &f.parts) {
+            return false;
+        }
+        let b = Arc::new(b);
+        lock().insert(key, b.clone());
+        b
+    };
+    // SAFETY: upload_then reserved f.total bytes exclusively for this read.
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
+    true
+}
+
+fn next_upload(items: impl Iterator<Item = (u64, usize)>, frame: u64) -> usize {
+    // Limit overtaking to this frame's first eight requests. Drains can
+    // always claim an outstanding read and submit in original event order.
+    items
+        .take(8)
+        .enumerate()
+        .min_by_key(|(_, (born, len))| (*born == frame, if *born == frame { *len } else { 0 }))
+        .map_or(0, |(i, _)| i)
+}
+#[test]
+fn small_uploads_overtake_only_in_same_frame() {
+    let jobs = [(4, 900), (4, 100), (4, 300)];
+    assert_eq!(next_upload(jobs.into_iter(), 4), 1);
+    assert_eq!(next_upload(jobs.into_iter(), 5), 0);
+}
+
 fn send_late(late: &Arc<Late>) {
     struct Pool {
-        queue: Mutex<std::collections::VecDeque<Arc<Late>>>,
+        queue: Mutex<std::collections::VecDeque<(u64, Arc<Late>)>>,
         more: std::sync::Condvar,
     }
     static POOL: OnceLock<Option<Arc<Pool>>> = OnceLock::new();
@@ -1173,8 +1297,10 @@ fn send_late(late: &Arc<Late>) {
                     let next = {
                         let mut q = p.queue.lock().unwrap_or_else(|e| e.into_inner());
                         loop {
-                            if let Some(item) = q.pop_front() {
-                                break item;
+                            if !q.is_empty(){
+                                let i=next_upload(q.iter().map(|(born,late)|(*born,late.shape.size)),crate::frame::current());
+                                if i>0 {crate::work::UPLOADS.fetch_add(1,Relaxed);}
+                                break q.remove(i).unwrap().1;
                             }
                             q = p.more.wait(q).unwrap_or_else(|e| e.into_inner());
                         }
@@ -1197,7 +1323,7 @@ fn send_late(late: &Arc<Late>) {
         pool.queue
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push_back(late.clone());
+            .push_back((crate::frame::current(), late.clone()));
         pool.more.notify_one();
     }
 }
@@ -5773,6 +5899,52 @@ pub mod mips {
 mod tests {
     use super::*;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_BC5_UNORM;
+
+    #[test]
+    fn bc7_upload_rows_reuse_bytes_and_reject_a_changed_source() {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_BC7_UNORM;
+        let mut key = [0; 14];
+        key[0] = D3D12_RESOURCE_DIMENSION_TEXTURE2D.0 as u32;
+        key[4] = 256;
+        key[6] = 256;
+        key[7] = 1 | (1 << 16);
+        key[8] = DXGI_FORMAT_BC7_UNORM.0 as u32;
+        key[9] = 1;
+        key[11] = 0x105;
+        let shape = make_shape(&key, 0, false).unwrap();
+        let f = Footprints {
+            parts: vec![crate::texture::Part {
+                mip: 0,
+                slice: 0,
+                rows: 64,
+                footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                    Offset: 0,
+                    Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                        Width: 256,
+                        Height: 256,
+                        Depth: 1,
+                        RowPitch: 1024,
+                        Format: DXGI_FORMAT_BC7_UNORM,
+                    },
+                },
+            }],
+            subresources: vec![0],
+            total: 65536,
+        };
+        let hits = crate::work::ROW_HITS.load(Relaxed);
+        for value in [31u8, 31, 45] {
+            let mut out = vec![0; 65536];
+            assert!(ready_rows(
+                &shape,
+                &f,
+                &vec![value; shape.size],
+                out.as_mut_ptr(),
+                &mut None
+            ));
+            assert!(out.iter().all(|v| *v == value));
+        }
+        assert!(crate::work::ROW_HITS.load(Relaxed) > hits);
+    }
 
     #[test]
     fn bc5_cloud_upload_skips_smaller_mips_between_depth_slabs() {

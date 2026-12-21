@@ -85,6 +85,17 @@ def fixture(root, mode="flat", *, cli=False, switch=False, runs=8):
 
 
 class ActivationTests(unittest.TestCase):
+    def test_inactive_reason_expires_after_real_work(self):
+        base = "optimization work " + " ".join(f"{k}=1" for k in gate.COUNTERS)
+        def sample(n):
+            return "runtime activity counts=" + " ".join(f"{k}={n}" for k in gate.RUNTIME_COUNTERS)
+        first = base + "\n" + sample(0) + " inactive=bc7_hits (no retained repeat)"
+        self.assertEqual(gate.activation(first)["reasons"]["bc7_hits"], "no retained repeat")
+        self.assertFalse(gate.activation(first + "\n" + sample(1))["reasons"])
+        self.assertNotIn("bc7_hits", gate.activation(base)["totals"])
+        with self.assertRaises(ValueError):
+            gate.activation(first + "\n" + sample(1) + "\n" + sample(0))
+
     def test_inactive_missing_and_reset_are_not_accepted_as_work(self):
         def sample(n):
             return "optimization work " + " ".join(f"{k}={n}" for k in gate.COUNTERS)

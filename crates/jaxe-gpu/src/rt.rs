@@ -3692,11 +3692,25 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // SAFETY: a live buffer.
         let base = unsafe { out.GetGPUVirtualAddress() };
         let mut at = 0u64;
+        // Inputs are held and immutable until the whole batch has run. Never
+        // carry a GPU address across submissions or over an intervening write.
+        let mut index_results = std::collections::HashMap::new();
+        let mut position_results = std::collections::HashMap::new();
         if jobs.iter().any(|j| !j.decodes.is_empty()) {
             ready.decode.bind(l);
         }
         for job in &mut jobs {
             for &(g, (source, bias), triangles, swap) in &job.decodes {
+                if rehydrate {
+                    let address = *index_results
+                        .entry((source, bias, triangles, swap))
+                        .or_insert(base + at);
+                    if address != base + at {
+                        job.geometries[g].Anonymous.Triangles.IndexBuffer = address;
+                        crate::work::GEOMETRY.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                }
                 // SAFETY: an open list, live buffers (the copy is held by the list).
                 unsafe {
                     let constants = [triangles, u32::from(swap), bias as u32, 0];
@@ -3717,6 +3731,20 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         }
         for job in &mut jobs {
             for &(g, (source, bias), vertices, stride) in &job.positions {
+                if rehydrate {
+                    let address = *position_results
+                        .entry((source, bias, vertices, stride))
+                        .or_insert(base + at);
+                    if address != base + at {
+                        job.geometries[g]
+                            .Anonymous
+                            .Triangles
+                            .VertexBuffer
+                            .StartAddress = address;
+                        crate::work::GEOMETRY.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                }
                 // SAFETY: an open list, live buffers (the copy is held by the list).
                 unsafe {
                     let constants = [vertices, stride, bias as u32, 0];
@@ -4788,9 +4816,9 @@ fn uav_barrier() -> D3D12_RESOURCE_BARRIER {
 // ---- our passes ----
 
 /// A compute pass of ours.
-struct Pass {
-    root: ID3D12RootSignature,
-    pso: ID3D12PipelineState,
+pub(crate) struct Pass {
+    pub(crate) root: ID3D12RootSignature,
+    pub(crate) pso: ID3D12PipelineState,
 }
 
 impl Pass {
@@ -4804,13 +4832,13 @@ impl Pass {
 }
 
 /// Root parameters: `constants` constants at b0, then root SRVs and UAVs from register 0 each.
-struct RootShape {
+pub(crate) struct RootShape {
     constants: u32,
     srvs: u32,
     uavs: u32,
 }
 
-const DECODE_ROOT: RootShape = RootShape {
+pub(crate) const DECODE_ROOT: RootShape = RootShape {
     constants: 4,
     srvs: 1,
     uavs: 1,
@@ -4833,7 +4861,12 @@ const COPY_ROOT: RootShape = RootShape {
 };
 
 /// One of our passes, `source` compiled for a root signature of `shape`.
-fn pass(device: &ID3D12Device, what: &str, source: &str, shape: &RootShape) -> Option<Pass> {
+pub(crate) fn pass(
+    device: &ID3D12Device,
+    what: &str,
+    source: &str,
+    shape: &RootShape,
+) -> Option<Pass> {
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
     // SAFETY: the source and names live through the call; out pointers ours.

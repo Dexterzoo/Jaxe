@@ -1075,6 +1075,13 @@ mod inherit;
 mod make;
 mod warm;
 pub(crate) use make::idle_tick;
+pub(crate) fn attribute(this: This, why: crate::work::Miss) {
+    crate::work::miss(why);
+    if !this.is_null() {
+        pipeline(this).host.attribute(why)
+    }
+}
+
 pub(crate) fn missing_cause(this: This) -> crate::work::Miss {
     if this.is_null() {
         crate::work::Miss::Unset

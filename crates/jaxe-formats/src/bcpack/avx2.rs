@@ -18,8 +18,83 @@ pub(super) fn enabled() -> bool {
     })
 }
 
+#[target_feature(enable = "avx512f")]
+unsafe fn wide(tables: &Tables, lanes: &mut [Lane], mut active: u32) -> u32 {
+    while active.count_ones() >= 16 {
+        let mut ids = [0; 16];
+        let mut state = [0u32; 16];
+        let mut offsets = [0u32; 16];
+        let mut freqs = [0u32; 16];
+        let mut recips = [0u32; 16];
+        let mut bases = [0u32; 16];
+        for i in 0..16 {
+            let j = active.trailing_zeros() as usize;
+            active &= active - 1;
+            let lane = &lanes[j];
+            let slot = lane.x as u16;
+            let bucket = Lane::bucket(&tables.models[usize::from(lane.model)], slot);
+            ids[i] = j;
+            state[i] = lane.x >> 16;
+            offsets[i] = u32::from(slot).wrapping_sub(u32::from(bucket.eff_start));
+            freqs[i] = u32::from(bucket.eff_freq);
+            // A reciprocal of 2^32 (frequency 1) gives q = offset.
+            recips[i] = bucket.recip as u32;
+            bases[i] = u32::from(bucket.base_sym);
+        }
+
+        let load = |a: &[u32; 16]| {
+            // SAFETY: exactly 16 packed lane words.
+            unsafe { _mm512_loadu_si512(a.as_ptr().cast()) }
+        };
+        let offset = load(&offsets);
+        let recip = load(&recips);
+        let freq = load(&freqs);
+        let even = _mm512_srli_epi64::<32>(_mm512_mul_epu32(offset, recip));
+        let odd = _mm512_mul_epu32(
+            _mm512_srli_epi64::<32>(offset),
+            _mm512_srli_epi64::<32>(recip),
+        );
+        let q = _mm512_mask_blend_epi32(0xaaaa, even, odd);
+        let unit = _mm512_cmpeq_epi32_mask(freq, _mm512_set1_epi32(1));
+        let nonzero = _mm512_cmpneq_epi32_mask(load(&bases), _mm512_setzero_si512());
+        let q = _mm512_mask_mov_epi32(q, unit & nonzero, offset);
+        let next = _mm512_add_epi32(
+            _mm512_mullo_epi32(_mm512_sub_epi32(load(&state), q), freq),
+            offset,
+        );
+        let symbols = _mm512_add_epi32(load(&bases), q);
+        // SAFETY: each output array holds 64 bytes.
+        unsafe {
+            _mm512_storeu_si512(state.as_mut_ptr().cast(), next);
+            _mm512_storeu_si512(bases.as_mut_ptr().cast(), symbols);
+        }
+        for i in 0..16 {
+            let lane = &mut lanes[ids[i]];
+            lane.x = state[i];
+            lane.out = i16::from(bases[i] as u8);
+            lane.remaining -= 1;
+        }
+    }
+    active
+}
+
+pub(super) fn wide_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::is_x86_feature_detected!("avx512f")
+            && std::is_x86_feature_detected!("avx2")
+            && std::env::var("JAXE_BCPACK_AVX512").as_deref() != Ok("0")
+            && std::env::var("JAXE_BCPACK_SCALAR").as_deref() != Ok("1")
+            && std::env::var("JAXE_BCPACK_AVX2").as_deref() != Ok("1")
+    })
+}
+
 #[target_feature(enable = "avx2")]
 pub(super) unsafe fn decode(tables: &Tables, lanes: &mut [Lane], mut active: u32) {
+    if active.count_ones() >= 16 && wide_enabled() {
+        // SAFETY: feature detection above, the same validated slots as AVX2.
+        active = unsafe { wide(tables, lanes, active) };
+    }
     while active.count_ones() >= 8 {
         let mut ids = [0; 8];
         let mut state = [0u32; 8];
