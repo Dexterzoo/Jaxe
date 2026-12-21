@@ -234,13 +234,13 @@ To disable per-frame collection, set `JAXE_FRAME_TRACE=0` in **System → Diagno
 
 **Scheduling experiments**
 
-Try one switch at a time in **System → Diagnostics → Advanced switches** and restart. All three are off by default. Remove the switch to restore normal scheduling. Gameplay performance is unverified.
+All three run automatically. To disable one, add its switch below in **System → Diagnostics → Advanced switches** and restart. Remove the switch or set it to `1` to turn it back on. Gameplay performance is unverified.
 
-| Switch | What to check |
+| Disable with | Default behavior |
 |---|---|
-| `JAXE_PREWARM_WAITS=1` | Keep up to 128 peak graphics pipeline waits of at least 1 ms in `pipelines/graphics-waits-v1.txt`. On the next start, prioritize matching listed pipelines. The order of unranked entries stays stable. Remove the file while the game is closed to reset history. |
-| `JAXE_PIPELINE_INHERIT=1` | Apply the configured `JAXE_WAIT_BOOST` priority while a draw or dispatch waits, including waits that start during compilation. Compare pipeline waits and worker CPU time. |
-| `JAXE_DSTORAGE_BYPASS=1` | When staging space is full, allow the head of another queue in the same priority class to proceed if it uses no staging. Compare `staging_blocks`, `staging_bypasses` and late status counts in `storage waits`. These count scheduling attempts and completions, not visible texture defects. |
+| `JAXE_PREWARM_WAITS=0` | Keep up to 128 peak graphics pipeline waits of at least 1 ms in `pipelines/graphics-waits-v1.txt`. On the next start, prioritize matching listed pipelines. The order of unranked entries stays stable. Remove the file while the game is closed to reset history. |
+| `JAXE_PIPELINE_INHERIT=0` | Apply the configured `JAXE_WAIT_BOOST` priority while a draw or dispatch waits, including waits that start during compilation. |
+| `JAXE_DSTORAGE_BYPASS=0` | When staging space is full, allow the head of another queue in the same priority class to proceed if it uses no staging. Compare `staging_blocks`, `staging_bypasses` and late status counts in `storage waits`. |
 
 </details>
 

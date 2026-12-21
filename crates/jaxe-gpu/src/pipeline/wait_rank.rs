@@ -10,7 +10,7 @@ static FRESH: Mutex<Scores> = Mutex::new(Scores::new());
 
 fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("JAXE_PREWARM_WAITS").as_deref() == Ok("1"))
+    *ON.get_or_init(|| std::env::var("JAXE_PREWARM_WAITS").as_deref() != Ok("0"))
 }
 
 fn insert(scores: &mut Scores, key: &str, us: u64) {

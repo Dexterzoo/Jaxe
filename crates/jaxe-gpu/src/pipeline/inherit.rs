@@ -15,7 +15,7 @@ static JOBS: Mutex<BTreeMap<usize, Job>> = Mutex::new(BTreeMap::new());
 
 pub(super) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("JAXE_PIPELINE_INHERIT").as_deref() == Ok("1"))
+    *ON.get_or_init(|| std::env::var("JAXE_PIPELINE_INHERIT").as_deref() != Ok("0"))
 }
 
 impl Job {

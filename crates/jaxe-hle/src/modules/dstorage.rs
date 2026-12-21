@@ -510,7 +510,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     staged: 0,
                     staging: staging_override().unwrap_or(STAGING),
                     starved: false,
-                    skip_blocked: std::env::var("JAXE_DSTORAGE_BYPASS").as_deref() == Ok("1"),
+                    skip_blocked: std::env::var("JAXE_DSTORAGE_BYPASS").as_deref() != Ok("0"),
                     sleepers: 0,
                     completion_waiters: 0,
                     #[cfg(feature = "bench")]

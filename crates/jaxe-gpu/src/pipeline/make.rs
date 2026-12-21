@@ -3064,13 +3064,16 @@ mod tests {
     fn foreground_wait_changes_the_next_worker_pick_only_when_enabled() {
         const CHILD: &str = "JAXE_TEST_RANKED_QUEUE";
         if std::env::var_os(CHILD).is_none() {
-            for value in ["0", "1"] {
-                let out = std::process::Command::new(std::env::current_exe().unwrap())
+            for value in [None, Some("0"), Some("1")] {
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+                child
                     .args(["--exact", "pipeline::make::tests::foreground_wait_changes_the_next_worker_pick_only_when_enabled"])
-                    .env(CHILD, "1")
-                    .env("JAXE_PREWARM_WAITS", value)
-                    .output()
-                    .unwrap();
+                    .env(CHILD, if value == Some("0") { "0" } else { "1" })
+                    .env_remove("JAXE_PREWARM_WAITS");
+                if let Some(value) = value {
+                    child.env("JAXE_PREWARM_WAITS", value);
+                }
+                let out = child.output().unwrap();
                 let log = String::from_utf8_lossy(&out.stdout);
                 assert!(out.status.success() && log.contains("1 passed"), "{log}");
             }
@@ -3087,7 +3090,7 @@ mod tests {
                 shaders: vec![("pixel", shader.hash.clone())],
                 graphics: None,
             });
-        let enabled = std::env::var("JAXE_PREWARM_WAITS").unwrap() == "1";
+        let enabled = std::env::var(CHILD).unwrap() == "1";
         let expected = list[usize::from(enabled)].key.clone();
         let pending = Pending::new(vec![shaders[1].clone()], None);
         note_wait(&pending, Duration::from_millis(72));
