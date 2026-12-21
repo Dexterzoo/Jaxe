@@ -961,6 +961,7 @@ fn overlay_mouse_mapping(
         .buttons
         .iter()
         .filter(|&&(vk, bit)| !(handbrake_active && bit == X && b.handbrake.contains(&vk)))
+        .filter(|&&(vk, _)| !(seat == VehicleSeat::AircraftPilot && is_aircraft_key(b, vk)))
         .filter(|&&(vk, _)| held(vk))
         .fold(0u32, |acc, &(_, bit)| acc | bit);
 
@@ -1005,6 +1006,10 @@ fn overlay_mouse_mapping(
         };
     }
 
+    if seat == VehicleSeat::AircraftPilot {
+        // The mouse's triggers do not throttle a pilot: its buttons are the aircraft keys, merged by the caller.
+        return (buttons, 0.0, 0.0, false);
+    }
     if seat == VehicleSeat::Driver {
         if wheel_active {
             // The shoulder that opened the wheel stays held with its mouse button: dropping it closed the wheel,
@@ -2006,6 +2011,42 @@ fn scale_key_sticks(mut pad: PadState, factor: f32, in_menu: bool, scale_right: 
     pad
 }
 
+/// Whether `vk` is one of the aircraft keys (`bindings.ini` `Aircraft*`); at a pilot's controls these press only
+/// what [`aircraft_pad`] says, not what the ordinary binding of the same key does.
+fn is_aircraft_key(b: &mnk::Bindings, vk: u8) -> bool {
+    b.aircraft
+        .iter()
+        .flatten()
+        .any(|&a| a == vk || same_key(a, vk) || same_key(vk, a))
+}
+
+/// What the aircraft keys press at a pilot's controls: throttle on the triggers (up the right, down the left),
+/// pitch and roll on the left stick (nose down is up on the stick), yaw on X and B, the landing gear on the stick's
+/// click and the mounted weapons on the right bumper. `held` says which keys, mouse buttons or wheel notches are down.
+fn aircraft_pad(b: &mnk::Bindings, held: impl Fn(u8) -> bool) -> PadState {
+    let any = |i: usize| b.aircraft[i].iter().any(|&vk| held(vk));
+    let axis = |i: usize| f32::from(u8::from(any(i)));
+    let mut buttons = 0;
+    for (i, bit) in [
+        (mnk::AC_YAW_LEFT, X),
+        (mnk::AC_YAW_RIGHT, B),
+        (mnk::AC_GEAR, LEFT_STICK),
+        (mnk::AC_FIRE, RIGHT_SHOULDER),
+    ] {
+        if any(i) {
+            buttons |= bit;
+        }
+    }
+    PadState {
+        buttons,
+        left_trigger: axis(mnk::AC_THROTTLE_DOWN),
+        right_trigger: axis(mnk::AC_THROTTLE_UP),
+        left_x: axis(mnk::AC_ROLL_RIGHT) - axis(mnk::AC_ROLL_LEFT),
+        left_y: axis(mnk::AC_PITCH_DOWN) - axis(mnk::AC_PITCH_UP),
+        ..Default::default()
+    }
+}
+
 fn fallback_with_bindings(
     b: &mnk::Bindings,
     keys: &[KeyState],
@@ -2049,6 +2090,7 @@ fn fallback_with_bindings(
         .iter()
         .filter(|&&(vk, _)| !(strip_mod && matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3)))
         .filter(|&&(vk, bit)| !(handbrake_active && bit == X && is_handbrake_key(vk)))
+        .filter(|&&(vk, _)| !(flying && is_aircraft_key(b, vk)))
         .fold(0, |all, &(vk, bit)| if held(vk) { all | bit } else { all });
     if handbrake_active && b.handbrake.iter().any(|&vk| held(vk)) {
         buttons |= A;
@@ -2060,7 +2102,7 @@ fn fallback_with_bindings(
     if b.focus.iter().any(|&vk| held(vk)) {
         buttons |= LEFT_STICK | RIGHT_STICK;
     }
-    let (lt, rt, left_x, up, down) = (axis(0), axis(1), axis(3) - axis(2), axis(5), axis(4));
+    let (lt, rt, mut left_x, up, down) = (axis(0), axis(1), axis(3) - axis(2), axis(5), axis(4));
     let (left_trigger, right_trigger, left_y) = if driving {
         let pitch = if cinematic {
             0.0
@@ -2069,11 +2111,11 @@ fn fallback_with_bindings(
         };
         (lt.max(down), rt.max(up), pitch)
     } else if flying {
-        (
-            lt.max(f32::from(u8::from(held(0x11)))),
-            rt.max(f32::from(u8::from(held(0x10)))),
-            up - down,
-        )
+        // The aircraft keys, not W A S D and Shift / Ctrl, are the stick, the triggers, X, B, the click and RB here.
+        let ac = aircraft_pad(b, held);
+        buttons |= ac.buttons;
+        left_x = ac.left_x;
+        (ac.left_trigger.max(lt), ac.right_trigger.max(rt), ac.left_y)
     } else {
         (lt, rt, up - down)
     };
@@ -2405,6 +2447,15 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                 wheel_key,
                 held,
             );
+            // Mouse buttons and wheel notches bound to the aircraft keys (the others are the keyboard's).
+            let aircraft = if seat == VehicleSeat::AircraftPilot && !wheel_active {
+                aircraft_pad(&b, held)
+            } else {
+                PadState::default()
+            };
+            buttons |= aircraft.buttons;
+            let left_trigger = left_trigger.max(aircraft.left_trigger);
+            let right_trigger = right_trigger.max(aircraft.right_trigger);
             if *RADIO_SCROLL {
                 buttons |= radio_buttons(
                     &mut lock(&RADIO),
@@ -2514,6 +2565,8 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                     buttons,
                     left_trigger,
                     right_trigger,
+                    left_x: aircraft.left_x,
+                    left_y: aircraft.left_y,
                     right_x,
                     right_y,
                     ..Default::default()
@@ -2830,7 +2883,8 @@ mod tests {
                     let expected = if seat == VehicleSeat::None { ctrl } else { 0 };
                     assert_eq!(pad.buttons & (A | B), expected, "{seat:?}, menu={menu}");
                     if seat == VehicleSeat::AircraftPilot {
-                        assert_eq!(pad.left_trigger, 1.0);
+                        // Ctrl is no brake any more (S is), and the aircraft keys stay what they are.
+                        assert_eq!(pad.left_trigger, 0.0);
                     }
                 }
             }
@@ -2886,36 +2940,81 @@ mod tests {
                 dead_key: false,
             }]
         };
-        let throttle = fallback_with_bindings(
-            &b,
-            &key(0x10),
-            VehicleSeat::AircraftPilot,
-            false,
-            false,
-            None,
-        );
+        let pilot = |vk: u8| {
+            fallback_with_bindings(
+                &b,
+                &key(vk),
+                VehicleSeat::AircraftPilot,
+                false,
+                false,
+                None,
+            )
+        };
+        // Shift and Ctrl are no throttle and no brake now, and still press nothing (no sprint click, no B).
+        for vk in [0x10, 0x11] {
+            let p = pilot(vk);
+            assert_eq!(
+                (p.left_trigger, p.right_trigger, p.buttons & (LEFT_STICK | B)),
+                (0.0, 0.0, 0)
+            );
+        }
+        // W / S the throttle, A / D the rudder (X / B), Num8 / Num5 the nose, Num4 / Num6 the roll.
+        let up = pilot(b'W');
+        assert_eq!((up.right_trigger, up.left_y), (1.0, 0.0));
+        assert_eq!(pilot(b'S').left_trigger, 1.0);
+        assert_eq!(pilot(b'A').buttons & (X | B), X);
+        assert_eq!(pilot(b'D').buttons & (X | B), B);
+        assert_eq!(pilot(b'A').left_x, 0.0);
+        assert_eq!(pilot(0x68).left_y, 1.0);
+        assert_eq!(pilot(0x65).left_y, -1.0);
+        assert_eq!(pilot(0x64).left_x, -1.0);
+        assert_eq!(pilot(0x66).left_x, 1.0);
+        assert_eq!(pilot(b'G').buttons & LEFT_STICK, LEFT_STICK);
+        // Space fires (RB) and no longer jumps (A); Mouse1 does it from the overlay.
+        assert_eq!(pilot(0x20).buttons & (A | RIGHT_SHOULDER), RIGHT_SHOULDER);
+        let mut mouse_fire = |seat| {
+            overlay_mouse_mapping(&b, seat, false, false, false, None, |vk| vk == 1)
+        };
+        let (buttons, lt, rt, _) = mouse_fire(VehicleSeat::AircraftPilot);
+        assert_eq!((buttons & RIGHT_SHOULDER, lt, rt), (0, 0.0, 0.0));
         assert_eq!(
-            (throttle.right_trigger, throttle.buttons & LEFT_STICK),
-            (1.0, 0)
+            aircraft_pad(&b, |vk| vk == 1).buttons & RIGHT_SHOULDER,
+            RIGHT_SHOULDER
         );
-        let brake = fallback_with_bindings(
-            &b,
-            &key(0x11),
-            VehicleSeat::AircraftPilot,
-            false,
-            false,
-            None,
-        );
-        assert_eq!((brake.left_trigger, brake.buttons & LEFT_STICK), (1.0, 0));
-        let nose = fallback_with_bindings(
-            &b,
-            &key(b'W'),
-            VehicleSeat::AircraftPilot,
-            false,
-            false,
-            None,
-        );
-        assert_eq!((nose.left_y, nose.right_trigger), (1.0, 0.0));
+        // On foot Mouse1 is still the right trigger.
+        assert_eq!(mouse_fire(VehicleSeat::None).2, 1.0);
+        // Every other seat is what it was: the aircraft keys do nothing there, the ordinary keys act as before.
+        let keys_of = |vks: &[u8]| -> Vec<KeyState> {
+            vks.iter()
+                .map(|&virtual_key| KeyState { virtual_key, ..Default::default() })
+                .collect()
+        };
+        for seat in [VehicleSeat::None, VehicleSeat::Driver, VehicleSeat::Passenger] {
+            // Num8 Num5 Num4 Num6 G press nothing (Space and W are the ordinary keys, tested above).
+            let idle = fallback_with_bindings(&b, &keys_of(&[0x68, 0x65, 0x64, 0x66, b'G']), seat, false, false, None);
+            assert_eq!(idle, PadState::default(), "{seat:?}");
+            // Space still jumps (A) on foot and handbrakes (A) in a car; it never fires (RB).
+            let space = fallback_with_bindings(&b, &keys_of(&[0x20]), seat, false, false, None);
+            assert_eq!(space.buttons & RIGHT_SHOULDER, 0, "{seat:?}");
+            if seat != VehicleSeat::Passenger {
+                assert_eq!(space.buttons & A, A, "{seat:?}");
+            }
+            // A and D do not press X and B (yaw) outside an aircraft: they are the stick.
+            let a = fallback_with_bindings(&b, &keys_of(&[b'A']), seat, false, false, None);
+            assert_eq!((a.left_x, a.buttons & (X | B)), (-1.0, 0), "{seat:?}");
+        }
+        // The mouse's trigger buttons are untouched on foot and in a driver seat (Mouse1 is RT, not RB, on foot).
+        let (on_foot_buttons, _, rt_foot, _) =
+            overlay_mouse_mapping(&b, VehicleSeat::None, false, false, false, None, |vk| vk == 1);
+        assert_eq!((on_foot_buttons & RIGHT_SHOULDER, rt_foot), (0, 1.0));
+        let (driver_buttons, _, _, _) =
+            overlay_mouse_mapping(&b, VehicleSeat::Driver, false, false, false, None, |vk| vk == 1);
+        assert_eq!(driver_buttons & RIGHT_SHOULDER, RIGHT_SHOULDER);
+        // On foot W is still the left stick and the aircraft keys do nothing.
+        let walk = fallback_with_bindings(&b, &key(b'W'), VehicleSeat::None, false, false, None);
+        assert_eq!((walk.left_y, walk.right_trigger), (1.0, 0.0));
+        let foot_num = fallback_with_bindings(&b, &key(0x68), VehicleSeat::None, false, false, None);
+        assert_eq!(foot_num.left_y, 0.0);
         // Normal driving: Ctrl leans back on the left stick and does not press B.
         let drive_ctrl =
             fallback_with_bindings(&b, &key(0x11), VehicleSeat::Driver, false, false, None);
