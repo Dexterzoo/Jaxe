@@ -52,6 +52,8 @@
 
 mod place;
 
+mod road;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
@@ -701,6 +703,15 @@ pub(super) fn effect(f: &Func) -> Effect {
 impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
     pub(crate) fn optimise(&mut self, passes: u32) {
+        self.optimise_passes(passes);
+        if crate::emit::by_hash::road_gradients(crate::emit::by_hash::current_hash())
+            && self.explicit_road_normals()
+        {
+            self.drop_unused_functions();
+        }
+    }
+
+    fn optimise_passes(&mut self, passes: u32) {
         if passes & NEW == 0 {
             // The old passes have no such exchange: on an AMD host the branches on a negated
             // condition are made plain first (`JAXE_AMD_PLAIN_BRANCHES`), so that RX 6000
