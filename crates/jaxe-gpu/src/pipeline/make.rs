@@ -968,6 +968,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         make_here(p);
     } else {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineWait, frame);
+        let _waiter = super::inherit::enter(p, false);
         let (lock, done) = &DONE;
         let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut said = Duration::from_secs(60);
@@ -1306,6 +1307,7 @@ static KEPT_MS: AtomicU64 = AtomicU64::new(0);
 /// Waits until `p` is made or `left` has passed.
 fn until_made(p: &Pending, left: Duration) {
     let started = Instant::now();
+    let _waiter = super::inherit::enter(p, false);
     let (lock, done) = &DONE;
     let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
     while p.made.get().is_none() {
@@ -2396,10 +2398,12 @@ fn workers() -> bool {
                                 // the title is waiting for it, so this worker
                                 // runs at normal priority until it is made
                                 // ([`raise_for_waiter`]).
-                                let raised = raise_for_waiter(&p);
+                                let active = super::inherit::enter(&p, true);
+                                let raised = active.is_none() && raise_for_waiter(&p);
                                 let began = Instant::now();
                                 BUSY.fetch_add(1, Ordering::Relaxed);
                                 p.make(Some(&p));
+                                drop(active);
                                 BUSY.fetch_sub(1, Ordering::Relaxed);
                                 if raised {
                                     set_own_priority(false);

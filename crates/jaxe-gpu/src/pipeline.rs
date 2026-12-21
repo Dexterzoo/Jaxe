@@ -1071,6 +1071,7 @@ mod compile;
 mod created;
 mod estimate;
 pub(crate) mod host;
+mod inherit;
 mod make;
 mod offline;
 pub use blobs::repair::{Repair, repair_pipelines};
