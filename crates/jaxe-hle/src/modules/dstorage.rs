@@ -767,6 +767,7 @@ fn work(scheduler: &'static Scheduler, reader: usize) {
     };
     set_priority(base);
     let sample = jaxe_gpu::overlay::hardware_log();
+    let frame_trace = jaxe_gpu::frame_trace::enabled();
     let mut lanes = scheduler.lock();
     loop {
         let Some(mut job) = lanes.start() else {
@@ -794,6 +795,7 @@ fn work(scheduler: &'static Scheduler, reader: usize) {
         if active != base {
             set_priority(active);
         }
+        let started = frame_trace.then(std::time::Instant::now);
         let result = execute(&job.request, job.into.as_ref());
         if active != base {
             set_priority(base);
@@ -806,6 +808,14 @@ fn work(scheduler: &'static Scheduler, reader: usize) {
         // memory goes with it.
         if let Some(into) = job.into.take() {
             jaxe_gpu::mips::landed(into, result.is_ok());
+        }
+        if let Some(started) = started {
+            let bytes = if result.is_ok() {
+                job.request.destination_size
+            } else {
+                0
+            };
+            jaxe_gpu::frame_trace::storage(started.elapsed(), bytes);
         }
         let served = *result.as_ref().unwrap_or(&Served::Failed);
         if sample {

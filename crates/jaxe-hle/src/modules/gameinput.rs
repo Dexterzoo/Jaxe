@@ -609,7 +609,7 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
 }
 
 /// F9 cycles through the performance panels (`jaxe_gpu::overlay::perf`). With Ctrl held it
-/// drops a mark in the performance log instead (`jaxe_gpu::perflog::mark`: where a bench run begins). F3 is left to
+/// marks the frame in the run log and any active bench CSV. F3 is left to
 /// the title and to mods (the multiplayer mod uses F3 and F4). Shift+2 copies the frame shown, panels included, to the
 /// clipboard (`jaxe_gpu::screenshot`). The title is given none of these keys.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
@@ -644,6 +644,63 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     let swallow_two = SWALLOW_TWO.load(Ordering::Relaxed);
     keys.retain(|k| k.virtual_key != F9 && !(swallow_two && k.virtual_key == TWO));
     keys
+}
+
+#[cfg(test)]
+#[test]
+fn ctrl_f9_logs_one_frame_snapshot_per_press_without_a_bench() {
+    // Isolate both the keyboard edge state and the process-wide logger.
+    const CHILD: &str = "JAXE_TEST_MARK_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        jaxe_core::logging::init();
+        let panel = jaxe_gpu::overlay::perf::state();
+        let press = |modifier| {
+            let keys = [modifier, 0x78, b'W'].map(|virtual_key| KeyState {
+                virtual_key,
+                ..KeyState::default()
+            });
+            assert_eq!(perf_key(keys.to_vec()), [keys[0], keys[2]]);
+        };
+        press(0xa2);
+        press(0xa2);
+        perf_key(Vec::new());
+        tracing::warn!("example warning between marks");
+        jaxe_gpu::perflog::set_category(2);
+        press(0xa3);
+        assert_eq!(jaxe_gpu::overlay::perf::state(), panel);
+        perf_key(Vec::new());
+        press(b'A');
+        assert_ne!(jaxe_gpu::overlay::perf::state(), panel);
+        return;
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--nocapture",
+            "--exact",
+            "modules::gameinput::ctrl_f9_logs_one_frame_snapshot_per_press_without_a_bench",
+        ])
+        .env(CHILD, "1")
+        .env("JAXE_LOG", "info")
+        .env_remove("JAXE_PERF_LOG")
+        .output()
+        .unwrap();
+    assert!(child.status.success());
+    let stderr = String::from_utf8_lossy(&child.stderr);
+    let marks: Vec<_> = stderr
+        .lines()
+        .filter(|line| line.contains("perf log: mark"))
+        .collect();
+    assert_eq!(marks.len(), 2, "{stderr}");
+    for (i, line) in marks.iter().enumerate() {
+        assert!(line.contains(&format!("mark={} frame=0", i + 1)), "{line}");
+        assert!(
+            line.contains("pipelines_pending=0 dropped_since_reset=0 shader_misses=0"),
+            "{line}"
+        );
+        assert!(line.contains(&format!("errors=0 warnings={i}")), "{line}");
+        let category = ["general", "audio"][i];
+        assert!(line.contains(&format!("category={category}")), "{line}");
+    }
 }
 
 /// Diagnostics: F7 captures the next frame with its targets

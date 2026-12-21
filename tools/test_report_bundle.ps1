@@ -5,7 +5,7 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 $functions = 'New-LogBundle','Optimize-ReportZip','Protect-ReportSecrets','Protect-ReportText','Read-ReportTail','Copy-LocalReportLog','Get-CrashHeadline',
-    'Write-LauncherSettings','Export-LogFiles','Save-Logs','Invoke-Background'
+    'Add-ReportEvents','Write-LauncherSettings','Export-LogFiles','Save-Logs','Invoke-Background','Get-LastSession'
 $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true) |
     ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 
@@ -156,8 +156,25 @@ try {
     )
     $sample = 'hardware sample process_cpu_pct=45 process_private_mib=7500 game_disk_ms_per_read=0.45'
     $head = ($startup -join "`n") + "`nPrivate startup note`n"
-    [IO.File]::WriteAllText($run, $head + ('a' * 2MB) + "`n$sample`n$end")
+    $events = @(
+        '2026-12-19T15:00:04.000Z  INFO jaxe_gpu::perflog: perf log: mark mark=2 frame=37 pipelines_pending=3 dropped_since_reset=8 shader_misses=11 errors=1 warnings=4 category=audio'
+        '2026-12-19T15:00:04.800Z  INFO jaxe_gpu::overlay::threads: frame spike 168.1 ms (recent median 16.7 ms), GPU waits 10.1 ms, longest pipeline wait 125.0 ms. Nearby sample CPU 43% busiest "Private Name" 45% frame=35'
+        '2026-12-19T15:00:25.123456Z  WARN jaxe_gpu::stall: stall: no frame begun for 20 s (frame 41); private path C:\Private'
+        '2026-12-19T15:00:26.001Z  INFO other: perf log: mark mark=900'
+        '2026-12-19T15:00:27.000Z  WARN jaxe_gpu::stall: stall: no successful Present for 20 s (frame 701); private path'
+        '2026-12-19T15:00:28.000Z  INFO jaxe_gpu::host: 60.0 fps, 16.7 ms/frame (2.1 ms preparing), 8000 draws/frame'
+        '2026-12-19T15:00:29.000Z  INFO jaxe_gpu::host: hitch totals ge100_ms=1 ge500_ms=0'
+        '2026-12-19T15:00:30.000Z  INFO jaxe_gpu::host: hitch totals ge100_ms=4 ge500_ms=2'
+        '2026-12-19T15:00:31.000Z  INFO jaxe_gpu::perflog: perf log: mark mark=3 frame=45 category=Private'
+    ) -join "`n"
+    $esc = [char]27
+    $early = "2026-12-19T15:00:01.100Z  INFO jaxe_gpu::perflog: perf log: mark ${esc}[3mmark${esc}[0m=1"
+    $boot = '2026-12-19T15:00:00.909Z  INFO jaxe_gpu::session: boot stage=mapped elapsed_ms=909'
+    [IO.File]::WriteAllText($run, $head + "$boot`n$early`n" + ('a' * 2MB) + "`n$events`n$sample`n$end")
     $older = "$Root\logs\run-20261218-154200.log.err"
+    [IO.File]::SetLastWriteTimeUtc($run,[DateTime]::UtcNow.AddSeconds(1))
+    $sessionStats = Get-LastSession $Root
+    if ($sessionStats.Hitches -ne 4 -or $sessionStats.Freezes -ne 2) { throw 'Last session missed individual hitches' }
     [IO.File]::WriteAllText($older,'previous run')
     [IO.File]::SetLastWriteTimeUtc($older,[IO.File]::GetLastWriteTimeUtc($run))
     [IO.File]::WriteAllLines("$Root\logs\settings-$stamp.txt", [string[]](@('engine=example','JAXE_MEMORY_AUTO=1') + $credentials))
@@ -166,6 +183,25 @@ try {
     [IO.File]::WriteAllText("$DataRoot\TEST\crashes.log",'engine crash')
     $simple = Export-LogFiles $desktop
     if (!$simple.Full -or $simple.Share) { throw 'Small report should need one ZIP' }
+    function Assert-Timeline($zip, $tailOnly) {
+        $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+        try {
+            $entry = $archive.GetEntry("timeline-$stamp.txt")
+            if (!$entry) { throw "Missing run timeline in $zip" }
+            $reader = [IO.StreamReader]::new($entry.Open())
+            try { $timeline = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            if ($timeline -notlike '*15:00:04.000Z*mark #2*frame=37*pipelines_pending=3*dropped_since_reset=8*shader_misses=11*errors=1 warnings=4*spike*frame=35*168.1 ms*16.7 ms*10.1 ms*125.0 ms*stall*frame=41*20 s*host GPU failure*') {
+                throw "Incorrect event order or missing context in $timeline"
+            }
+            if ($timeline -notlike '*>=100 ms 4*>=500 ms 2*category=audio*stall frame=701*no successful Present for 20 s*' -or
+                $timeline.Contains('boot mapped  +909 ms') -eq $tailOnly -or
+                $timeline -match 'Private|900|ExampleTester|192\.0\.2|synthetic-secret' -or
+                $timeline.Contains('mark #1') -eq $tailOnly -or $timeline.Contains('excerpt') -ne $tailOnly) {
+                throw "Unsafe event or wrong report window in $timeline"
+            }
+        } finally { $archive.Dispose() }
+    }
+    Assert-Timeline $simple.Full $false
     $archive = [IO.Compression.ZipFile]::OpenRead($simple.Full)
     try {
         $reader = [IO.StreamReader]::new($archive.GetEntry('current.jaxe.ini').Open())
@@ -196,6 +232,7 @@ try {
     # Keep the run chosen for the headline and fill the remaining slots by recency.
     foreach ($cap in 400000,120000,30000) {
         $crowdedRelay = New-LogBundle $cap
+        Assert-Timeline $crowdedRelay $true
         $archive = [IO.Compression.ZipFile]::OpenRead($crowdedRelay)
         try {
             $localLogs = @($archive.Entries.Name | Where-Object { $_ -match '^(run-|settings-|perf-)' })
@@ -224,6 +261,8 @@ try {
     [Random]::new(7).NextBytes($capture)
     [IO.File]::WriteAllBytes("$Root\logs\journal-$stamp.bin",$capture)
     $large = Export-LogFiles $desktop
+    Assert-Timeline $large.Full $false
+    Assert-Timeline $large.Share $true
     if ($large.FullBytes -le 8MB -or !$large.Share -or $large.ShareBytes -gt 8MB) { throw 'Missing compact ZIP' }
     $archive = [IO.Compression.ZipFile]::OpenRead($large.Full)
     try {
@@ -282,6 +321,7 @@ try {
     if ($busy -or $script:bgBusy -or $opened -notlike '*jaxe-share-*.zip*' -or $message -notlike '*jaxe-share-*jaxe-logs-*') {
         throw "Export worker or desktop selection failed: $message"
     }
+    Assert-Timeline ($opened -replace '^/select,"|"$','') $true
     # After an immediate relaunch, report only the earlier run, even if a
     # later game has written new title records or a different crash headline.
     $priorStamp = '20261218-154200'
@@ -295,9 +335,29 @@ try {
         $archive = [IO.Compression.ZipFile]::OpenRead($zip)
         try {
             if (!$archive.GetEntry("run-$priorStamp.log.err") -or !$archive.GetEntry("settings-$priorStamp.txt") -or
+                !$archive.GetEntry("timeline-$priorStamp.txt") -or
                 ($archive.Entries.Name -match "$stamp|app\.crash\.log|crashes\.log|current\.jaxe\.ini")) { throw 'Mixed deferred log bundles' }
         } finally { $archive.Dispose() }
     }
+    # A mark split across the streaming decoder's blocks survives a flood of
+    # later spikes. Only the largest older spike may survive the per-type cap.
+    $spike = ($events -split "`n")[1]
+    $many = (1..25 | ForEach-Object { $spike.Replace('168.1 ms', '80.0 ms').Replace('frame=35', "frame=$($_ + 100)") }) -join "`r`n"
+    [IO.File]::WriteAllText($older, ('x' * 65500) + "`n$early`n$spike`n$many")
+    $archive = [IO.Compression.ZipFile]::OpenRead((New-LogBundle -Session $session))
+    try {
+        $reader = [IO.StreamReader]::new($archive.GetEntry("timeline-$priorStamp.txt").Open())
+        try { $timeline = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        if ($timeline -notlike '*25 of 27 events*Largest earlier logged spike*frame=35*mark #1*frame=102*frame=125*' -or
+            $timeline.Contains('frame=101') -or $timeline.Contains('Private')) { throw "Wrong timeline retention: $timeline" }
+    } finally { $archive.Dispose() }
+    # Unknown, corrupt or unrelated records must not create a timeline.
+    [IO.File]::WriteAllText($older, $spike.Replace('168.1 ms','16..8 ms') + "`n$early secret`njaxe: normal exit")
+    $archive = [IO.Compression.ZipFile]::OpenRead((New-LogBundle 30000 -Session $session))
+    try {
+        if ($archive.Entries.Name -match '^timeline-') { throw 'Invented events for malformed input' }
+    } finally { $archive.Dispose() }
+    'PASS bounded per-run timelines, late spikes, legacy marks, truncation and worker scope'
     # One crash can have a different timestamp and queue depth on every run.
     # The driver error and pipeline are often well past the summary cut.
     $Version = '2026.12.18.9'

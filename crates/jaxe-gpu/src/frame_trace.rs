@@ -1,0 +1,366 @@
+//! Per-meter-interval diagnostics. Workers may overlap or finish work
+//! begun in an earlier interval. A GPU fence wait is not GPU execution time.
+use std::collections::VecDeque;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Off,
+    Auto,
+    All,
+}
+
+static MODE: OnceLock<Mode> = OnceLock::new();
+static PRESENT_US: AtomicU64 = AtomicU64::new(0);
+static PRESENT_CALLS: AtomicU64 = AtomicU64::new(0);
+static PRESENT_FAILURES: AtomicU64 = AtomicU64::new(0);
+static STORAGE_US: AtomicU64 = AtomicU64::new(0);
+static STORAGE_BYTES: AtomicU64 = AtomicU64::new(0);
+static RESIDENCY_US: AtomicU64 = AtomicU64::new(0);
+
+/// Read once at each storage worker's start and on meter creation.
+fn mode() -> Mode {
+    *MODE.get_or_init(|| {
+        if !tracing::enabled!(tracing::Level::INFO) {
+            return Mode::Off;
+        }
+        match std::env::var("JAXE_FRAME_TRACE").as_deref() {
+            Ok("1" | "on") => Mode::All,
+            Ok("auto") | Err(std::env::VarError::NotPresent) => Mode::Auto,
+            _ => Mode::Off,
+        }
+    })
+}
+
+pub fn enabled() -> bool {
+    mode() != Mode::Off
+}
+
+/// Includes work on cache hits, decoding and uploading a finished mip.
+pub fn storage(elapsed: Duration, bytes: u32) {
+    STORAGE_US.fetch_add(elapsed.as_micros() as u64, Relaxed);
+    STORAGE_BYTES.fetch_add(u64::from(bytes), Relaxed);
+}
+
+pub(crate) fn residency(elapsed: Duration) {
+    RESIDENCY_US.fetch_add(elapsed.as_micros() as u64, Relaxed);
+}
+
+pub(crate) fn present(started: Instant, result: i32) {
+    if matches!(MODE.get(), Some(Mode::All | Mode::Auto)) {
+        PRESENT_US.fetch_add(started.elapsed().as_micros() as u64, Relaxed);
+        PRESENT_CALLS.fetch_add(1, Relaxed);
+        if result != 0 {
+            PRESENT_FAILURES.fetch_add(1, Relaxed);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Counter {
+    last: u64,
+    carry: u64,
+}
+
+impl Counter {
+    fn delta(&mut self, current: u64) -> u64 {
+        let delta = current.saturating_sub(self.last) + std::mem::take(&mut self.carry);
+        self.last = current;
+        delta
+    }
+
+    fn reset(&mut self, final_value: u64) {
+        self.carry = final_value.saturating_sub(self.last);
+        self.last = 0;
+    }
+}
+
+#[derive(Default)]
+struct Sample {
+    frame: u64,
+    mark: u32,
+    interval: u32,
+    preparing: u64,
+    gpu: u64,
+    gpu_busy_est_us: Option<u64>,
+    pipeline: u64,
+    pending: u64,
+    delta: [u64; 9],
+    skipped: u64,
+}
+
+impl Sample {
+    fn log(&self) {
+        let [
+            draws,
+            compiled,
+            misses,
+            calls,
+            non_ok,
+            present_us,
+            storage_us,
+            bytes,
+            residency_us,
+        ] = self.delta;
+        tracing::info!(
+            frame = self.frame,
+            mark = self.mark,
+            interval_us = self.interval,
+            prepare_us = self.preparing,
+            gpu_wait_us = self.gpu,
+            pipeline_max_us = self.pipeline,
+            gpu_busy_est_us = self.gpu_busy_est_us,
+            draws,
+            compiled,
+            shader_misses = misses,
+            pending = self.pending,
+            base_presents = calls,
+            non_ok,
+            present_us,
+            storage_us,
+            storage_bytes = bytes,
+            residency_us,
+            skipped = self.skipped,
+            "frame trace"
+        );
+    }
+}
+
+// Keep ordinary frames local to the meter. Only a capture wakes the writer.
+// The cooldown limits automatic log volume even at sustained low frame rates.
+const BEFORE: usize = 8;
+
+struct Window {
+    recent: VecDeque<Sample>,
+    mark: u32,
+    cooldown_us: u32,
+    remaining: u8,
+}
+
+impl Window {
+    fn new(mark: u32) -> Self {
+        Self {
+            recent: VecDeque::with_capacity(BEFORE),
+            mark,
+            cooldown_us: 0,
+            remaining: 0,
+        }
+    }
+
+    fn record(&mut self, sample: Sample, mut emit: impl FnMut(Sample)) {
+        self.cooldown_us = self.cooldown_us.saturating_sub(sample.interval);
+        let marked = self.mark != sample.mark;
+        self.mark = sample.mark;
+        let non_ok = sample.delta[4];
+        if marked || (self.cooldown_us == 0 && (sample.interval >= 100_000 || non_ok != 0)) {
+            self.cooldown_us = 5_000_000;
+            self.remaining = 3;
+            for prior in self.recent.drain(..) {
+                emit(prior);
+            }
+        } else if self.remaining > 0 {
+            self.remaining -= 1;
+        } else {
+            if self.recent.len() == BEFORE {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(sample);
+            return;
+        }
+        emit(sample);
+    }
+}
+
+pub(crate) struct Trace {
+    window: Option<Window>,
+    tx: SyncSender<Sample>,
+    #[cfg(test)]
+    writer: Option<std::thread::JoinHandle<()>>,
+    pub(crate) idle_taken: u64,
+    last_idle: Option<u64>,
+    preparing: Counter,
+    previous: [u64; 9],
+    skipped: u64,
+}
+
+impl Trace {
+    pub(crate) fn open() -> Option<Box<Self>> {
+        if !enabled() {
+            return None;
+        }
+        let (tx, rx) = sync_channel::<Sample>(256);
+        let _writer = std::thread::Builder::new()
+            .name("jaxe-frame-trace".into())
+            .spawn(move || {
+                for sample in rx {
+                    sample.log();
+                }
+            })
+            .map_err(|e| tracing::warn!(error = %e, "frame trace: worker unavailable"))
+            .ok()?;
+        Some(Box::new(Self {
+            window: (mode() == Mode::Auto).then(|| Window::new(crate::perflog::marks())),
+            #[cfg(test)]
+            writer: Some(_writer),
+            tx,
+            preparing: Counter::default(),
+            previous: [0; 9],
+            skipped: 0,
+            idle_taken: 0,
+            last_idle: None,
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain(self) {
+        drop(self.tx);
+        self.writer.unwrap().join().unwrap();
+    }
+
+    fn counters() -> [u64; 9] {
+        [
+            crate::draw::drawn(),
+            crate::pipeline::host_counts()[0],
+            crate::shader_cache::counts().1,
+            PRESENT_CALLS.load(Relaxed),
+            PRESENT_FAILURES.load(Relaxed),
+            PRESENT_US.load(Relaxed),
+            STORAGE_US.load(Relaxed),
+            STORAGE_BYTES.load(Relaxed),
+            RESIDENCY_US.load(Relaxed),
+        ]
+    }
+
+    pub(crate) fn baseline(&mut self, preparing: u64) {
+        self.previous = Self::counters();
+        self.preparing.last = preparing;
+        self.last_idle = crate::host::trace_idle_us();
+    }
+
+    fn busy(&mut self, us: u32, idle: Option<u64>) -> Option<u64> {
+        let now = idle.map(|part| self.idle_taken + part);
+        let last = std::mem::replace(&mut self.last_idle, now);
+        Some(u64::from(us).saturating_sub(now?.checked_sub(last?)?))
+    }
+
+    pub(crate) fn reset_preparing(&mut self, taken: u64) {
+        self.preparing.reset(taken);
+    }
+
+    pub(crate) fn record(&mut self, interval: u32, preparing: u64, gpu: u64, pipeline: u64) {
+        let now = Self::counters();
+        let delta = std::array::from_fn(|i| now[i].saturating_sub(self.previous[i]));
+        self.previous = now;
+        let sample = Sample {
+            frame: crate::frame::current(),
+            mark: crate::perflog::marks(),
+            interval,
+            preparing: self.preparing.delta(preparing),
+            gpu,
+            pipeline,
+            gpu_busy_est_us: self.busy(interval, crate::host::trace_idle_us()),
+            pending: crate::pipeline::making(),
+            delta,
+            skipped: 0,
+        };
+        // Always advance the baseline. A missed row must never inflate the next one.
+        let mut send = |mut row: Sample| {
+            row.skipped = self.skipped;
+            self.skipped = if self.tx.try_send(row).is_ok() {
+                0
+            } else {
+                self.skipped + 1
+            };
+        };
+        if let Some(window) = &mut self.window {
+            window.record(sample, send);
+        } else {
+            send(sample);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_capture_keeps_context_and_manual_marks_bypass_cooldown() {
+        let mut window = Window::new(0);
+        let mut frames = Vec::new();
+        for frame in 1..=25 {
+            let mut sample = Sample {
+                frame,
+                mark: u32::from(frame >= 21),
+                interval: if frame == 18 { 110_000 } else { 16_000 },
+                ..Sample::default()
+            };
+            if frame == 12 {
+                sample.delta[4] = 1;
+            }
+            window.record(sample, |row| frames.push(row.frame));
+            match frame {
+                11 => assert!(frames.is_empty()),
+                12 => assert_eq!(frames, (4..=12).collect::<Vec<_>>()),
+                20 => assert_eq!(frames, (4..=15).collect::<Vec<_>>()),
+                25 => assert_eq!(frames, (4..=24).collect::<Vec<_>>()),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn sustained_hitches_are_rate_limited_and_rearm_after_five_seconds() {
+        let mut window = Window::new(0);
+        let mut frames = Vec::new();
+        for frame in 1..=51 {
+            window.record(
+                Sample {
+                    frame,
+                    interval: 100_000,
+                    ..Sample::default()
+                },
+                |row| frames.push(row.frame),
+            );
+        }
+        assert_eq!(frames, (1..=4).chain(43..=51).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn full_channel_skips_without_combining_frames_or_losing_reset_carry() {
+        let (tx, rx) = sync_channel(1);
+        let mut trace = Trace {
+            window: None,
+            tx,
+            writer: None,
+            preparing: Counter::default(),
+            previous: [0; 9],
+            skipped: 0,
+            idle_taken: 0,
+            last_idle: None,
+        };
+        assert_eq!(trace.busy(100, Some(40)), None);
+        trace.idle_taken = 45;
+        assert_eq!(trace.busy(100, Some(12)), Some(83));
+        assert_eq!(trace.busy(100, None), None);
+        assert_eq!(trace.busy(100, Some(40)), None);
+        trace.baseline(900);
+        trace.record(16_000, 1_000, 800, 4_000);
+        trace.record(80_000, 1_500, 300, 8_000);
+        trace.reset_preparing(1_570);
+        let first = rx.try_recv().unwrap();
+        assert_eq!(
+            (first.preparing, first.gpu, first.pipeline),
+            (100, 800, 4_000)
+        );
+        trace.record(17_000, 120, 450, 700);
+        let last = rx.try_recv().unwrap();
+        assert_eq!(
+            (last.interval, last.preparing, last.skipped),
+            (17_000, 190, 1)
+        );
+    }
+}

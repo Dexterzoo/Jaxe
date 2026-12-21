@@ -275,6 +275,7 @@ fn main() -> Result<()> {
                 )
             };
             if execute {
+                jaxe_gpu::session::boot("start");
                 advisor::check();
                 mods::load_mfg();
                 mods::load_mods();

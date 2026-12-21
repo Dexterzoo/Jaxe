@@ -2,7 +2,30 @@
 //! Workers can overlap one another or span a present. These are clues, not
 //! additive components of the frame time.
 
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
+
+// Keep both thresholds together across meter/swap-chain recreation. Even
+// continuous 100 ms gaps take over 13 years to wrap the low word.
+#[derive(Default)]
+pub(super) struct Totals(AtomicU64);
+
+pub(super) static TOTALS: Totals = Totals(AtomicU64::new(0));
+
+impl Totals {
+    #[inline]
+    pub(super) fn count(&self, us: u32) {
+        if us >= 100_000 {
+            self.0
+                .fetch_add(1 + (u64::from(us >= 500_000) << 32), Relaxed);
+        }
+    }
+
+    pub(super) fn read(&self) -> (u32, u32) {
+        let both = self.0.load(Relaxed);
+        (both as u32, (both >> 32) as u32)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Tracker {
@@ -24,7 +47,11 @@ pub(crate) struct Hitch {
 }
 
 impl Tracker {
-    pub(super) fn frame(&mut self, us: u32, gpu: u64, pipeline_max_us: u64) {
+    pub(super) fn baseline(&mut self, gpu: u64) {
+        self.gpu_before = gpu;
+    }
+
+    pub(super) fn frame(&mut self, us: u32, gpu: u64, pipeline_max_us: u64) -> u64 {
         let gpu_wait_us = gpu.saturating_sub(self.gpu_before) + std::mem::take(&mut self.gpu_carry);
         self.gpu_before = gpu;
         // Only sort the fixed window for a candidate. Steady low FPS should
@@ -49,6 +76,7 @@ impl Tracker {
         self.history[self.next] = us;
         self.next = (self.next + 1) % self.history.len();
         self.filled = (self.filled + 1).min(self.history.len());
+        gpu_wait_us
     }
 
     /// The frame meter just reset the GPU counter. Carry any time added
@@ -71,6 +99,87 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn count_every_interval_including_exact_thresholds_and_bursts() {
+        let totals = Totals::default();
+        for us in [99_999, 100_000, 499_999, 500_000, 500_001, 16_666] {
+            totals.count(us);
+        }
+        assert_eq!(totals.read(), (4, 2));
+        totals.count(700_000);
+        assert_eq!(totals.read(), (5, 3));
+    }
+
+    #[test]
+    fn meter_logs_totals_with_or_without_frame_trace() {
+        use super::super::{Meter, SUBMISSION_US, presented};
+        const CHILD: &str = "JAXE_TEST_INTERVALS";
+        if std::env::var_os(CHILD).is_some() {
+            jaxe_core::logging::init();
+            crate::session::boot("start");
+            let mut meter = Meter::new();
+            let hwnd = windows::Win32::Foundation::HWND::default();
+            // Generated pictures and a non-plain status cannot arm the watcher.
+            presented(windows::core::HRESULT(0), false, Instant::now());
+            presented(windows::core::HRESULT(1), true, Instant::now());
+            assert_eq!(crate::session::presents(), 0);
+            presented(windows::core::HRESULT(0), true, Instant::now());
+            assert_eq!(crate::session::presents(), 1);
+            meter.frame(hwnd);
+            for gap in [150, 550, 650, 16, 16, 16, 16] {
+                meter.presented = Some(Instant::now() - Duration::from_millis(gap));
+                SUBMISSION_US[0].fetch_add(305, Relaxed);
+                SUBMISSION_US[1].fetch_add(61, Relaxed);
+                crate::frame_trace::storage(Duration::from_micros(898), 512);
+                crate::frame_trace::residency(Duration::from_micros(71));
+                presented(windows::core::HRESULT(0), true, Instant::now());
+                meter.frame(hwnd);
+            }
+            if let Some(trace) = meter.trace.take() {
+                trace.drain();
+            }
+            crate::session::finish();
+            return;
+        }
+        for (setting, expected) in [(None, 4), (Some("0"), 0), (Some("1"), 7), (Some("auto"), 4)] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            if let Some(value) = setting {
+                child.env("JAXE_FRAME_TRACE", value);
+            } else {
+                child.env_remove("JAXE_FRAME_TRACE");
+            }
+            let result = child
+                .args([
+                    "--exact",
+                    "--nocapture",
+                    "host::hitches::tests::meter_logs_totals_with_or_without_frame_trace",
+                ])
+                .env(CHILD, "1")
+                .env("JAXE_LOG", "info,jaxe_gpu::overlay=warn")
+                .env("JAXE_PERF_OVERLAY", "0")
+                .env("JAXE_PERF_LOG", "0")
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&result.stderr);
+            assert!(result.status.success(), "{log}");
+            assert_eq!(log.matches("boot stage=first_present ").count(), 1, "{log}");
+            assert!(log.contains("hitch totals ge100_ms=3 ge500_ms=2"), "{log}");
+            let rows: Vec<_> = log.lines().filter(|l| l.contains("frame trace ")).collect();
+            assert_eq!(rows.len(), expected, "setting={setting:?} {log}");
+            for row in rows {
+                assert!(
+                    row.contains("prepare_us=305 gpu_wait_us=61 pipeline_max_us=0"),
+                    "{row}"
+                );
+                assert!(row.contains("base_presents=1 non_ok=0"), "{row}");
+                assert!(
+                    row.contains("storage_us=898 storage_bytes=512 residency_us=71 skipped=0"),
+                    "{row}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn ignore_startup_and_steady_low_fps() {

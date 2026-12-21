@@ -1385,7 +1385,7 @@ impl Presenting {
                 crate::host::present_flags(),
             )
         };
-        crate::host::presented(result);
+        crate::host::presented(result, shown == Shown::Kept, at);
         if shown == Shown::Kept && result.0 == 0 {
             crate::framewarp::presented(self.turn.take(), at);
         }
