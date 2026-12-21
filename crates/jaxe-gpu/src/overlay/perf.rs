@@ -1902,6 +1902,23 @@ mod sampler {
         }
 
         #[test]
+        fn memory_auto_status_never_covers_its_label() {
+            use crate::cardmem::auto::status_text;
+            assert_eq!(status_text(0, 0), "Normal, 0 MiB freed");
+            assert_eq!(status_text(3, 142 << 20), "Critical, 142 MiB freed");
+            assert_eq!(status_text(2, 1536 << 20), "High, 1.5 GiB freed");
+            for level in 0..5 {
+                for mib in [0, 142, 1023, 1024, 10_239, 10_240, 9_999 << 10] {
+                    let row = line("Memory auto", status_text(level, mib << 20), Tone::Value);
+                    let end = |s: &Span| s.column + s.text.chars().count() as u16;
+                    let (label, value) = (&row.spans[0], &row.spans[1]);
+                    assert!(value.column >= end(label) + 2, "{}", value.text);
+                    assert_eq!(end(value), COLUMNS);
+                }
+            }
+        }
+
+        #[test]
         fn optional_sensors_and_toggles_keep_rows_compact() {
             let mut s = Readings::default();
             assert_eq!(cpu_text(Some(32.0), s, ALL_ITEMS), "32%");
