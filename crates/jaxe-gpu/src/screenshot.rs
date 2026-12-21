@@ -4,7 +4,7 @@
 //! thread, places them on the Windows clipboard as `CF_DIB`, and shows a brief
 //! on-screen confirmation in the overlay's top slot.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -29,7 +29,7 @@ use crate::overlay::{Band, Panel, Row, Span, Texel, Tone};
 
 /// Pending screenshot request set by input polling and consumed by the next
 /// present that records onto the swap chain back buffer.
-static REQUESTED: AtomicBool = AtomicBool::new(false);
+static REQUESTED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 /// Serializes Win32 clipboard writes if two screenshots finish concurrently.
 static CLIPBOARD: Mutex<()> = Mutex::new(());
@@ -49,18 +49,30 @@ const SRGB_STEPS: usize = 4096;
 /// Requests a clipboard screenshot of the next presented frame.
 pub fn request() {
     tracing::info!("screenshot: asked (Shift+2)");
-    REQUESTED.store(true, Ordering::Release);
+    REQUESTED.store(1, Ordering::Release);
+}
+
+pub fn request_file() {
+    REQUESTED.store(2, Ordering::Release);
 }
 
 /// Consumes a pending screenshot request, if any.
-pub(crate) fn take() -> bool {
-    REQUESTED.load(Ordering::Acquire) && REQUESTED.swap(false, Ordering::AcqRel)
+pub(crate) fn take() -> Option<bool> {
+    if REQUESTED.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    match REQUESTED.swap(0, Ordering::AcqRel) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
 }
 
 /// A back buffer readback recorded on a command list, waiting for the GPU to
 /// finish before conversion and clipboard copy. Dropping without arming or
 /// finishing discards the readback without touching the clipboard.
 pub(crate) struct Screenshot {
+    file: bool,
     buffer: ID3D12Resource,
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     hdr_active: bool,
@@ -102,6 +114,7 @@ impl Screenshot {
 /// Records a copy of `back` (which must be in `D3D12_RESOURCE_STATE_COPY_SOURCE`)
 /// into a readback buffer using `crate::capture::read_back`.
 pub(crate) fn record(
+    file: bool,
     device: &ID3D12Device,
     list: &ID3D12GraphicsCommandList,
     back: &ID3D12Resource,
@@ -121,6 +134,7 @@ pub(crate) fn record(
         return None;
     };
     Some(Screenshot {
+        file,
         buffer,
         footprint,
         hdr_active,
@@ -253,6 +267,39 @@ fn run_worker(shot: Screenshot, wait: Option<(ID3D12Fence, u64)>) {
         }
         // SAFETY: mapped for at least `needed` bytes starting at `data`.
         let src = unsafe { std::slice::from_raw_parts(data.cast::<u8>().add(offset), span) };
+        if shot.file {
+            let mut pixels = vec![0; width * height * 4];
+            convert_to_bgra_bottom_up(
+                src,
+                [width, height, pitch],
+                texel,
+                crate::hdr::paper_white(),
+                &mut pixels,
+            );
+            let written = D3D12_RANGE { Begin: 0, End: 0 };
+            // SAFETY: this branch owns the mapping and returns immediately.
+            unsafe { shot.buffer.Unmap(0, Some(&written)) };
+            drop(shot);
+            let dir = std::env::var_os("JAXE_SCREENSHOTS")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    std::path::PathBuf::from(
+                        std::env::var_os("JAXE_LAUNCHER_DIR").unwrap_or_default(),
+                    )
+                    .join("screenshots")
+                });
+            match save_png(&dir, width, height, &pixels) {
+                Ok(path) => {
+                    tracing::info!(path=%path.display(),"screenshot saved");
+                    show_note("Screenshot saved");
+                }
+                Err(e) => {
+                    tracing::warn!(%e,"saving screenshot");
+                    show_note("Screenshot failed");
+                }
+            }
+            return;
+        }
         let hmem = build_dib_hglobal(
             src,
             [width, height, pitch],
@@ -278,7 +325,7 @@ fn run_worker(shot: Screenshot, wait: Option<(ID3D12Fence, u64)>) {
         height = f.Height,
         "screenshot: copied frame to clipboard"
     );
-    show_copied_note();
+    show_note("Screenshot copied");
 }
 
 fn build_dib_hglobal(
@@ -374,15 +421,52 @@ fn set_clipboard_dib(hmem: HGLOBAL) -> bool {
     ok
 }
 
-fn show_copied_note() {
-    const TEXT: &str = "Screenshot copied";
+fn save_png(
+    dir: &std::path::Path,
+    width: usize,
+    height: usize,
+    bgra: &[u8],
+) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    let mut raw = Vec::with_capacity((width * 3 + 1) * height);
+    for row in bgra.chunks_exact(width * 4).rev() {
+        raw.push(0);
+        for p in row.chunks_exact(4) {
+            raw.extend([p[2], p[1], p[0]]);
+        }
+    }
+    let bytes = crate::capture::encode_rgb(width as u32, height as u32, &raw)?;
+    std::fs::create_dir_all(dir)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let path = dir.join(format!(
+        "Jaxe-{}-{}.png",
+        now.as_nanos(),
+        crate::frame::current()
+    ));
+    std::fs::File::create_new(&path)?.write_all(&bytes)?;
+    Ok(path)
+}
+
+#[test]
+fn disk_shot_preserves_odd_full_resolution_and_uses_a_new_name() {
+    let dir = std::env::temp_dir().join(format!("jaxe-shot-{}", std::process::id()));
+    let file = save_png(&dir, 13, 7, &[127; 13 * 7 * 4]).unwrap();
+    let png = std::fs::read(&file).unwrap();
+    assert_eq!(&png[16..24], &[0, 0, 0, 13, 0, 0, 0, 7]);
+    std::fs::remove_file(file).unwrap();
+    let _ = std::fs::remove_dir(dir);
+}
+
+fn show_note(text: &str) {
     let panel = Panel {
-        columns: TEXT.len() as u16,
+        columns: text.len() as u16,
         rows: vec![Row {
             band: Band::Plain,
             spans: vec![Span {
                 column: 0,
-                text: TEXT.to_owned(),
+                text: text.to_owned(),
                 tone: Tone::Now,
             }],
         }],

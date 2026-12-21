@@ -106,6 +106,7 @@ enum ControlRow {
     Bind(usize),
     SaveIdentity,
     Profiles,
+    Portable,
     ResetDefaults,
     Restart,
     Quit,
@@ -124,6 +125,7 @@ fn control_rows() -> Vec<ControlRow> {
         rows.push(ControlRow::Bind(i));
     }
     rows.push(ControlRow::Profiles);
+    rows.push(ControlRow::Portable);
     if save_identities().len() > 1 {
         rows.push(ControlRow::SaveIdentity);
     }
@@ -140,8 +142,11 @@ struct Rebind {
     wait_release: bool,
 }
 
+mod shortcuts;
+
 #[derive(Default)]
 pub(super) struct Menu {
+    shortcuts: shortcuts::Input,
     open: bool,
     page: usize,
     /// Per page: the option the cursor is on and the first one shown.
@@ -324,6 +329,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             super::set_menu_open(true);
             cancel_flare_preview(s);
             s.menu.page = TAB_CONTROLS;
+            s.menu.shortcuts = Default::default();
             s.menu.cursor[TAB_CONTROLS] = at;
             s.menu.edit = Some(1);
             s.menu.rebind = None;
@@ -463,6 +469,11 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return true;
     }
 
+    if s.menu.open && shortcuts::handle(s, raw_vks) {
+        s.menu.held = held;
+        s.menu.repeat = None;
+        return true;
+    }
     let pressed = held & !s.menu.held;
     s.menu.held = held;
     if pressed & FIRST_PERSON != 0
@@ -524,6 +535,7 @@ fn cancel_flare_preview(s: &mut State) {
 fn close(s: &mut State) {
     cancel_flare_preview(s);
     s.menu.open = false;
+    s.menu.shortcuts = Default::default();
     s.menu.pad_bind = None;
     super::set_menu_open(false);
     s.menu.edit = None;
@@ -639,7 +651,7 @@ fn control_choice_count(row: ControlRow) -> usize {
         | ControlRow::MenuMouse
         | ControlRow::Quit
         | ControlRow::Restart => 2,
-        ControlRow::VehicleAutoCenter | ControlRow::Prompts => 3,
+        ControlRow::VehicleAutoCenter | ControlRow::Prompts | ControlRow::Portable => 3,
         ControlRow::ResetDefaults => 4,
         ControlRow::Profiles => 1 + 2 * PROFILE_SLOTS,
         ControlRow::SaveIdentity => 1 + save_identities().len(),
@@ -658,13 +670,13 @@ fn control_current_edit_idx(row: ControlRow) -> usize {
         ControlRow::MenuMouse => usize::from(b.menu_mouse),
         ControlRow::Prompts => b.prompts.to_index(),
         ControlRow::ResetDefaults => 0, // 0 = cancel, 1 = Standard, 2 = Standard FPS, 3 = everything
-        ControlRow::Profiles | ControlRow::SaveIdentity => 0,
+        ControlRow::Profiles | ControlRow::Portable | ControlRow::SaveIdentity => 0,
         ControlRow::Quit | ControlRow::Restart => 0,
         ControlRow::Bind(_) => 0,
     }
 }
 
-fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
+fn control_edit_choice_text(s: &State, row: ControlRow, idx: usize) -> String {
     match row {
         ControlRow::Enabled | ControlRow::InvertY | ControlRow::MenuMouse => {
             if idx == 0 {
@@ -698,9 +710,17 @@ fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
                 || jaxe_core::i18n::text("menu.restart.cancel").to_owned(),
                 |(_, name)| name.clone(),
             ),
+        ControlRow::Portable => jaxe_core::i18n::text(
+            [
+                "menu.restart.cancel",
+                "menu.portable.export",
+                "menu.portable.restore",
+            ][idx],
+        )
+        .to_owned(),
         ControlRow::Profiles => match profile_action(idx) {
-            Some((true, slot)) => jaxe_core::i18n::format("menu.profile.save", &[&slot]),
-            Some((false, slot)) => jaxe_core::i18n::format("menu.profile.load", &[&slot]),
+            Some((true, slot)) => shortcuts::named(s, slot, "menu.profile.save"),
+            Some((false, slot)) => shortcuts::named(s, slot, "menu.profile.load"),
             None => jaxe_core::i18n::text("menu.profile.cancel").to_owned(),
         },
         ControlRow::ResetDefaults => match idx {
@@ -714,7 +734,10 @@ fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
 }
 
 fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
-    if matches!(row, ControlRow::Restart | ControlRow::SaveIdentity) {
+    if matches!(
+        row,
+        ControlRow::Restart | ControlRow::SaveIdentity | ControlRow::Portable
+    ) {
         if idx > 0 {
             let identity = if row == ControlRow::SaveIdentity {
                 let Some((id, _)) = save_identities().get(idx - 1) else {
@@ -727,7 +750,7 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
             } else {
                 None
             };
-            match restart_through_launcher(identity) {
+            match restart_through_launcher(identity, (row == ControlRow::Portable).then_some(idx)) {
                 // The same end as Quit's: the launcher's start waits for this process to be gone.
                 Ok(()) => {
                     crate::modules::lifecycle::end_title("restart from the menu", Box::new(|| {}))
@@ -849,7 +872,7 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
             },
             _ => return,
         },
-        ControlRow::Bind(_) | ControlRow::Profiles => return,
+        ControlRow::Bind(_) | ControlRow::Portable | ControlRow::Profiles => return,
     };
     match res {
         Ok(msg) => {
@@ -977,7 +1000,7 @@ fn profiles_text(sections: &std::collections::BTreeMap<usize, Vec<(String, Strin
 fn save_profile(s: &State, slot: usize) -> String {
     let path = profiles_path(s);
     let mut sections = profile_sections(&std::fs::read_to_string(&path).unwrap_or_default());
-    let entries: Vec<(String, String)> = on_page(s, TAB_PICTURE)
+    let mut entries: Vec<(String, String)> = on_page(s, TAB_PICTURE)
         .into_iter()
         .map(|o| {
             let opt = &s.opts[o];
@@ -985,6 +1008,12 @@ fn save_profile(s: &State, slot: usize) -> String {
         })
         .collect();
     let count = entries.len();
+    if let Some(name) = sections
+        .get(&slot)
+        .and_then(|e| e.iter().find(|(k, _)| k == "name"))
+    {
+        entries.push(name.clone());
+    }
     sections.insert(slot, entries);
     match save(&path, &profiles_text(&sections)) {
         Ok(()) => {
@@ -1314,6 +1343,12 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "restart",
             jaxe_core::i18n::text("menu.identity.about"),
         ),
+        ControlRow::Portable => (
+            jaxe_core::i18n::text("menu.portable.label"),
+            jaxe_core::i18n::text("menu.restart.choose").to_owned(),
+            "action",
+            jaxe_core::i18n::text("menu.portable.about"),
+        ),
         ControlRow::Profiles => (
             jaxe_core::i18n::text("menu.profile.label"),
             jaxe_core::i18n::text("menu.restart.choose").to_owned(),
@@ -1368,7 +1403,7 @@ fn show_controls(s: &State) {
         } else if selected && let Some(e) = s.menu.edit {
             spans.push(span(
                 VALUE_AT,
-                format!("< {} >", control_edit_choice_text(item, e)),
+                format!("< {} >", control_edit_choice_text(s, item, e)),
                 Tone::Value,
             ));
             spans.push(span(WHEN_AT, tag, tag_tone));
@@ -1664,6 +1699,14 @@ pub(super) fn load_hud(settings: &std::path::Path) {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
+            if let Some(part) = key.trim().strip_prefix("layout_") {
+                if let Some(i) = perf::ITEMS.iter().position(|(k, _, _)| *k == part)
+                    && let Some(pos) = shortcuts::layout(value)
+                {
+                    perf::set_placement(i, Some(pos));
+                }
+                continue;
+            }
             let Some(&(_, bit, _)) = perf::ITEMS
                 .iter()
                 .find(|(k, _, _)| k.eq_ignore_ascii_case(key.trim()))
@@ -1689,7 +1732,10 @@ fn save_hud() -> Result<String, String> {
     };
     let mask = perf::items();
     let mut text = String::from("; jaxe: the parts of the F9 panel (F10 > HUD), on or off.\n");
-    for &(key, bit, _) in perf::ITEMS {
+    for (i, &(key, bit, _)) in perf::ITEMS.iter().enumerate() {
+        if let Some([x, y, scale]) = perf::placement(i) {
+            text.push_str(&format!("layout_{key} = {x},{y},{scale}\n"));
+        }
         text.push_str(&format!(
             "{key} = {}\n",
             if mask & bit != 0 { "on" } else { "off" }
@@ -2053,7 +2099,7 @@ fn identity_picker_accepts_only_launcher_ids_and_preserves_active_first() {
     assert_eq!(rows[1].0, "default");
 }
 
-fn restart_through_launcher(identity: Option<&str>) -> Result<(), String> {
+fn restart_through_launcher(identity: Option<&str>, portable: Option<usize>) -> Result<(), String> {
     let root = std::env::var_os("JAXE_LAUNCHER_DIR")
         .filter(|d| !d.is_empty())
         .map(std::path::PathBuf::from)
@@ -2071,7 +2117,11 @@ fn restart_through_launcher(identity: Option<&str>) -> Result<(), String> {
     let quoted = script.display().to_string().replace('\'', "''");
     // Only the validated opaque ID crosses the command line. The save
     // provider is opened by a new process after the old one has exited.
-    let option = identity.map_or_else(String::new, |id| format!(" -SaveIdentity '{id}'"));
+    let option = match portable {
+        Some(1) => " -PortableSave Export".to_owned(),
+        Some(2) => " -PortableSave Restore".to_owned(),
+        _ => identity.map_or_else(String::new, |id| format!(" -SaveIdentity '{id}'")),
+    };
     let command = format!(
         "Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; & '{quoted}' -NoGui{option}",
         std::process::id()
@@ -2454,6 +2504,56 @@ mod reflection_tests {
             applied: false,
             ultrawide_output: None,
         }
+    }
+
+    #[test]
+    fn search_finds_a_different_page_and_reset_keeps_other_pages_and_named_preset() {
+        let mut s = reflection_state();
+        let dir = std::env::temp_dir().join(format!("jaxe-menu-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        s.path = dir.join("settings.ini");
+        let o = s
+            .opts
+            .iter()
+            .position(|o| o.def.key == "global_illumination_quality")
+            .unwrap();
+        let p = on_page(&s, TAB_PICTURE)[0];
+        s.opts[o].wanted = Some(0);
+        s.opts[p].wanted = Some(0);
+        let key = |s: &mut State, k: &[u8]| {
+            assert!(shortcuts::handle(s, k));
+            shortcuts::handle(s, &[]);
+        };
+        key(&mut s, &[0xa2, b'F']);
+        for k in b"ILLUMINATION" {
+            key(&mut s, &[*k]);
+        }
+        assert_eq!(s.menu.page, TAB_UNTESTED);
+        assert_eq!(on_page(&s, TAB_UNTESTED)[s.menu.cursor[TAB_UNTESTED]], o);
+        key(&mut s, &[13]);
+        key(&mut s, &[0x11, 8]);
+        key(&mut s, &[27]);
+        assert_eq!(s.opts[o].wanted, Some(0));
+        key(&mut s, &[0x11, 8]);
+        key(&mut s, &[13]);
+        assert_eq!(s.opts[o].wanted, None);
+        assert_eq!(s.opts[p].wanted, Some(0));
+        save_profile(&s, 1);
+        s.menu.page = TAB_CONTROLS;
+        s.menu.cursor[TAB_CONTROLS] = control_rows()
+            .iter()
+            .position(|r| *r == ControlRow::Profiles)
+            .unwrap();
+        s.menu.edit = Some(1);
+        key(&mut s, &[0x71]);
+        key(&mut s, &[b'X']);
+        key(&mut s, &[13]);
+        save_profile(&s, 1);
+        assert!(control_edit_choice_text(&s, ControlRow::Profiles, 1).ends_with(" X"));
+        s.opts[p].wanted = None;
+        load_profile(&mut s, 1);
+        assert_eq!(s.opts[p].wanted, Some(0));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

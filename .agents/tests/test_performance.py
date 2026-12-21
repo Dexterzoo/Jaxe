@@ -20,6 +20,7 @@ def fixture(root, mode="flat", *, cli=False, switch=False, runs=8):
         b = name.startswith("B")
         folder = root / name
         folder.mkdir()
+        (folder / "stderr.log").write_text("optimization work " + " ".join(f"{k}=1" for k in gate.COUNTERS))
         start = 1800000000 + 300 * i
         (folder / "done.txt").write_text("drive benchmark done")
         (folder / "tp-log.txt").write_text(
@@ -81,6 +82,19 @@ def fixture(root, mode="flat", *, cli=False, switch=False, runs=8):
                         0,
                     ]
                 )
+
+
+class ActivationTests(unittest.TestCase):
+    def test_inactive_missing_and_reset_are_not_accepted_as_work(self):
+        def sample(n):
+            return "optimization work " + " ".join(f"{k}={n}" for k in gate.COUNTERS)
+        self.assertIn("idle_ready", gate.activation(sample(0))["inactive"])
+        self.assertFalse(gate.activation(sample(1))["inactive"])
+        self.assertFalse(gate.activation("JAXE_IDLE_PREWARM=1")["totals"])
+        with self.assertRaises(ValueError):
+            gate.activation(sample(1) + "\n" + sample(0))
+        with self.assertRaises(ValueError):
+            gate.activation("optimization work idle_ready=1")
 
 
 class LauncherSettingsTests(unittest.TestCase):

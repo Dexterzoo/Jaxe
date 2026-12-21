@@ -359,6 +359,7 @@ mod late {
 
     pub(crate) fn first_poll(class: usize, age_us: u64, pending: bool, texture: bool) {
         if texture {
+            super::super::observe_texture(class, pending);
             TEXTURE_POLLS.fetch_add(1, Relaxed);
             if pending {
                 TEXTURE_PENDING.fetch_add(1, Relaxed);

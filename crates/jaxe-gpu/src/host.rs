@@ -19081,11 +19081,11 @@ impl Host {
             // Clipboard screenshot (Shift+2): recorded after the overlay copy so
             // any visible panel (such as the F3 performance overlay) is included.
             let shot = crate::screenshot::take()
-                .then(|| {
+                .map(|file| {
                     if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
                         to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
                     }
-                    crate::screenshot::record(&self.device, list, &back)
+                    crate::screenshot::record(file, &self.device, list, &back)
                 })
                 .flatten();
             #[cfg(feature = "diagnostics")]

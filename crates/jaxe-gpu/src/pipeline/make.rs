@@ -435,6 +435,24 @@ impl Pending {
         &self.key
     }
 
+    pub(super) fn missing_cause(&self) -> crate::work::Miss {
+        use crate::work::Miss;
+        match self.made.get() {
+            None => Miss::Pending,
+            Some(None)
+                if self
+                    .shaders
+                    .iter()
+                    .any(|s| matches!(s.translated.get(), Some(None))) =>
+            {
+                Miss::Translation
+            }
+            Some(None) => Miss::Refused,
+            // A worker can publish the pipeline after ready() returned None.
+            Some(Some(_)) => Miss::Pending,
+        }
+    }
+
     /// Makes the host pipeline, and keeps it if it is a compute pipeline,
     /// if a draw has asked for it or if it cannot be made (which is kept
     /// as the answer); a graphics pipeline nothing has asked for is
@@ -1486,9 +1504,9 @@ fn listed() {
             let list = super::created::list();
             let bytes = super::created::container_bytes();
             let mut stored = super::created::ListedShaders::new(&bytes);
+            let hot_order = super::created::hots_ordered();
             let hot_keys: HashSet<String> = if preload_resident_enabled() {
-                super::created::hots_ordered()
-                    .into_iter()
+                hot_order.iter().cloned()
                     .take(hot_max())
                     .collect()
             } else {
@@ -1500,7 +1518,9 @@ fn listed() {
             // behind the tens of thousands it never touches.
             let used = super::created::used();
             let mut list = super::created::prepare_list(list, &used);
+            let ranked = super::warm::prioritize(&mut list, &hot_order);
             super::wait_rank::prioritize(&mut list);
+            let mut candidates = Vec::new();
             if !used.is_empty() {
                 tracing::info!(
                     used = used.len(),
@@ -1551,6 +1571,23 @@ fn listed() {
                 }
                 if queue(&p) {
                     queued += 1;
+                    if ranked.contains(p.key())
+                        && p.queue_state.load(Ordering::Relaxed) != NOT_QUEUED
+                    {
+                        crate::work::WARM.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                if candidates.len() < 4096
+                    && used.contains(p.key())
+                    && if p.computes() {
+                        p.lazy.load(Ordering::Relaxed)
+                    } else {
+                        !p.preload_resident.load(Ordering::Relaxed) && !keep_drawn_pipeline(p.key())
+                    }
+                    && !p.shaders.is_empty()
+                    && super::skipped_shader(&p.shaders).is_none()
+                {
+                    candidates.push(p.clone());
                 }
                 // The quad mask variant of a listed pipeline is not made ahead of
                 // time unless it is asked for ([`quad_prewarm`]): the host driver
@@ -1591,6 +1628,12 @@ fn listed() {
                 ms = began.elapsed().as_millis() as u64,
                 "pipelines: those of the title's creations in earlier runs are queued"
             );
+            if std::env::var("JAXE_IDLE_PREWARM").as_deref() != Ok("0")
+                && !PREWARMING.load(Ordering::Relaxed)
+            {
+                candidates.reverse();
+                IDLE.lock().unwrap_or_else(|e| e.into_inner()).candidates = candidates;
+            }
             LISTED_QUEUED.store(true, Ordering::Release);
         });
     if let Err(e) = spawned {
@@ -1601,6 +1644,112 @@ fn listed() {
     if !PREWARMING.load(Ordering::Relaxed) {
         progress();
     }
+}
+
+struct Idle {
+    candidates: Vec<Arc<Pending>>,
+    running: Vec<Arc<Pending>>,
+    remaining: usize,
+    quiet: u8,
+}
+
+static IDLE: Mutex<Idle> = Mutex::new(Idle {
+    candidates: Vec::new(),
+    running: Vec::new(),
+    remaining: 64,
+    quiet: 0,
+});
+
+fn can_prepare(idle: &mut Idle, busy: bool) -> bool {
+    if busy {
+        idle.quiet = 0;
+        return false;
+    }
+    idle.quiet = idle.quiet.saturating_add(1);
+    idle.quiet >= 2 && idle.remaining > 0 && !idle.candidates.is_empty()
+}
+
+/// Called from the existing second sampler. Do not compile inline, wait for
+/// a lock on the render thread, or open a second queue for idle work.
+pub(crate) fn idle_tick() {
+    if !LISTED_QUEUED.load(Ordering::Acquire) || WORKERS.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let Ok(mut idle) = IDLE.try_lock() else {
+        return;
+    };
+    idle.running.retain(|p| {
+        if let Some(result) = p.made.get() {
+            if result.is_some() && p.asked.load(Ordering::Relaxed) == u64::MAX {
+                crate::work::IDLE.fetch_add(1, Ordering::Relaxed);
+            }
+            false
+        } else {
+            p.queue_state.load(Ordering::Relaxed) != NOT_QUEUED
+        }
+    });
+    let busy = holding_input()
+        || waiting() != 0
+        || translations_pending()
+        || DRAWN_COMMIT_LOW.load(Ordering::Relaxed)
+        || crate::cardmem::figures().is_none_or(|f| f.used.saturating_add(256 << 20) > f.target());
+    if !can_prepare(&mut idle, busy) {
+        return;
+    }
+    let Ok(mut queue) = the_queue().try_lock() else {
+        return;
+    };
+    if waiting() != 0 {
+        return;
+    }
+    for _ in 0..256 {
+        let Some(p) = idle.candidates.pop() else {
+            break;
+        };
+        if p.made.get().is_some()
+            || p.queue_state.load(Ordering::Relaxed) != NOT_QUEUED
+            || p.asked.load(Ordering::Relaxed) != u64::MAX
+            || (!p.computes() && !preload_resident_enabled())
+        {
+            continue;
+        }
+        // Materialize a previously blob-only pipeline at normal preload priority.
+        // A draw arriving now promotes the same entry in the usual way.
+        p.lazy.store(false, Ordering::Relaxed);
+        p.preload_resident.store(true, Ordering::Relaxed);
+        p.warmed.store(false, Ordering::Relaxed);
+        if queue.push(&p, QUEUED) == Some(true) {
+            count_new(&p);
+            idle.running.push(p);
+            idle.remaining -= 1;
+            AVAILABLE.notify_one();
+            if idle.running.len() >= 2 || idle.remaining == 0 {
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn idle_prewarm_requires_consecutive_quiet_samples_and_stops_at_budget() {
+    let mut idle = Idle {
+        candidates: Vec::new(),
+        running: Vec::new(),
+        remaining: 1,
+        quiet: 0,
+    };
+    assert!(!can_prepare(&mut idle, false));
+    assert!(!can_prepare(&mut idle, true));
+    assert_eq!(idle.quiet, 0);
+    assert!(!can_prepare(&mut idle, false));
+    assert!(!can_prepare(&mut idle, false)); // no historical work
+    idle.candidates
+        .push(Arc::new(Pending::with_key(vec![], None, "test".into())));
+    assert!(!can_prepare(&mut idle, true));
+    assert!(!can_prepare(&mut idle, false));
+    assert!(can_prepare(&mut idle, false));
+    idle.remaining = 0;
+    assert!(!can_prepare(&mut idle, false));
 }
 
 /// Whether [`listed`] has queued all it had.

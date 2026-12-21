@@ -2,7 +2,7 @@
 # Settings live in jaxe.ini beside this file; every run writes logs\run-<time>.log and logs\settings-<time>.txt.
 param([switch]$NoGui, [int]$Tune = 0, [switch]$Benchmark, [switch]$IrradianceLimit,
       [switch]$MeshGuardTest, [switch]$MeshLaneTest, [switch]$Rx6700Test,
-      [string]$SaveIdentity, [switch]$PreviewLaunch)
+      [string]$SaveIdentity, [ValidateSet('Export','Restore')][string]$PortableSave, [switch]$PreviewLaunch)
 $ErrorActionPreference = 'Stop'
 # TLS 1.2 for every request from the start: the update check ran before any download set it, and on PCs where
 # Windows PowerShell still offers only old TLS the server dropped it ("The underlying connection was closed").
@@ -406,7 +406,7 @@ $Defaults = [ordered]@{
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
     D_full_size_glass = 'Profile'; D_full_size_water = 'Profile'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
-    CrashReports = 'Ask'; Anisotropy = 'Game'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; CheckUpdatesOnPlay = 'Off'; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; HeatHaze = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
+    CrashReports = 'Ask'; Anisotropy = 'Game'; HdrPaperWhite = '200'; BackgroundFps = '15'; PauseFps = '60'; LoadingFps = '60'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; CheckUpdatesOnPlay = 'Off'; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; HeatHaze = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
     AmdNrFgMode = 'Off'; AmdNrDynamicMfg = 'Off'; AmdNrMfgTargetFps = 'Auto'; AmdNrFgPacing = 'Auto'
     AmdNrRayRegen = 'Off'; AmdNrRrPreRdna4 = 'Auto'; AmdNrRrPathTraced = 'Auto'; AmdNrRrSkinSmooth = 'Auto'; AmdNrRrStability = 'Auto'
@@ -1785,6 +1785,8 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # (driver-assisted frame pacing on RX 9000 with a recent driver) instead of jaxe's own presenting.
     if (($s.FsrFgPacing -eq 'AMD driver' -or ($s.FsrFgPacing -eq 'Auto' -and $hw.Gen -eq 'RDNA4')) -and $e.JAXE_FRAME_GENERATOR -eq 'fsr') { $e.JAXE_FSR_FG_SWAPCHAIN = 1 }
     # Frame rate while another window has the focus (Graphics > Frame rate): the PC rests while you alt-tab.
+    if ($s.PauseFps -eq 'Off') { $e.JAXE_PAUSE_FPS = '0' } elseif ("$($s.PauseFps)" -match '^\d+$') { $e.JAXE_PAUSE_FPS = $s.PauseFps }
+    if ($s.LoadingFps -eq 'Off') { $e.JAXE_LOADING_FPS = '0' } elseif ("$($s.LoadingFps)" -match '^\d+$') { $e.JAXE_LOADING_FPS = $s.LoadingFps }
     if ("$($s.BackgroundFps)" -match '^\d+$') { $e.JAXE_BACKGROUND_FPS = $s.BackgroundFps }
     # Frame generation shows a frame begun early to catch up as a judder: frames begin evenly with it.
     # Not with XeSS: Intel's swap chain paces its own frames (XeLL sleep); our pacing on top of it cut fps for some
@@ -4719,7 +4721,7 @@ function Get-RecipeId($settings, $hw, $engineHash) {
 
 function Get-RecipeKeys($settings) {
     foreach ($k in $choices.Keys) {
-        if ($k -match '^(?:D_\w+|Console|Resolution|Upscaler|UpscaleQuality|Taa|FrameRate|FrameGen|AntiLag|Profile|ProfileRules|Window|CameraFov|DrawDistance|CrowdDensity|Anisotropy|Hdr|HdrPaperWhite|VSync|Ultrawide|FsrVersion|RayTracing|StreamBudget|Compile|CompileThreads|MemoryManagement|ShaderOptimizer|WaveWidth|Intro|FsrFgPacing|Vignette|DepthOfField|HeatHaze|LensEffects|WeatherFix|RainFix|Ultimate|TrafficDensity|BackgroundFps|Controls|CrashFix|DirectObjects|FirstPerson|Fw\w+|MeshGuard|Overlay|OverlayCorner|Prompts|SmoothOnce|UploadMode)$' -and
+        if ($k -match '^(?:D_\w+|Console|Resolution|Upscaler|UpscaleQuality|Taa|FrameRate|FrameGen|AntiLag|Profile|ProfileRules|Window|CameraFov|DrawDistance|CrowdDensity|Anisotropy|Hdr|HdrPaperWhite|VSync|Ultrawide|FsrVersion|RayTracing|StreamBudget|Compile|CompileThreads|MemoryManagement|ShaderOptimizer|WaveWidth|Intro|FsrFgPacing|Vignette|DepthOfField|HeatHaze|LensEffects|WeatherFix|RainFix|Ultimate|TrafficDensity|BackgroundFps|PauseFps|LoadingFps|Controls|CrashFix|DirectObjects|FirstPerson|Fw\w+|MeshGuard|Overlay|OverlayCorner|Prompts|SmoothOnce|UploadMode)$' -and
             $settings.Contains($k) -and $settings[$k] -in $choices[$k]) { $k }
     }
 }
@@ -5497,6 +5499,58 @@ function Install-SaveSet($stage, [switch]$ClearStorage) {
         throw
     } finally { $lock.Dispose() }
     if ($moved.Count) { return $backup }
+}
+
+function Export-PortableSave([string]$destination) {
+    if (!$TitleId -or (Get-Process jaxe,jaxe-rx6000,jaxe-rx6000-auto,jaxe-irradiance-limit -ErrorAction SilentlyContinue)) { throw 'Close the game first.' }
+    $here = [IO.Path]::GetFullPath("$DataRoot\$TitleId")
+    $destination = [IO.Path]::GetFullPath($destination)
+    if ($destination.StartsWith("$here\", [StringComparison]::OrdinalIgnoreCase)) { throw 'Pick a location outside the active save.' }
+    $account = Get-SaveAccount
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $lock = [IO.File]::Open("$here\.import.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+    $temp = "$destination.$([guid]::NewGuid()).tmp"
+    try {
+        $profile = "$here\saves\$account"
+        if (!@(Get-SaveSlots $profile).Count) { throw 'No complete save found.' }
+        $zip = [IO.Compression.ZipFile]::Open($temp,'Create')
+        try {
+            $pending = [Collections.Generic.Stack[string]]::new()
+            $pending.Push($profile)
+            if ([IO.Directory]::Exists("$here\storage")) { $pending.Push("$here\storage") }
+            else { [void]$zip.CreateEntry('no-storage') }
+            while ($pending.Count) {
+                $folder = $pending.Pop()
+                if ([IO.File]::GetAttributes($folder) -band [IO.FileAttributes]::ReparsePoint) { throw 'Cannot export linked folders.' }
+                foreach ($entry in [IO.DirectoryInfo]::new($folder).EnumerateFileSystemInfos()) {
+                    if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Cannot export linked files.' }
+                    if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::Directory)) { $pending.Push($entry.FullName); continue }
+                    $relative = $entry.FullName.Substring($here.Length+1).Replace('\','/')
+                    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$entry.FullName,$relative)
+                }
+            }
+        } finally { $zip.Dispose() }
+        [IO.File]::Move($temp,$destination)
+    } finally {
+        $lock.Dispose()
+        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
+}
+
+function Show-PortableSave($action) {
+    $export = $action -eq 'Export'
+    $picker = if ($export) { New-Object Windows.Forms.SaveFileDialog } else { New-Object Windows.Forms.OpenFileDialog }
+    try {
+        $picker.Filter = 'Jaxe save (*.zip)|*.zip'
+        if ($export) { $picker.FileName = "jaxe-save-$(Get-Date -Format yyyyMMdd-HHmmss).zip" }
+        if ($picker.ShowDialog() -ne 'OK') { return }
+        if ($export) {
+            Export-PortableSave $picker.FileName
+            Show-Msg 'Save exported.' | Out-Null
+        } elseif ((Show-Msg "Back up and replace the active save with $($picker.FileName)?" 'YesNo' 'Warning') -eq 'Yes') {
+            Import-SaveFrom $picker.FileName $false -Restore
+        }
+    } finally { $picker.Dispose() }
 }
 
 function Import-SaveFrom($file, $quiet, [switch]$Restore) {
@@ -7019,6 +7073,10 @@ if ($Tune) {
 if ($IrradianceLimit) { $s.Engine = 'Newest' }
 if ($NoGui) {
     if ($PreviewLaunch) { Get-LaunchPreview $s $hw; exit }
+    if ($PortableSave -and !$Benchmark) {
+        try { Show-PortableSave $PortableSave }
+        catch { Show-Msg $_.Exception.Message 'OK' 'Error' | Out-Null }
+    }
     if ($Benchmark) { Start-Benchmark $s $hw | Out-Null } else { Start-Game $s $hw | Out-Null }
     exit
 }
@@ -7333,6 +7391,12 @@ bindings.exists|Elige un nombre de archivo nuevo para exportar.
 bindings.done|Controles guardados.
 preview.play|Iniciar juego
 tool.Fix Shaders|Reparar shaders
+tool.Cache Storage|Almacenamiento de cach\u00e9
+tooldesc.Cache Storage|Mide cada cach\u00e9 y env\u00eda un grupo a la papelera.
+tool.Mod Order|Orden de mods
+tooldesc.Mod Order|Activa los mods, escribe los requisitos separados por comas y ordena con las flechas.
+lbl.PauseFps|FPS en pausa
+lbl.LoadingFps|FPS durante la carga
 tool.Repair Pipelines|Reparar pipelines
 tooldesc.Repair Pipelines|A\u00edsla solo archivos da\u00f1ados de la cach\u00e9 del controlador. Conserva shaders traducidos y listas.
 msg.repairBusy|Cierra el juego y el compilador de shaders.
@@ -7752,6 +7816,12 @@ bindings.exists|Choisissez un nouveau nom de fichier pour l\u2019export.
 bindings.done|Commandes enregistr\u00e9es.
 preview.play|Lancer le jeu
 tool.Fix Shaders|R\u00e9parer les shaders
+tool.Cache Storage|Stockage du cache
+tooldesc.Cache Storage|Mesurer les caches et mettre un groupe \u00e0 la corbeille.
+tool.Mod Order|Ordre des mods
+tooldesc.Mod Order|Cochez les mods, s\u00e9parez les d\u00e9pendances par des virgules et changez l\u2019ordre avec les fl\u00e8ches.
+lbl.PauseFps|FPS en pause
+lbl.LoadingFps|FPS au chargement
 tool.Repair Pipelines|R\u00e9parer les pipelines
 tooldesc.Repair Pipelines|Isole les fichiers endommag\u00e9s du cache du pilote et conserve les shaders traduits et les listes.
 msg.repairBusy|Fermez le jeu et le compilateur de shaders.
@@ -8170,6 +8240,12 @@ bindings.exists|Escolha um novo nome de arquivo para exportar.
 bindings.done|Controles salvos.
 preview.play|Iniciar jogo
 tool.Fix Shaders|Corrigir shaders
+tool.Cache Storage|Armazenamento de cache
+tooldesc.Cache Storage|Veja os tamanhos e envie um grupo para a lixeira.
+tool.Mod Order|Ordem de mods
+tooldesc.Mod Order|Marque os mods, separe as depend\u00eancias por v\u00edrgulas e use as setas para ordenar.
+lbl.PauseFps|FPS em pausa
+lbl.LoadingFps|FPS no carregamento
 tool.Repair Pipelines|Reparar pipelines
 tooldesc.Repair Pipelines|Isola s\u00f3 arquivos danificados do cache do driver. Preserva shaders traduzidos e listas.
 msg.repairBusy|Feche o jogo e o compilador de shaders.
@@ -8607,6 +8683,12 @@ bindings.exists|\u8bf7\u9009\u62e9\u65b0\u7684\u5bfc\u51fa\u6587\u4ef6\u540d\u30
 bindings.done|\u6309\u952e\u5df2\u4fdd\u5b58\u3002
 preview.play|\u542f\u52a8\u6e38\u620f
 tool.Fix Shaders|\u4fee\u590d\u7740\u8272\u5668
+tool.Cache Storage|\u7f13\u5b58\u7a7a\u95f4
+tooldesc.Cache Storage|\u67e5\u770b\u5404\u7c7b\u7f13\u5b58\u5927\u5c0f\uff0c\u5c06\u9009\u4e2d\u7c7b\u522b\u79fb\u5230\u56de\u6536\u7ad9\u3002
+tool.Mod Order|\u6a21\u7ec4\u987a\u5e8f
+tooldesc.Mod Order|\u52fe\u9009\u6a21\u7ec4\uff0c\u7528\u9017\u53f7\u5206\u9694\u4f9d\u8d56\u6587\u4ef6\u540d\uff0c\u7528\u7bad\u5934\u6392\u5e8f\u3002
+lbl.PauseFps|\u6682\u505c\u5e27\u7387
+lbl.LoadingFps|\u52a0\u8f7d\u5e27\u7387
 tool.Repair Pipelines|\u4fee\u590d\u7ba1\u7ebf
 tooldesc.Repair Pipelines|\u4ec5\u9694\u79bb\u9a71\u52a8\u7f13\u5b58\u4e2d\u635f\u574f\u7684\u6587\u4ef6\u3002\u4fdd\u7559\u5df2\u8f6c\u6362\u7684\u7740\u8272\u5668\u548c\u7ba1\u7ebf\u5217\u8868\u3002
 msg.repairBusy|\u8bf7\u5148\u5173\u95ed\u6e38\u620f\u548c\u7740\u8272\u5668\u7f16\u8bd1\u5668\u3002
@@ -9028,6 +9110,12 @@ bindings.exists|\u8acb\u9078\u64c7\u65b0\u7684\u532f\u51fa\u6a94\u540d\u3002
 bindings.done|\u6309\u9375\u5df2\u5132\u5b58\u3002
 preview.play|\u555f\u52d5\u904a\u6232
 tool.Fix Shaders|\u4fee\u5fa9\u8457\u8272\u5668
+tool.Cache Storage|\u5feb\u53d6\u7a7a\u9593
+tooldesc.Cache Storage|\u67e5\u770b\u5404\u985e\u5feb\u53d6\u5927\u5c0f\uff0c\u5c07\u6307\u5b9a\u985e\u5225\u79fb\u81f3\u8cc7\u6e90\u56de\u6536\u7b52\u3002
+tool.Mod Order|\u6a21\u7d44\u9806\u5e8f
+tooldesc.Mod Order|\u52fe\u9078\u6a21\u7d44\uff0c\u4ee5\u9017\u865f\u5206\u9694\u76f8\u4f9d\u6a94\u540d\uff0c\u7528\u7bad\u982d\u6392\u5e8f\u3002
+lbl.PauseFps|\u66ab\u505c\u5e40\u7387
+lbl.LoadingFps|\u8f09\u5165\u5e40\u7387
 tool.Repair Pipelines|\u4fee\u5fa9\u7ba1\u7dda
 tooldesc.Repair Pipelines|\u50c5\u9694\u96e2\u9a45\u52d5\u7a0b\u5f0f\u5feb\u53d6\u4e2d\u640d\u58de\u7684\u6a94\u6848\u3002\u4fdd\u7559\u5df2\u8f49\u63db\u7684\u8457\u8272\u5668\u548c\u7ba1\u7dda\u6e05\u55ae\u3002
 msg.repairBusy|\u8acb\u5148\u95dc\u9589\u904a\u6232\u548c\u8457\u8272\u5668\u7de8\u8b6f\u5668\u3002
@@ -9450,6 +9538,12 @@ bindings.exists|\ub0b4\ubcf4\ub0bc \ud30c\uc77c\uc758 \uc0c8 \uc774\ub984\uc744 
 bindings.done|\ud0a4 \uc124\uc815\uc744 \uc800\uc7a5\ud588\uc2b5\ub2c8\ub2e4.
 preview.play|\uac8c\uc784 \uc2dc\uc791
 tool.Fix Shaders|\uc170\uc774\ub354 \ubcf5\uad6c
+tool.Cache Storage|\uce90\uc2dc \uc800\uc7a5 \uacf5\uac04
+tooldesc.Cache Storage|\uac01 \uce90\uc2dc \ud06c\uae30\ub97c \ud655\uc778\ud558\uace0 \ud55c \uadf8\ub8f9\uc744 \ud734\uc9c0\ud1b5\uc73c\ub85c \ubcf4\ub0c5\ub2c8\ub2e4.
+tool.Mod Order|\ubaa8\ub4dc \uc21c\uc11c
+tooldesc.Mod Order|\ubaa8\ub4dc\ub97c \uc120\ud0dd\ud558\uace0 \ud544\uc694\ud55c \ud30c\uc77c \uc774\ub984\uc744 \uc27c\ud45c\ub85c \uad6c\ubd84\ud558\uc138\uc694. \ud654\uc0b4\ud45c\ub85c \uc21c\uc11c\ub97c \ubc14\uafc9\ub2c8\ub2e4.
+lbl.PauseFps|\uc77c\uc2dc \uc815\uc9c0 FPS
+lbl.LoadingFps|\ub85c\ub529 FPS
 tool.Repair Pipelines|\ud30c\uc774\ud504\ub77c\uc778 \ubcf5\uad6c
 tooldesc.Repair Pipelines|\ub4dc\ub77c\uc774\ubc84 \uce90\uc2dc\uc5d0\uc11c \uc190\uc0c1\ub41c \ud30c\uc77c\ub9cc \ubd84\ub9ac\ud569\ub2c8\ub2e4. \ubcc0\ud658\ub41c \uc170\uc774\ub354\uc640 \ubaa9\ub85d\uc740 \uc720\uc9c0\ud569\ub2c8\ub2e4.
 msg.repairBusy|\uba3c\uc800 \uac8c\uc784\uacfc \uc170\uc774\ub354 \ucef4\ud30c\uc77c\ub7ec\ub97c \uc885\ub8cc\ud558\uc138\uc694.
@@ -9871,6 +9965,12 @@ bindings.exists|\u66f8\u304d\u51fa\u3059\u30d5\u30a1\u30a4\u30eb\u306b\u65b0\u30
 bindings.done|\u30ad\u30fc\u8a2d\u5b9a\u3092\u4fdd\u5b58\u3057\u307e\u3057\u305f\u3002
 preview.play|\u30b2\u30fc\u30e0\u3092\u8d77\u52d5
 tool.Fix Shaders|\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u4fee\u5fa9
+tool.Cache Storage|\u30ad\u30e3\u30c3\u30b7\u30e5\u5bb9\u91cf
+tooldesc.Cache Storage|\u7a2e\u985e\u3054\u3068\u306b\u5bb9\u91cf\u3092\u78ba\u8a8d\u3057\u3001\u9078\u3093\u3060\u9805\u76ee\u3092\u3054\u307f\u7bb1\u306b\u79fb\u3057\u307e\u3059\u3002
+tool.Mod Order|MOD \u306e\u9806\u5e8f
+tooldesc.Mod Order|MOD \u3092\u9078\u629e\u3057\u3001\u4f9d\u5b58\u30d5\u30a1\u30a4\u30eb\u3092\u30b3\u30f3\u30de\u3067\u533a\u5207\u3063\u3066\u5165\u529b\u3057\u307e\u3059\u3002\u77e2\u5370\u3067\u4e26\u3079\u66ff\u3048\u307e\u3059\u3002
+lbl.PauseFps|\u4e00\u6642\u505c\u6b62\u4e2d\u306e FPS
+lbl.LoadingFps|\u8aad\u307f\u8fbc\u307f\u4e2d\u306e FPS
 tool.Repair Pipelines|\u30d1\u30a4\u30d7\u30e9\u30a4\u30f3\u3092\u4fee\u5fa9
 tooldesc.Repair Pipelines|\u30c9\u30e9\u30a4\u30d0\u30fc\u30ad\u30e3\u30c3\u30b7\u30e5\u5185\u306e\u7834\u640d\u30d5\u30a1\u30a4\u30eb\u306e\u307f\u9694\u96e2\u3057\u3001\u5909\u63db\u6e08\u307f\u30b7\u30a7\u30fc\u30c0\u30fc\u3068\u4e00\u89a7\u3092\u4fdd\u6301\u3057\u307e\u3059\u3002
 msg.repairBusy|\u30b2\u30fc\u30e0\u3068\u30b7\u30a7\u30fc\u30c0\u30fc\u30b3\u30f3\u30d1\u30a4\u30e9\u30fc\u3092\u7d42\u4e86\u3057\u3066\u304f\u3060\u3055\u3044\u3002
@@ -10293,6 +10393,12 @@ bindings.exists|\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043d\u043e\u0
 bindings.done|\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0443\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u044f \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u044b.
 preview.play|\u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u044c \u0438\u0433\u0440\u0443
 tool.Fix Shaders|\u0418\u0441\u043f\u0440\u0430\u0432\u0438\u0442\u044c \u0448\u0435\u0439\u0434\u0435\u0440\u044b
+tool.Cache Storage|\u0420\u0430\u0437\u043c\u0435\u0440 \u043a\u044d\u0448\u0430
+tooldesc.Cache Storage|\u041f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0435\u0442 \u043e\u0431\u044a\u0451\u043c \u043a\u0430\u0436\u0434\u043e\u0433\u043e \u043a\u044d\u0448\u0430 \u0438 \u043f\u0435\u0440\u0435\u043c\u0435\u0449\u0430\u0435\u0442 \u0432\u044b\u0431\u0440\u0430\u043d\u043d\u0443\u044e \u0433\u0440\u0443\u043f\u043f\u0443 \u0432 \u043a\u043e\u0440\u0437\u0438\u043d\u0443.
+tool.Mod Order|\u041f\u043e\u0440\u044f\u0434\u043e\u043a \u043c\u043e\u0434\u043e\u0432
+tooldesc.Mod Order|\u041e\u0442\u043c\u0435\u0442\u044c\u0442\u0435 \u043c\u043e\u0434\u044b, \u0443\u043a\u0430\u0436\u0438\u0442\u0435 \u0444\u0430\u0439\u043b\u044b \u0437\u0430\u0432\u0438\u0441\u0438\u043c\u043e\u0441\u0442\u0435\u0439 \u0447\u0435\u0440\u0435\u0437 \u0437\u0430\u043f\u044f\u0442\u0443\u044e \u0438 \u0437\u0430\u0434\u0430\u0439\u0442\u0435 \u043f\u043e\u0440\u044f\u0434\u043e\u043a \u0441\u0442\u0440\u0435\u043b\u043a\u0430\u043c\u0438.
+lbl.PauseFps|FPS \u043d\u0430 \u043f\u0430\u0443\u0437\u0435
+lbl.LoadingFps|FPS \u043f\u0440\u0438 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0435
 tool.Repair Pipelines|\u0412\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c \u043a\u043e\u043d\u0432\u0435\u0439\u0435\u0440\u044b
 tooldesc.Repair Pipelines|\u0418\u0437\u043e\u043b\u0438\u0440\u0443\u0435\u0442 \u0442\u043e\u043b\u044c\u043a\u043e \u043f\u043e\u0432\u0440\u0435\u0436\u0434\u0451\u043d\u043d\u044b\u0435 \u0444\u0430\u0439\u043b\u044b \u043a\u044d\u0448\u0430 \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u0430. \u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442 \u043f\u0435\u0440\u0435\u0432\u0435\u0434\u0451\u043d\u043d\u044b\u0435 \u0448\u0435\u0439\u0434\u0435\u0440\u044b \u0438 \u0441\u043f\u0438\u0441\u043a\u0438 \u043a\u043e\u043d\u0432\u0435\u0439\u0435\u0440\u043e\u0432.
 msg.repairBusy|\u0421\u043d\u0430\u0447\u0430\u043b\u0430 \u0437\u0430\u043a\u0440\u043e\u0439\u0442\u0435 \u0438\u0433\u0440\u0443 \u0438 \u043a\u043e\u043c\u043f\u0438\u043b\u044f\u0442\u043e\u0440 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432.
@@ -10714,6 +10820,12 @@ bindings.exists|Neuen Dateinamen f\u00fcr den Export w\u00e4hlen.
 bindings.done|Belegung gespeichert.
 preview.play|Spiel starten
 tool.Fix Shaders|Shader reparieren
+tool.Cache Storage|Cache-Speicher
+tooldesc.Cache Storage|Gr\u00f6\u00dfe je Cache ermitteln und eine Gruppe in den Papierkorb verschieben.
+tool.Mod Order|Mod-Reihenfolge
+tooldesc.Mod Order|Mods markieren, Abh\u00e4ngigkeiten durch Kommas trennen und mit Pfeilen sortieren.
+lbl.PauseFps|FPS bei Pause
+lbl.LoadingFps|FPS beim Laden
 tool.Repair Pipelines|Pipelines reparieren
 tooldesc.Repair Pipelines|Isoliert nur defekte Dateien im Treibercache. \u00dcbersetzte Shader und Listen bleiben erhalten.
 msg.repairBusy|Bitte zuerst Spiel und Shader-Compiler schlie\u00dfen.
@@ -11120,6 +11232,14 @@ bindings.exists|D\u0131\u015fa aktarmak i\u00e7in yeni bir dosya ad\u0131 se\u00
 bindings.done|Tu\u015f ayarlar\u0131 kaydedildi.
 preview.play|Oyunu ba\u015flat
 tool.Fix Shaders|Shader'lar\u0131 Onar
+tool.Cache Storage|\u00d6nbellek alan\u0131
+tooldesc.Cache Storage|Her \u00f6nbelle\u011fi \u00f6l\u00e7\u00fcn ve bir grubu geri d\u00f6n\u00fc\u015f\u00fcm kutusuna ta\u015f\u0131y\u0131n.
+tool.Mod Order|Mod s\u0131ras\u0131
+tooldesc.Mod Order|Modlar\u0131 i\u015faretleyin, ba\u011f\u0131ml\u0131l\u0131klar\u0131 virg\u00fclle ay\u0131r\u0131n ve oklarla s\u0131ralay\u0131n.
+lbl.PauseFps|Duraklatma kare h\u0131z\u0131
+lbl.LoadingFps|Y\u00fckleme kare h\u0131z\u0131
+help.PauseFps|Duraklatma, harita veya ayarlar i\u00e7in kare h\u0131z\u0131 s\u0131n\u0131r\u0131. Kapal\u0131 se\u00e7ilirse oyun s\u0131n\u0131r\u0131 ge\u00e7erlidir.
+help.LoadingFps|\u00d6n y\u00fckleme ve oyuncu bekleme s\u0131ras\u0131nda kare h\u0131z\u0131 s\u0131n\u0131r\u0131. Kapal\u0131 se\u00e7ilirse oyun s\u0131n\u0131r\u0131 ge\u00e7erlidir.
 tool.Repair Pipelines|\u0130\u015flem hatlar\u0131n\u0131 onar
 tooldesc.Repair Pipelines|S\u00fcr\u00fcc\u00fc \u00f6nbelle\u011findeki bozuk dosyalar\u0131 ay\u0131r\u0131r. \u00c7evrilen g\u00f6lgelendiriciler ve listeler korunur.
 msg.repairBusy|\u00d6nce oyunu ve g\u00f6lgelendirici derleyicisini kapat\u0131n.
@@ -11998,6 +12118,8 @@ $help = @{
     CrashReports   = "After a crash, the launcher can send a crash report to the developers of this jaxe build: the newest logs and settings (what you were doing, why it crashed, this PC's graphics card, processor and memory), with your user name, the PC's name and network addresses taken out.`nAsk prompts when the game crashes, or the next time you open the launcher if it was closed. Always sends without asking. Never only offers to save the logs to your desktop."
     CrashData      = "Record GPU commands and capture extra data for a driver crash. This can lower FPS and create large files. Next game resets to Off as soon as the game starts. On keeps recording each time. The first AMD launch may record commands alone.`nTools > Save Logs keeps GPU captures in the full desktop ZIP."
     HdrPaperWhite  = "With HDR on: how bright menus, the HUD and white paper-like surfaces are, in nits. Raise it if the picture looks dim next to Windows; lower it in a dark room."
+    PauseFps = "Maximum frame rate while paused or in the map and settings. Off keeps the game limit."
+    LoadingFps = "Maximum frame rate during preload or while waiting for the local player. Off keeps the game limit."
     BackgroundFps  = "Frame rate while another program has the focus (alt-tab, a browser on the other screen): the card and processor rest. The game keeps running, only slower. Off: full speed always."
     FsrFgPacing    = "Who paces FSR 2x frame generation. Auto: AMD driver on RX 9000, Jaxe on other cards. Jaxe: jaxe's own presenting (as before). AMD driver: AMD's frame generation swap chain makes the generated frame and paces it, with the driver's hardware frame pacing on RX 9000 and a recent Adrenalin. Try it if FSR 2x feels uneven."
     Anisotropy     = "Anisotropic filtering: keeps ground, roads and walls sharp when seen at a flat angle. Game: the game's own (2x-8x). 16x (all textures): also the textures the game filters only trilinearly, like a driver's forced 16x. Costs very little on any RX card."
@@ -15993,6 +16115,8 @@ Add-Choice $sec 'Upscale quality' 'UpscaleQuality' @('Profile', 'Native', 'Ultra
 Add-Choice $sec 'TAA anti-aliasing' 'Taa' @('Default', 'Native TAA (no upscaler)', 'On (TAA 1)', 'On (TAA 2)', 'Off')
 $sec = New-UiSection $pGr 'Frame rate'
 Add-Choice $sec 'Frame rate cap' 'FrameRate' @('Profile', '30', '40', '45', '60', '70', '75', '90', '120', '240', 'Uncapped', '30 game, 60 shown')
+Add-Choice $sec 'Frame rate while paused' 'PauseFps' @('Off', '15', '30', '60', '90', '120')
+Add-Choice $sec 'Frame rate while loading' 'LoadingFps' @('Off', '15', '30', '60', '90', '120')
 Add-Choice $sec 'Frame rate in background' 'BackgroundFps' @('Off', '5', '15', '30', '60')
 $sec = New-UiSection $pGr 'Memory and stability'
 Add-Choice $sec 'GPU uploads' 'UploadMode' @('Auto', 'Staged', 'Off')
@@ -16589,6 +16713,165 @@ function Invoke-BindingTransfer([switch]$Import) {
     } catch { Show-Msg $_.Exception.Message 'OK' 'Warning' | Out-Null }
 }
 
+
+function Get-CacheInventory($dir, $only) {
+    $ErrorActionPreference = 'Stop'
+    $base = [IO.Path]::GetFullPath($dir).TrimEnd('\')
+    $patterns = [ordered]@{
+        'pipelines\blobs' = '^[0-9a-f]{2}\\[0-9a-f]{30}$'
+        shaders = '^[0-9a-f]{2}\\[0-9a-f]{62}$'
+        dstorage = '^(data|index)\.bin$'
+        images = '^jaxe-image-[0-9a-f]{16}\.dll$'
+    }
+    $result = [ordered]@{}
+    foreach ($group in $patterns.Keys) {
+        if ($only -and $only -ne $group) { continue }
+        $target = [IO.Path]::GetFullPath("$base\$group")
+        if (!$target.StartsWith("$base\",[StringComparison]::OrdinalIgnoreCase) -or ![IO.Directory]::Exists($target)) { continue }
+        $valid = $true
+        $node = [IO.DirectoryInfo]::new($target)
+        while ($node) {
+            if ($node.Attributes -band [IO.FileAttributes]::ReparsePoint) { $valid = $false; break }
+            $node = $node.Parent
+        }
+        if (!$valid) { continue }
+        $bytes = 0L
+        $count = 0
+        $folders = [Collections.Generic.Stack[string]]::new()
+        $folders.Push($target)
+        while ($folders.Count) {
+            foreach ($item in [IO.DirectoryInfo]::new($folders.Pop()).EnumerateFileSystemInfos()) {
+                if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { $valid = $false; continue }
+                $name = $item.FullName.Substring($target.Length+1)
+                if ($item.Attributes -band [IO.FileAttributes]::Directory) {
+                    if ($group -in 'shaders','pipelines\blobs' -and $name -match '^[0-9a-f]{2}$') { $folders.Push($item.FullName) }
+                    else { $valid = $false }
+                } else {
+                    if ($name -notmatch $patterns[$group]) { $valid = $false }
+                    $count++
+                    $bytes += $item.Length
+                }
+            }
+        }
+        if ($group -eq 'dstorage' -and $count -ne 2) { $valid = $false }
+        $result[$group] = @{ Path = $target; Bytes = $bytes; Count = $count; Safe = $valid -and $count -gt 0 }
+    }
+    $result
+}
+
+function Clear-CacheGroup($dir, $group) {
+    if (!$group -or !(Test-Path -LiteralPath "$dir\pipelines\created-pipelines.bin" -PathType Leaf)) { throw 'No Jaxe pipeline list found.' }
+    $record = (Get-CacheInventory $dir $group)[$group]
+    if (!$record.Safe) { throw 'The folder contains unknown files, links or no disposable data.' }
+    if (Get-Process jaxe,jaxe-rx6000,jaxe-rx6000-auto,jaxe-irradiance-limit -ErrorAction SilentlyContinue) { throw 'Close the game first.' }
+    Add-Type -AssemblyName Microsoft.VisualBasic
+    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($record.Path,'OnlyErrorDialogs','SendToRecycleBin','ThrowException')
+}
+
+function Show-CacheInventory {
+    Start-UiRead 'breakdown' (Get-Command Get-CacheInventory).ScriptBlock @($Cache, '') {
+        param($groups)
+        if (!$groups -or !$groups.Count) { Show-Msg 'No cache groups found.' | Out-Null; return }
+        $dlg = New-UiDialog (TL 'tool.Cache Storage' 'Cache Storage') 530
+        $stack = New-Stack
+        [void]$dlg.Body.Children.Add($stack)
+        [void]$stack.Children.Add((New-Tb (TL 'tooldesc.Cache Storage' 'Measure each cache and recycle one group. Pipeline lists stay intact.') -Wrap))
+        foreach ($group in $groups.Keys) {
+            $record = $groups[$group]
+            $button = New-Btn ('{0}   {1:N1} MiB   ({2:N0})' -f $group, ($record.Bytes / 1MB), $record.Count) 'Btn'
+            $button.Margin = '0,10,0,0'
+            $button.Tag = $group
+            $button.IsEnabled = $record.Safe
+            $button.Add_Click({
+                $key = $this.Tag
+                if ((Show-Msg "Move $Cache\$key to the Recycle Bin? It will rebuild next time." 'YesNo' 'Warning') -ne 'Yes') { return }
+                try { Clear-CacheGroup $Cache $key; [Windows.Window]::GetWindow($this).Close(); Update-Status $true }
+                catch { Show-Msg $_.Exception.Message 'OK' 'Warning' | Out-Null }
+            })
+            [void]$stack.Children.Add($button)
+        }
+        [void]$dlg.Win.ShowDialog()
+    } -Refresh
+}
+
+function Get-ModRules($path, $dirs) {
+    $rules = [ordered]@{}
+    if ([IO.File]::Exists($path)) {
+        foreach ($line in [IO.File]::ReadAllLines($path)) {
+            if (!$line.Trim() -or $line.Trim() -match '^[#;]') { continue }
+            if ($line -notmatch '^\s*([^=,\\/]+\.(?:dll|asi))\s*=\s*(on|off)\s*(?:,(.*))?$' -or $rules.Contains($Matches[1])) { throw "Invalid or duplicate mod rule in $path" }
+            $rules[$Matches[1]] = @(($Matches[2] -eq 'on'), "$($Matches[3])")
+        }
+    }
+    foreach ($dir in $dirs) {
+        if (![IO.Directory]::Exists($dir)) { continue }
+        $hosted = [IO.File]::Exists("$dir\ViceHook.dll")
+        foreach ($file in (Get-ChildItem -LiteralPath $dir -File | Sort-Object Name)) {
+            if ($file.Extension -ne '.dll' -and ($hosted -or $file.Extension -ne '.asi')) { continue }
+            if ($file.Name -match '[=,]|^[#;]') { throw 'Mod filenames must not contain separators.' }
+            if (!$rules.Contains($file.Name)) { $rules[$file.Name] = @($true,'') }
+        }
+    }
+    $rules
+}
+
+function Show-ModOrder {
+    $path = "$Root\mods\order.ini"
+    try { $rules = Get-ModRules $path @("$Root\mods","$Bin\mods","$env:LOCALAPPDATA\jaxe\mods") }
+    catch { Show-Msg $_.Exception.Message 'OK' 'Warning' | Out-Null; return }
+    if (!$rules.Count) { Show-Msg 'No directly loaded DLL or ASI mods found.' | Out-Null; return }
+    $dlg = New-UiDialog (TL 'tool.Mod Order' 'Mod Order') 640
+    $stack = New-Stack
+    [void]$dlg.Body.Children.Add($stack)
+    [void]$stack.Children.Add((New-Tb (TL 'tooldesc.Mod Order' 'Check mods to load. Enter prerequisite filenames separated by commas. Use the arrows to change order.') -Wrap))
+    $list = New-Object Windows.Controls.ListBox
+    $dlg.Win.Tag = @{ List = $list; Path = $path }
+    $list.Height = 270
+    $list.Margin = '0,12,0,0'
+    foreach ($name in $rules.Keys) {
+        $row = New-Stack 'Horizontal'
+        $check = New-Object Windows.Controls.CheckBox
+        $check.Content = $name
+        $check.IsChecked = $rules[$name][0]
+        $check.Width = 245
+        $deps = New-Object Windows.Controls.TextBox
+        $deps.Width = 285
+        $deps.Text = $rules[$name][1]
+        [void]$row.Children.Add($check)
+        [void]$row.Children.Add($deps)
+        [void]$list.Items.Add($row)
+    }
+    [void]$stack.Children.Add($list)
+    $list.SelectedIndex = 0
+    foreach ($delta in -1,1) {
+        $arrow = if ($delta -lt 0) { [char]0x2191 } else { [char]0x2193 }
+        $button = Add-DialogButton $dlg "$arrow" 'Btn' {
+            $list = [Windows.Window]::GetWindow($this).Tag.List
+            $old = $list.SelectedIndex
+            $new = $old + $this.Tag
+            if ($old -lt 0 -or $new -lt 0 -or $new -ge $list.Items.Count) { return }
+            $row = $list.SelectedItem
+            $list.Items.RemoveAt($old)
+            $list.Items.Insert($new,$row)
+            $list.SelectedIndex = $new
+            $list.ScrollIntoView($row)
+        }
+        $button.Tag = $delta
+    }
+    [void](Add-DialogButton $dlg 'OK' 'Btn' {
+        $win = [Windows.Window]::GetWindow($this)
+        $lines = foreach ($row in $win.Tag.List.Items) {
+            $check = $row.Children[0]
+            $state = if ($check.IsChecked) { 'on' } else { 'off' }
+            $deps = $row.Children[1].Text.Trim()
+            "$($check.Content)=$state" + $(if ($deps) { ",$deps" })
+        }
+        try { Write-ProfileRecord $win.Tag.Path ($lines -join [Environment]::NewLine); $win.Close() }
+        catch { Show-Msg $_.Exception.Message 'OK' 'Warning' | Out-Null }
+    })
+    [void]$dlg.Win.ShowDialog()
+}
+
 function Add-Tool([string]$group, [string]$glyph, [string]$caption, [string]$desc, [scriptblock]$action) {
     $grid = Get-ToolGroup $group
     $b = New-Object Windows.Controls.Button; $b.Style = Sty 'TCard'; $b.Margin = '7'; $b.Tag = $action
@@ -16612,6 +16895,8 @@ Add-Tool 'Settings' 'E898' 'Export Bindings' 'Save a portable copy of the active
 Add-Tool 'Settings' 'E8B5' 'Import Bindings' 'Validate the profile and back up your controls before replacing them.' { Invoke-BindingTransfer -Import }
 
 Add-Tool 'Shaders' 'E945' 'Compile Shaders' "Prepare known shaders before playing to reduce stutter. The game still loads the cache at startup and may compile new shaders during play." { Read-Form; Save-Settings $s; Start-Compile; Update-Status $true }
+Add-Tool 'Shaders' 'EDA2' 'Cache Storage' 'Measure each cache and recycle one group. Pipeline lists stay intact.' { Show-CacheInventory }
+Add-Tool 'Mods and add-ons' 'E8FD' 'Mod Order' 'Check mods to load. Enter prerequisite filenames separated by commas. Use the arrows to change order.' { Show-ModOrder }
 Add-Tool 'Shaders' 'E73E' 'Repair Pipelines' "Check driver cache entries and set aside only damaged files. Keep translated shaders and pipeline lists." { Repair-Pipelines }
 Add-Tool 'Shaders' 'E90F' 'Fix Shaders' "For graphics glitches or crashes on load. Moves the entire cache to a backup. Rebuilding it can use more disk space." { Reset-Shaders; Update-Status $true }
 Add-Tool 'Shaders' 'E8B7' 'Shader Cache Folder' "Move the entire cache, including shaders and decoded game data, to another drive without recompiling. The default folder is %LOCALAPPDATA%\jaxe\cache." {

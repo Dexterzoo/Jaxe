@@ -115,6 +115,7 @@ pub fn load_mods() {
     let mut seen_names: HashSet<String> = HashSet::new();
     let mut dlls: Vec<PathBuf> = Vec::new();
 
+    let order = dirs.first().map(|dir| dir.join("order.ini"));
     for dir in dirs {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
@@ -146,20 +147,122 @@ pub fn load_mods() {
         }
     }
 
-    for dll in dlls {
+    let rules = match order.map(std::fs::read_to_string).transpose() {
+        Ok(v) => v.unwrap_or_default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            tracing::warn!(%e,"mod order unreadable, skipping mods");
+            return;
+        }
+    };
+    load_ordered(&dlls, &rules, |dll| {
         let name = dll
             .file_stem()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        match load_library(&dll) {
+        match load_library(dll) {
             Ok(()) => {
                 tracing::info!(mod_name = %name, path = %dll.display(), "mod loaded");
                 eprintln!("Mod {name} loaded ({}).", dll.display());
+                true
             }
             Err(code) => {
                 tracing::warn!(mod_name = %name, path = %dll.display(), error = code, "mod failed to load");
                 eprintln!("Mod {name} did not load (Windows error {code}): running without it.");
+                false
+            }
+        }
+    });
+}
+
+/// Resolve only discovered files. A failed, disabled or circular prerequisite
+/// blocks every dependent. Independent mods keep list or discovery order.
+fn load_ordered(files: &[PathBuf], text: &str, mut load: impl FnMut(&std::path::Path) -> bool) {
+    use std::collections::HashMap;
+    let available: HashMap<_, _> = files
+        .iter()
+        .filter_map(|path| {
+            Some((
+                path.file_name()?.to_string_lossy().to_ascii_lowercase(),
+                path,
+            ))
+        })
+        .collect();
+    let mut keys = Vec::new();
+    let mut rules = HashMap::new();
+    let mut blocked = HashSet::new();
+    for line in text
+        .trim_start_matches(char::from_u32(0xfeff).unwrap())
+        .lines()
+        .map(str::trim)
+    {
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            continue;
+        }
+        let Some((name, rest)) = line.split_once('=') else {
+            tracing::warn!("invalid order.ini, skipping mods");
+            return;
+        };
+        let name = name.trim().to_ascii_lowercase();
+        let mut fields = rest.split(',').map(|v| v.trim().to_ascii_lowercase());
+        if fields.next().as_deref() != Some("on") || rules.contains_key(&name) {
+            blocked.insert(name.clone());
+        }
+        rules.insert(
+            name.clone(),
+            fields.filter(|n| !n.is_empty()).collect::<Vec<_>>(),
+        );
+        keys.push(name);
+    }
+    keys.extend(
+        files
+            .iter()
+            .filter_map(|path| Some(path.file_name()?.to_string_lossy().to_ascii_lowercase())),
+    );
+    let mut loaded = HashSet::new();
+    for key in keys {
+        let mut stack = vec![(key, false)];
+        while let Some((key, ready)) = stack.pop() {
+            if loaded.contains(&key) {
+                continue;
+            }
+            let Some(path) = available.get(&key) else {
+                continue;
+            };
+            let deps = rules.get(&key).map(Vec::as_slice).unwrap_or_default();
+            if !ready {
+                if !blocked.insert(key.clone()) {
+                    continue;
+                }
+                stack.push((key, true));
+                stack.extend(deps.iter().rev().map(|dep| (dep.clone(), false)));
+            } else if let Some(dep) = deps.iter().find(|dep| !loaded.contains(*dep)) {
+                tracing::warn!(%key,%dep,"mod prerequisite unavailable");
+            } else if load(path) {
+                loaded.insert(key);
             }
         }
     }
+}
+
+#[test]
+fn dependencies_precede_consumers_and_failures_block_only_dependents() {
+    let files = ["a.dll", "b.dll", "c.asi", "d.dll", "e.dll"].map(PathBuf::from);
+    let order = |s: &str| {
+        let mut seen = Vec::new();
+        load_ordered(&files, s, |path| {
+            seen.push(path.to_str().unwrap().to_owned());
+            !path.ends_with("d.dll")
+        });
+        seen
+    };
+    assert_eq!(order(""), ["a.dll", "b.dll", "c.asi", "d.dll", "e.dll"]);
+    assert_eq!(
+        order("C.asi=on,b.dll\na.dll=off\ne.dll=on,d.dll"),
+        ["b.dll", "c.asi", "d.dll"]
+    );
+    assert_eq!(
+        order("a.dll=on,b.dll\nb.dll=on,a.dll\nc.asi=on,missing.dll"),
+        ["d.dll", "e.dll"]
+    );
 }
