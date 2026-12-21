@@ -118,8 +118,8 @@ const SPRITE_DEF_MOVIE_DATA_OFFSET: usize = 0x20;
 const SPRITE_DEF_FRAME_COUNT_OFFSET: usize = 0x30;
 const MOVIE_DATA_LOAD_TASK_OFFSET: usize = 0x40;
 const LOAD_TASK_URL_OFFSET: usize = 0x48;
-/// Frame count of every 3-style prompt icon sprite (`0=Xbox, 1=PS, 2=KeyCaps, 3=Driving`).
-const AUTO_ICON_FRAMES: u32 = 4;
+/// Frame count of every 3-style prompt icon sprite (`0=Xbox, 1=PS, 2=KeyCaps, 3=Driving, 4=SnapGun, 5=Garage`).
+const AUTO_ICON_FRAMES: u32 = 6;
 
 /// Live 4-frame button icon sprites currently instantiated across all Scaleform
 /// movies, paired with their owning `MovieImpl*` so each sprite is only
@@ -672,7 +672,7 @@ unsafe fn is_our_icon_sprite(sprite: *mut c_void, title: &Title) -> bool {
     if unsafe { *(p_def as *const usize) } != title.sprite_def_vtable {
         return false;
     }
-    // Fast reject: 99%+ of sprites do not have exactly 4 frames.
+    // Fast reject: 99%+ of sprites do not have exactly [`AUTO_ICON_FRAMES`] frames.
     // SAFETY: `SpriteDef::FrameCount` (`u32`) at `+0x30`.
     let frames = unsafe { *(p_def.wrapping_add(SPRITE_DEF_FRAME_COUNT_OFFSET) as *const u32) };
     if frames != AUTO_ICON_FRAMES {
@@ -702,7 +702,7 @@ unsafe fn sprite_movie_impl(sprite: *mut c_void) -> usize {
     unsafe { *(as_root.wrapping_add(AS_ROOT_MOVIE_IMPL_OFFSET) as *const usize) }
 }
 
-/// Switches `sprite` to frame `want` (`0=Xbox, 1=PS, 2=KeyCaps, 3=Driving`) once Frame 0
+/// Switches `sprite` to frame `want` (`0=Xbox, 1=PS, 2=KeyCaps, 3=Driving, 4=SnapGun, 5=Garage`) once Frame 0
 /// has executed (`flags & 0x0020 != 0`) and the sprite is not unloaded.
 /// Returns `true` when `sprite` is now on `want`.
 ///

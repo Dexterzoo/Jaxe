@@ -40,6 +40,23 @@ pub enum Device {
 use std::sync::atomic::{AtomicU8, Ordering};
 static DRIVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static DEVICE: AtomicU8 = AtomicU8::new(Device::Xbox as u8);
+static SNAP_GUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The icon frame of the door snap gun step ([`visible_frame`]).
+pub const SNAP_GUN_FRAME: u32 = 4;
+/// The icon frame of the garage door break-in's step: the right stick's directions are the mouse.
+pub const GARAGE_FRAME: u32 = 5;
+static GARAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the garage door break-in's step is running: its right-stick prompts show the mouse.
+pub fn set_garage(active: bool) {
+    GARAGE.store(active, Ordering::Relaxed);
+}
+
+/// Whether the door snap gun's step is running: its left-stick prompts show the mouse.
+pub fn set_snap_gun(active: bool) {
+    SNAP_GUN.store(active, Ordering::Relaxed);
+}
 
 /// Publish input only. Movie objects are updated on the owning UI thread.
 pub fn select_device(device: Device) {
@@ -52,7 +69,11 @@ pub fn driving_keys(driving: bool) {
 
 pub fn visible_frame() -> u32 {
     let device = DEVICE.load(Ordering::Relaxed);
-    if device == Device::Keyboard as u8 && DRIVING.load(Ordering::Relaxed) {
+    if device == Device::Keyboard as u8 && SNAP_GUN.load(Ordering::Relaxed) {
+        SNAP_GUN_FRAME
+    } else if device == Device::Keyboard as u8 && GARAGE.load(Ordering::Relaxed) {
+        GARAGE_FRAME
+    } else if device == Device::Keyboard as u8 && DRIVING.load(Ordering::Relaxed) {
         3
     } else {
         u32::from(device)
@@ -362,19 +383,40 @@ fn mouse_label(
     modifier: &str,
     glyphs: &HashMap<char, Glyph>,
 ) -> Option<Vec<Contour>> {
+    mouse_glyph(controls, Stick::Right, Some(modifier), glyphs)
+}
+
+/// The stick a mouse picture's arrows are for. With no key on it the mouse steers it by itself: the
+/// left stick in the door snap gun's step ([`set_snap_gun`]), the right in the garage door's
+/// ([`set_garage`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stick {
+    Left,
+    Right,
+}
+
+fn mouse_glyph(
+    controls: &[PadControl],
+    stick: Stick,
+    modifier: Option<&str>,
+    glyphs: &HashMap<char, Glyph>,
+) -> Option<Vec<Contour>> {
     use PadControl as C;
+    // The mouse and its arrows are drawn above the middle, with room below for the key's label. With
+    // no label the mouse sits in the middle of the cap.
+    let down = if modifier.is_some() { 0 } else { MOUSE_CENTRE_DOWN_TWIPS };
     let mut arrows = Vec::new();
     for control in controls {
-        let (x, y) = match control {
-            C::RightStickUp => (0, -1),
-            C::RightStickDown => (0, 1),
-            C::RightStickLeft => (-1, 0),
-            C::RightStickRight => (1, 0),
+        let (x, y) = match (stick, control) {
+            (Stick::Right, C::RightStickUp) | (Stick::Left, C::LeftStickUp) => (0, -1),
+            (Stick::Right, C::RightStickDown) | (Stick::Left, C::LeftStickDown) => (0, 1),
+            (Stick::Right, C::RightStickLeft) | (Stick::Left, C::LeftStickLeft) => (-1, 0),
+            (Stick::Right, C::RightStickRight) | (Stick::Left, C::LeftStickRight) => (1, 0),
             _ => return None,
         };
         let point = |distance, side| Point {
             x: 640 + x * distance - y * side,
-            y: 410 + y * distance + x * side,
+            y: 410 + down + y * distance + x * side,
         };
         let base = if x == 0 { 260 } else { 230 };
         let tip = point(base + if x == 0 { 95 } else { 135 }, 0);
@@ -387,7 +429,7 @@ fn mouse_label(
             ],
         });
     }
-    let at = |x, y| Point { x, y };
+    let at = |x, y| Point { x, y: y + down };
     let line = |x, y| Edge::Line(at(x, y));
     let curve = |cx, cy, x, y| Edge::Curve {
         control: at(cx, cy),
@@ -407,9 +449,15 @@ fn mouse_label(
             curve(460, 185, 610, 185),
         ],
     });
-    arrows.extend(place_label(&[modifier], glyphs, 970.0, 320.0)?);
+    if let Some(modifier) = modifier {
+        arrows.extend(place_label(&[modifier], glyphs, 970.0, 320.0)?);
+    }
     Some(arrows)
 }
+
+/// How far the mouse is moved down to the cap's middle when it has no key label under it: the
+/// distance from the mouse's middle (410) to the cap's (half the cell).
+const MOUSE_CENTRE_DOWN_TWIPS: i32 = CELL_TWIPS / 2 - 410;
 
 /// The key cap: a rounded square, clockwise.
 fn cap() -> Contour {
@@ -658,6 +706,7 @@ fn read_icons(movie: &[u8]) -> Result<Icons<'_>, Refusal> {
 fn key_caps_bodies(
     icons: &[IconEntry],
     glyph: &dyn Fn(char) -> Option<Glyph>,
+    steered: Option<Stick>,
 ) -> Result<Vec<ShapeBody>, Refusal> {
     // The font is asked for each character once.
     let mut asked = HashSet::new();
@@ -685,9 +734,15 @@ fn key_caps_bodies(
         let Some(controls) = controls(icon.number) else {
             continue;
         };
-        let outline = MOUSE_STICK
-            .get()
-            .and_then(|modifier| mouse_label(controls, modifier, &glyphs))
+        // In a step's frame (the snap gun's, the garage door's) the directions of the stick the mouse
+        // steers are the mouse with no key; every other icon is the on-foot key cap.
+        let outline = steered
+            .and_then(|stick| mouse_glyph(controls, stick, None, &glyphs))
+            .or_else(|| {
+                MOUSE_STICK
+                    .get()
+                    .and_then(|modifier| mouse_label(controls, modifier, &glyphs))
+            })
             .or_else(|| label(&input_labels(controls)?, &glyphs));
         let Some(label) = outline.and_then(|outline| gfx::shape(*front, BLACK, &outline)) else {
             continue;
@@ -714,18 +769,20 @@ pub(crate) fn key_caps(
     glyph: &dyn Fn(char) -> Option<Glyph>,
 ) -> Result<Vec<u8>, Refusal> {
     let Icons { movie, icons } = read_icons(movie)?;
-    let bodies = key_caps_bodies(&icons, glyph)?;
+    let bodies = key_caps_bodies(&icons, glyph, None)?;
     if bodies.is_empty() {
         return Err(Refusal::NothingDrawn);
     }
     movie.replace_shapes(&bodies).ok_or(Refusal::Unreadable)
 }
 
-/// Builds a 4-frame dynamic icon movie:
+/// Builds a 6-frame dynamic icon movie:
 /// - Frame 0: original Xbox shapes (unchanged)
 /// - Frame 1: PlayStation symbols
 /// - Frame 2: Keyboard and mouse on foot
 /// - Frame 3: Keyboard and mouse while driving
+/// - Frame 4: Keyboard and mouse on foot with the left stick's directions as the mouse (the door snap gun)
+/// - Frame 5: Keyboard and mouse on foot with the right stick's directions as the mouse (the garage door)
 ///
 /// Paired with the `GFx::Sprite::AdvanceFrame` vtable hook so active prompts
 /// switch live mid-game based on the last active input device.
@@ -739,19 +796,21 @@ pub(crate) fn auto_movie(
 ) -> Result<Vec<u8>, Refusal> {
     let Icons { movie, icons } = read_icons(movie)?;
     let ps_bodies = playstation::playstation_bodies(&movie, &icons, glyph);
-    let kb_bodies = key_caps_bodies(&icons, glyph)?;
+    let kb_bodies = key_caps_bodies(&icons, glyph, None)?;
     if ps_bodies.is_empty() && kb_bodies.is_empty() {
         return Err(Refusal::NothingDrawn);
     }
 
     // Keep the original icon number even in a vehicle. Swapping icon numbers
     // would leave a different controller action visible after switching back.
-    let driving = drawing_driving(true, || key_caps_bodies(&icons, glyph))?;
+    let driving = drawing_driving(true, || key_caps_bodies(&icons, glyph, None))?;
+    let snap_gun = key_caps_bodies(&icons, glyph, Some(Stick::Left))?;
+    let garage = key_caps_bodies(&icons, glyph, Some(Stick::Right))?;
     let used = movie.used_ids();
     let mut ids = (1..=u16::MAX).filter(|id| !used.contains(id));
     let mut extra_shapes = Vec::new();
     let mut sprite_frames = HashMap::<u16, Vec<_>>::new();
-    for bodies in [ps_bodies, kb_bodies, driving] {
+    for bodies in [ps_bodies, kb_bodies, driving, snap_gun, garage] {
         let mut replacements = HashMap::with_capacity(bodies.len());
         for body in bodies {
             let id = ids.next().ok_or(Refusal::Unreadable)?;
@@ -980,6 +1039,111 @@ mod tests {
         assert!(super::mouse_label(controls(26).unwrap(), "Alt", &squares("A")).is_none());
     }
 
+    #[test]
+    fn snap_gun_mouse_is_the_left_sticks_directions_with_no_key_on_it() {
+        let glyphs = squares("Alt");
+        for (number, arrows) in [
+            (12, 1),
+            (13, 1),
+            (14, 1),
+            (15, 1),
+            (17, 4),
+            (18, 2),
+            (19, 2),
+            (20, 4),
+        ] {
+            let controls = controls(number).unwrap();
+            let outline = super::mouse_glyph(controls, super::Stick::Left, None, &glyphs).unwrap();
+            // One arrow per direction and the mouse body; no label glyphs.
+            assert_eq!(outline.len(), arrows + 1, "icon {number}");
+            assert!(super::gfx::shape(1, super::BLACK, &outline).is_some());
+            // The mouse is in the middle of the cap, with the key label's room given up.
+            let body = outline.last().unwrap();
+            let (low, high) = body
+                .points()
+                .fold((i32::MAX, i32::MIN), |(l, h), p| (l.min(p.y), h.max(p.y)));
+            assert!(
+                ((low + high) / 2 - 640).abs() <= 2,
+                "icon {number}: the mouse's middle is {}",
+                (low + high) / 2
+            );
+            let (left, right) = body
+                .points()
+                .fold((i32::MAX, i32::MIN), |(l, h), p| (l.min(p.x), h.max(p.x)));
+            assert!(((left + right) / 2 - 640).abs() <= 2, "icon {number}");
+            assert!(
+                outline
+                    .iter()
+                    .flat_map(Contour::points)
+                    .all(|p| (50..1230).contains(&p.x) && (50..1230).contains(&p.y)),
+                "icon {number}"
+            );
+            // The right stick's mouse for the same icon is not drawn, and the other way round.
+            assert!(super::mouse_label(controls, "Alt", &glyphs).is_none());
+        }
+        // The stick click is another action; the right stick and buttons are not the snap gun's.
+        for number in [16, 21, 26, 30, 37] {
+            assert!(super::mouse_glyph(controls(number).unwrap(), super::Stick::Left, None, &glyphs).is_none());
+        }
+    }
+
+    #[test]
+    fn garage_mouse_is_the_right_sticks_directions_with_no_key_and_in_the_middle() {
+        let glyphs = squares("Alt");
+        for (number, arrows) in [(21, 1), (22, 1), (23, 1), (24, 1), (26, 4), (27, 2), (28, 2), (29, 4)]
+        {
+            let controls = controls(number).unwrap();
+            let outline = super::mouse_glyph(controls, super::Stick::Right, None, &glyphs).unwrap();
+            // One arrow per direction and the mouse body; no label glyphs.
+            assert_eq!(outline.len(), arrows + 1, "icon {number}");
+            let body = outline.last().unwrap();
+            let (low, high) = body
+                .points()
+                .fold((i32::MAX, i32::MIN), |(l, h), p| (l.min(p.y), h.max(p.y)));
+            assert!(((low + high) / 2 - 640).abs() <= 2, "icon {number}");
+            // The left stick's mouse for the same icon is not drawn.
+            assert!(super::mouse_glyph(controls, super::Stick::Left, None, &glyphs).is_none());
+        }
+        // The stick click and the left stick are not the garage door's.
+        for number in [12, 17, 25, 30] {
+            assert!(super::mouse_glyph(controls(number).unwrap(), super::Stick::Right, None, &glyphs).is_none());
+        }
+    }
+
+    #[test]
+    fn the_garage_frame_follows_the_same_rules_as_the_snap_gun_frame() {
+        use super::{
+            Device, GARAGE_FRAME, SNAP_GUN_FRAME, select_device, set_garage, set_snap_gun,
+            visible_frame,
+        };
+        select_device(Device::Keyboard);
+        set_garage(true);
+        assert_eq!(visible_frame(), GARAGE_FRAME);
+        select_device(Device::PlayStation);
+        assert_eq!(visible_frame(), Device::PlayStation as u32);
+        select_device(Device::Keyboard);
+        set_snap_gun(true);
+        assert_eq!(visible_frame(), SNAP_GUN_FRAME);
+        set_snap_gun(false);
+        set_garage(false);
+        assert_eq!(visible_frame(), Device::Keyboard as u32);
+    }
+
+    #[test]
+    fn the_snap_gun_frame_is_shown_only_for_mouse_and_keyboard_prompts() {
+        use super::{Device, SNAP_GUN_FRAME, select_device, set_snap_gun, visible_frame};
+        select_device(Device::Keyboard);
+        set_snap_gun(true);
+        assert_eq!(visible_frame(), SNAP_GUN_FRAME);
+        select_device(Device::PlayStation);
+        assert_eq!(visible_frame(), Device::PlayStation as u32);
+        select_device(Device::Xbox);
+        assert_eq!(visible_frame(), Device::Xbox as u32);
+        select_device(Device::Keyboard);
+        set_snap_gun(false);
+        assert_eq!(visible_frame(), Device::Keyboard as u32);
+    }
+
     /// A square glyph for each character of `text`.
     fn squares(text: &str) -> HashMap<char, Glyph> {
         text.chars()
@@ -1075,7 +1239,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_movie_packs_xbox_playstation_and_keycaps_into_four_frames() {
+    fn auto_movie_packs_xbox_playstation_keycaps_and_the_two_steps_into_six_frames() {
         let mut icons = known_icons();
         // Unknown icon keeps 1 frame and original picture.
         icons.push((3, vec![1, 2]));
@@ -1098,21 +1262,21 @@ mod tests {
             );
         }
 
-        // Every known icon sprite must now have 4 frames (Xbox/PS/on foot/driving);
+        // Every known icon sprite must now have 6 frames (Xbox/PS/on foot/driving/snap gun/garage);
         // the unknown icon stays 1 frame.
-        let mut four_frame_sprites = 0usize;
+        let mut six_frame_sprites = 0usize;
         let mut one_frame_sprites = 0usize;
         for sprite in parsed.sprites().expect("auto movie sprites must parse") {
             let max_frame = sprite.placements.iter().map(|p| p.frame).max().unwrap_or(0);
-            if max_frame == 3 {
-                four_frame_sprites += 1;
+            if max_frame == 5 {
+                six_frame_sprites += 1;
             } else if max_frame == 0 {
                 one_frame_sprites += 1;
             } else {
                 panic!("unexpected max frame {max_frame} for sprite {}", sprite.id);
             }
         }
-        assert_eq!(four_frame_sprites, ICONS.len());
+        assert_eq!(six_frame_sprites, ICONS.len());
         assert_eq!(one_frame_sprites, 1);
     }
 

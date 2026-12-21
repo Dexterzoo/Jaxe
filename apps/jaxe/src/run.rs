@@ -369,6 +369,9 @@ pub fn run(
     // Safe-drill detection, for gradual mouse and keyboard triggers while drilling.
     // SAFETY: as above.
     unsafe { jaxe_hle::drillhook::install(&hash, image.base()) };
+    // Mouse steering and mouse prompts for the snap gun, garage door, safe and trunk break-ins.
+    // SAFETY: as above.
+    unsafe { jaxe_hle::snapgun::install(&hash, image.base()) };
     // Waking the title's job workers at its main thread's joins (`JAXE_JOIN_WAKE`, off by default).
     // SAFETY: as above.
     unsafe { jaxe_hle::joinwake::install(&hash, image.base()) };
