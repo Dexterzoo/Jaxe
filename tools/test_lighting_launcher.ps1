@@ -173,6 +173,18 @@ $Defaults.Extra = ''
 $Defaults.FrameRate = '60'
 $Defaults.CompileThreads = 'Few'
 $defaultLaunch = Get-Launch $hw $Defaults
+if ($defaultLaunch.Env.Contains('JAXE_MOTION_DENOISE')) { throw 'Motion filter enabled without opt-in' }
+$Defaults.Extra = 'JAXE_MOTION_DENOISE=1'
+$motion = Get-Launch $hw $Defaults
+if ($motion.Env.JAXE_MOTION_DENOISE -ne '1' -or $motion.Env.JAXE_RADEON_LIGHTING) {
+    throw 'Motion filter must be selectable without Radeon lighting'
+}
+$Defaults.Extra = 'JAXE_RADEON_LIGHTING=1;JAXE_MOTION_DENOISE=1'
+$motion = Get-Launch $hw $Defaults
+if ($motion.Env.JAXE_MOTION_DENOISE -ne '1' -or $motion.Env.JAXE_IRRADIANCE_GUARD -ne '1') {
+    throw 'Motion filter lost the Radeon irradiance guard'
+}
+$Defaults.Extra = ''
 if (!$defaultLaunch.LightingDefault -and ($defaultLaunch.Env.JAXE_RADEON_LIGHTING -or $defaultLaunch.Env.JAXE_IRRADIANCE_GUARD)) {
     throw 'Unexpected lighting profile on default launch'
 }

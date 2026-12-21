@@ -236,9 +236,9 @@ fn replacements() {
         &repo.join("shaders").join("replace").join("finalgather"),
         &repo.join("target").join("shader-replace").join("finalgather-static"),
     );
-    radeon_lighting(
+    lighting_variants(
         &repo.join("shaders").join("replace"),
-        &repo.join("target").join("shader-replace").join("radeon-lighting"),
+        &repo.join("target").join("shader-replace"),
     );
     // Variants read in place of a replacement by a launch switch (the final pass with the title's vignette:
     // JAXE_VIGNETTE=on).
@@ -255,10 +255,9 @@ fn replacements() {
     );
 }
 
-/// Ship just the eleven different programs used during normal play. Reuse
-/// the release's other shaders and sidecars, including the fixed triangle
-/// reads in both gather shaders. Keep the existing experiments untouched.
-fn radeon_lighting(src: &Path, out: &Path) {
+/// Keep optional temporal filters separate from the standard and Radeon packs.
+fn lighting_variants(src: &Path, root: &Path) {
+    let out = root.join("radeon-lighting");
     println!("cargo:rerun-if-env-changed=JAXE_LIGHTING_DXC");
     let compiler = dxc();
     // The RX 9070 XT capture used a newer DXC for these four shadows.
@@ -272,11 +271,10 @@ fn radeon_lighting(src: &Path, out: &Path) {
     let stamp_path = out.parent().unwrap().with_file_name("radeon-compilers.txt");
     let compilers = format!("{compiler:?}\n{shadow_compiler:?}");
     let changed = std::fs::read_to_string(&stamp_path).ok().as_ref() != Some(&compilers);
-    let build = |dxc: &Path, folder: &str, hash: &str, variant: &str, flags: &[&str]| {
+    let compile_variant = |dxc: &Path, folder: &str, hash: &str, dest: &Path, flags: &[&str]| {
         let path = src.join(folder).join(format!("{hash}.compute.hlsl"));
         assert!(path.is_file(), "missing {}", path.display());
-        let dest = out.join(variant);
-        std::fs::create_dir_all(&dest).expect("create Radeon lighting folder");
+        std::fs::create_dir_all(dest).expect("create lighting variant folder");
         let to = dest.join(format!("{hash}.compute.dxil"));
         let stamp = modified(&path).max(newest).max(modified(dxc));
         if !changed && modified(&to).is_some_and(|made| Some(made) >= stamp)
@@ -285,6 +283,22 @@ fn radeon_lighting(src: &Path, out: &Path) {
             return;
         }
         compile(dxc, src, &path, &to, "cs_6_6", flags).unwrap_or_else(|e| panic!("{e}"));
+    };
+    let motion = root.join("motion-denoise");
+    let temporal = "34fb51b8a0312e82";
+    let filter = "JAXE_MOTION_DENOISE=1";
+    let clear = "JAXE_GI_HALF_CLEAR=1";
+    compile_variant(&compiler, "fast-cs", temporal, &motion.join("fast"), &[filter]);
+    compile_variant(&compiler, "lighting-history", temporal, &motion, &[filter, clear]);
+    compile_variant(
+        &compiler,
+        "lighting-history",
+        temporal,
+        &motion.join("stability"),
+        &[filter, clear, "JAXE_LIGHTING_STATS=1", "JAXE_IRRADIANCE_GUARD=1"],
+    );
+    let build = |dxc: &Path, folder: &str, hash: &str, variant: &str, flags: &[&str]| {
+        compile_variant(dxc, folder, hash, &out.join(variant), flags);
     };
     for hash in [
         "4e816e1ef600ddcf",

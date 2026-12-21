@@ -625,6 +625,102 @@ fn rx6000_incomplete_or_custom_shadows_keep_the_entire_original_set() {
     std::fs::remove_dir_all(temp).unwrap();
 }
 
+// Only replace the temporal pass. Keep the selected variant (including its
+// guarded companion) intact on missing files, custom overrides or old packs.
+const MOTION_DIR: &str = "motion-denoise";
+
+fn motion_denoise(dir: &Path, files: &mut Files, guard: bool) -> Result<(), String> {
+    let hash = crate::lighting_probe::guard::TEMPORAL;
+    let key = (hash.to_owned(), "compute");
+    let name = format!("{hash}.compute.dxil");
+    let selected = files.get(&key);
+    let fast = selected.is_some_and(|f| f.path == dir.join("fast-cs").join(&name));
+    if let Some(f) = selected {
+        let lighting = dir.join("radeon-lighting").join("lighting-history").join(&name);
+        if (!fast && f.path != lighting) || !f.views.is_empty() || f.interface.is_some()
+            || f.heap || (f.measured.is_some() && !guard)
+        {
+            return Err("custom temporal shader or diagnostic counters selected".into());
+        }
+    }
+    let mut folder = dir.join(MOTION_DIR);
+    // Package 3 normally translates this pass. Its standard sibling supplies
+    // the same bindless interface, without changing any RX ray shaders.
+    if dir.file_name().is_some_and(|n| n == "shader-replace-rx6000")
+        && selected.is_none() && !folder.exists()
+    {
+        folder = dir.with_file_name("shader-replace").join(MOTION_DIR);
+    }
+    if fast && !guard {
+        folder.push("fast");
+    }
+    let (_, mut filter) = load(&folder.join(&name))?;
+    if guard {
+        let (_, guarded) = load(&folder.join("stability").join(&name))?;
+        filter.measured = Some(Box::new(guarded));
+    }
+    tracing::info!(hash, guard, file = %filter.path.display(), "motion denoise selected");
+    files.insert(key, filter);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires cargo build -p jaxe and JAXE_TEST_SHADER_PACK pointing to target"]
+fn motion_denoise_keeps_the_selected_temporal_path_and_falls_back_atomically() {
+    let source = PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_PACK").unwrap())
+        .join("shader-replace");
+    let temp = std::env::temp_dir().join(format!("jaxe-motion-{}", std::process::id()));
+    std::fs::create_dir(&temp).unwrap();
+    let dir = temp.join("shader-replace");
+    let name = "34fb51b8a0312e82.compute.dxil";
+    let key = (crate::lighting_probe::guard::TEMPORAL.to_owned(), "compute");
+    let copy = |folder: &str| {
+        let path = dir.join(folder).join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::copy(source.join(folder).join(name), &path).unwrap();
+        path
+    };
+    let default = copy(MOTION_DIR);
+    let fast = copy("motion-denoise/fast");
+    let original = copy("fast-cs");
+    let base = copy("radeon-lighting/lighting-history");
+    let mut files = Files::new();
+    motion_denoise(&dir, &mut files, false).unwrap();
+    assert_eq!(files[&key].path, default);
+    assert_eq!(files[&key].bindings, load(&base).unwrap().1.bindings);
+
+    files.clear();
+    let rx = temp.join("shader-replace-rx6000");
+    motion_denoise(&rx, &mut files, false).unwrap();
+    assert_eq!(files[&key].path, default);
+
+    files.insert(key.clone(), load(&original).unwrap().1);
+    motion_denoise(&dir, &mut files, false).unwrap();
+    assert_eq!(files[&key].path, fast);
+    assert_eq!(files[&key].bindings, load(&original).unwrap().1.bindings);
+    assert_ne!(files[&key].bytes, load(&original).unwrap().1.bytes);
+
+    files.insert(key.clone(), load(&base).unwrap().1);
+    assert!(motion_denoise(&dir, &mut files, true).is_err());
+    assert_eq!(files[&key].path, base);
+    let guarded = copy("motion-denoise/stability");
+    motion_denoise(&dir, &mut files, true).unwrap();
+    assert_eq!(files[&key].path, default);
+    assert_eq!(files[&key].measured.as_ref().unwrap().path, guarded);
+
+    let mut custom = load(&base).unwrap().1;
+    custom.path = dir.join(name);
+    files.insert(key.clone(), custom);
+    assert!(motion_denoise(&dir, &mut files, false).is_err());
+    assert_eq!(files[&key].path, dir.join(name));
+
+    files.insert(key.clone(), load(&original).unwrap().1);
+    std::fs::write(&fast, b"broken").unwrap();
+    assert!(motion_denoise(&dir, &mut files, false).is_err());
+    assert_eq!(files[&key].path, original);
+    std::fs::remove_dir_all(temp).unwrap();
+}
+
 fn read(dir: &Path) -> Result<(Files, bool), String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
@@ -924,6 +1020,11 @@ fn read(dir: &Path) -> Result<(Files, bool), String> {
                 Err(why) => tracing::warn!(hash, %why, "lighting counters unavailable, using normal shader"),
             }
         }
+    }
+    if std::env::var("JAXE_MOTION_DENOISE").as_deref() == Ok("1")
+        && let Err(why) = motion_denoise(dir, &mut files, crate::lighting_probe::guard::enabled())
+    {
+        tracing::warn!(%why, "motion denoise unavailable, keeping previous temporal shader");
     }
     if radeon {
         let guarded = files
@@ -1318,6 +1419,15 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 /// declares added to the interface. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
     let file = file(hash, stage)?;
+    if hash == crate::lighting_probe::guard::TEMPORAL
+        && file.path.ancestors().take(3).any(|p| p.file_name().is_some_and(|n| n == MOTION_DIR))
+    {
+        use jaxe_shader::emit::{view_heap_limit, view_title_limit};
+        if view_heap_limit() != 999999 || view_title_limit() != 606782 {
+            tracing::warn!(hash, "motion denoise requires standard descriptor limits, using translation");
+            return None;
+        }
+    }
     if matches!(file.path.parent().and_then(Path::file_name).and_then(|s| s.to_str()),
         Some("finalgather" | "finalgather-static" | "lighting-history")) {
         use jaxe_shader::emit::{host_is_amd_vendor, view_heap_limit, view_title_limit};
