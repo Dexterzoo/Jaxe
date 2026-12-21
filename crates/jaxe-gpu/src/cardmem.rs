@@ -395,7 +395,14 @@ pub(crate) fn may_place(bytes: u64) -> bool {
         }
         return may;
     }
-    reserve_placement(&PLACED_SINCE, f.used, place_limit(f).saturating_sub(sample.copy_growth()), bytes)
+    let limit = if auto::enabled() {
+        // By default keep the live check through a settings reset. Use the same
+        // reserve as the streaming controller when frame generation is active.
+        place_limit(f).saturating_sub(auto::fg_reserve())
+    } else {
+        place_limit(f)
+    };
+    reserve_placement(&PLACED_SINCE, f.used, limit.saturating_sub(sample.copy_growth()), bytes)
 }
 
 const RESET_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
@@ -406,10 +413,15 @@ static PLACED_SINCE_RESET: AtomicU64 = AtomicU64::new(0);
 /// The title's frame reset (`crate::dlss::resetting`): after the first, copies are placed by the use before it for
 /// [`RESET_GRACE`] ([`may_place`]).
 pub(crate) fn frame_reset() {
-    static OFF: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::var("JAXE_PLACE_AT_RESET").is_ok_and(|v| v.trim() == "0"));
+    static OVERRIDE: std::sync::LazyLock<Option<bool>> = std::sync::LazyLock::new(|| {
+        std::env::var("JAXE_PLACE_AT_RESET").ok().and_then(|v| match v.trim() {
+            "0" => Some(false),
+            "1" => Some(true),
+            _ => None,
+        })
+    });
     let n = RESETS.fetch_add(1, Relaxed) + 1;
-    if n < 2 || *OFF {
+    if n < 2 || !OVERRIDE.unwrap_or_else(|| !auto::enabled()) {
         return;
     }
     let sample = look();

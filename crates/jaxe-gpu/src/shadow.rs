@@ -1920,7 +1920,13 @@ pub(crate) fn reclaim_pressure() {
     let Some(f) = crate::cardmem::figures() else {
         return;
     };
-    let mut left = pressure_limit(f.used, f.target());
+    // Give cold, reproducible copies a head start on texture reductions.
+    let target = if crate::cardmem::auto::enabled() {
+        f.target().saturating_sub((128 << 20) + crate::cardmem::auto::fg_reserve())
+    } else {
+        f.target()
+    };
+    let mut left = pressure_limit(f.used, target);
     if left == 0 || !crate::host::host_ram_ok() {
         return;
     }

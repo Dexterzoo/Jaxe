@@ -1339,7 +1339,7 @@ fn sweep() {
 /// `JAXE_OVERBUDGET_RECLAIM=0` turns it off (on by default; ported from a fork of this layer,
 /// GPL-3.0-or-later): while the card's use is above its budget, the buffer
 /// pools give back empty heaps. Auto can start earlier at a profile-specific interval.
-fn trim_empty_heaps_over_budget(now: u64) {
+pub(crate) fn trim_empty_heaps_over_budget(now: u64) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let on = *ON.get_or_init(|| {
         let on = !std::env::var("JAXE_OVERBUDGET_RECLAIM").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"));
@@ -1352,19 +1352,27 @@ fn trim_empty_heaps_over_budget(now: u64) {
     let Some(f) = crate::cardmem::figures() else {
         return;
     };
-    if f.budget == 0 || (f.used <= f.budget && crate::cardmem::auto::level() == 0) {
+    let urgent = crate::cardmem::auto::take_urgent_trim() && f.target() != 0 && f.used >= f.target();
+    if f.budget == 0 {
         return;
     }
+    // A card-only request must never postpone the regular sweep of all pools.
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if now < LAST.load(Ordering::Relaxed) + crate::cardmem::auto::trim_ms() {
+    let level = crate::cardmem::auto::level();
+    let regular = (f.used > f.budget || level != 0)
+        && now.saturating_sub(LAST.load(Ordering::Relaxed)) >= crate::cardmem::auto::trim_ms();
+    if !urgent && !regular {
         return;
     }
-    LAST.store(now, Ordering::Relaxed);
-    let idle = if f.used > f.budget || crate::cardmem::auto::level() >= 3 { 0 } else { 1000 };
-    let (heaps, bytes) = crate::heaps::trim_empty(now, idle);
+    if regular {
+        LAST.store(now, Ordering::Relaxed);
+    }
+    let idle = if f.used > f.budget || level >= 3 { 0 } else { 1000 };
+    let (heaps, bytes) = crate::heaps::trim_empty(now, regular.then_some(idle), urgent);
     crate::cardmem::auto::released(bytes);
-    if heaps > 0 {
+    if urgent || heaps > 0 {
         tracing::info!(
+            urgent,
             "card memory: above trim threshold, {heaps} empty pool heaps given back ({} MB); used {} / budget {} MB",
             bytes >> 20,
             f.used >> 20,

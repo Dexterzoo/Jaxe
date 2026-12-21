@@ -551,14 +551,21 @@ fn retire(kind: usize, heap: Heap) {
     }
 }
 
-/// Releases every empty heap across all buffer pools instead of keeping one
-/// spare per kind (`JAXE_OVERBUDGET_RECLAIM`, the card over its budget).
+/// The regular sweep releases empty heaps after their idle interval. An urgent
+/// request can also release empty card heaps between sweeps or before that interval.
 /// Ported from a fork of this layer, GPL-3.0-or-later.
-pub(crate) fn trim_empty(now: u64, min_idle_ms: u64) -> (usize, u64) {
+pub(crate) fn trim_empty(now: u64, regular_idle_ms: Option<u64>, urgent: bool) -> (usize, u64) {
     let mut released = Vec::new();
     {
         let mut pools = pools();
         for (kind, pool) in pools.iter_mut().enumerate() {
+            let min_idle_ms = if urgent && is_card_kind(kind) {
+                0
+            } else if let Some(idle) = regular_idle_ms {
+                idle
+            } else {
+                continue;
+            };
             for (i, slot) in pool.heaps.iter_mut().enumerate() {
                 // Keep recently returned upload and card heaps warm on early trims.
                 if pool.spare.is_some_and(|(index, since)| {

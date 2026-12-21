@@ -230,7 +230,12 @@ pub(crate) fn settle(resource: &ID3D12Resource) {
     }
 }
 
+// Only time an actual residency fence. A GPU queue wait is asynchronous and
+// its submission time says nothing about the time it took to page a texture.
 fn wait_for(fence: &ID3D12Fence, value: u64) {
+    if crate::cardmem::auto::enabled() && timed_wait(fence, value) {
+        return;
+    }
     // SAFETY: a null event waits synchronously. On failure, poll until
     // completion or device removal (GetCompletedValue returns u64::MAX).
     unsafe {
@@ -243,6 +248,110 @@ fn wait_for(fence: &ID3D12Fence, value: u64) {
             }
         }
     }
+}
+
+/// Report one missed 50 ms deadline while still waiting for the same fence.
+/// On an OS error fall back to the original synchronous path. A timeout never
+/// grants permission to use a texture.
+fn timed_wait(fence: &ID3D12Fence, value: u64) -> bool {
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+    use windows::core::Owned;
+
+    thread_local! {
+        // SAFETY: a new auto-reset event, owned by this thread.
+        static EVENT: Option<Owned<HANDLE>> = unsafe {
+            CreateEventW(None, false, false, None).ok().map(|h| Owned::new(h))
+        };
+    }
+    // SAFETY: the live paging fence remains referenced by this waiter. Recheck
+    // it after every wakeup, including a late signal from a previous use.
+    unsafe {
+        if fence.GetCompletedValue() >= value {
+            return true;
+        }
+        let Some(event) = EVENT.with(|e| e.as_deref().copied()) else {
+            return false;
+        };
+        if fence.SetEventOnCompletion(value, event).is_err() {
+            return false;
+        }
+        let mut timeout = 50;
+        while fence.GetCompletedValue() < value {
+            match WaitForSingleObject(event, timeout) {
+                WAIT_OBJECT_0 => {}
+                WAIT_TIMEOUT if timeout == 50 && fence.GetCompletedValue() < value => {
+                    crate::cardmem::auto::paging_stall();
+                    timeout = 1000;
+                }
+                WAIT_TIMEOUT => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+}
+
+/// Hold a real fence open through the timeout. A test budget simulates
+/// pressure without exhausting physical VRAM. Run in its own process.
+#[test]
+#[ignore = "D3D12, JAXE_TEST_VRAM_GB=8 and automatic memory management"]
+fn pending_fence_trims_only_empty_card_heaps_and_still_waits() {
+    use crate::{cardmem, heaps, host, hostmem::Pool};
+    use std::time::{Duration, Instant};
+
+    let h = host::host().expect("D3D12");
+    assert!(cardmem::auto::enabled());
+    let place = |kind, pool, state| {
+        heaps::buffer(&h.device, kind, pool, 65536, state, D3D12_RESOURCE_FLAG_NONE).unwrap()
+    };
+    let live = place(heaps::Kind::Card, Pool::Bind, D3D12_RESOURCE_STATE_COMMON);
+    drop(place(heaps::Kind::CardTilesFixed, Pool::RayTracing, D3D12_RESOURCE_STATE_COMMON));
+    drop(place(heaps::Kind::Upload, Pool::Upload, D3D12_RESOURCE_STATE_GENERIC_READ));
+    let before = heaps::counts();
+    assert!(before[3] >= 3);
+    cardmem::ask(Some(257 << 20));
+    std::thread::sleep(Duration::from_millis(60)); // expire the cached DXGI sample
+    let f = cardmem::figures().unwrap();
+    assert!(f.target() > 0 && f.used >= f.target());
+    // SAFETY: the isolated test owns this fence. Simulate a residency
+    // completion with a CPU signal instead of delaying actual driver work.
+    let fence = unsafe { h.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE).unwrap() };
+    paging().pending.push(Pending {
+        resource: live.clone(), fence: fence.clone(), value: 1, waited: Vec::new(),
+    });
+    PENDING.store(1, Ordering::Release);
+    host::trim_empty_heaps_over_budget(1);
+    assert_eq!(heaps::counts(), before);
+    std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| settle(&live));
+        let start = Instant::now();
+        while cardmem::auto::level() == 0 && start.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(1));
+            cardmem::auto::tick(1); // before the first periodic sample
+        }
+        let blocked = !waiter.is_finished();
+        host::trim_empty_heaps_over_budget(1);
+        // SAFETY: release the test waiter even if the policy failed to trigger.
+        unsafe { fence.Signal(1).unwrap() };
+        waiter.join().unwrap();
+        assert!(blocked);
+    });
+    assert_eq!(cardmem::auto::level(), 1);
+    assert_eq!(cardmem::texture_drop_for_band(3), 0);
+    assert_eq!(heaps::counts()[3], before[3] - 1);
+    assert!(!cardmem::auto::take_urgent_trim());
+
+    // Another paging signal at the regular sweep must not keep the unused
+    // upload heap alive indefinitely. The live resource must survive both.
+    cardmem::auto::paging_stall();
+    cardmem::auto::tick(1);
+    let due = cardmem::auto::trim_ms().max(host::now_ms() + 1000);
+    host::trim_empty_heaps_over_budget(due);
+    assert_eq!(heaps::counts()[3], before[3] - 2, "regular sweep must still release idle uploads");
+    assert!(!cardmem::auto::take_urgent_trim());
+    settle(&live);
+    assert_eq!(PENDING.load(Ordering::Acquire), 0);
 }
 
 /// For the host frame log: textures made resident asynchronously,

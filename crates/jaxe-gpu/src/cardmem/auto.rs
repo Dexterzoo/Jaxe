@@ -9,22 +9,22 @@ use std::sync::{
 
 static SIZE: AtomicU8 = AtomicU8::new(0);
 static LEVEL: AtomicU8 = AtomicU8::new(0);
+static PAGING_PENDING: AtomicBool = AtomicBool::new(false);
+static URGENT_TRIM: AtomicBool = AtomicBool::new(false);
 // Only memory pressure should prevent a full pool from growing. In particular,
 // a stream refusal can be a symptom of an excessively small pool.
 static BLOCK_POOL_GROWTH: AtomicBool = AtomicBool::new(false);
 static STALLS: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
 const MIB: u64 = 1 << 20;
-const CAPACITIES: [u8; 4] = [6, 8, 10, 12];
 
 fn profile(bytes: u64, discrete: bool) -> u8 {
-    if !discrete {
+    if !discrete || bytes == 0 {
         return 0;
     }
-    CAPACITIES
-        .into_iter()
-        .find(|&gb| bytes.abs_diff(u64::from(gb) << 30) <= 256 * MIB)
-        .unwrap_or(0)
+    // Some adapters report slightly less than the nominal capacity. For
+    // fractional sizes outside that tolerance, use the lower whole GiB tier.
+    (bytes.saturating_add(256 * MIB) >> 30).clamp(1, u64::from(u8::MAX)) as u8
 }
 
 pub(crate) fn init(bytes: u64, discrete: bool) {
@@ -32,7 +32,7 @@ pub(crate) fn init(bytes: u64, discrete: bool) {
     let policy_bytes = std::env::var("JAXE_TEST_VRAM_GB")
         .ok()
         .and_then(|v| v.trim().parse::<u8>().ok())
-        .filter(|n| CAPACITIES.contains(n))
+        .filter(|&n| n != 0)
         .map_or(bytes, |n| u64::from(n) << 30);
     let size = if std::env::var("JAXE_MEMORY_AUTO").is_ok_and(|v| {
         matches!(
@@ -46,7 +46,8 @@ pub(crate) fn init(bytes: u64, discrete: bool) {
     };
     SIZE.store(size, Relaxed);
     tracing::info!(
-        size, bytes, policy_bytes, discrete, target = ?super::target_pct().or_else(percent),
+        size, bytes, policy_bytes, discrete, adaptive = enabled(),
+        target = ?super::target_pct().or_else(percent),
         "automatic memory profile (0 inactive)"
     );
 }
@@ -59,15 +60,34 @@ pub(crate) fn pool_capacity(physical: u64) -> u64 {
 pub(crate) fn enabled() -> bool {
     SIZE.load(Relaxed) != 0
 }
+
+/// Extra room for transient FG allocations, in addition to what DXGI already counts.
+pub(crate) fn fg_reserve() -> u64 {
+    if crate::dlssfg::generated_each() != 0 || crate::xefg::active() {
+        256 * MIB
+    } else {
+        0
+    }
+}
+
+/// A descriptor writer may hold locks needed by the allocator. Only signal here.
+pub(crate) fn paging_stall() {
+    PAGING_PENDING.store(true, Relaxed);
+}
+
+pub(crate) fn take_urgent_trim() -> bool {
+    URGENT_TRIM.swap(false, Relaxed)
+}
+
 pub(crate) fn percent() -> Option<u64> {
     target_for(SIZE.load(Relaxed))
 }
 fn target_for(size: u8) -> Option<u64> {
     match size {
-        6 | 8 => Some(88),
-        10 => Some(90),
-        12 => Some(92),
-        _ => None,
+        0 => None,
+        1..=9 => Some(88),
+        10..=11 => Some(90),
+        12.. => Some(92),
     }
 }
 pub(crate) fn level() -> u8 {
@@ -88,9 +108,9 @@ pub(crate) fn trim_ms() -> u64 {
     match (level(), SIZE.load(Relaxed)) {
         (4, _) => 1000,
         (3, _) => 2000,
-        (1.., 6) => 2000,
-        (1.., 8) => 3000,
-        (1.., 12) => 8000,
+        (1.., 1..=6) => 2000,
+        (1.., 7..=9) => 3000,
+        (1.., 12..) => 8000,
         _ => 5000,
     }
 }
@@ -145,6 +165,26 @@ struct Control {
     since_restore: Option<u8>,
 }
 impl Control {
+    // A real paging wait with little room starts reclamation immediately.
+    // Repeated reports between samples must not skip straight to near textures.
+    fn paging_wait(&mut self, used: u64, target: u64) -> bool {
+        if target == 0 || used < target {
+            return false;
+        }
+        if self.level == 0 {
+            self.note_pressure();
+            self.level = 1;
+        }
+        self.cool = 0;
+        true
+    }
+
+    fn note_pressure(&mut self) {
+        if self.since_restore.take().is_some_and(|age| age <= 12) {
+            self.backoff = (self.backoff + 1).min(2);
+        }
+    }
+
     fn sample(&mut self, size: u8, signal: Option<Signals>) {
         let Some(s) = signal.filter(|s| s.budget > 0 && s.target > 0) else {
             self.hot = 0;
@@ -167,7 +207,7 @@ impl Control {
             0
         };
         // Give the managed pool its five two-second growth ticks first.
-        let hungry = self.starved >= if tight || host || size <= 8 { 2 } else { 12 };
+        let hungry = self.starved >= if tight || host || size < 10 { 2 } else { 12 };
         let emergency = over || self.stalled >= 2;
         let critical = s.free.is_some_and(|(_, commit)| commit < 512 * MIB);
         let limit = if emergency {
@@ -185,11 +225,9 @@ impl Control {
         if self.level < limit {
             self.cool = 0;
             self.hot = self.hot.saturating_add(1);
-            if self.level == 0 || emergency || critical || self.hot >= if size <= 8 { 1 } else { 2 }
+            if self.level == 0 || emergency || critical || self.hot >= if size < 10 { 1 } else { 2 }
             {
-                if self.since_restore.take().is_some_and(|age| age <= 12) {
-                    self.backoff = (self.backoff + 1).min(2);
-                }
+                self.note_pressure();
                 self.level = if emergency && (self.stalled >= 2 || critical) {
                     4
                 } else if critical {
@@ -238,28 +276,58 @@ fn due(last: &AtomicU64, now: u64) -> bool {
 pub(crate) fn tick(now: u64) {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let size = SIZE.load(Relaxed);
-    if size == 0 || !due(&LAST, now) {
+    if size == 0 {
         return;
     }
     static STATE: std::sync::LazyLock<Mutex<Control>> = std::sync::LazyLock::new(Default::default);
+    let regular = due(&LAST, now);
+    // VODKA-RDNA v1.4.2 (cardmem + residency) inspired the separate paging
+    // signal. Never consume a second's counters or advance recovery on a fast tick.
+    if PAGING_PENDING.load(Relaxed) && PAGING_PENDING.swap(false, Relaxed)
+        && !crate::pager::in_stream_pause()
+        && let Some(f) = super::figures()
+    {
+        let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if state.paging_wait(f.used, f.target()) {
+            STALLS.fetch_add(1, Relaxed);
+            LEVEL.store(state.level, Relaxed);
+            if !URGENT_TRIM.swap(true, Relaxed) {
+                tracing::info!(used_mb = f.used >> 20, target_mb = f.target() >> 20,
+                    "adaptive VRAM: paging wait, requesting empty card heaps");
+            }
+        }
+    }
+    if !regular {
+        return;
+    }
     let (room, budget, growing) = crate::pager::take_refusals();
     let stalls = STALLS.swap(0, Relaxed);
     let sample = super::look();
     let signal = sample
         .figures
         .filter(|_| !crate::pager::in_stream_pause())
-        .map(|f| {
-            Signals {
-                budget: f.budget,
-                used: f.used,
-                target: f.target(),
-                refused: 0,
-                stalls,
-                free: crate::host::memory_headroom(),
-                shared: sample.shared,
-            }
-            .with_refusals(room, budget, growing)
+        .map(|f| Signals {
+            budget: f.budget,
+            used: f.used,
+            target: f.target(),
+            refused: 0,
+            stalls,
+            free: crate::host::memory_headroom(),
+            shared: sample.shared,
         });
+    // Larger cards publish the worker's growth decision via take_refusals.
+    let growing = if size < 10 {
+        crate::pager::adjust_small_pool(
+            signal.filter(|s| s.target > 0).map(|s| {
+                if s.host_hot() { 0 } else { s.target.saturating_sub(s.used) }
+            }),
+            room,
+            budget,
+        )
+    } else {
+        growing
+    };
+    let signal = signal.map(|s| s.with_refusals(room, budget, growing));
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     state.sample(size, signal);
     BLOCK_POOL_GROWTH.store(signal.is_none_or(Signals::block_growth), Relaxed);
@@ -290,10 +358,9 @@ pub(super) fn drop_at(band: u32, manual: u32) -> u32 {
 }
 
 fn drop_for(size: u8, level: u8, band: u32, manual: u32) -> u32 {
-    // The launcher already requests one level down on Low end. On a
-    // 6 GiB card, allow a second step on mid-distance textures at Critical
-    // and nearby textures only at Emergency. The hook saturates at band 0.
-    let max_drop = if size == 6 { 2 } else { 1 };
+    // On cards up to 6 GiB allow a second step at mid-distance
+    // under Critical pressure and nearby only under Emergency pressure.
+    let max_drop = if (1..=6).contains(&size) { 2 } else { 1 };
     let adaptive = match level {
         2 if band == 1 => 1,
         3 if band <= 2 => max_drop,
@@ -315,26 +382,24 @@ mod tests {
         }
     }
     #[test]
-    fn discrete_only() {
-        assert_eq!(
-            [6, 8, 10, 12, 16].map(target_for),
-            [Some(88), Some(88), Some(90), Some(92), None]
-        );
-        for n in [6, 8, 10, 12] {
+    fn all_reported_discrete_capacities_select_a_budget_tier() {
+        assert_eq!(profile(0, true), 0);
+        assert_eq!(target_for(0), None);
+        for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16, 20, 24, 32, 48, 96] {
             assert_eq!(profile((n << 30) - MIB, true), n as u8);
             assert_eq!(profile(n << 30, false), 0);
+            let pct = if n < 10 { 88 } else if n < 12 { 90 } else { 92 };
+            assert_eq!(target_for(n as u8), Some(pct));
         }
-        for n in [0, 4, 5, 7, 9, 11, 14, 16] {
-            assert_eq!(profile(n << 30, true), 0);
-        }
+        assert_eq!(profile(16191 * MIB, true), 16);
     }
     #[test]
     fn six_gib_keeps_near_detail_until_emergency() {
         let bytes = 6_u64 << 30;
         assert_eq!(profile(bytes - 256 * MIB, true), 6);
         assert_eq!(profile(bytes + 256 * MIB, true), 6);
-        assert_eq!(profile(bytes - 257 * MIB, true), 0);
-        assert_eq!(profile(bytes + 257 * MIB, true), 0);
+        assert_eq!(profile(bytes - 257 * MIB, true), 5);
+        assert_eq!(profile(bytes + 257 * MIB, true), 6);
         let mut c = Control::default();
         let safe = Signals {
             budget: 5226 * MIB,
@@ -425,6 +490,38 @@ mod tests {
         }
         assert_eq!(c.level, 0);
     }
+    #[test]
+    fn paging_wait_prompts_cleanup_once_without_advancing_texture_loss() {
+        let mut c = Control::default();
+        assert!(!c.paging_wait(1, 0));
+        assert!(!c.paging_wait(8999, 9000));
+        assert_eq!(c.level, 0);
+        for size in [6, 8] {
+            for _ in 0..10 {
+                assert!(c.paging_wait(9000, 9000));
+                assert_eq!(c.level, 1);
+                assert_eq!(drop_for(size, c.level, 3, 0), 0);
+            }
+            let hot = Signals { used: 9100 * MIB, stalls: 1, ..healthy() };
+            c.sample(size, Some(hot));
+            assert_eq!(c.level, 2);
+            assert_eq!(drop_for(size, c.level, 1, 0), 1);
+            assert_eq!(drop_for(size, c.level, 3, 0), 0);
+            c.sample(size, Some(hot));
+            assert_eq!(c.level, 4);
+            assert!(drop_for(size, c.level, 3, 0) > 0);
+            for _ in 0..32 {
+                c.sample(size, Some(healthy()));
+            }
+            assert_eq!(c.level, 0);
+            assert_eq!(drop_for(size, c.level, 3, 0), 0);
+            assert_eq!(drop_for(size, c.level, 3, 1), 1);
+            assert!(c.paging_wait(9000, 9000));
+            assert_eq!(c.backoff, 1);
+            c = Control::default();
+        }
+    }
+
     #[test]
     fn stalls_need_corroboration() {
         let mut c = Control::default();
@@ -535,7 +632,7 @@ mod tests {
     }
     #[test]
     fn profile_ramp_and_recovery() {
-        for size in CAPACITIES {
+        for size in [4, 6, 8, 9, 10, 12, 16, 24] {
             let mut c = Control::default();
             let hot = Signals {
                 used: 9100 * MIB,
@@ -544,7 +641,7 @@ mod tests {
             c.sample(size, Some(hot));
             assert_eq!(c.level, 1);
             c.sample(size, Some(hot));
-            assert_eq!(c.level, if size <= 8 { 2 } else { 1 });
+            assert_eq!(c.level, if size < 10 { 2 } else { 1 });
             for _ in 0..5 {
                 c.sample(size, Some(hot));
             }

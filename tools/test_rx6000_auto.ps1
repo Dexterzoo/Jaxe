@@ -9,7 +9,8 @@ foreach ($helper in $ast.FindAll({param($n)
     $n.Name -in 'Test-WantOldEngine','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Test-Rx6000Package','Test-OldEngine','Select-PlayEngine','Set-StreamPolicy','Test-MeshGuardGpu',
         'Get-LinkedFrameGen','Set-UploadPolicy','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
         'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
-        'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex'
+        'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-GameSettings',
+        'Load-Settings','Save-Settings','Get-UserSwitches'
 },$true)) { . ([scriptblock]::Create($helper.Extent.Text)) }
 foreach ($node in $ast.EndBlock.Statements) {
     if ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
@@ -52,6 +53,93 @@ try {
     $Defaults.StreamBudget = 'Auto'
     $hw.Threads = 24
     $hw.RamGB = 32
+    # Exercise the actual Play settings file across profile, explicit choices and rollback.
+    & {
+        $TitleId = 'vram-fixture'
+        $dir = Join-Path $Bin $TitleId
+        $gameIni = Join-Path $dir 'settings.ini'
+        $script:Ini = Join-Path $Bin 'jaxe.ini'
+        function Set-Title {}
+        $stamp = Join-Path $dir 'launcher-wrote.ini'
+        $hw = $hw.Clone()
+        $hw.Gpu = 'AMD Radeon RX 6600 XT'
+        $s = [ordered]@{}
+        foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
+        $s.GameDir = $Bin
+        $choices = @{D_texture_detail=@('full','1 level down','2 levels down')}
+        function Test-TextureLaunch($expected) {
+            $launch = Get-Launch $hw $s -ForGame
+            Set-GameSettings $launch.Game -SettingsRoot $Bin
+            $auto = if ($s.Extra -match 'JAXE_MEMORY_AUTO=(\d)') { [int]$Matches[1] } else { [int]($s.MemoryManagement -ne 'Off') }
+            if ($launch.Env.JAXE_MEMORY_AUTO -ne $auto) { throw 'Launch lost the memory management setting' }
+            if ((Get-Content -LiteralPath $gameIni) -notcontains "texture_detail = $expected") {
+                throw "Adaptive VRAM $($hw.VramGB) GB $($s.Extra) expected $expected, got $($launch.Game.texture_detail)"
+            }
+        }
+        try {
+            foreach ($gb in 6,8) {
+                $hw.VramGB = $gb
+                $s.Extra = ''
+                if ($s.MemoryManagement -ne 'Auto') {throw 'Expected Auto without extra switches'}
+                Test-TextureLaunch 'full'
+                Save-Settings $s
+                $s = Load-Settings
+                Test-TextureLaunch 'full'
+                # Simulate F10 editing the INI between two launches.
+                $text = [IO.File]::ReadAllText($gameIni).Replace('texture_detail = full','texture_detail = 2 levels down')
+                [IO.File]::WriteAllText($gameIni,$text)
+                Test-TextureLaunch '2 levels down'
+                $s = Load-Settings
+                if ($s.D_texture_detail -ne '2 levels down') {throw 'F10 choice did not persist'}
+                $s.D_texture_detail = 'Profile'
+                Test-TextureLaunch 'full'
+                # A new explicit full pick must beat a stale F10 change even though Profile was full.
+                [IO.File]::WriteAllText($gameIni,$text)
+                $s.D_texture_detail = 'full'
+                Test-TextureLaunch 'full'
+                $s.D_texture_detail = '1 level down'
+                Test-TextureLaunch '1 level down'
+                $s.D_texture_detail = '2 levels down'
+                Test-TextureLaunch '2 levels down'
+                $s.D_texture_detail = 'Profile'
+                $s.MemoryManagement = 'Off'
+                Save-Settings $s
+                $s = Load-Settings
+                Test-TextureLaunch '1 level down'
+                # An upgrade from the fixed profile has no saved texture pick in the stamp.
+                [IO.File]::WriteAllLines($stamp, [string[]]((Get-Content $stamp) -notmatch '^pick_D_texture_detail='))
+                $s.MemoryManagement = 'Auto'
+                Test-TextureLaunch 'full'
+                $s.Engine = 'RX 6000 build'
+                Test-TextureLaunch '1 level down'
+                $s.Engine = 'Auto'
+                $s.Extra = 'JAXE_MEMORY_AUTO=0'
+                Test-TextureLaunch '1 level down'
+                $s.Extra = 'JAXE_VRAM_RECLAIM=0'
+                Test-TextureLaunch 'full'
+                $s.MemoryManagement = 'Off'
+                $s.Extra = 'JAXE_MEMORY_AUTO=1'
+                Test-TextureLaunch 'full'
+                $s.Extra = ''
+                Test-TextureLaunch '1 level down'
+                # A switch change between F10 and the next Play must not drop a manual reduction.
+                $text = [IO.File]::ReadAllText($gameIni).Replace('texture_detail = 1 level down','texture_detail = 2 levels down')
+                [IO.File]::WriteAllText($gameIni,$text)
+                $s.MemoryManagement = 'Auto'
+                Test-TextureLaunch '2 levels down'
+                $s.D_texture_detail = 'Profile'
+                Test-TextureLaunch 'full'
+            }
+            foreach ($gb in 3,4,5,7,9,10,12,16,24) {
+                $hw.VramGB = $gb
+                Test-TextureLaunch $(if ($gb -lt 6) {'1 level down'} elseif ($gb -lt 10) {'full'} else {'default'})
+            }
+        } finally {
+            foreach ($path in $gameIni,$stamp,$script:Ini,$dir) {
+                if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+            }
+        }
+    }
     if ($Defaults.ShaderOptimizer -cne 'Auto') { throw 'New profiles must use Auto' }
     foreach ($case in @(@('RDNA2',196863), @('RDNA3',33493247), @('RDNA4',16716031), @('Other',200959))) {
         $cardHw = $hw.Clone()
