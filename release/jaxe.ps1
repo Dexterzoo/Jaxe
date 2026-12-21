@@ -34,6 +34,8 @@ $ExeMain = $Exe
 $ExeRx6000 = Join-Path $Bin 'jaxe-rx6000.exe'
 $Rx6000Ver = '3'
 $Rx6000Stamp = Join-Path $Bin 'jaxe-rx6000.ver'
+# The community server, linked from the sidebar's bottom-left corner.
+$FluxerUrl = 'https://fluxer.gg/uP0oB89g'
 $Rx6000Urls = @('https://github.com/JaxeMaster/Jaxe/releases/download/rx6000-engine-3/jaxe-rx6000-engine-3.zip',
     'https://git.gtahub.st/MrEikka/jaxe/releases/download/rx6000-engine-3/jaxe-rx6000-engine.zip')
 $Rx6000Sha = '2C0AABCA62C44169E2B4016985F795810D4C69D9E993C1D6DCDE1AE9C1F79C8A'
@@ -14800,6 +14802,7 @@ $uiWinXaml = @'
         <Border DockPanel.Dock="Bottom" Padding="24,12,12,14" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0">
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <Button x:Name="VersionsBtn" Style="{StaticResource BtnGhost}" HorizontalContentAlignment="Left" Padding="0,3" MinHeight="36">
               <StackPanel>
                 <StackPanel Orientation="Horizontal">
@@ -14811,6 +14814,12 @@ $uiWinXaml = @'
             </Button>
             <Button x:Name="UpdBtn" Grid.Column="1" Style="{StaticResource BtnGhost}" MinHeight="32" Padding="9,0" VerticalAlignment="Center">
               <TextBlock Text="&#xE895;" FontFamily="{StaticResource Icons}" FontSize="13"/>
+            </Button>
+            <Button x:Name="FluxerBtn" Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource BtnGhost}" HorizontalContentAlignment="Left" Padding="0,3" MinHeight="32" Margin="0,6,0,0">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="&#xE8BD;" FontFamily="{StaticResource Icons}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}"/>
+                <TextBlock x:Name="FluxerText" Text="Fluxer server" FontSize="12.5" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
+              </StackPanel>
             </Button>
           </Grid>
         </Border>
@@ -14923,7 +14932,7 @@ $uiWinXaml = @'
 </Window>
 '@
 $script:uiWin = [Windows.Markup.XamlReader]::Parse($uiWinXaml)
-foreach ($nm in 'Frame', 'Root', 'NavHost', 'VerLabel', 'VerText', 'VersionsBtn', 'UpdBtn', 'SearchBox', 'SearchPh', 'SearchText', 'SearchKey', 'SearchClear', 'BtnMin', 'BtnMax', 'BtnClose',
+foreach ($nm in 'Frame', 'Root', 'NavHost', 'VerLabel', 'VerText', 'VersionsBtn', 'UpdBtn', 'FluxerBtn', 'FluxerText', 'SearchBox', 'SearchPh', 'SearchText', 'SearchKey', 'SearchClear', 'BtnMin', 'BtnMax', 'BtnClose',
     'Body', 'InspCol', 'Scroll', 'PagesHost', 'Insp', 'InspBody', 'Toast', 'ToastGlyph', 'ToastText', 'Busy', 'SpinRot', 'BusyTitle', 'BusySub',
     'Dock', 'DockIcon', 'DockGlyph', 'DockEyebrow', 'TweakChip', 'TweakText', 'DockSummary', 'CheckOnPlay', 'CheckOnPlayLabel', 'PlayBtn', 'PlayGlyph', 'PlayText', 'PlayKey') {
     Set-Variable -Name ('ui' + $nm) -Scope Script -Value $script:uiWin.FindName($nm)
@@ -14936,6 +14945,9 @@ Reg-T $uiVersionsBtn 'tool.Switch Version' 'Switch Version' '' 'ToolTip'
 $uiVersionsBtn.Add_Click({ Show-ReleaseSelector })
 Reg-T $uiUpdBtn 'tool.Check Updates' 'Check Updates' '' 'ToolTip'
 $uiUpdBtn.Add_Click({ Check-Update })
+Reg-T $uiFluxerText 'ui.fluxerServer' 'Fluxer server'
+Reg-T $uiFluxerBtn 'tool.Join the Fluxer server' 'Join the Fluxer server' '' 'ToolTip'
+$uiFluxerBtn.Add_Click({ try { Start-Process -FilePath $FluxerUrl -ErrorAction Stop } catch { } })
 $ico = Join-Path $Root 'jaxe.ico'
 $script:uiIcon = $null
 # Read into memory and decoded at once: made from the file's path, the icon kept jaxe.ico open while the launcher ran,
