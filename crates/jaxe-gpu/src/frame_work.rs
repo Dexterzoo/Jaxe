@@ -6,7 +6,7 @@ use std::sync::{
 
 pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("JAXE_FRAME_WORK").as_deref() == Ok("1"))
+    *ON.get_or_init(|| jaxe_core::config::frame_feature("JAXE_FRAME_WORK"))
 }
 
 pub(crate) static PAUSE_RAYS: AtomicBool = AtomicBool::new(false);
@@ -76,7 +76,7 @@ pub(crate) fn report() {
 
 pub fn wire_available() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("JAXE_INSPECT_WIRE").as_deref() == Ok("1"))
+    *ON.get_or_init(|| jaxe_core::config::frame_feature("JAXE_INSPECT_WIRE"))
 }
 pub fn wire() -> bool {
     WIREFRAME.load(Relaxed)
@@ -97,5 +97,26 @@ pub fn toggle_rays() {
 
 pub(crate) fn feedback() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("JAXE_SAMPLER_FEEDBACK").as_deref() == Ok("1"))
+    *ON.get_or_init(|| jaxe_core::config::frame_feature("JAXE_SAMPLER_FEEDBACK"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn inspection_is_available_without_changing_normal_rendering() {
+        assert_eq!(
+            super::wire_available(),
+            jaxe_core::config::frame_feature("JAXE_INSPECT_WIRE")
+        );
+        assert!(!super::wire());
+        assert!(!super::PAUSE_RAYS.load(super::Relaxed));
+        assert_eq!(
+            super::enabled(),
+            jaxe_core::config::frame_feature("JAXE_FRAME_WORK")
+        );
+        assert_eq!(
+            super::feedback(),
+            jaxe_core::config::frame_feature("JAXE_SAMPLER_FEEDBACK")
+        );
+    }
 }

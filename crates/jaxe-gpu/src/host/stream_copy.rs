@@ -14,7 +14,7 @@ fn timeline() -> Option<&'static Timeline> {
     static QUEUE: OnceLock<Option<Timeline>> = OnceLock::new();
     QUEUE
         .get_or_init(|| {
-            if std::env::var("JAXE_TEXTURE_QUEUE").as_deref() != Ok("1") {
+            if !jaxe_core::config::frame_feature("JAXE_TEXTURE_QUEUE") {
                 return None;
             }
             let h = host()?;

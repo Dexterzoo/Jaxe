@@ -311,7 +311,7 @@ pub mod conv {
             if ir.len() < N || (ir.len() / N == 1 && ir[0].to_bits() == MARKER) {
                 return None;
             }
-            if ir.len() <= 1 << 20 && std::env::var("JAXE_DSP_PREP").as_deref() == Ok("1") {
+            if ir.len() <= 1 << 20 && jaxe_core::config::frame_feature("JAXE_DSP_PREP") {
                 let worker = TX.get_or_init(|| {
                     let (tx, rx) = mpsc::sync_channel::<Work>(8);
                     std::thread::Builder::new()

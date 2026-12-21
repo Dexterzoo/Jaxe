@@ -359,7 +359,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_PACK_COPIES` | [cardmem.rs](../crates/jaxe-gpu/src/cardmem.rs), [copyheaps.rs](../crates/jaxe-gpu/src/copyheaps.rs), [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs) |
 | `JAXE_PAD_EFFECTS_LOG` | [playstation.rs](../crates/jaxe-hle/src/modules/gameinput/playstation.rs) |
 | `JAXE_PAD_SECONDS` | [playstation.rs](../crates/jaxe-hle/src/modules/gameinput/playstation.rs) |
-| `JAXE_PARALLEL_SUBMIT` | [queue.rs](../crates/jaxe-gpu/src/queue.rs) |
+| `JAXE_PARALLEL_SUBMIT` | [sendprep.rs](../crates/jaxe-gpu/src/host/sendprep.rs), [queue.rs](../crates/jaxe-gpu/src/queue.rs), [submitahead.rs](../crates/jaxe-gpu/src/submitahead.rs) |
 | `JAXE_PAUSE_FPS` | [frame.rs](../crates/jaxe-gpu/src/frame.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_PERF_CORNER` | [overlay.rs](../crates/jaxe-gpu/src/overlay.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_PERF_KEY` | [gameinput.rs](../crates/jaxe-hle/src/modules/gameinput.rs) |
@@ -377,7 +377,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_PIPELINE_WAIT_MS` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs) |
 | `JAXE_PIX` | [pix.rs](../crates/jaxe-gpu/src/pix.rs) |
 | `JAXE_PLACE_AT_RESET` | [cardmem.rs](../crates/jaxe-gpu/src/cardmem.rs) |
-| `JAXE_POOL_REFILL` | [feedback_probe.rs](../crates/jaxe-gpu/src/host/feedback_probe.rs), [refill.rs](../crates/jaxe-gpu/src/host/refill.rs) |
+| `JAXE_POOL_REFILL` | [refill.rs](../crates/jaxe-gpu/src/host/refill.rs) |
 | `JAXE_PRELOAD` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs) |
 | `JAXE_PRELOAD_COLD` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs) |
 | `JAXE_PRELOAD_CPU` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -533,7 +533,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_TEST_WC_CHILD` | [hooks.rs](../apps/jaxe/src/hooks.rs) |
 | `JAXE_TEXTURE_ALLOC_INFO_CACHE` | [texheap.rs](../crates/jaxe-gpu/src/texheap.rs) |
 | `JAXE_TEXTURE_DETAIL` | [settings.rs](../crates/jaxe-game/src/settings.rs) |
-| `JAXE_TEXTURE_QUEUE` | [feedback_probe.rs](../crates/jaxe-gpu/src/host/feedback_probe.rs), [stream_copy.rs](../crates/jaxe-gpu/src/host/stream_copy.rs) |
+| `JAXE_TEXTURE_QUEUE` | [stream_copy.rs](../crates/jaxe-gpu/src/host/stream_copy.rs) |
 | `JAXE_TEX_BLOCK_MB` | [texheap.rs](../crates/jaxe-gpu/src/texheap.rs) |
 | `JAXE_THEME` | [overlay.rs](../crates/jaxe-gpu/src/overlay.rs), [settings.rs](../crates/jaxe-hle/src/settings.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_THEME_ACCENT` | [overlay.rs](../crates/jaxe-gpu/src/overlay.rs), [settings.rs](../crates/jaxe-hle/src/settings.rs), [jaxe.ps1](../release/jaxe.ps1) |

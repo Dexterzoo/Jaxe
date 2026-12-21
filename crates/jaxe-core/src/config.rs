@@ -97,3 +97,27 @@ pub fn next_recording_choice() -> Result<()> {
         .store(n, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
+
+/// Frame scheduling, streaming and inspection are available on a normal launch.
+/// Explicit overrides are local to the individual feature. Unknown values fail closed.
+pub fn frame_feature(key: &str) -> bool {
+    parse_frame_feature(std::env::var_os(key).as_deref())
+}
+
+fn parse_frame_feature(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_none_or(|raw| {
+        let v = raw.to_str().unwrap_or_default().trim();
+        v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on")
+    })
+}
+
+#[test]
+fn frame_features_start_enabled_and_respect_rollback() {
+    assert!(parse_frame_feature(None));
+    for v in ["1", "on ", "True"] {
+        assert!(parse_frame_feature(Some(v.as_ref())));
+    }
+    for v in ["0 ", "OFF", "false", "", "invalid"] {
+        assert!(!parse_frame_feature(Some(v.as_ref())));
+    }
+}

@@ -55,11 +55,14 @@ fn opted_value(v: &str) -> bool {
     v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true")
 }
 
-/// Whether `JAXE_SUBMIT_AHEAD=1` is active (opt-in, default off).
+/// Unset follows parallel submission. An explicit setting wins.
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        if !std::env::var("JAXE_SUBMIT_AHEAD").is_ok_and(|v| opted_value(&v)) {
+        if !std::env::var("JAXE_SUBMIT_AHEAD").map_or_else(
+            |_| jaxe_core::config::frame_feature("JAXE_PARALLEL_SUBMIT"),
+            |v| opted_value(&v),
+        ) {
             return false;
         }
         if !crate::host::late() {

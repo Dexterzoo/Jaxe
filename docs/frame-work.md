@@ -1,10 +1,10 @@
 # Frame scheduling and streaming experiments
 
-This branch builds on the hybrid allocator work in [#487](https://github.com/JaxeMaster/Jaxe/pull/487). The existing frame limit and gameplay HUD stay unchanged. These experiments have separate rollback switches. Restart without the relevant switch to restore the previous policy. The read-first idle scan and menu entries are always present.
+This branch builds on the hybrid allocator work in [#487](https://github.com/JaxeMaster/Jaxe/pull/487). The existing frame limit and gameplay HUD stay unchanged. The runtime experiments start automatically on supported paths. Set an individual switch to `0` and restart to disable it. Explicit settings still win. The read-first idle scan and menu entries are always present.
 
 ## Renderer
 
-Set `JAXE_FRAME_WORK=1` to try the following as a group. Search for `frame work activity` and `shader barrier producer scope` in an info log. Counts are cumulative. A zero is useful evidence of an unexercised path.
+The following group defaults on. Set `JAXE_FRAME_WORK=0` to disable the group. Search for `frame work activity` and `shader barrier producer scope` in an info log. Counts are cumulative. A zero is useful evidence of an unexercised path.
 
 | Area | Eligibility and limits | Evidence |
 | --- | --- | --- |
@@ -20,27 +20,29 @@ Set `JAXE_FRAME_WORK=1` to try the following as a group. Search for `frame work 
 
 ## Independent switches
 
-Set a switch to `1` for a separate experiment.
+Each of these also defaults on independently of the group switch. Set one to `0` to isolate its effect. For a full rollback, use the #487 build.
 
 | Switch | Behavior | Check |
 | --- | --- | --- |
 | `JAXE_POOL_REFILL` | On a miss, prepare up to four lists or two 4 MiB scratch chunks in the background. The normal ReBAR policy chooses card-mapped memory on supported devices, with upload-memory fallback. | `refilled in background` and `rebar` for actual card-mapped refills |
 | `JAXE_TEXTURE_QUEUE` | Submit fresh texture-event uploads on a dedicated COPY queue. Order the graphics transition with a GPU fence. Existing textures and mip operations stay on graphics. | `dedicated texture copy` |
-| `JAXE_PARALLEL_SUBMIT` | Send a validated prefix while the caller detaches remaining groups. Requires submit-ahead and `JAXE_SEND_AS_PREPARED=1`. The fallback handles unsplittable groups and readback hazards. | `parallel preparation` |
+| `JAXE_PARALLEL_SUBMIT` | Send a validated prefix while the caller detaches remaining groups. The launcher already enables submit-ahead and send-as-prepared. Direct launches enable both with this feature unless explicitly overridden. The fallback handles unsplittable groups and readback hazards. | `parallel preparation` |
 | `JAXE_FRAME_FENCES` | Bound outstanding native frame copies using the configured frames in flight. Failed or timed-out waits disable this throttle. | `first native frame fence` |
 | `JAXE_DEFER_PRESENT` | Allow one pending native Present. Join before touching the chain again. Excludes VSync, proxy chains, frame warp and synchronous capture paths. | `first native present deferred` |
 | `JAXE_DSP_PREP` | Prepare convolution filters in a bounded worker. Reuse identical immutable spectra while keeping audio histories independent. | `asynchronous DSP initialization` |
 | `JAXE_BATCH_REMAP` | Share one physical table acquisition across up to 16 ordered scatter runs. | Search for `scatter` in the log |
-| `JAXE_SAMPLER_FEEDBACK` | Track actual draw bindings of streamed views. With `JAXE_VIEW_RESIDENCY=1`, extend the retention deadline for recently bound fine textures. The hardware MinMip test uses a controlled shader. The live policy has no per-pixel GPU readback or automatic eviction of active levels. | `feedback` |
-| `JAXE_INSPECT_WIRE` | Build optional inspection variants for eligible depth-tested triangle pipelines. Can increase compilation time and memory. Leave off when timing. | F10 Quick and `wire` |
+| `JAXE_SAMPLER_FEEDBACK` | Track actual draw bindings of streamed views. With view residency enabled (default, disable via `JAXE_VIEW_RESIDENCY=0`), extend the retention deadline for recently bound fine textures. The hardware MinMip test uses a controlled shader. The live policy has no per-pixel GPU readback or automatic eviction of active levels. | `feedback` |
+| `JAXE_INSPECT_WIRE` | Prepare inspection variants for eligible depth-tested triangle pipelines. Can increase compilation time and memory. Only the F10 action changes the displayed image. | F10 Quick and `wire` |
 
 ## F10 Quick
 
 Confirm **Recording workers** to cycle through Default and 5–8 recording threads for the next launch. An explicit selection takes precedence over launcher worker selection for titles that support it. Default restores normal selection. Shader preloading is independent.
 
-**Ray queries** temporarily substitutes an empty top-level structure and skips heap-only queries while keeping acceleration structures up to date. It requires RT initialized at startup. **Wireframe** changes eligible draws for the current session when armed. A dash means unavailable. These diagnostic modes can change lighting and geometry. Restart to return to normal.
+**Ray queries** temporarily substitutes an empty top-level structure and skips heap-only queries while keeping acceleration structures up to date. It requires RT initialized at startup. **Wireframe** changes eligible draws for the current session when selected. A dash means unavailable. These diagnostic modes can change lighting and geometry. Restart to return to normal.
 
 ## Reproduction and offline tools
+
+These operations need explicit inputs. An ordinary launch never resets caches, moves the player, collects a training profile or changes the gameplay HUD.
 
 - **Street routes.** Supply `JAXE_STREET_ROUTE` as a UTF-8 file of 3–512 world positions, one `x y z` triple per line. Use positions recorded on a continuous street. The drive follows the closed polyline with a 1.5 m offset unless `JAXE_DRIVE_UP` overrides it. The original route and bookmark are preserved. Match the route hash, lap markers, viewport movement and zero respawns. The camera travels through waypoints with collisions disabled.
 - **Memory soak.** Run the isolated drive with `JAXE_DRIVE_LAPS=5` or more. Run `python -B tools/drive_soak.py DRIVE_FOLDER` against its log and single performance CSV. It compares medians over the last five seconds of each lap. Positive trend and over 128 MiB total growth in private RAM or local VRAM flags investigation. Change the thresholds with `--ram` and `--vram`. Cache growth can trigger this signal.
@@ -56,8 +58,6 @@ Run the GPU, HLE and core library suites, `cargo test --locked -p jaxe`, `python
 ```powershell
 $env:JAXE_PRELOAD_THREADS='24'
 $env:JAXE_MIP_TILES='1'
-$env:JAXE_TEXTURE_QUEUE='1'
-$env:JAXE_POOL_REFILL='1'
 cargo test --locked -p jaxe-gpu --lib host::feedback_probe:: -- --ignored --nocapture --test-threads=1
 ```
 

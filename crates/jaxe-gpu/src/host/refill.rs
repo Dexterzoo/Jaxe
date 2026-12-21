@@ -14,7 +14,7 @@ pub(crate) fn lists(kind: usize) {
 fn request(kind: usize) {
     static WORKER: OnceLock<Option<std::sync::mpsc::SyncSender<usize>>> = OnceLock::new();
     let Some(tx) = WORKER.get_or_init(|| {
-        if std::env::var("JAXE_POOL_REFILL").as_deref() != Ok("1") {
+        if !jaxe_core::config::frame_feature("JAXE_POOL_REFILL") {
             return None;
         }
         let (tx, rx) = std::sync::mpsc::sync_channel::<usize>(4);

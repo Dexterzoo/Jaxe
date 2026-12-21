@@ -31,7 +31,7 @@ fn target(number: u64, depth: u64) -> u64 {
 impl Schedule {
     pub(super) fn new(host: &Host, native: bool) -> Self {
         let depth = frames_in_flight(std::env::var("JAXE_FRAMES_IN_FLIGHT").ok().as_deref()) as u64;
-        let fence = (native && std::env::var("JAXE_FRAME_FENCES").as_deref() == Ok("1"))
+        let fence = (native && jaxe_core::config::frame_feature("JAXE_FRAME_FENCES"))
             .then(|| {
                 // SAFETY: private auto-reset event, kept for the lifetime of the fence.
                 unsafe {
@@ -42,7 +42,7 @@ impl Schedule {
                 }
             })
             .flatten();
-        let sender = (native && std::env::var("JAXE_DEFER_PRESENT").as_deref() == Ok("1"))
+        let sender = (native && jaxe_core::config::frame_feature("JAXE_DEFER_PRESENT"))
             .then(|| {
                 let (tx, rx) = sync_channel::<Job>(1);
                 std::thread::Builder::new()

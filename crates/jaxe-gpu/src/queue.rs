@@ -461,7 +461,7 @@ impl Ahead {
             if cut == lists.len()
                 && bounds.len() > 2
                 && *PARALLEL
-                    .get_or_init(|| std::env::var("JAXE_PARALLEL_SUBMIT").as_deref() == Ok("1"))
+                    .get_or_init(|| jaxe_core::config::frame_feature("JAXE_PARALLEL_SUBMIT"))
                 && crate::submitahead::started()
             {
                 // A single FIFO entry owns every group. No other queue call or

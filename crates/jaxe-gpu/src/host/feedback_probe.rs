@@ -70,7 +70,7 @@ fn props() -> D3D12_HEAP_PROPERTIES {
 }
 
 #[test]
-#[ignore = "run with JAXE_TEXTURE_QUEUE=1 using an isolated D3D12 host"]
+#[ignore = "requires an isolated D3D12 host with default settings"]
 fn copy_queue_and_packed_mips_roundtrip() {
     let h = host().unwrap();
     assert!(stream_copy::enabled());
@@ -358,7 +358,7 @@ fn sampler_feedback_maps_only_the_requested_bc7_mip() {
 }
 
 #[test]
-#[ignore = "isolated D3D12 host with JAXE_POOL_REFILL=1"]
+#[ignore = "requires an isolated D3D12 host with default settings"]
 fn scratch_miss_refills_two_reusable_chunks() {
     let h = host().unwrap();
     let first = take_chunk(h, SCRATCH_CHUNK).unwrap();

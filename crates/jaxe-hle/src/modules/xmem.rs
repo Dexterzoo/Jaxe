@@ -1041,7 +1041,7 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
     };
     static BATCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let batch =
-        n > 1 && *BATCH.get_or_init(|| std::env::var("JAXE_BATCH_REMAP").as_deref() == Ok("1"));
+        n > 1 && *BATCH.get_or_init(|| jaxe_core::config::frame_feature("JAXE_BATCH_REMAP"));
     let mut guard = None;
     let mut runs = 0;
     let mut i = 0;
