@@ -2535,6 +2535,9 @@ function Install-ViseTree($src, $tag) {
         if ($had) { [IO.Directory]::Move($ViseDir, $old) }
         try { [IO.Directory]::Move($new, $ViseDir) }
         catch { if ($had -and -not (Test-Path -LiteralPath $ViseDir)) { [IO.Directory]::Move($old, $ViseDir) }; throw }
+        # Retire matching loaders only after the swap succeeds, while we can
+        # still identify the previous version even on the first launcher run.
+        if ($had) { Remove-ViseLoaders $old }
         Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
         $true
     } catch {
@@ -2603,7 +2606,8 @@ function Update-ViseNow {
     $script:viseChecked = $false
     if (-not (Get-Vise)) { Show-Msg "VISE could not be updated: $($script:viseWhy)" 'OK' 'Warning' | Out-Null; return }
     if ($s.ModMenu -eq 'On' -and -not (Set-Vise $true)) {
-        Show-Msg "VISE could not be updated: $($script:viseWhy)" 'OK' 'Warning' | Out-Null
+        $message = if ($script:viseConflict) { $script:viseWhy } else { "VISE could not be updated: $($script:viseWhy)" }
+        Show-Msg $message 'OK' 'Warning' | Out-Null
         return
     }
     if ($script:uiReadyForMsg) { Update-ViseMenuLabel }
@@ -2708,10 +2712,47 @@ function Set-StoryQuicksave($vars, $settings, $viseOn) {
     $vars.JAXE_QUICKSAVE = '1'
 }
 
+# Both names can belong to another mod. Verify each file independently,
+# including after a failed copy. A matching core says nothing about the proxy.
+function Test-ViseLoader($name, $hash, $bundle) {
+    if (!$hash) { return $false }
+    if ($script:viseLoaderHashes -and $hash -eq $script:viseLoaderHashes[$name]) { return $true }
+    if ($hash -eq (Get-Sha256 (Join-Path $bundle $name))) { return $true }
+    $name -eq 'vise_core.dll' -and $hash -eq (Get-Sha256 (Join-Path $Root 'vise-patched\vise_core.dll'))
+}
+function Remove-ViseLoaders($bundle) {
+    foreach ($name in 'xinput1_4.dll','vise_core.dll') {
+        $path = Join-Path $Bin $name
+        try {
+            if (![IO.File]::Exists($path) -or ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)) { continue }
+            if (Test-ViseLoader $name (Get-Sha256 $path) $bundle) { [IO.File]::Delete($path) }
+        } catch { $script:viseNote += "; could not verify or remove $name" }
+    }
+}
+
 function Set-Vise($on) {
-    $proxy = Join-Path $Bin 'xinput1_4.dll'
-    $core = Join-Path $Bin 'vise_core.dll'
+    $script:viseConflict = $null
     if ($on -and (Get-Vise)) {
+        # Check both slots before installing anything. Play can run before the GUI
+        # and its translation table exist when launched from the command line.
+        $loaders = @{}
+        foreach ($name in 'xinput1_4.dll','vise_core.dll') {
+            $path = Join-Path $Bin $name
+            try {
+                if (!(Test-Path -LiteralPath $path)) { continue }
+                if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { throw 'link' }
+                $hash = Get-Sha256 $path
+                if (!(Test-ViseLoader $name $hash $ViseDir)) { throw 'unknown file' }
+                $loaders[$name] = $hash
+            } catch {
+                $warning = 'VISE was skipped. Jaxe could not verify bin\{0} and left it unchanged. If it belongs to another mod, turn off VISE or move the file outside bin before using VISE.'
+                if ($script:i18n) { $warning = TL 'msg.viseConflict' $warning }
+                $script:viseWhy = $warning -f $name
+                $script:viseConflict = $name
+                Remove-ViseLoaders $ViseDir
+                return $false
+            }
+        }
         # Every file that is VISE's own is copied with its failure kept (a file the previous game still holds, or one an
         # antivirus tool took out, used to stay behind silently: an old core with a new menu, or a proxy with no core).
         $bad = @()
@@ -2740,17 +2781,29 @@ function Set-Vise($on) {
             try {
                 $hash = Get-Sha256 $from
                 if (!$hash) { throw 'source unavailable' }
-                if ($hash -ne (Get-Sha256 $to)) { Copy-Item -LiteralPath $from $to -Force -ErrorAction Stop }
+                $loader = $c[0] -in 'xinput1_4.dll','vise_core.dll'
+                if ($loader) {
+                    $previous = $loaders[$c[0]]
+                    if ($hash -ne $previous) {
+                        # Only a known loader (e.g. the unpatched core) can be replaced.
+                        # Never overwrite a file that arrived after the check.
+                        if ($previous -and $previous -eq (Get-Sha256 $to)) { [IO.File]::Delete($to) }
+                        [IO.File]::Copy($from, $to)
+                    }
+                } elseif ($hash -ne (Get-Sha256 $to)) { Copy-Item -LiteralPath $from $to -Force -ErrorAction Stop }
                 if ($hash -ne (Get-Sha256 $to)) { throw 'differs after the copy' }
+                if ($loader) { $loaders[$c[0]] = $hash }
             } catch {
                 # Keep the error on one line for Save Logs and omit local installation paths.
                 $reason = $_.Exception.GetBaseException().Message.Replace($from, $c[0]).Replace($to, $c[0]).Replace($Root, '<jaxe>') -replace '[\r\n]+', ' '
                 $bad += "$($c[0]) ($reason)"
             }
         }
+        # Keep only verified hashes. A rollback or later repair in this session
+        # can still recognize the loaders if a source file has since disappeared.
+        $script:viseLoaderHashes = $loaders
         if ($bad.Count) {
-            # Half of it in bin\ would load at the game's start: the proxy and the core go, so the game starts without VISE.
-            foreach ($p in $proxy, $core) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+            Remove-ViseLoaders $ViseDir
             $script:viseWhy = "could not copy or verify these files in bin\: $($bad -join '; ')"
             $script:viseNote += "; not used: $($script:viseWhy)"
             return $false
@@ -2792,8 +2845,8 @@ function Set-Vise($on) {
         }
         return $true
     }
-    # Off (or not available): the proxy and core go, so nothing of it loads; settings and scripts stay.
-    foreach ($f in $proxy, $core) { if ((Test-Path -LiteralPath $f) -and (Test-Path -LiteralPath (Join-Path $ViseDir 'vise_core.dll'))) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }
+    # Off or unavailable. Leave unrecognized files, settings and scripts alone.
+    Remove-ViseLoaders $ViseDir
     $false
 }
 # One line for the run's settings file: which VISE the game was started with (its release, and the first digits of the
@@ -2802,7 +2855,9 @@ function Get-ViseInfo($deployed) {
     # (a file that cannot be read, one the previous game or an antivirus tool holds, is said, not thrown: this line is
     # made while the game is being started)
     $h = { param($p) try { $x = Get-Sha256 $p; if ($x) { $x.Substring(0, 12) } else { 'missing' } } catch { 'unreadable' } }
-    $status = if ($deployed) { "menu key: $(Get-ViseMenuKey -ForLog)" } else { 'deployment failed' }
+    $status = if ($deployed) { "menu key: $(Get-ViseMenuKey -ForLog)" }
+        elseif ($script:viseConflict) { "conflict in bin\$($script:viseConflict); deployment failed" }
+        else { 'deployment failed' }
     "vise: $($script:viseNote); $status; in bin\: vise_core.dll $(& $h (Join-Path $Bin 'vise_core.dll')), vise-menu.asi $(& $h (Join-Path $Bin 'plugins\vise-menu.asi')); its own log is bin\vise.log"
 }
 
@@ -4814,7 +4869,10 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     $script:viseWhy = 'it is not available (offline?).'
     # (the window closed while it waited for the mod menu's download: nothing is said, and below no game is started)
     $viseDeployed = $viseOn -and (Set-Vise $true)
-    if ($viseOn -and !$viseDeployed -and -not $script:closing) { Show-Msg "The mod menu (VISE) could not be used: $($script:viseWhy)`nThe game starts without it." | Out-Null }
+    if ($viseOn -and !$viseDeployed -and -not $script:closing) {
+        if ($script:viseConflict) { Show-Msg $script:viseWhy 'OK' 'Warning' | Out-Null }
+        else { Show-Msg "The mod menu (VISE) could not be used: $($script:viseWhy)`nThe game starts without it." | Out-Null }
+    }
     if (-not $viseOn) {
         [void](Set-Vise $false)
         if ($s.ModMenu -eq 'On' -and $script:uiReadyForMsg -and !$script:closing) {
@@ -7288,6 +7346,7 @@ msg.shaderStall|Sin progreso durante 60 segundos. Usa {0} para reintentar. Si vu
 msg.waitGpuUpdate|Espera a que termine la comprobaci\u00f3n de la GPU y vuelve a intentarlo para actualizar el motor.
 msg.benchSave|Prueba detenida. No se pudo preparar la partida SARC0015. Extrae el paquete completo con bench/save en una carpeta con permisos de escritura y comprueba la carpeta del juego.
 msg.viseMultiplayer|Se omiti\u00f3 VISE porque falta el archivo de compatibilidad multijugador. Desactiva el multijugador o restaura la versi\u00f3n completa de Jaxe para usar el men\u00fa.
+msg.viseConflict|Se omiti\u00f3 VISE. Jaxe no pudo verificar bin\\{0} y lo dej\u00f3 intacto. Si pertenece a otro mod, desactiva VISE o mueve el archivo fuera de bin antes de usar VISE.
 msg.shaderOffer|Han cambiado los ajustes de shaders. \u00bfQuieres preparar ahora los shaders conocidos para reducir los tirones? Si lo omites, el juego los preparar\u00e1 cuando los necesite.
 msg.shaderReset|Se ha guardado toda la cach\u00e9 en {0}. El juego la reconstruir\u00e1 seg\u00fan sea necesario. El pr\u00f3ximo inicio puede tardar m\u00e1s.
 tool.Shader Cache Folder|Carpeta de cach\u00e9
@@ -7706,6 +7765,7 @@ msg.shaderStall|Aucune progression depuis 60 secondes. Utilisez {0} pour r\u00e9
 msg.waitGpuUpdate|Attendez la fin de la v\u00e9rification du GPU, puis r\u00e9essayez pour mettre \u00e0 jour le moteur.
 msg.benchSave|Test arr\u00eat\u00e9. Impossible de pr\u00e9parer la sauvegarde SARC0015. Extrayez le paquet complet avec bench/save dans un dossier accessible en \u00e9criture et v\u00e9rifiez le dossier du jeu.
 msg.viseMultiplayer|VISE a \u00e9t\u00e9 ignor\u00e9 car le fichier de compatibilit\u00e9 multijoueur est absent. D\u00e9sactivez le multijoueur ou r\u00e9installez la version compl\u00e8te de Jaxe pour utiliser le menu.
+msg.viseConflict|VISE a \u00e9t\u00e9 ignor\u00e9. Jaxe n\u2019a pas pu v\u00e9rifier bin\\{0} et l\u2019a laiss\u00e9 intact. Si ce fichier appartient \u00e0 un autre mod, d\u00e9sactivez VISE ou d\u00e9placez le fichier hors de bin avant d\u2019utiliser VISE.
 msg.shaderOffer|Les param\u00e8tres des shaders ont chang\u00e9. Pr\u00e9parer les shaders connus maintenant pour r\u00e9duire les saccades ? Sinon, le jeu les pr\u00e9parera au besoin.
 msg.shaderReset|Tout le cache a \u00e9t\u00e9 sauvegard\u00e9 dans {0}. Le jeu le reconstruira au besoin. Le prochain d\u00e9marrage peut \u00eatre plus long.
 tool.Shader Cache Folder|Dossier du cache
@@ -8123,6 +8183,7 @@ msg.shaderStall|Nenhum progresso por 60 segundos. Use {0} para tentar de novo. S
 msg.waitGpuUpdate|Aguarde a conclus\u00e3o da verifica\u00e7\u00e3o da GPU e tente novamente para atualizar o motor.
 msg.benchSave|Teste interrompido. N\u00e3o foi poss\u00edvel preparar o save SARC0015. Extraia o pacote completo com bench/save para uma pasta com permiss\u00e3o de grava\u00e7\u00e3o e confira a pasta do jogo.
 msg.viseMultiplayer|O VISE foi ignorado porque falta o arquivo de compatibilidade multijogador. Desative o multijogador ou restaure a vers\u00e3o completa do Jaxe para usar o menu.
+msg.viseConflict|O VISE foi ignorado. O Jaxe n\u00e3o conseguiu verificar bin\\{0} e manteve o arquivo intacto. Se ele pertence a outro mod, desative o VISE ou mova o arquivo para fora de bin antes de usar o VISE.
 msg.shaderOffer|As configura\u00e7\u00f5es de shaders mudaram. Preparar os shaders conhecidos agora para reduzir engasgos? Se voc\u00ea pular esta etapa, o jogo vai prepar\u00e1-los conforme necess\u00e1rio.
 msg.shaderReset|Todo o cache foi movido para {0}. O jogo vai recri\u00e1-lo conforme necess\u00e1rio. A pr\u00f3xima inicializa\u00e7\u00e3o pode demorar mais.
 tool.Shader Cache Folder|Pasta do cache
@@ -8559,6 +8620,7 @@ msg.shaderStall|60 \u79d2\u5185\u6ca1\u6709\u8fdb\u5c55\u3002\u8bf7\u4f7f\u7528\
 msg.waitGpuUpdate|\u8bf7\u7b49\u5f85 GPU \u68c0\u67e5\u5b8c\u6210\uff0c\u7136\u540e\u91cd\u8bd5\u4ee5\u66f4\u65b0\u5f15\u64ce\u3002
 msg.benchSave|\u57fa\u51c6\u6d4b\u8bd5\u5df2\u505c\u6b62\u3002\u65e0\u6cd5\u51c6\u5907\u5b58\u6863 SARC0015\u3002\u8bf7\u5c06\u5305\u542b bench/save \u7684\u5b8c\u6574\u53d1\u884c\u5305\u89e3\u538b\u5230\u53ef\u5199\u6587\u4ef6\u5939\u5e76\u68c0\u67e5\u6e38\u620f\u76ee\u5f55\u3002
 msg.viseMultiplayer|\u7f3a\u5c11\u591a\u4eba\u6e38\u620f\u517c\u5bb9\u6587\u4ef6\uff0c\u5df2\u8df3\u8fc7 VISE\u3002\u8bf7\u5173\u95ed\u591a\u4eba\u6e38\u620f\u6216\u6062\u590d\u5b8c\u6574\u7684 Jaxe \u53d1\u884c\u5305\u4ee5\u4f7f\u7528\u83dc\u5355\u3002
+msg.viseConflict|\u5df2\u8df3\u8fc7 VISE\u3002Jaxe \u65e0\u6cd5\u9a8c\u8bc1 bin\\{0}\uff0c\u5df2\u4fdd\u7559\u539f\u6587\u4ef6\u3002\u5982\u679c\u8be5\u6587\u4ef6\u5c5e\u4e8e\u5176\u4ed6\u6a21\u7ec4\uff0c\u8bf7\u5173\u95ed VISE\uff0c\u6216\u5728\u4f7f\u7528 VISE \u524d\u5c06\u8be5\u6587\u4ef6\u79fb\u51fa bin \u6587\u4ef6\u5939\u3002
 msg.shaderOffer|\u7740\u8272\u5668\u8bbe\u7f6e\u5df2\u66f4\u6539\u3002\u662f\u5426\u7acb\u5373\u51c6\u5907\u5df2\u77e5\u7684\u7740\u8272\u5668\u4ee5\u51cf\u5c11\u5361\u987f\uff1f\u5982\u679c\u8df3\u8fc7\uff0c\u6e38\u620f\u4f1a\u5728\u9700\u8981\u65f6\u51c6\u5907\u3002
 msg.shaderReset|\u5df2\u5c06\u6574\u4e2a\u7f13\u5b58\u5907\u4efd\u81f3 {0}\u3002\u6e38\u620f\u4f1a\u6309\u9700\u91cd\u5efa\u7f13\u5b58\uff0c\u4e0b\u6b21\u542f\u52a8\u53ef\u80fd\u9700\u8981\u66f4\u957f\u65f6\u95f4\u3002
 tool.Shader Cache Folder|\u7740\u8272\u5668\u7f13\u5b58\u6587\u4ef6\u5939
@@ -8979,6 +9041,7 @@ msg.shaderStall|60 \u79d2\u5167\u6c92\u6709\u9032\u5c55\u3002\u8acb\u4f7f\u7528\
 msg.waitGpuUpdate|\u8acb\u7b49\u5f85 GPU \u6aa2\u67e5\u5b8c\u6210\uff0c\u7136\u5f8c\u91cd\u8a66\u4ee5\u66f4\u65b0\u5f15\u64ce\u3002
 msg.benchSave|\u6548\u80fd\u6e2c\u8a66\u5df2\u505c\u6b62\u3002\u7121\u6cd5\u6e96\u5099\u5b58\u6a94 SARC0015\u3002\u8acb\u5c07\u5305\u542b bench/save \u7684\u5b8c\u6574\u767c\u884c\u5957\u4ef6\u89e3\u58d3\u7e2e\u81f3\u53ef\u5beb\u5165\u7684\u8cc7\u6599\u593e\uff0c\u4e26\u6aa2\u67e5\u904a\u6232\u76ee\u9304\u3002
 msg.viseMultiplayer|\u7f3a\u5c11\u591a\u4eba\u904a\u6232\u76f8\u5bb9\u6027\u6a94\u6848\uff0c\u5df2\u7565\u904e VISE\u3002\u8acb\u95dc\u9589\u591a\u4eba\u904a\u6232\u6216\u9084\u539f\u5b8c\u6574\u7684 Jaxe \u767c\u884c\u5957\u4ef6\u4ee5\u4f7f\u7528\u9078\u55ae\u3002
+msg.viseConflict|\u5df2\u7565\u904e VISE\u3002Jaxe \u7121\u6cd5\u9a57\u8b49 bin\\{0}\uff0c\u5df2\u4fdd\u7559\u539f\u59cb\u6a94\u6848\u3002\u5982\u679c\u8a72\u6a94\u6848\u5c6c\u65bc\u5176\u4ed6\u6a21\u7d44\uff0c\u8acb\u95dc\u9589 VISE\uff0c\u6216\u5728\u4f7f\u7528 VISE \u524d\u5c07\u8a72\u6a94\u6848\u79fb\u51fa bin \u8cc7\u6599\u593e\u3002
 msg.shaderOffer|\u8457\u8272\u5668\u8a2d\u5b9a\u5df2\u8b8a\u66f4\u3002\u8981\u7acb\u5373\u6e96\u5099\u5df2\u77e5\u7684\u8457\u8272\u5668\u4ee5\u6e1b\u5c11\u5361\u9813\u55ce\uff1f\u82e5\u7565\u904e\uff0c\u904a\u6232\u6703\u5728\u9700\u8981\u6642\u6e96\u5099\u3002
 msg.shaderReset|\u5df2\u5c07\u6240\u6709\u5feb\u53d6\u5099\u4efd\u81f3 {0}\u3002\u904a\u6232\u6703\u8996\u9700\u8981\u91cd\u5efa\u5feb\u53d6\uff0c\u4e0b\u6b21\u555f\u52d5\u53ef\u80fd\u9700\u8981\u8f03\u9577\u6642\u9593\u3002
 tool.Shader Cache Folder|\u8457\u8272\u5668\u5feb\u53d6\u8cc7\u6599\u593e
@@ -9400,6 +9463,7 @@ msg.shaderStall|60\ucd08 \ub3d9\uc548 \uc9c4\ud589\ub418\uc9c0 \uc54a\uc558\uc2b
 msg.waitGpuUpdate|GPU \ud655\uc778\uc774 \uc644\ub8cc\ub420 \ub54c\uae4c\uc9c0 \uae30\ub2e4\ub9b0 \ud6c4 \ub2e4\uc2dc \uc2dc\ub3c4\ud558\uc5ec \uc5d4\uc9c4\uc744 \uc5c5\ub370\uc774\ud2b8\ud558\uc138\uc694.
 msg.benchSave|\ubca4\uce58\ub9c8\ud06c\uac00 \uc911\ub2e8\ub418\uc5c8\uc2b5\ub2c8\ub2e4. SARC0015 \uc800\uc7a5 \ud30c\uc77c\uc744 \uc900\ube44\ud560 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4. bench/save\uac00 \ud3ec\ud568\ub41c \uc804\uccb4 \ud328\ud0a4\uc9c0\ub97c \uc4f0\uae30 \uac00\ub2a5\ud55c \ud3f4\ub354\uc5d0 \ud480\uace0 \uac8c\uc784 \ud3f4\ub354\ub97c \ud655\uc778\ud558\uc138\uc694.
 msg.viseMultiplayer|\uba40\ud2f0\ud50c\ub808\uc774 \ud638\ud658 \ud30c\uc77c\uc774 \uc5c6\uc5b4 VISE\ub97c \uac74\ub108\ub6f0\uc5c8\uc2b5\ub2c8\ub2e4. \uba54\ub274\ub97c \uc0ac\uc6a9\ud558\ub824\uba74 \uba40\ud2f0\ud50c\ub808\uc774\ub97c \ub044\uac70\ub098 Jaxe \uc804\uccb4 \ud328\ud0a4\uc9c0\ub97c \ubcf5\uc6d0\ud558\uc138\uc694.
+msg.viseConflict|VISE\ub97c \uac74\ub108\ub6f0\uc5c8\uc2b5\ub2c8\ub2e4. Jaxe\uac00 bin\\{0} \ud30c\uc77c\uc744 \ud655\uc778\ud560 \uc218 \uc5c6\uc5b4 \uadf8\ub300\ub85c \ub450\uc5c8\uc2b5\ub2c8\ub2e4. \ub2e4\ub978 \ubaa8\ub4dc\uc758 \ud30c\uc77c\uc774\ub77c\uba74 VISE\ub97c \ub044\uac70\ub098 VISE\ub97c \uc0ac\uc6a9\ud558\uae30 \uc804\uc5d0 \ud30c\uc77c\uc744 bin \ud3f4\ub354 \ubc16\uc73c\ub85c \uc62e\uae30\uc138\uc694.
 msg.shaderOffer|\uc170\uc774\ub354 \uc124\uc815\uc774 \ubcc0\uacbd\ub418\uc5c8\uc2b5\ub2c8\ub2e4. \ub04a\uae40\uc744 \uc904\uc774\uae30 \uc704\ud574 \uc54c\ub824\uc9c4 \uc170\uc774\ub354\ub97c \uc9c0\uae08 \uc900\ube44\ud560\uae4c\uc694? \uac74\ub108\ub6f0\uba74 \uac8c\uc784\uc774 \ud544\uc694\ud560 \ub54c \uc900\ube44\ud569\ub2c8\ub2e4.
 msg.shaderReset|\uc804\uccb4 \uce90\uc2dc\ub97c {0}\uc5d0 \ubc31\uc5c5\ud588\uc2b5\ub2c8\ub2e4. \uac8c\uc784\uc774 \ud544\uc694\uc5d0 \ub530\ub77c \uce90\uc2dc\ub97c \ub2e4\uc2dc \ub9cc\ub4ed\ub2c8\ub2e4. \ub2e4\uc74c \uc2dc\uc791 \uc2dc \uc2dc\uac04\uc774 \ub354 \uac78\ub9b4 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 tool.Shader Cache Folder|\uc170\uc774\ub354 \uce90\uc2dc \ud3f4\ub354
@@ -9820,6 +9884,7 @@ msg.shaderStall|60 \u79d2\u9593\u9032\u884c\u304c\u3042\u308a\u307e\u305b\u3093\
 msg.waitGpuUpdate|GPU \u306e\u78ba\u8a8d\u304c\u7d42\u308f\u3063\u305f\u3089\u3001\u3082\u3046\u4e00\u5ea6\u8a66\u3057\u3066\u30a8\u30f3\u30b8\u30f3\u3092\u66f4\u65b0\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 msg.benchSave|\u30d9\u30f3\u30c1\u30de\u30fc\u30af\u3092\u505c\u6b62\u3057\u307e\u3057\u305f\u3002\u30bb\u30fc\u30d6\u30c7\u30fc\u30bf SARC0015 \u3092\u6e96\u5099\u3067\u304d\u307e\u305b\u3093\u3002bench/save \u3092\u542b\u3080\u5b8c\u5168\u306a\u914d\u5e03\u30d1\u30c3\u30b1\u30fc\u30b8\u3092\u66f8\u304d\u8fbc\u307f\u53ef\u80fd\u306a\u30d5\u30a9\u30eb\u30c0\u30fc\u306b\u5c55\u958b\u3057\u3001\u30b2\u30fc\u30e0\u30d5\u30a9\u30eb\u30c0\u30fc\u3092\u78ba\u8a8d\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 msg.viseMultiplayer|\u30de\u30eb\u30c1\u30d7\u30ec\u30a4\u7528\u306e\u4e92\u63db\u30d5\u30a1\u30a4\u30eb\u304c\u306a\u3044\u305f\u3081 VISE \u3092\u30b9\u30ad\u30c3\u30d7\u3057\u307e\u3057\u305f\u3002\u30e1\u30cb\u30e5\u30fc\u3092\u4f7f\u3046\u306b\u306f\u3001\u30de\u30eb\u30c1\u30d7\u30ec\u30a4\u3092\u7121\u52b9\u306b\u3059\u308b\u304b\u3001Jaxe \u306e\u5b8c\u5168\u306a\u914d\u5e03\u30d1\u30c3\u30b1\u30fc\u30b8\u3092\u5fa9\u5143\u3057\u3066\u304f\u3060\u3055\u3044\u3002
+msg.viseConflict|VISE \u3092\u30b9\u30ad\u30c3\u30d7\u3057\u307e\u3057\u305f\u3002Jaxe \u306f bin\\{0} \u3092\u78ba\u8a8d\u3067\u304d\u306a\u304b\u3063\u305f\u305f\u3081\u3001\u5909\u66f4\u3057\u3066\u3044\u307e\u305b\u3093\u3002\u5225\u306e MOD \u306e\u30d5\u30a1\u30a4\u30eb\u3067\u3042\u308c\u3070\u3001VISE \u3092\u30aa\u30d5\u306b\u3059\u308b\u304b\u3001VISE \u3092\u4f7f\u3046\u524d\u306b\u30d5\u30a1\u30a4\u30eb\u3092 bin \u30d5\u30a9\u30eb\u30c0\u30fc\u306e\u5916\u306b\u79fb\u52d5\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 msg.shaderOffer|\u30b7\u30a7\u30fc\u30c0\u30fc\u8a2d\u5b9a\u304c\u5909\u308f\u308a\u307e\u3057\u305f\u3002\u30ab\u30af\u3064\u304d\u3092\u6291\u3048\u308b\u305f\u3081\u3001\u65e2\u77e5\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u4eca\u3059\u3050\u6e96\u5099\u3057\u307e\u3059\u304b\uff1f\u30b9\u30ad\u30c3\u30d7\u3059\u308b\u3068\u5fc5\u8981\u306b\u5fdc\u3058\u3066\u30b2\u30fc\u30e0\u304c\u6e96\u5099\u3057\u307e\u3059\u3002
 msg.shaderReset|\u30ad\u30e3\u30c3\u30b7\u30e5\u5168\u4f53\u3092 {0} \u306b\u9000\u907f\u3057\u307e\u3057\u305f\u3002\u30b2\u30fc\u30e0\u304c\u5fc5\u8981\u306b\u5fdc\u3058\u3066\u518d\u69cb\u7bc9\u3059\u308b\u305f\u3081\u3001\u6b21\u56de\u306e\u8d77\u52d5\u306b\u6642\u9593\u304c\u304b\u304b\u308b\u3053\u3068\u304c\u3042\u308a\u307e\u3059\u3002
 tool.Shader Cache Folder|\u30ad\u30e3\u30c3\u30b7\u30e5\u306e\u4fdd\u5b58\u5148
@@ -10241,6 +10306,7 @@ msg.shaderStall|\u041d\u0435\u0442 \u043f\u0440\u043e\u0433\u0440\u0435\u0441\u0
 msg.waitGpuUpdate|\u0414\u043e\u0436\u0434\u0438\u0442\u0435\u0441\u044c \u043e\u043a\u043e\u043d\u0447\u0430\u043d\u0438\u044f \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0438 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u044b \u0438 \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u0435 \u043f\u043e\u043f\u044b\u0442\u043a\u0443, \u0447\u0442\u043e\u0431\u044b \u043e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u0434\u0432\u0438\u0436\u043e\u043a.
 msg.benchSave|\u0422\u0435\u0441\u0442 \u043e\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d. \u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u0438\u0442\u044c \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 SARC0015. \u0420\u0430\u0441\u043f\u0430\u043a\u0443\u0439\u0442\u0435 \u0432\u0435\u0441\u044c \u0430\u0440\u0445\u0438\u0432, \u0432\u043a\u043b\u044e\u0447\u0430\u044f bench/save, \u0432 \u043f\u0430\u043f\u043a\u0443 \u0441 \u043f\u0440\u0430\u0432\u0430\u043c\u0438 \u043d\u0430 \u0437\u0430\u043f\u0438\u0441\u044c \u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u043f\u0430\u043f\u043a\u0443 \u0438\u0433\u0440\u044b.
 msg.viseMultiplayer|VISE \u043f\u0440\u043e\u043f\u0443\u0449\u0435\u043d, \u043f\u043e\u0441\u043a\u043e\u043b\u044c\u043a\u0443 \u043e\u0442\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u0435\u0442 \u0444\u0430\u0439\u043b \u0441\u043e\u0432\u043c\u0435\u0441\u0442\u0438\u043c\u043e\u0441\u0442\u0438 \u0441 \u043c\u0443\u043b\u044c\u0442\u0438\u043f\u043b\u0435\u0435\u0440\u043e\u043c. \u0427\u0442\u043e\u0431\u044b \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u044c \u043c\u0435\u043d\u044e, \u0432\u044b\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u043c\u0443\u043b\u044c\u0442\u0438\u043f\u043b\u0435\u0435\u0440 \u0438\u043b\u0438 \u0432\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u0435 \u043f\u043e\u043b\u043d\u044b\u0439 \u043a\u043e\u043c\u043f\u043b\u0435\u043a\u0442 \u0444\u0430\u0439\u043b\u043e\u0432 Jaxe.
+msg.viseConflict|VISE \u043f\u0440\u043e\u043f\u0443\u0449\u0435\u043d. Jaxe \u043d\u0435 \u0441\u043c\u043e\u0433 \u043f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u0444\u0430\u0439\u043b bin\\{0} \u0438 \u043e\u0441\u0442\u0430\u0432\u0438\u043b \u0435\u0433\u043e \u0431\u0435\u0437 \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u0439. \u0415\u0441\u043b\u0438 \u0444\u0430\u0439\u043b \u043f\u0440\u0438\u043d\u0430\u0434\u043b\u0435\u0436\u0438\u0442 \u0434\u0440\u0443\u0433\u043e\u043c\u0443 \u043c\u043e\u0434\u0443, \u043e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u0435 VISE \u0438\u043b\u0438 \u043f\u0435\u0440\u0435\u043c\u0435\u0441\u0442\u0438\u0442\u0435 \u0444\u0430\u0439\u043b \u0438\u0437 \u043f\u0430\u043f\u043a\u0438 bin \u043f\u0435\u0440\u0435\u0434 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u043d\u0438\u0435\u043c VISE.
 msg.shaderOffer|\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0438\u0441\u044c. \u041f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u0438\u0442\u044c \u0438\u0437\u0432\u0435\u0441\u0442\u043d\u044b\u0435 \u0448\u0435\u0439\u0434\u0435\u0440\u044b \u0441\u0435\u0439\u0447\u0430\u0441, \u0447\u0442\u043e\u0431\u044b \u0443\u043c\u0435\u043d\u044c\u0448\u0438\u0442\u044c \u0440\u044b\u0432\u043a\u0438? \u0415\u0441\u043b\u0438 \u043f\u0440\u043e\u043f\u0443\u0441\u0442\u0438\u0442\u044c \u044d\u0442\u043e\u0442 \u0448\u0430\u0433, \u0438\u0433\u0440\u0430 \u043f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u0438\u0442 \u0438\u0445 \u043f\u043e \u043c\u0435\u0440\u0435 \u043d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c\u043e\u0441\u0442\u0438.
 msg.shaderReset|\u0412\u0435\u0441\u044c \u043a\u044d\u0448 \u043f\u0435\u0440\u0435\u043d\u0435\u0441\u0451\u043d \u0432 {0}. \u0418\u0433\u0440\u0430 \u0437\u0430\u043d\u043e\u0432\u043e \u0441\u043e\u0437\u0434\u0430\u0441\u0442 \u0435\u0433\u043e \u043f\u043e \u043c\u0435\u0440\u0435 \u043d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c\u043e\u0441\u0442\u0438. \u0421\u043b\u0435\u0434\u0443\u044e\u0449\u0438\u0439 \u0437\u0430\u043f\u0443\u0441\u043a \u043c\u043e\u0436\u0435\u0442 \u0437\u0430\u043d\u044f\u0442\u044c \u0431\u043e\u043b\u044c\u0448\u0435 \u0432\u0440\u0435\u043c\u0435\u043d\u0438.
 tool.Shader Cache Folder|\u041f\u0430\u043f\u043a\u0430 \u043a\u044d\u0448\u0430 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432
@@ -10661,6 +10727,7 @@ msg.shaderStall|Seit 60 Sekunden kein Fortschritt. Mit \u201e{0}\u201c erneut ve
 msg.waitGpuUpdate|Warte, bis die GPU-Pr\u00fcfung abgeschlossen ist, und versuche es erneut, um die Engine zu aktualisieren.
 msg.benchSave|Benchmark abgebrochen. Spielstand SARC0015 konnte nicht vorbereitet werden. Entpacke die vollst\u00e4ndige Version mit bench/save in einen beschreibbaren Ordner und pr\u00fcfe den Spielordner.
 msg.viseMultiplayer|VISE wurde \u00fcbersprungen, weil die Datei f\u00fcr die Mehrspielerkompatibilit\u00e4t fehlt. Deaktiviere den Mehrspielermodus oder stelle das vollst\u00e4ndige Jaxe-Paket wieder her, um das Men\u00fc zu nutzen.
+msg.viseConflict|VISE wurde \u00fcbersprungen. Jaxe konnte bin\\{0} nicht \u00fcberpr\u00fcfen und hat die Datei unver\u00e4ndert gelassen. Wenn sie zu einer anderen Mod geh\u00f6rt, deaktiviere VISE oder verschiebe die Datei vor der Verwendung von VISE aus dem Ordner bin.
 msg.shaderOffer|Die Shader-Einstellungen haben sich ge\u00e4ndert. Bekannte Shader jetzt vorbereiten, um Ruckler zu verringern? Andernfalls bereitet das Spiel sie bei Bedarf vor.
 msg.shaderReset|Der gesamte Cache wurde unter {0} gesichert. Das Spiel baut ihn bei Bedarf neu auf. Der n\u00e4chste Start kann l\u00e4nger dauern.
 tool.Shader Cache Folder|Shader-Cache-Ordner
@@ -11066,6 +11133,7 @@ msg.shaderStall|60 saniyedir ilerleme yok. Yeniden denemek i\u00e7in {0} se\u00e
 msg.waitGpuUpdate|GPU denetiminin bitmesini bekleyin ve motoru g\u00fcncellemek i\u00e7in yeniden deneyin.
 msg.benchSave|Performans testi durdu. SARC0015 kayd\u0131 haz\u0131rlanamad\u0131. bench/save i\u00e7eren tam paketi yaz\u0131labilir bir klas\u00f6re \u00e7\u0131kar\u0131n ve oyun klas\u00f6r\u00fcn\u00fc kontrol edin.
 msg.viseMultiplayer|\u00c7ok oyunculu mod i\u00e7in uyumluluk dosyas\u0131 eksik oldu\u011fundan VISE atland\u0131. Men\u00fcy\u00fc kullanmak i\u00e7in \u00e7ok oyunculu modu kapat\u0131n veya tam Jaxe paketini geri y\u00fckleyin.
+msg.viseConflict|VISE atland\u0131. Jaxe bin\\{0} dosyas\u0131n\u0131 do\u011frulayamad\u0131\u011f\u0131 i\u00e7in de\u011fi\u015ftirmedi. Dosya ba\u015fka bir moda aitse VISE'\u0131 kapat veya VISE'\u0131 kullanmadan \u00f6nce dosyay\u0131 bin klas\u00f6r\u00fcnden \u00e7\u0131kar.
 msg.shaderOffer|Shader ayarlar\u0131 de\u011fi\u015fti. Tak\u0131lmalar\u0131 azaltmak i\u00e7in bilinen shader\u2019lar \u015fimdi haz\u0131rlans\u0131n m\u0131? Bu ad\u0131m\u0131 atlarsan\u0131z oyun gerekti\u011finde haz\u0131rlar.
 msg.shaderReset|T\u00fcm \u00f6nbellek {0} konumuna yedeklendi. Oyun gerekti\u011finde \u00f6nbelle\u011fi yeniden olu\u015fturacak. Bir sonraki a\u00e7\u0131l\u0131\u015f daha uzun s\u00fcrebilir.
 tool.Shader Cache Folder|Shader \u00d6nbelle\u011fi

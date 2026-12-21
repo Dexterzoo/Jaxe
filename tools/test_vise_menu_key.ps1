@@ -5,7 +5,8 @@ $ast = [Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $PSScriptRoot '..\release\jaxe.ps1'), [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 $functions = 'Set-Vise','Update-ViseNow','Get-Sha256','Read-ViseMenuProfile','Initialize-ViseMenuKey','Set-StoryQuicksave'
-$functions += 'Get-ViseInfo','Get-ViseMenuKey'
+$functions += 'Get-ViseInfo','Get-ViseMenuKey','Test-ViseLoader','Remove-ViseLoaders',
+    'Test-ViseTree','Install-ViseTree','Restore-ViseTree'
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
@@ -29,7 +30,14 @@ try {
         [IO.File]::WriteAllText("$ViseDir\$name", 'upstream')
     }
     [IO.File]::WriteAllText("$Root\vise-patched\vise-menu-0.6.0.asi", 'patched')
+    $proxy = "$Bin\xinput1_4.dll"
+    $core = "$Bin\vise_core.dll"
+    [IO.File]::WriteAllText($proxy, 'other loader')
+    [IO.File]::WriteAllText($core, 'upstream')
     [void](Set-Vise $false)
+    Assert-Vise ([IO.File]::Exists($proxy) -and [IO.File]::ReadAllText($proxy) -eq 'other loader') 'Off deleted a foreign proxy'
+    Assert-Vise (![IO.File]::Exists($core)) 'Off kept a matching core'
+    [IO.File]::Delete($proxy)
     Assert-Vise (![IO.File]::Exists($path)) 'Disabled VISE must not create a profile'
     foreach ($version in '0.6.0','0.6.2','0.9.0','1.2.3') {
         [IO.File]::WriteAllText("$ViseDir\vise-bundle.json", ('{"version":"' + $version + '"}'))
@@ -129,7 +137,48 @@ try {
         Assert-Vise ((Set-Vise $true) -eq $true) "Recovered $required"
         Assert-Vise ((Read-ViseMenuProfile $path).Toggle.Value -eq 45) 'Recovery must preserve Insert'
     }
-    'VISE defaults, version changes, saved bindings, partial profiles and failure handling passed'
+    # Upgrade a deployment made by an older launcher, with no in-memory hashes.
+    $script:viseLoaderHashes = $null
+    $next = Join-Path $Root 'next'
+    [void][IO.Directory]::CreateDirectory("$next\plugins")
+    [IO.File]::WriteAllText("$next\xinput1_4.dll", 'new proxy')
+    [IO.File]::WriteAllText("$next\vise_core.dll", 'new core')
+    Assert-Vise (!(Install-ViseTree $next 'v2')) 'Accepted an incomplete upgrade'
+    Assert-Vise ([IO.File]::Exists($proxy) -and [IO.File]::Exists($core)) 'Failed upgrade removed active loaders'
+    [IO.File]::WriteAllText("$next\plugins\vise-menu.asi", 'new menu')
+    Assert-Vise (Install-ViseTree $next 'v2') 'Install a complete upgrade'
+    Assert-Vise (Set-Vise $true) 'Replace the previous verified loaders'
+    Assert-Vise ([IO.File]::ReadAllText($proxy) -eq 'new proxy' -and [IO.File]::ReadAllText($core) -eq 'new core') 'Upgrade left stale files'
+
+    [IO.File]::WriteAllText($core, 'other core')
+    Update-ViseNow
+    Assert-Vise ($script:icon -eq 'Warning' -and $script:message.Contains('bin\vise_core.dll')) 'Tools missed a core conflict'
+    Assert-Vise (![IO.File]::Exists($proxy) -and [IO.File]::ReadAllText($core) -eq 'other core') 'Tools left a VISE proxy or replaced another core'
+    [IO.File]::Delete($core)
+    [IO.File]::WriteAllText("$Root\vise-patched\vise_core.dll", 'patched core')
+    [IO.File]::WriteAllText("$ViseDir\vise-bundle.json", '{"version":"0.4.0"}')
+    Assert-Vise (Set-Vise $true) 'Deploy patched core'
+    Assert-Vise ([IO.File]::ReadAllText($core) -eq 'patched core') 'Wrong patched core'
+    $script:viseLoaderHashes = $null
+    [void](Set-Vise $false)
+    Assert-Vise (![IO.File]::Exists($proxy) -and ![IO.File]::Exists($core)) 'Off missed a patched core after restart'
+
+    # Change the proxy between deployment and rollback. A successful preflight
+    # alone must never authorize cleanup of the replacement.
+    & {
+        $realHash = ${function:Get-Sha256}
+        function Get-Sha256($path) {
+            if ($path -eq "$ViseDir\plugins\vise-menu.asi") {
+                [IO.File]::WriteAllText($proxy, 'late replacement')
+                throw 'simulated menu failure'
+            }
+            & $realHash $path
+        }
+        Assert-Vise (!(Set-Vise $true)) 'Expected failed deployment'
+    }
+    Assert-Vise ([IO.File]::ReadAllText($proxy) -eq 'late replacement') 'Rollback deleted a replacement'
+    Assert-Vise (![IO.File]::Exists($core)) 'Rollback left a known core'
+    'VISE loader conflicts, upgrades, rollback, defaults, saved bindings and failure handling passed'
 } finally {
     if ([IO.Path]::GetDirectoryName($Root) -eq $env:TEMP.TrimEnd('\') -and [IO.Path]::GetFileName($Root) -match '^jaxe-vise-key-[a-f0-9]{32}$') {
         Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
