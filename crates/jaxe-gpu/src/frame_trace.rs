@@ -80,6 +80,7 @@ impl Counter {
 
 #[derive(Default)]
 struct Sample {
+    spike: bool,
     frame: u64,
     mark: u32,
     interval: u32,
@@ -93,7 +94,36 @@ struct Sample {
 }
 
 impl Sample {
+    // Work on different threads can overlap. Require a unique majority
+    // signal and never infer a stall solely from bytes or worker activity.
+    fn attribution(&self) -> (&'static str, u64) {
+        let mut ranked = [
+            ("cpu_prepare", self.preparing),
+            ("gpu_wait", self.gpu),
+            ("compilation", self.pipeline),
+            ("streaming", self.delta[8]),
+            ("present", self.delta[5]),
+        ];
+        ranked.sort_unstable_by_key(|&(_, us)| std::cmp::Reverse(us));
+        let (name, us) = ranked[0];
+        if us <= ranked[1].1 || us < u64::from(self.interval).div_ceil(2) {
+            ("unexplained", us)
+        } else {
+            (name, us)
+        }
+    }
+
     fn log(&self) {
+        if self.interval >= 100_000 || self.spike {
+            let (signal, strongest_us) = self.attribution();
+            tracing::info!(
+                frame = self.frame,
+                interval_us = self.interval,
+                signal = %signal,
+                strongest_us,
+                "hitch attribution"
+            );
+        }
         let [
             draws,
             compiled,
@@ -155,7 +185,10 @@ impl Window {
         let marked = self.mark != sample.mark;
         self.mark = sample.mark;
         let non_ok = sample.delta[4];
-        if marked || (self.cooldown_us == 0 && (sample.interval >= 100_000 || non_ok != 0)) {
+        if marked
+            || (self.cooldown_us == 0
+                && (sample.spike || sample.interval >= 100_000 || non_ok != 0))
+        {
             self.cooldown_us = 5_000_000;
             self.remaining = 3;
             for prior in self.recent.drain(..) {
@@ -250,11 +283,19 @@ impl Trace {
         self.preparing.reset(taken);
     }
 
-    pub(crate) fn record(&mut self, interval: u32, preparing: u64, gpu: u64, pipeline: u64) {
+    pub(crate) fn record(
+        &mut self,
+        interval: u32,
+        preparing: u64,
+        gpu: u64,
+        pipeline: u64,
+        spike: bool,
+    ) {
         let now = Self::counters();
         let delta = std::array::from_fn(|i| now[i].saturating_sub(self.previous[i]));
         self.previous = now;
         let sample = Sample {
+            spike,
             frame: crate::frame::current(),
             mark: crate::perflog::marks(),
             interval,
@@ -286,6 +327,27 @@ impl Trace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attribution_requires_clear_evidence_and_excludes_background_io() {
+        let mut sample = Sample {
+            interval: 100_000,
+            ..Sample::default()
+        };
+        sample.delta[6] = 900_000;
+        sample.gpu = 49_999;
+        assert_eq!(sample.attribution().0, "unexplained");
+        sample.gpu = 52_000;
+        assert_eq!(sample.attribution().0, "gpu_wait");
+        sample.pipeline = 52_000;
+        assert_eq!(sample.attribution().0, "unexplained");
+        sample.pipeline += 10_000;
+        assert_eq!(sample.attribution().0, "compilation");
+        sample.delta[8] = 73_000;
+        assert_eq!(sample.attribution().0, "streaming");
+        sample.delta[5] = 90_000;
+        assert_eq!(sample.attribution().0, "present");
+    }
 
     #[test]
     fn automatic_capture_keeps_context_and_manual_marks_bypass_cooldown() {
@@ -348,15 +410,15 @@ mod tests {
         assert_eq!(trace.busy(100, None), None);
         assert_eq!(trace.busy(100, Some(40)), None);
         trace.baseline(900);
-        trace.record(16_000, 1_000, 800, 4_000);
-        trace.record(80_000, 1_500, 300, 8_000);
+        trace.record(16_000, 1_000, 800, 4_000, false);
+        trace.record(80_000, 1_500, 300, 8_000, false);
         trace.reset_preparing(1_570);
         let first = rx.try_recv().unwrap();
         assert_eq!(
             (first.preparing, first.gpu, first.pipeline),
             (100, 800, 4_000)
         );
-        trace.record(17_000, 120, 450, 700);
+        trace.record(17_000, 120, 450, 700, false);
         let last = rx.try_recv().unwrap();
         assert_eq!(
             (last.interval, last.preparing, last.skipped),

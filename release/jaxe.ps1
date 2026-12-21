@@ -5564,7 +5564,7 @@ function Read-ReportTail([string]$path, [int]$limit, [switch]$KeepHardware) {
 function Add-ReportEvents($timeline, [string]$text) {
     if (!$text.Contains('perf log: mark') -and !$text.Contains('frame spike ') -and
         !$text.Contains('stall: no ') -and !$text.Contains('jaxe: ') -and
-        !$text.Contains('hitch totals') -and !$text.Contains('boot stage=')) { return }
+        !$text.Contains('hitch totals') -and !$text.Contains('boot stage=') -and !$text.Contains('hitch attribution')) { return }
     $text = $text -creplace '\x1b\[[0-9;]*m', ''
     $pattern = '(?m)^(?:(?<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z) +' +
         '(?:INFO jaxe_gpu::perflog: perf log: mark mark=(?<mark>[0-9]{1,10})' +
@@ -5572,6 +5572,8 @@ function Add-ReportEvents($timeline, [string]$text) {
         '(?: category=(?:general|visual|audio|stutter|input|streaming))?)(?=\r?$)' +
         '|INFO jaxe_gpu::session: boot stage=(?<boot>start|prepared|mapped|device|title|first_present|first_scene) elapsed_ms=(?<ms>[0-9]{1,20})(?=\r?$)' +
         '|INFO jaxe_gpu::host: hitch totals ge100_ms=(?<hitches>[0-9]{1,10}) ge500_ms=(?<freezes>[0-9]{1,10})(?=\r?$)' +
+        '|INFO jaxe_gpu::frame_trace: hitch attribution frame=(?<frame>[0-9]{1,20}) interval_us=(?<interval>[0-9]{1,10}) ' +
+        'signal=(?<signal>cpu_prepare|gpu_wait|compilation|streaming|present|unexplained) strongest_us=(?<strongest>[0-9]{1,20})(?=\r?$)' +
         '|INFO jaxe_gpu::overlay::threads: frame spike (?<spike>[0-9]{1,10}\.[0-9]) ms \(recent median (?<median>[0-9]{1,10}\.[0-9]) ms\), ' +
         'GPU waits (?<gpu>[0-9]{1,20}\.[0-9]) ms, longest pipeline wait (?<pipeline>[0-9]{1,20}\.[0-9]) ms\. ' +
         'Nearby sample[^\r\n]{0,2048} frame=(?<frame>[0-9]{1,20})(?=\r?$)' +
@@ -5583,6 +5585,9 @@ function Add-ReportEvents($timeline, [string]$text) {
             # Cumulative across this run, even if the ZIP contains only its tail.
             $timeline.Totals = "Run totals at $($g['at'].Value)  >=100 ms $($g['hitches'].Value)  >=500 ms $($g['freezes'].Value)"
             continue
+        } elseif ($g['signal'].Success) {
+            $kind = 'attribution'
+            $line = "$($g['at'].Value)  hitch frame=$($g['frame'].Value)  $($g['interval'].Value) us  signal=$($g['signal'].Value)  strongest=$($g['strongest'].Value) us"
         } elseif ($g['boot'].Success) {
             $kind = 'boot'
             $line = "$($g['at'].Value)  boot $($g['boot'].Value)  +$($g['ms'].Value) ms"
@@ -5870,7 +5875,7 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact, $Session) {
                 if ($timeline.Total -or $timeline.Totals) {
                     $name = 'timeline-' + $f.Name.Substring(4, 15) + '.txt'
                     if ($name -in $files.Name) { continue }
-                    $rows = @($timeline.boot + $timeline.mark + $timeline.spike + $timeline.stall + $timeline.failure | Sort-Object Order)
+                    $rows = @($timeline.boot + $timeline.mark + $timeline.spike + $timeline.stall + $timeline.failure + $timeline.attribution | Sort-Object Order)
                     $scope = if ($TailChars -gt 0) { 'log excerpt' } else { 'full log' }
                     $writer = [IO.StreamWriter]::new($archive.CreateEntry($name, $level).Open())
                     try {
