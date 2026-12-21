@@ -373,7 +373,40 @@ fn host_kind(this: This) -> usize {
 /// opens it on the thread that records ([`reset`]). One that has run, or a
 /// new one.
 fn spare_list(kind: usize) -> Option<crate::host::HostList> {
-    idle_list(kind).or_else(|| crate::host::host().and_then(|h| h.new_closed_list_for(kind).ok()))
+    idle_list(kind).or_else(|| {
+        crate::host::refill::lists(kind);
+        crate::host::host().and_then(|h| h.new_closed_list_for(kind).ok())
+    })
+}
+
+pub(crate) fn replenish(host: &crate::host::Host, kind: usize) {
+    for _ in 0..4 {
+        {
+            let pool = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+            if pool.0.len() >= IDLE_MOST.0
+                || pool
+                    .0
+                    .iter()
+                    .filter(|Idle(list, _)| list.kind == kind)
+                    .take(4)
+                    .count()
+                    >= 4
+            {
+                return;
+            }
+        }
+        let Ok(list) = host.new_closed_list_for(kind) else {
+            return;
+        };
+        let mut pool = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.0.len() >= IDLE_MOST.0 {
+            return;
+        }
+        pool.0.push(Idle(list, 0));
+        drop(pool);
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| tracing::info!("command list pool refilled in background"));
+    }
 }
 
 /// The host sides of lists whose submission has run (submissions are

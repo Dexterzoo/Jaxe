@@ -1927,25 +1927,77 @@ impl Stages {
     fn before(&self, globals: &mut [Global], compute_queue: bool) {
         use std::sync::atomic::Ordering::Relaxed;
         let history = self.0.load(Relaxed);
-        if history == 3 || (compute_queue && history == 2) {
+        let trace = crate::frame_work::enabled();
+        if trace || history == 3 || (compute_queue && history == 2) {
             for g in globals.iter_mut() {
-                if g.sync[0] == SYNC_ALL_SHADING
-                    && g.sync[1] & (SYNC_ALL_SHADING | SYNC_COMPUTE_SHADING) != 0
-                    && g.access[0] == ACCESS_UNORDERED_ACCESS
-                    && matches!(
-                        g.access[1],
-                        ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE
-                    )
-                    && !g.orders_indirect()
-                {
-                    g.sync[0] = SYNC_COMPUTE_SHADING;
-                    crate::work::STAGE_NARROWED.fetch_add(1, Relaxed);
+                let reason = producer_scope(g, history, compute_queue, trace);
+                if trace {
+                    crate::frame_work::note(reason);
                 }
             }
         }
         if globals.contains(&FULL) {
             self.0.store(1, Relaxed);
         }
+    }
+}
+
+// A full ordering point is required before narrowing a direct list.
+// A graphics-only interval includes every graphics stage, including pixel UAV writes.
+fn producer_scope(
+    g: &mut Global,
+    history: u8,
+    compute_queue: bool,
+    graphics: bool,
+) -> crate::frame_work::Event {
+    use crate::frame_work::*;
+    if g.orders_indirect() {
+        return Indirect;
+    }
+    if g.sync[0] != SYNC_ALL_SHADING
+        || g.sync[1] & (SYNC_ALL_SHADING | SYNC_COMPUTE_SHADING) == 0
+        || g.access[0] != ACCESS_UNORDERED_ACCESS
+        || !matches!(
+            g.access[1],
+            ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE
+        )
+    {
+        return Other;
+    }
+    let event = match history {
+        3 => ComputeBarrier,
+        2 if compute_queue => ComputeBarrier,
+        5 if graphics && !compute_queue => DrawBarrier,
+        6 | 7 => return Mixed,
+        _ => return Unknown,
+    };
+    g.sync[0] = if matches!(event, DrawBarrier) {
+        windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_SYNC_DRAW.0 as u32
+    } else {
+        SYNC_COMPUTE_SHADING
+    };
+    crate::work::STAGE_NARROWED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    event
+}
+
+#[test]
+fn draw_barrier_requires_known_graphics_only_producers() {
+    for (bits, on, narrow) in [
+        (0, true, false),
+        (4, true, false),
+        (5, false, false),
+        (5, true, true),
+        (7, true, false),
+    ] {
+        let mut g = Global {
+            sync: [SYNC_ALL_SHADING; 2],
+            access: [ACCESS_UNORDERED_ACCESS; 2],
+        };
+        producer_scope(&mut g, bits, false, on);
+        assert_eq!(g.sync[0] != SYNC_ALL_SHADING, narrow);
+        g.sync = [SYNC_ALL_SHADING, SYNC_EXECUTE_INDIRECT];
+        producer_scope(&mut g, bits, false, on);
+        assert_eq!(g.sync[0], SYNC_ALL_SHADING);
     }
 }
 

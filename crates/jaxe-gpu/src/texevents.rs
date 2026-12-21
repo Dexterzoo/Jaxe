@@ -488,6 +488,7 @@ pub(crate) struct Hosted {
     /// the host had no memory for it.
     made: OnceLock<Option<HostTexture>>,
     first_tiled: u32,
+    pub(crate) bound_at: AtomicU64,
     /// The kind of event that made it (not [`AGAIN`]), or [`MIP_HANDLE`].
     kind: usize,
     /// It has had a drain: it is in the shader-read state.
@@ -581,6 +582,7 @@ impl Hosted {
             title: shape.desc,
             made: OnceLock::new(),
             first_tiled: 0,
+            bound_at: AtomicU64::new(0),
             kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -610,6 +612,7 @@ impl Hosted {
             title: self.title,
             made: OnceLock::new(),
             first_tiled: 0,
+            bound_at: AtomicU64::new(0),
             kind: self.kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -663,6 +666,10 @@ impl Hosted {
         self.present.store(present, Relaxed);
     }
 
+    pub(crate) fn copy_queue(&self) -> bool {
+        self.kind != MIP_HANDLE && !self.ready() && crate::host::stream_copy::enabled()
+    }
+
     /// The texture, made now if none needed it before (`by`: who asks; one
     /// that asks while another makes it waits for that one's). `None`:
     /// the host had no memory for it, and has none at any later ask.
@@ -678,7 +685,7 @@ impl Hosted {
                 };
                 let (texture, tiles) = if let Some((texture, tiles)) = reserved {
                     (texture, Some(tiles))
-                } else if let Some(texture) = crate::resource::placed_host_texture(&self.title) {
+                } else if let Some(texture) = crate::resource::placed_host_texture(&self.title, self.copy_queue()) {
                     (texture, None)
                 } else {
                     NOT_MADE.fetch_add(1, Relaxed);
@@ -1352,7 +1359,6 @@ fn ready_rows(
     at: *mut u8,
     hash: &mut Option<blake3::Hash>,
 ) -> bool {
-    static CACHE: OnceLock<Mutex<ReadyRows>> = OnceLock::new();
     static ENABLE: OnceLock<bool> = OnceLock::new();
     let rejected = if !f
         .parts
@@ -1371,35 +1377,124 @@ fn ready_rows(
         reason.fetch_add(1, Relaxed);
         return crate::texture::detile_into(&shape.layout, tiled, at, &f.parts);
     }
-    let key = ReadyKey {
-        digest: *hash.get_or_insert_with(|| hash_runs(tiled, &shape.runs)),
-        desc: shape.desc,
-        layout: shape.layout.desc,
-        base: shape.base,
-        held: shape.held,
-        levels: shape.levels,
-        runs: shape.runs.clone(),
-        parts: f
-            .parts
-            .iter()
-            .map(|p| {
-                let d = p.footprint.Footprint;
-                (
-                    p.footprint.Offset,
-                    [
-                        p.mip,
-                        p.slice,
-                        p.rows,
-                        d.Format.0 as u32,
-                        d.Width,
-                        d.Height,
-                        d.Depth,
-                        d.RowPitch,
-                    ],
-                )
-            })
-            .collect(),
-    };
+    cached_rows(
+        ReadyKey::new(
+            *hash.get_or_insert_with(|| hash_runs(tiled, &shape.runs)),
+            &shape.layout,
+            shape.desc,
+            shape.base,
+            shape.held,
+            shape.levels,
+            shape.runs.clone(),
+            &f.parts,
+        ),
+        &shape.layout,
+        &f.parts,
+        tiled,
+        at,
+        f.total,
+        false,
+    )
+}
+
+// Only a single slice owns the entire allocation. A multi-slice upload has
+// interleaved destination ranges and must never overwrite a neighbouring slice.
+pub(crate) fn streamed_rows(
+    layout: &jaxe_formats::texture::Layout,
+    parts: &[crate::texture::Part],
+    tiled: &[u8],
+    at: *mut u8,
+    total: u64,
+    exclusive: bool,
+) -> bool {
+    static ENABLE: OnceLock<bool> = OnceLock::new();
+    if !exclusive
+        || !crate::frame_work::enabled()
+        || !(65536..=4194304).contains(&total)
+        || tiled.len() > 4194304
+        || parts.is_empty()
+        || !*ENABLE.get_or_init(|| std::env::var("JAXE_BC7_ROWS").as_deref() != Ok("0"))
+        || !parts.iter().all(|p| {
+            let f = p.footprint.Footprint;
+            matches!(f.Format.0, 97..=99)
+                && f.Depth == 1
+                && p.footprint
+                    .Offset
+                    .saturating_add(u64::from(f.RowPitch) * u64::from(p.rows))
+                    <= total
+        })
+    {
+        return crate::texture::detile_into(layout, tiled, at, parts);
+    }
+    // A partial mip read relocates offsets, even for the same texture descriptor.
+    let runs = parts
+        .iter()
+        .map(|p| (layout.mips[p.mip as usize].offset, layout.slice_size))
+        .collect();
+    let key = ReadyKey::new(
+        blake3::hash(tiled),
+        layout,
+        [0; 14],
+        u32::MAX,
+        0,
+        0,
+        runs,
+        parts,
+    );
+    cached_rows(key, layout, parts, tiled, at, total, true)
+}
+
+impl ReadyKey {
+    fn new(
+        digest: blake3::Hash,
+        layout: &jaxe_formats::texture::Layout,
+        desc: [u32; 14],
+        base: u32,
+        held: u32,
+        levels: u32,
+        runs: Vec<(u64, u64)>,
+        parts: &[crate::texture::Part],
+    ) -> Self {
+        Self {
+            digest,
+            desc,
+            layout: layout.desc,
+            base,
+            held,
+            levels,
+            runs,
+            parts: parts
+                .iter()
+                .map(|p| {
+                    let d = p.footprint.Footprint;
+                    (
+                        p.footprint.Offset,
+                        [
+                            p.mip,
+                            p.slice,
+                            p.rows,
+                            d.Format.0 as u32,
+                            d.Width,
+                            d.Height,
+                            d.Depth,
+                            d.RowPitch,
+                        ],
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+fn cached_rows(
+    key: ReadyKey,
+    layout: &jaxe_formats::texture::Layout,
+    parts: &[crate::texture::Part],
+    tiled: &[u8],
+    at: *mut u8,
+    total: u64,
+    mip: bool,
+) -> bool {
+    static CACHE: OnceLock<Mutex<ReadyRows>> = OnceLock::new();
     let lock = || {
         CACHE
             .get_or_init(Default::default)
@@ -1409,22 +1504,28 @@ fn ready_rows(
     let hit = lock()
         .entries
         .iter()
-        .find(|(k, b)| *k == key && b.len() == f.total as usize)
+        .find(|(k, b)| *k == key && b.len() == total as usize)
         .map(|(_, b)| Arc::clone(b));
     let bytes = if let Some(b) = hit {
+        if mip {
+            crate::frame_work::note(crate::frame_work::RowsHit);
+        }
         crate::work::ROW_HITS.fetch_add(1, Relaxed);
         b
     } else {
+        if mip {
+            crate::frame_work::note(crate::frame_work::RowsMiss);
+        }
         crate::work::ROW_MISSES.fetch_add(1, Relaxed);
-        let mut b = vec![0; f.total as usize];
-        if !crate::texture::detile_into(&shape.layout, tiled, b.as_mut_ptr(), &f.parts) {
+        let mut b = vec![0; total as usize];
+        if !crate::texture::detile_into(layout, tiled, b.as_mut_ptr(), parts) {
             return false;
         }
         let b = Arc::new(b);
         lock().insert(key, b.clone());
         b
     };
-    // SAFETY: upload_then reserved f.total bytes exclusively for this read.
+    // SAFETY: upload_then reserved total bytes exclusively for this read.
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
     true
 }
@@ -2785,6 +2886,12 @@ pub(crate) fn hold(handle: u64, key: u64, view: &View, for_draw: bool) -> Hold {
         && !h.due
     {
         if for_draw {
+            if crate::frame_work::feedback() && h.hosted.kind == MIP_HANDLE {
+                let frame = crate::frame::current();
+                if h.hosted.bound_at.swap(frame, Relaxed) != frame {
+                    crate::frame_work::note(crate::frame_work::Feedback);
+                }
+            }
             add(HELD_BINDS, 1);
         }
         return Hold::Keep;
@@ -2821,6 +2928,12 @@ pub(crate) fn hold(handle: u64, key: u64, view: &View, for_draw: bool) -> Hold {
             }
             return (texture, Err(released));
         };
+        if for_draw && new.kind == MIP_HANDLE && crate::frame_work::feedback() {
+            let frame = crate::frame::current();
+            if new.bound_at.swap(frame, Relaxed) != frame {
+                crate::frame_work::note(crate::frame_work::Feedback);
+            }
+        }
         let own = r.written.get(&handle) == Some(&key);
         // The record names the mip handle the slot shows: the same texture
         // by its name, the slot's own record or not.
@@ -6217,6 +6330,18 @@ mod tests {
                 &mut None
             ));
             assert!(out.iter().all(|v| *v == value));
+            for exclusive in [true, false] {
+                out.fill(0);
+                assert!(streamed_rows(
+                    &shape.layout,
+                    &f.parts,
+                    &vec![value; shape.size],
+                    out.as_mut_ptr(),
+                    f.total,
+                    exclusive
+                ));
+                assert!(out.iter().all(|v| *v == value));
+            }
         }
         assert!(crate::work::ROW_HITS.load(Relaxed) > hits);
     }

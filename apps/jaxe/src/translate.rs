@@ -201,6 +201,7 @@ pub fn run(
         jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
     let seen = Mutex::new(HashSet::new());
     let total = Mutex::new(Tally::default());
+    let coverage = list && std::env::var("JAXE_CORPUS_COVERAGE").as_deref() == Ok("1");
     for root in &paths {
         for entry in walkdir::WalkDir::new(root)
             .into_iter()
@@ -213,6 +214,9 @@ pub fn run(
                 continue;
             };
             let jobs = sources(&data);
+            if coverage && jobs.is_empty() {
+                println!("JAXE_COVERAGE {}:empty 0 0 0 0", blake3::hash(&data));
+            }
             let next = AtomicUsize::new(0);
             let named = AtomicUsize::new(0);
             std::thread::scope(|s| {
@@ -235,7 +239,27 @@ pub fn run(
                                 .flatten(),
                         };
                         while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                            translate(job, entry.path(), &seen, &mut t, &mut checks);
+                            if coverage {
+                                let key = job
+                                    .bytes()
+                                    .map(|b| blake3::hash(&b).to_string())
+                                    .unwrap_or_else(|| format!("corrupt:{}", job.label()));
+                                let mut one = Tally {
+                                    list,
+                                    ..Tally::default()
+                                };
+                                translate(job, entry.path(), &seen, &mut one, &mut checks);
+                                println!(
+                                    "JAXE_COVERAGE {key} {} {} {} {}",
+                                    one.programs,
+                                    one.emitted + one.cs_emitted + one.ms_emitted,
+                                    one.duplicates,
+                                    one.failed.len()
+                                );
+                                t.merge(one);
+                            } else {
+                                translate(job, entry.path(), &seen, &mut t, &mut checks);
+                            }
                         }
                         lock(&total).merge(t);
                     });

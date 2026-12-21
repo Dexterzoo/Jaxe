@@ -1505,6 +1505,12 @@ pub(crate) fn structure(
         return None;
     };
     let pool = ready.copies.gpu;
+    if crate::frame_work::PAUSE_RAYS.load(Ordering::Relaxed) {
+        crate::frame_work::note(crate::frame_work::RaysOff);
+        list.keep(&ready.empty);
+        // SAFETY: the empty TLAS stays live through the recording.
+        return Some((unsafe { ready.empty.GetGPUVirtualAddress() }, pool));
+    }
     if let Some(title) = title
         && let Some(s) = map().as_ref().and_then(|m| m.get(&title)).filter(|s| s.top)
     {
@@ -2368,12 +2374,18 @@ pub(crate) fn activity() -> (u64, bool) {
     )
 }
 
+pub(crate) fn armed() -> bool {
+    made().is_some()
+}
+
 /// Whether the title's rays can find anything: host ray tracing is set up
 /// (false with `JAXE_RT=off`, below tier 1.1, or without the builder hooks)
 /// and at least one top-level structure has been built. Used by
 /// `crate::draw`'s `JAXE_RAYMISS_KEEP` check.
 pub(crate) fn rays_found() -> bool {
-    made().is_some() && TOP_BUILT.load(Ordering::Relaxed)
+    made().is_some()
+        && TOP_BUILT.load(Ordering::Relaxed)
+        && !crate::frame_work::PAUSE_RAYS.load(Ordering::Relaxed)
 }
 
 pub(crate) fn pool() -> Option<u64> {
@@ -2650,6 +2662,46 @@ fn post_asks(d: u64) -> Vec<u64> {
 /// In place of the DLL's `RehydrateRaytracingAccelerationStructureBatched2X(list, count, descs,
 /// cpu)`: full builds from the descriptions' inputs. Diagnostics builds also count the opaque
 /// bits of the dehydrated leaves against the geometries' flags ([`leaf_flags`]).
+// The source snapshot is stable across one rehydrate call only. Never reuse
+// across lists or rely on a destination address surviving a new allocation.
+fn duplicate_static(a: &Job, b: &Job) -> bool {
+    if a.top
+        || b.top
+        || a.flags & (1 | 0x20) != 0
+        || a.flags != b.flags
+        || a.dest != b.dest
+        || a.count == 0
+        || a.count != b.count
+        || a.count as usize != a.geometries.len()
+        || a.geometries.len() != b.geometries.len()
+        || a.decodes != b.decodes
+        || a.positions != b.positions
+        || a.transforms != b.transforms
+        || !a.posts.is_empty()
+        || !b.posts.is_empty()
+    {
+        return false;
+    }
+    a.geometries.iter().zip(&b.geometries).all(|(a, b)| {
+        if a.Flags != b.Flags
+            || a.Type != D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES
+            || a.Type != b.Type
+        {
+            return false;
+        }
+        // SAFETY: both descriptors were constructed as triangle geometries.
+        let (x, y) = unsafe { (a.Anonymous.Triangles, b.Anonymous.Triangles) };
+        x.Transform3x4 == y.Transform3x4
+            && x.IndexFormat == y.IndexFormat
+            && x.VertexFormat == y.VertexFormat
+            && x.IndexCount == y.IndexCount
+            && x.VertexCount == y.VertexCount
+            && x.IndexBuffer == y.IndexBuffer
+            && x.VertexBuffer.StartAddress == y.VertexBuffer.StartAddress
+            && x.VertexBuffer.StrideInBytes == y.VertexBuffer.StrideInBytes
+    })
+}
+
 pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const u64) {
     let Some(ready) = ready() else { return };
     C[C_CALL_REHYDRATES].fetch_add(1, Ordering::Relaxed);
@@ -2673,6 +2725,12 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         #[cfg(not(feature = "diagnostics"))]
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
+            if crate::frame_work::enabled()
+                && jobs.last().is_some_and(|prev| duplicate_static(prev, &job))
+            {
+                crate::frame_work::note(crate::frame_work::Rehydrate);
+                continue;
+            }
             job.flags &= !0x20;
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
@@ -3716,7 +3774,40 @@ mod indexed_table_tests {
 }
 
 /// [`record`] on the host list `l`; whether a pass of ours ran.
+type Scratch = (u64, ID3D12Resource);
+static IDLE_SCRATCH: std::sync::Mutex<Vec<Scratch>> = std::sync::Mutex::new(Vec::new());
+pub(crate) fn return_scratch(active: &mut Vec<Scratch>) {
+    if active.is_empty() {
+        return;
+    }
+    let mut idle = IDLE_SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+    let mut held: u64 = idle.iter().map(|(n, _)| *n).sum();
+    for item in active.drain(..) {
+        if idle.len() < 32 && item.0 <= 32 * 1024 * 1024 - held {
+            held += item.0;
+            idle.push(item);
+        }
+    }
+}
+fn scratch_buffer(len: u64) -> Option<ID3D12Resource> {
+    if crate::frame_work::enabled() {
+        let mut idle = IDLE_SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = idle.iter().position(|(size, _)| *size == len) {
+            crate::frame_work::note(crate::frame_work::Scratch);
+            return Some(idle.swap_remove(i).1);
+        }
+    }
+    buffer(
+        len,
+        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        "ray tracing scratch",
+    )
+}
+
 fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool) -> bool {
+    if crate::frame_work::enabled() {
+        l.stages.reset();
+    }
     let _zone = jaxe_tracy::zone!("ray tracing: host structure builds recorded");
     let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else {
         return false;
@@ -4257,11 +4348,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let scratch = if scratch_len == 0 {
         None
     } else {
-        let Some(scratch) = buffer(
-            scratch_len,
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            "ray tracing scratch",
-        ) else {
+        let Some(scratch) = scratch_buffer(scratch_len) else {
             // The structures stay mapped but unbuilt this time: they are taken out.
             let mut m = map();
             for (_, k, _) in &descs {
@@ -4394,8 +4481,12 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         }
     }
     give_sizes(l, post.as_ref(), local.is_some(), &jobs, &descs);
-    if let Some(scratch) = &scratch {
-        l.keep(scratch);
+    if let Some(scratch) = scratch {
+        if crate::frame_work::enabled() && scratch_len <= 32 << 20 {
+            l.hold_rt_scratch(scratch_len, scratch);
+        } else {
+            l.keep(&scratch);
+        }
     }
     drop(jobs);
     passes
@@ -6748,4 +6839,46 @@ mod hazard_tests {
     fn rays_found_is_false_before_rt_setup() {
         assert!(!super::rays_found());
     }
+}
+
+#[test]
+fn static_rehydrate_requires_same_inputs_and_immutable_recipe() {
+    let make = || Job {
+        dest: 123,
+        top: false,
+        flags: 0,
+        count: 1,
+        geometries: vec![D3D12_RAYTRACING_GEOMETRY_DESC {
+            Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+            ..Default::default()
+        }],
+        decodes: Vec::new(),
+        positions: Vec::new(),
+        transforms: Vec::new(),
+        instances: None,
+        array: None,
+        info: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default(),
+        block: None,
+        span: None,
+        scratch: None,
+        posts: Vec::new(),
+        #[cfg(feature = "diagnostics")]
+        described: Vec::new(),
+        #[cfg(feature = "diagnostics")]
+        sources: Vec::new(),
+    };
+    let a = make();
+    let mut other = make();
+    assert!(duplicate_static(&a, &other));
+    other.geometries[0].Anonymous.Triangles.IndexBuffer = 128;
+    assert!(!duplicate_static(&a, &other));
+    other = make();
+    other.transforms.push((0, 42, [1; 12]));
+    assert!(!duplicate_static(&a, &other));
+    other = make();
+    other.flags = 1;
+    assert!(!duplicate_static(&a, &other));
+    other = make();
+    other.dest = 124;
+    assert!(!duplicate_static(&a, &other));
 }

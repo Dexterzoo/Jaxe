@@ -323,7 +323,7 @@ pub fn run(
     crate::hooks::wcheap_final(&hash, image.base());
     // The moving benchmark (`JAXE_DRIVE_BENCH=1`; unset: nothing installed or started).
     // SAFETY: the image is mapped at its base and no title code runs yet.
-    unsafe { jaxe_hle::benchfly::install(image.base()) };
+    unsafe { jaxe_hle::benchfly::install(image.base(), &hash) };
     dlss(&hash, &image)?;
     // The upscaler can be unavailable. A failed host device leaves the
     // title unable to run any command lists, even with upscaling off.

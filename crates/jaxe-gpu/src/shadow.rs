@@ -1794,7 +1794,7 @@ static LET_GO: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 #[cfg(feature = "diagnostics")]
 pub(crate) fn windows() -> [u64; 3] {
     let asked: u64 = {
-        let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+        let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
         loose
             .values()
             .map(|s| {
@@ -1821,7 +1821,7 @@ pub(crate) fn windows() -> [u64; 3] {
 #[cfg(feature = "diagnostics")]
 pub(crate) fn window_use() -> [u64; 7] {
     let mut out = [0u64; 7];
-    let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+    let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
     for s in loose.values() {
         let copied = s.copied.lock().unwrap_or_else(|e| e.into_inner());
         let pages = copied.iter().filter(|&&at| at != 0).count() as u64;
@@ -1913,6 +1913,13 @@ fn select_cold<K: Ord>(mut choices: Vec<(u64, K, u64)>, mut left: u64) -> Vec<K>
 
 /// Once per host sweep. Take only reproducible mirrors, and retire them
 /// outside both table locks. Byte counts are logical, not DXGI savings.
+static RETIRING_BYTES: AtomicU64 = AtomicU64::new(0);
+struct RetiringBytes(u64);
+impl Drop for RetiringBytes {
+    fn drop(&mut self) {
+        RETIRING_BYTES.fetch_sub(self.0, Ordering::Release);
+    }
+}
 pub(crate) fn reclaim_pressure() {
     if !pressure_enabled() {
         return;
@@ -1926,7 +1933,11 @@ pub(crate) fn reclaim_pressure() {
     } else {
         f.target()
     };
-    let mut left = pressure_limit(f.used, target);
+    let pending = RETIRING_BYTES.load(Ordering::Acquire);
+    if pending > 0 {
+        crate::frame_work::note(crate::frame_work::Pending);
+    }
+    let mut left = pressure_limit(f.used.saturating_sub(pending), target);
     if left == 0 || !crate::host::host_ram_ok() {
         return;
     }
@@ -1973,7 +1984,7 @@ pub(crate) fn reclaim_pressure() {
     }
     let named = gone.len();
     if left > 0 {
-        let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
         let picks = map
             .iter()
             .filter_map(|(&k, s)| Some((s.used.load(Ordering::Relaxed), k, cold_bytes(s)?)))
@@ -1997,7 +2008,14 @@ pub(crate) fn reclaim_pressure() {
             windows = gone.len() - named,
             "VRAM pressure: retired idle mirrors"
         );
-        crate::host::retire_vec(gone);
+        if crate::frame_work::enabled() {
+            let bytes = start - left;
+            RETIRING_BYTES.fetch_add(bytes, Ordering::Release);
+            // Drop the mirror references before returning their pressure credit.
+            crate::host::retire((gone, RetiringBytes(bytes)));
+        } else {
+            crate::host::retire_vec(gone);
+        }
     }
 }
 
@@ -2044,9 +2062,7 @@ mod pressure_tests {
 pub(crate) fn let_go_idle() {
     const IDLE_FRAMES: u64 = 4;
     let gone: Vec<Arc<Shadow>> = {
-        // Held from the look to the removal: `loose` hands a copy out
-        // under the same lock, so none is handed out in between.
-        let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+        let map = LOOSE.read().unwrap_or_else(|e| e.into_inner());
         if map.is_empty() {
             return;
         }
@@ -2056,20 +2072,32 @@ pub(crate) fn let_go_idle() {
             [10_000, 5_000, 2_000]
         };
         let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram(), timeouts);
-        let idle: Vec<(u64, u64)> = map
+        let idle = |s: &Arc<Shadow>| {
+            !s.owned
+                && Arc::strong_count(s) == 1
+                && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, IDLE_FRAMES)
+                && crate::host::references(&s.buffer) == 1
+        };
+        let candidates: Vec<_> = map
             .iter()
-            .filter(|(_, s)| {
-                // A window of memory the GPU owns holds its bytes alone:
-                // kept.
-                !s.owned
-                    && Arc::strong_count(s) == 1
-                    && crate::host::long_ago(s.used.load(Ordering::Relaxed), idle_ms, IDLE_FRAMES)
-                    && crate::host::references(&s.buffer) == 1
-            })
-            .map(|(key, _)| *key)
+            .filter(|(_, s)| idle(s))
+            .map(|(&key, s)| (key, s.id))
             .collect();
-        idle.into_iter()
-            .filter_map(|key| map.remove(&key))
+        if candidates.is_empty() {
+            return;
+        }
+        drop(map);
+        // A lookup, rewrite or fresh allocation may win during the lock upgrade.
+        let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
+        candidates
+            .into_iter()
+            .filter_map(|(key, id)| {
+                if !map.get(&key).is_some_and(|s| s.id == id && idle(s)) {
+                    return None;
+                }
+                crate::frame_work::note(crate::frame_work::Evicted);
+                map.remove(&key)
+            })
             .collect()
     };
     if !gone.is_empty() {
@@ -2135,7 +2163,7 @@ pub(crate) fn memory_line() {
         return;
     }
     let windows = {
-        let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+        let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
         windows_held(loose.values().map(|s| {
             (
                 Arc::as_ptr(s) as usize,
@@ -2196,7 +2224,7 @@ pub(crate) fn memory_line() {
 #[cfg(feature = "diagnostics")]
 pub(crate) fn memory() -> [u64; 6] {
     let (windows, window_bytes) = {
-        let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+        let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
         // Each copy once: a window may stand under several keys.
         let mut seen = std::collections::HashSet::new();
         let bytes: u64 = loose
@@ -4510,7 +4538,7 @@ fn insert(resource: usize, start: u64, len: u64, class: Registered) {
 /// window then: its write-watch history predates the ownership change.
 fn retire_taken_windows(start: u64, end: u64) {
     let removed: Vec<_> = {
-        let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
         let first = start.saturating_sub(LONGEST_WINDOW.load(Ordering::Relaxed));
         let keys: Vec<_> = map
             .range((first, 0)..(end, 0))
@@ -5328,7 +5356,7 @@ pub(crate) fn padded_report(frames: f64) {
 /// the two heaps, and their bytes.
 #[cfg(feature = "diagnostics")]
 fn windows_in_heaps() -> (u64, u64) {
-    let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+    let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
     loose
         .values()
         .filter(|s| crate::bufobj::counts_miss(s.asked[0].load(Ordering::Relaxed) as usize))
@@ -5787,7 +5815,7 @@ fn window_of(address: u64, end: u64, grid: u64) -> (u64, u64) {
 /// which is copied once for each.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn window_cover() -> u64 {
-    let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+    let loose = LOOSE.read().unwrap_or_else(|e| e.into_inner());
     cover(loose.keys().copied())
 }
 
@@ -5808,11 +5836,12 @@ fn cover(windows: impl Iterator<Item = (u64, u64)>) -> u64 {
 
 /// Copies of title memory outside buffers, by (start, length).
 static LONGEST_WINDOW: AtomicU64 = AtomicU64::new(WINDOW);
-static LOOSE: Mutex<BTreeMap<(u64, u64), Arc<Shadow>>> = Mutex::new(BTreeMap::new());
+static LOOSE: std::sync::RwLock<BTreeMap<(u64, u64), Arc<Shadow>>> =
+    std::sync::RwLock::new(BTreeMap::new());
 
 #[track_caller]
 fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
-    let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
     let grid = window_of(address, end, WINDOW);
     loop {
         // Check before reusing a cached window as well as before allocating one.
@@ -5926,7 +5955,7 @@ pub(crate) fn near(va: u64) -> String {
         .collect();
     all.extend(
         LOOSE
-            .lock()
+            .read()
             .unwrap_or_else(|e| e.into_inner())
             .values()
             .map(|s| (s.gpu, s.start, s.len)),
@@ -5993,7 +6022,7 @@ mod tests {
             assert!(crate::regions::untake(address));
         }
         LOOSE
-            .lock()
+            .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&mirror.span());
     }
@@ -6056,7 +6085,10 @@ mod tests {
         assert_eq!(mirror.copy(gpu, gpu + 344), 0);
         assert!(crate::regions::untake(gpu));
         assert_eq!(mirror.copy(gpu, gpu + 344), 344);
-        LOOSE.lock().unwrap_or_else(|e| e.into_inner()).remove(&mirror.span());
+        LOOSE
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&mirror.span());
     }
 
     /// The memory line's count of windows: each copy once, and apart those

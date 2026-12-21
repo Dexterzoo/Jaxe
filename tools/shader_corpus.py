@@ -20,6 +20,27 @@ def compare(left, right, expected=None):
                 changed=changed, identical=len(a & b) - len(changed))
 
 
+def coverage(log):
+    """Account for input records even when no backend produced output."""
+    rows = []
+    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("JAXE_COVERAGE "):
+            key, total, emitted, duplicate, errors = line.split()[1:]
+            total, emitted = int(total), int(emitted)
+            state = ("duplicate" if int(duplicate) else
+                     "complete" if total and total == emitted and not int(errors) else "missing")
+            rows.append(dict(input=key, programs=total, emitted=emitted, state=state))
+    return sorted(rows, key=lambda row: (row["input"], row["state"]))
+
+
+def inventory(left, right, expected):
+    def names(root):
+        return {p.name for p in root.glob("*.dxil")}
+    return dict(missing_both=sorted(expected - names(left) - names(right)),
+                missing_baseline=sorted(expected - names(left)),
+                missing_candidate=sorted(expected - names(right)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("baseline", type=Path)
@@ -28,6 +49,7 @@ def main():
     parser.add_argument("--expected", type=int, help="known baseline file count")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=24)
+    parser.add_argument("--inventory", type=Path, help="independent list of expected DXIL filenames")
     args = parser.parse_args()
     if args.jobs < 1 or args.output.exists():
         parser.error("Use a positive job count and a new private report directory")
@@ -36,14 +58,30 @@ def main():
         for name, engine in (("a", args.baseline), ("b", args.candidate)):
             dest = Path(work) / name
             dest.mkdir()
-            env = dict(os.environ, JAXE_EMIT_DUMP=str(dest), JAXE_PRELOAD_THREADS=str(args.jobs))
+            env = dict(os.environ, JAXE_CORPUS_COVERAGE="1", JAXE_EMIT_DUMP=str(dest), JAXE_PRELOAD_THREADS=str(args.jobs))
             with (args.output / (name + ".log")).open("wb") as stream:
                 subprocess.run([engine.resolve(strict=True), "translate", "--list", "--jobs",
                                 str(args.jobs), args.corpus.resolve(strict=True)], env=env,
                                stdout=stream, stderr=subprocess.STDOUT, check=True)
-        result = compare(Path(work) / "a", Path(work) / "b", args.expected)
+        a, b = Path(work) / "a", Path(work) / "b"
+        rows = {name: coverage(args.output / (name + ".log")) for name in ("a", "b")}
+        expected = set()
+        if args.inventory:
+            expected = set(args.inventory.read_text(encoding="utf-8-sig").split())
+            if not expected or any(Path(x).name != x or not x.endswith(".dxil") for x in expected):
+                raise ValueError("Provide one DXIL filename per line")
+        audit = dict(inputs=rows, **inventory(a, b, expected))
+        (args.output / "coverage.json").write_text(json.dumps(audit, indent=2), encoding="utf-8")
+        result = compare(a, b, args.expected)
     (args.output / "comparison.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print("Identical DXIL files", result["identical"])
+    print("Candidate input records", len(rows["b"]), "Missing from both", len(audit["missing_both"]))
+    if not rows["b"]:
+        print("No candidate input accounting available")
+        return 2
+    if (audit["missing_candidate"] or audit["missing_baseline"] or
+            any(r["state"] == "missing" for r in rows["b"])):
+        return 1
     return int(any(result[k] for k in ("missing", "added", "changed")))
 
 

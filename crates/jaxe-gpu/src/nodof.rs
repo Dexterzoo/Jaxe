@@ -1,33 +1,45 @@
-//! The title's depth of field off (opt-in: `JAXE_DOF=off` removes it): the programs that work out a
-//! pixel's circle of confusion end with a clamp to 23 pixels, `v_med3_f32 coc, x, low, 23.0`, `low` being
+//! Remove depth of field on detached benchmark flights or on explicit request.
+//! The programs that work out a pixel's circle of confusion end with a clamp
+//! to 23 pixels, `v_med3_f32 coc, x, low, 23.0`, `low` being
 //! -23.0 (`s_mov_b32 low, -23.0` earlier) or 0 where one side only is wanted. Each such clamp becomes
 //! `v_mov_b32 coc, 0` and two `s_nop` (the same three dwords): every pixel is in focus and the blur passes
 //! have nothing to spread. (The shape and the words are from another GPL-3.0 project's switch of the same
 //! effect.)
 //!
-//! The container's bytes are changed before anything reads them, so the translation cache keys the
-//! changed container on its own (only these few programs translate again, once; the rest of the cache
-//! stays) and their pipelines are named by the code they hold. The program keeps the name of its original
-//! bytes ([`crate::pipeline`]'s hash), which replacements and logs go by.
+//! Only translation receives the modified bytes. This gives the variant its own
+//! translation cache key while preserving the original shader and its hash for
+//! saved pipeline recipes, replacements and subsequent launches.
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use jaxe_shader::{Container, FourCC, HwStage, gfx10};
 
-/// Whether depth of field is taken out (`JAXE_DOF=off` or `JAXE_DOF=0`).
-/// Opt-in, so the title's own depth of field and the existing shader caches stay untouched
-/// unless it is asked for: the reference build runs with the title's depth of field on.
+/// The detached camera follows a different subject from the gameplay lens.
+/// Keep the entire scene in focus for this route, even with Play's DOF on.
+/// Ordinary launches and legacy chase-camera drives keep their existing choice.
+fn disabled(bench: Option<&str>, camera: Option<&str>, dof: Option<&str>) -> bool {
+    if bench.map(str::trim) == Some("1") && camera.map(str::trim) != Some("0") {
+        return true;
+    }
+    dof.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "off" | "0" | "false" | "no"
+        )
+    })
+}
+
 fn off() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
     *OFF.get_or_init(|| {
-        let disable = std::env::var("JAXE_DOF").is_ok_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "off" | "0" | "false" | "no"
-            )
-        });
+        let disable = disabled(
+            std::env::var("JAXE_DRIVE_BENCH").ok().as_deref(),
+            std::env::var("JAXE_DRIVE_CAMERA").ok().as_deref(),
+            std::env::var("JAXE_DOF").ok().as_deref(),
+        );
         if disable {
-            tracing::info!("depth of field: off (JAXE_DOF=off)");
+            tracing::info!("depth of field: off");
         }
         disable
     })
@@ -64,13 +76,13 @@ fn clamps(code: &[u8]) -> Vec<(usize, u32)> {
     out
 }
 
-/// `bytes` with the depth of field's clamps zeroed when it is off and the container is one of its programs;
-/// otherwise as they are.
-pub(crate) fn container(bytes: &[u8], hash: &str) -> Vec<u8> {
-    let mut out = bytes.to_vec();
+/// Borrow the original for ordinary shaders. Only copy depth-of-field programs
+/// when this process requests the variant.
+pub(crate) fn container<'a>(bytes: &'a [u8], hash: &str) -> Cow<'a, [u8]> {
     if !off() || !PROGRAMS.contains(&hash) {
-        return out;
+        return Cow::Borrowed(bytes);
     }
+    let mut out = bytes.to_vec();
     // A copy of each for study (`JAXE_DOF_DUMP=<folder>`): the archive keeps most of them compressed.
     if let Some(dir) = std::env::var_os("JAXE_DOF_DUMP") {
         let _ = std::fs::create_dir_all(&dir);
@@ -85,7 +97,7 @@ pub(crate) fn container(bytes: &[u8], hash: &str) -> Vec<u8> {
         clamps = changed,
         "depth of field: one of its programs met"
     );
-    out
+    Cow::Owned(out)
 }
 
 /// In `container` (a copy, changed in place): each native program blob of its `DXIL` part (`XDAT` entries of
@@ -248,6 +260,29 @@ const PROGRAMS: [&str; 23] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_drive_disables_focus_blur_even_if_play_has_it_on() {
+        for dof in [None, Some("on"), Some("1"), Some("off")] {
+            assert!(disabled(Some("1"), None, dof));
+            assert!(disabled(Some(" 1 "), Some("1"), dof));
+        }
+    }
+
+    #[test]
+    fn play_and_legacy_drives_keep_their_own_depth_of_field_choice() {
+        for (drive, camera) in [
+            (None, None),
+            (Some("0"), Some("1")),
+            (Some("1"), Some(" 0 ")),
+        ] {
+            assert!(!disabled(drive, camera, None));
+            assert!(!disabled(drive, camera, Some("on")));
+            for off in ["0", " Off ", "false", "NO"] {
+                assert!(disabled(drive, camera, Some(off)));
+            }
+        }
+    }
 
     fn bytes(words: &[u32]) -> Vec<u8> {
         words.iter().flat_map(|w| w.to_le_bytes()).collect()

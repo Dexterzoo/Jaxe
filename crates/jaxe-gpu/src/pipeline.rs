@@ -73,6 +73,28 @@ pub(crate) struct Shader {
     quad: OnceLock<Option<Translated>>,
 }
 
+// Titles often keep a debug entry name in the original container. Limit
+// extraction to a single printable symbol. Hashes remain the stable identity.
+fn compute_symbol(container: &[u8]) -> Option<&str> {
+    container
+        .split(|c| !c.is_ascii_alphanumeric() && *c != b'_')
+        .find(|s| s.starts_with(b"CS_") && (6..=112).contains(&s.len()))
+        .and_then(|s| std::str::from_utf8(s).ok())
+}
+impl Shader {
+    pub(crate) fn compute_symbol(&self) -> Option<&str> {
+        compute_symbol(&self.container)
+    }
+}
+#[test]
+fn compute_marker_excludes_unrelated_binary_data() {
+    assert_eq!(
+        compute_symbol(b"\0DXBC\0CS_Gather_84C1\0foo"),
+        Some("CS_Gather_84C1")
+    );
+    assert_eq!(compute_symbol(b"PS_Gather_CS_wrong"), None);
+}
+
 impl std::fmt::Debug for Shader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} {}", self.stage, self.hash)
@@ -121,8 +143,8 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                     crate::lighting::reflection_role(&full.to_hex()[..16], bytes)
                 } else { None },
                 hash: full.to_hex()[..16].to_owned(),
-                // (Depth of field off changes a few programs' bytes: `crate::nodof`.)
-                container: crate::nodof::container(bytes, &full.to_hex()[..16]),
+                // Saved pipeline recipes identify the original bytes by this hash.
+                container: bytes.to_vec(),
                 phone: crate::phone::identify(stage, &full.to_hex()[..16], bytes),
                 ray_miss: stage == "compute" && is_ray_miss(bytes),
                 translated: OnceLock::new(),
@@ -175,7 +197,7 @@ impl Shader {
         timed(&self.translated, || {
             let zone = jaxe_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
             crate::minmax_watch::before_translation();
-            let mut done = translate(&self.container, false);
+            let mut done = translate(self, false);
             crate::minmax_watch::translated(&self.hash);
             drop(zone);
             // A program that does not translate, with a replacement whose interface is made
@@ -333,7 +355,7 @@ impl Shader {
             }
             let zone = jaxe_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
             crate::minmax_watch::before_translation();
-            let done = translate(&self.container, true);
+            let done = translate(self, true);
             crate::minmax_watch::translated(&self.hash);
             drop(zone);
             match done {
@@ -467,7 +489,7 @@ fn untranslated(container: &[u8], hash: &str, stage: &str) -> Option<Translated>
 
 /// The translation of `container`, or with `quad_masked` its quad mask variant
 /// (`jaxe_shader::emit::translate_quad_masked`).
-fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> {
+fn translate(shader: &Shader, quad_masked: bool) -> Result<Translated, String> {
     use jaxe_shader::{Container, FourCC};
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
@@ -475,6 +497,8 @@ fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> 
     // OnceLock hits never take a permit, and quad translation has already
     // resolved its dependency on the regular shader.
     let _permit = compile::translation();
+    let input = crate::nodof::container(&shader.container, &shader.hash);
+    let container = input.as_ref();
     let c = Container::parse(container).map_err(|e| e.to_string())?;
     let programs = match c.part(FourCC::DXIL) {
         Some(part) => jaxe_shader::native_programs(part.data).map_err(|e| e.to_string())?,

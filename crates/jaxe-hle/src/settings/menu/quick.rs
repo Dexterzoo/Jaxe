@@ -11,6 +11,22 @@ fn items(s: &State) -> Vec<(String, String)> {
             String::new(),
         ));
     }
+    use jaxe_gpu::frame_work as options;
+    let label = |state: Option<bool>| match state {
+        Some(true) => text("menu.choice.on").to_owned(),
+        Some(false) => text("menu.choice.off").to_owned(),
+        None => "—".to_owned(),
+    };
+    list.push((
+        text("quick.workers").into(),
+        jaxe_core::config::recording_choice()
+            .map_or_else(|| text("quick.default").to_owned(), |v| v.to_string()),
+    ));
+    list.push((text("quick.rays").into(), label(options::rays())));
+    list.push((
+        text("quick.wire").into(),
+        label(options::wire_available().then(options::wire)),
+    ));
     list.extend(activity::rows());
     list
 }
@@ -30,7 +46,19 @@ pub(super) fn act(s: &mut State, act: u32) {
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = TAB_PICTURE;
     } else if act & CONFIRM != 0 {
-        let first_scene = PROFILE_SLOTS + 2;
+        let first_scene = PROFILE_SLOTS + 5;
+        if at > PROFILE_SLOTS && at < PROFILE_SLOTS + 4 {
+            match at - PROFILE_SLOTS {
+                1 => {
+                    if jaxe_core::config::next_recording_choice().is_err() {
+                        s.menu.note = Some(text("quick.write_failed").into());
+                    }
+                }
+                2 => jaxe_gpu::frame_work::toggle_rays(),
+                _ => jaxe_gpu::frame_work::toggle_wire(),
+            }
+            return;
+        }
         let note = if at == 0 {
             text(if activity::bookmark() {
                 perflog::mark();

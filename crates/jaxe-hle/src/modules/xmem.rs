@@ -787,10 +787,18 @@ pub extern "system" fn XMemMapPhysicalPages(
     n: usize,
     pages: *const usize,
 ) -> *mut c_void {
+    map_pages(&mut physical(), address, n, pages)
+}
+
+fn map_pages(
+    physical: &mut Physical,
+    address: *mut c_void,
+    n: usize,
+    pages: *const usize,
+) -> *mut c_void {
     let base = address as usize;
     #[cfg(feature = "diagnostics")]
     count_change(n, !pages.is_null());
-    let mut physical = physical();
     // Pages already shown where the title maps them are left as they are.
     // Each change of mapping takes whole views away and maps them again,
     // and under Wine each of those holds the lock over the process's memory
@@ -800,7 +808,7 @@ pub extern "system" fn XMemMapPhysicalPages(
     if !pages.is_null() && n > 0 {
         // SAFETY: the title passes `n` page numbers.
         let wanted = unsafe { std::slice::from_raw_parts(pages, n) };
-        if shown_already(&physical, base, wanted) {
+        if shown_already(physical, base, wanted) {
             jaxe_gpu::mapping_note(3, n as u64);
             return address;
         }
@@ -823,14 +831,14 @@ pub extern "system" fn XMemMapPhysicalPages(
     // the range again; go on if it lies inside the range waited for, else
     // wait again over the union of the two. The lock order is then the
     // spans' wait before the table, never the table and then the wait.
-    let (from, to) = reach(&physical, base, n * PAGE);
+    let (from, to) = reach(physical, base, n * PAGE);
     let (from, to) = if pages.is_null() {
         (from, to)
     } else {
-        joins(&physical, from, to)
+        joins(physical, from, to)
     };
     let _changing = jaxe_gpu::title_memory_remapping(from, to - from);
-    unmap(&mut physical, base, n * PAGE);
+    unmap(physical, base, n * PAGE);
     if pages.is_null() {
         return address;
     }
@@ -866,7 +874,7 @@ pub extern "system" fn XMemMapPhysicalPages(
             };
             jaxe_gpu::title_memory_view_short(why, 1);
         }
-        if !map_joined(&mut physical, base + i * PAGE, run * PAGE, first) {
+        if !map_joined(physical, base + i * PAGE, run * PAGE, first) {
             return std::ptr::null_mut();
         }
         i += run;
@@ -1031,6 +1039,11 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
             })
             .collect()
     };
+    static BATCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let batch =
+        n > 1 && *BATCH.get_or_init(|| jaxe_core::config::frame_feature("JAXE_BATCH_REMAP"));
+    let mut guard = None;
+    let mut runs = 0;
     let mut i = 0;
     while i < n {
         if shown[i] {
@@ -1052,12 +1065,73 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
         } else {
             unsafe { pages.add(i) }
         };
-        if XMemMapPhysicalPages(address(i), run, page).is_null() {
+        // One table acquisition covers up to sixteen ordered runs. Each run
+        // still protects only its own view and neighbours while readers drain.
+        let result = if batch {
+            runs += 1;
+            map_pages(guard.get_or_insert_with(physical), address(i), run, page)
+        } else {
+            XMemMapPhysicalPages(address(i), run, page)
+        };
+        if result.is_null() {
             return 0;
+        }
+        if runs == 16 {
+            guard = None;
+            runs = 0;
+        } else if runs == 2 {
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            FIRST.call_once(|| {
+                tracing::info!("batched scatter mappings under one table acquisition")
+            });
         }
         i += run;
     }
     1
+}
+
+#[test]
+#[ignore = "isolated process owns the physical mapping table and reservations"]
+fn scatter_reorders_disjoint_pages_and_preserves_a_neighbour() {
+    let mut count = 4;
+    let mut pages = [0; 4];
+    assert_eq!(
+        XMemAllocatePhysicalPages(0, &mut count, pages.as_mut_ptr()),
+        1
+    );
+    let at = XMemVirtualAlloc(
+        std::ptr::null_mut(),
+        PAGE * count,
+        MEM_RESERVE | PAGES_64K,
+        0,
+        PAGE_READWRITE,
+    );
+    assert!(!at.is_null());
+    let addresses = [0, 1, 2, 3].map(|i| at.wrapping_byte_add(i * PAGE));
+    assert_eq!(
+        XMemMapPhysicalPagesScatter(addresses.as_ptr(), count, pages.as_ptr()),
+        1
+    );
+    for (i, addr) in addresses.iter().enumerate() {
+        // SAFETY: all four mappings are committed and this test owns them.
+        unsafe { addr.cast::<u32>().write(i as u32 + 1) };
+    }
+    let changes = [addresses[0], addresses[2]];
+    let swap = [pages[2], pages[0]];
+    assert_eq!(
+        XMemMapPhysicalPagesScatter(changes.as_ptr(), 2, swap.as_ptr()),
+        1
+    );
+    // SAFETY: the scatter has completed and each page is still mapped.
+    assert_eq!(
+        addresses.map(|a| unsafe { a.cast::<u32>().read() }),
+        [3, 2, 1, 4]
+    );
+    assert_eq!(
+        XMemMapPhysicalPagesScatter(addresses.as_ptr(), count, std::ptr::null()),
+        1
+    );
+    assert_eq!(XMemFreePhysicalPages(count, pages.as_ptr()), 1);
 }
 
 /// The most a view grows to by joining its neighbours ([`map_joined`]). A

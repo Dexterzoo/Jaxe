@@ -665,6 +665,7 @@ pub(crate) struct HostPipeline {
     /// A mesh pipeline (graphics without vertex input).
     pub(crate) mesh: bool,
     pub(crate) pso: ID3D12PipelineState,
+    pub(crate) wire: Option<ID3D12PipelineState>,
     pub(crate) root: ID3D12RootSignature,
     /// Vertex, then pixel stage, or the compute stage.
     pub(crate) stages: Vec<Stage>,
@@ -1006,6 +1007,7 @@ impl HostPipeline {
             tracing::trace!(?shaders, "host pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
             return Some(HostPipeline {
+                wire: None,
                 corona: false,
                 depth_bias: None,
                 _shared_shadow: None,
@@ -1096,6 +1098,7 @@ impl HostPipeline {
             tracing::trace!(?shaders, "host mesh pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
             return Some(HostPipeline {
+                wire: None,
                 corona: false,
                 depth_bias,
                 _shared_shadow: shared,
@@ -1253,7 +1256,25 @@ impl HostPipeline {
             cull = g.rasterizer.CullMode.0,
             "host pipeline: graphics state"
         );
+        // Build optional inspection variants with the original borrowed
+        // bytecode and input layout still alive. Never store these in the disk cache.
+        let wire = if crate::frame_work::wire_available()
+            && !depth_bounds
+            && g.depth.DepthEnable.as_bool()
+            && g.targets.NumRenderTargets > 0
+            && desc.PrimitiveTopologyType == D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE
+            && !quad
+            && rect_gs.is_none()
+        {
+            desc.RasterizerState.FillMode = D3D12_FILL_MODE_WIREFRAME;
+            desc.CachedPSO = Default::default();
+            // SAFETY: same lifetime as the normal pipeline creation above.
+            unsafe { host.device.CreateGraphicsPipelineState(&desc).ok() }
+        } else {
+            None
+        };
         Some(HostPipeline {
+            wire,
             corona,
             depth_bias,
             _shared_shadow: shared,

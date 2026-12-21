@@ -1955,6 +1955,7 @@ fn detile(
     };
     let mut copies = Vec::with_capacity(parts.len());
     let slices: BTreeSet<u32> = parts.iter().map(|p| p.1).collect();
+    let exclusive = slices.len() == 1;
     for slice in slices {
         // (The title's slice in the layout as it is; the one slice of a
         // relocated one.)
@@ -1978,7 +1979,7 @@ fn detile(
                 rows,
             })
             .collect();
-        if !crate::texture::detile_into(r, bytes, data, &detile_parts) {
+        if !crate::texevents::streamed_rows(r, &detile_parts, bytes, data, total, exclusive) {
             add(NOT_DETILED, 1);
             continue;
         }
@@ -2409,7 +2410,18 @@ impl Store {
             self.by_name.remove(&name);
             return;
         };
-        let view = view_residency();
+        let mut view = view_residency();
+        // Descriptor-level feedback only extends the grace period for a texture
+        // used recently. Never evict active resources or infer invisible pixels.
+        if crate::frame_work::feedback() {
+            let last = s.hosted.bound_at.load(std::sync::atomic::Ordering::Relaxed);
+            if last != 0 && crate::frame::current().saturating_sub(last) <= view.unseen_frames {
+                view.unseen_frames = view
+                    .unseen_frames
+                    .saturating_mul(2)
+                    .min(MAX_VIEW_UNSEEN_FRAMES);
+            }
+        }
         let tier = kept_tier(
             bytes,
             name.first,
@@ -3784,7 +3796,7 @@ impl ViewResidencyConfig {
     };
 }
 
-/// `JAXE_VIEW_RESIDENCY=1`: proactively evicts unused fine kept mip textures
+/// On by default (`JAXE_VIEW_RESIDENCY=0` disables). Evict unused fine kept mip textures
 /// from [`Store::kept`] once they sit unreferenced for `JAXE_VIEW_UNSEEN_FRAMES`
 /// frames (default `60`, clamped `1..=36000`), while keeping coarse mip levels
 /// per `JAXE_VIEW_KEEP_LEVELS` (default `2`, clamped `0..=4`: `0` evicts all
@@ -3826,7 +3838,7 @@ fn parse_view_residency(
     unseen: Option<&str>,
     keep_levels: Option<&str>,
 ) -> ViewResidencyConfig {
-    let enabled = parse_smart_trim(enabled);
+    let enabled = enabled.is_none() || parse_smart_trim(enabled);
     let unseen_frames = unseen
         .and_then(|v| v.trim().parse::<u64>().ok())
         .map_or(DEFAULT_VIEW_UNSEEN_FRAMES, |n| {
@@ -4006,13 +4018,13 @@ mod view_residency_tests {
     };
 
     #[test]
-    fn switch_defaults_off_and_clamps_tunables() {
-        let live = view_residency();
-        assert!(!live.enabled);
+    fn view_residency_defaults_on_and_clamps_tunables() {
+        let live = parse_view_residency(None, None, None);
+        assert!(live.enabled);
         assert_eq!(live.unseen_frames, DEFAULT_VIEW_UNSEEN_FRAMES);
         assert_eq!(live.keep_levels, DEFAULT_VIEW_KEEP_LEVELS);
 
-        let off = parse_view_residency(None, None, None);
+        let off = parse_view_residency(Some("0"), None, None);
         assert_eq!(off, ViewResidencyConfig::OFF);
 
         let custom = parse_view_residency(Some("1"), Some("90"), Some("3"));
