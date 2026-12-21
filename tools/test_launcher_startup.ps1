@@ -28,6 +28,12 @@ if ($Wpf) {
         if ($s.GameDir -ne 'UnavailableJaxeDrive:\game' -or $script:uiFolderOk) { throw 'Missing-drive state lost' }
         if ((Get-SeriesProfile $hw $s) -ne 'RX 7000') { throw "Manual profile lost ($($s.Profile))" }
         if (!$script:uiReadyForMsg -or $folderStatus.Text -notmatch 'MicrosoftGame') { throw 'Missing setup prompt' }
+        foreach ($lang in $LangShow.Keys) {
+            foreach ($key in 'lbl.Overlay','help.Overlay','help.Theme') {
+                $text = $i18n[$lang][$key]
+                if ($text -match 'F9') { throw "Stale panel shortcut in $lang $key" }
+            }
+        }
         'PASS off-screen startup, invalid CIM, missing drive, manual GPU selection, setup state'
 
         # Edit Extra in a second editor, then use the real Play handler without starting a game.
@@ -71,6 +77,13 @@ if ($Wpf) {
         Invoke-TestPlay 'JAXE_TEST_SWITCH=launcher'
         Add-Content -LiteralPath $Ini -Value 'Extra='
         Invoke-TestPlay ''
+        $xt.Text = 'JAXE_PERF_KEY=F9'
+        $uiPlayBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+        if ($script:playEnv.JAXE_PERF_KEY -ne 'F9') { throw 'Play lost the panel key override' }
+        $xt.Text = ''
+        Invoke-TestPlay ''
+        if ($script:playEnv.Contains('JAXE_PERF_KEY')) { throw 'Play kept a cleared panel key' }
+        'PASS panel shortcuts, override and reset'
         'PASS Startup screens keeps Intro=Play on reload'
         'PASS Play honors external switch edits, UI conflict priority, Tune input filtering and clearing'
     } finally {
@@ -87,7 +100,7 @@ $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path -Literal
 if ($errors) { throw $errors[0] }
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-    $n.Name -in 'Read-TitleInfo','Set-Title','Get-Hardware','Get-GpuGeneration','Get-CpuLayout','Get-SeriesProfile','Get-Series','Save-Settings',
+    $n.Name -in 'Read-TitleInfo','Set-Title','Get-Hardware','Get-RamNotice','Get-GpuGeneration','Get-CpuLayout','Get-SeriesProfile','Get-Series','Save-Settings',
         'Get-LauncherParameterError','Show-LauncherQuotaError','TL'
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
 

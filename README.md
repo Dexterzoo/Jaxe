@@ -53,8 +53,8 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 
 | Default key | In the game |
 | --- | --- |
-| <kbd>F9</kbd> | Cycle through full stats, compact stats, the one-line strip, transparent FPS and hidden. |
-| <kbd>Ctrl</kbd> + <kbd>F9</kbd> | Mark a problem in the run log, even with the performance panel hidden. |
+| <kbd>F1</kbd> | Cycle through full stats, compact stats, the one-line strip, transparent FPS and hidden. |
+| <kbd>Ctrl</kbd> + <kbd>F1</kbd> | Mark a problem in the run log, even with the performance panel hidden. |
 | <kbd>F10</kbd> | Change picture settings, rebind controls, customize the HUD or adjust the gamepad. |
 | <kbd>Shift</kbd> + <kbd>2</kbd> | Copy the current frame to the clipboard, including visible panels. |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> | Save a full output-resolution PNG to `screenshots` in the launcher directory. Set `JAXE_SCREENSHOTS` to choose another folder. |
@@ -72,7 +72,7 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 
 - Press **Ctrl+F**, type a word or setting key, and press **F3** for the next match. **Enter** ends the search on that row. **Ctrl+Backspace** asks to reset the current page. **Esc** cancels. Search and preset naming use Latin letters, digits, spaces and underscores, up to 16 characters.
 - Under **Controls → Graphics profiles**, save your picture settings in one of three slots. With a saved slot selected, press **F2** to name it. Press **Enter** to save the name. Overwriting that slot keeps its name.
-- Under **HUD**, highlight a part and use **Ctrl+arrows** to move it in 5% steps. Use **Ctrl+plus/minus** to resize it from 50% to 200% and **Ctrl+Home** to dock it. The full and compact F9 panels remember positions in `hud.ini`. The strip and FPS-only modes keep their fixed designs.
+- Under **HUD**, highlight a part and use **Ctrl+arrows** to move it in 5% steps. Use **Ctrl+plus/minus** to resize it from 50% to 200% and **Ctrl+Home** to dock it. The full and compact F1 panels remember positions in `hud.ini`. The strip and FPS-only modes keep their fixed designs.
 - Under **Controls → Portable save**, choose **Export ZIP** or **Restore ZIP**. Jaxe closes the game before opening the file picker, so finish saving first. Choose a new filename to export. Restore asks for confirmation, validates the save and backs up the active profile before replacing it. The launcher restarts the game even if you cancel.
 
 **Diagnostics**
@@ -112,7 +112,7 @@ Use **Tools → Export Bindings** to create a portable `.ini` file. With the gam
 | **Frame generation** | FSR 2×, XeSS 2×–4×, ANR via OptiScaler and AMD-NR up to 6×, depending on hardware. Adjust pacing, target FPS and AMD Anti-Lag 2. |
 | **Neural Rendering** | Set up [AMD-NR](#neural-rendering), choose a preset and manage its optional components. |
 | **Frame warp** | Update camera turns just before display while keeping the HUD still. Enable **With frame generation** to combine the two. |
-| **System** | Change language, theme, UI scale, window mode, startup screens, F9 startup and position, shader workers and diagnostics. |
+| **System** | Change language, theme, UI scale, window mode, startup screens, F1 startup and position, shader workers and diagnostics. |
 
 Under **System → Window**, **Fullscreen** and **Borderless** both cover the monitor without changing its display mode. Choose **Windowed** for a framed window. Press **Alt+Enter** to switch back and forth.
 
@@ -212,11 +212,13 @@ To join a server, enable both **Mods → Mods (mods folder)** and **Mods → Mul
 
 The current engine applies [Radeon streaming, frame pacing and CPU compatibility changes](docs/radeon-streaming.md) automatically. The standard drive ignores Play mods and checks that the viewport follows the route before using its result for CPU tuning.
 
-Starting with the overlay hidden, press **F9** once for the full panel, twice for the compact panel, three times for a single line and four times for just FPS on a transparent background. A fifth press hides the overlay.
+F1 leaves F9 and F3 free for mods. To change the panel key, enter `JAXE_PERF_KEY=F9` (or another key name) under **System > Diagnostics > Advanced switches** and restart the game. Hold Ctrl with the selected key to mark a problem. The labels show the default key.
 
-The strip shows readings such as `60 FPS  16.7 ms  CPU  32%  GPU  97%`. **CPU** is the game's share of all logical processors. Choose **F10 → HUD → F9 panel → strip** to go straight to it. Toggle **Frame rate**, **CPU** and **GPU load** independently. With frame generation active, **GAME** is the rendered rate and **OUT** includes generated frames. Milliseconds always refer to game frames.
+Starting with the overlay hidden, press **F1** once for the full panel, twice for the compact panel, three times for a single line and four times for just FPS on a transparent background. A fifth press hides the overlay.
 
-![F9 strip with CPU hidden, 60 game FPS, 16.7 ms, 120 output FPS and 97% GPU load](docs/f9-strip.png)
+The strip shows readings such as `60 FPS  16.7 ms  CPU  32%  GPU  97%`. **CPU** is the game's share of all logical processors. Choose **F10 → HUD → F1 panel → strip** to go straight to it. Toggle **Frame rate**, **CPU** and **GPU load** independently. With frame generation active, **GAME** is the rendered rate and **OUT** includes generated frames. Milliseconds always refer to game frames.
+
+![F1 strip with CPU hidden, 60 game FPS, 16.7 ms, 120 output FPS and 97% GPU load](docs/f9-strip.png)
 
 | What to check | How to read it |
 | --- | --- |
@@ -225,7 +227,7 @@ The strip shows readings such as `60 FPS  16.7 ms  CPU  32%  GPU  97%`. **CPU** 
 | **CPU and GPU** | Check the busiest CPU threads, clock speeds and GPU load. CPU clock is an estimate. GPU busy time per game frame comes from queue activity and excludes generated frames. |
 | **Memory** | Compare VRAM usage with its budget and check free RAM. The full panel breaks down VRAM by pool. |
 
-**Missing CPU temperature?** Check **F10 → HUD → CPU temperature**. Both F9 views show °C on the **CPU** row when one of these sources provides a reading, in order of preference.
+**Missing CPU temperature?** Check **F10 → HUD → CPU temperature**. Both F1 views show °C on the **CPU** row when one of these sources provides a reading, in order of preference.
 
 1. **HWiNFO** with shared memory enabled.
 2. **MSI Afterburner** with CPU temperature monitoring enabled.
@@ -234,11 +236,11 @@ The strip shows readings such as `60 FPS  16.7 ms  CPU  32%  GPU  97%`. **CPU** 
 Jaxe never starts or installs a monitor. If none reports a valid CPU temperature, Jaxe leaves it out. A zero in Adrenalin counts as unavailable. A stopped log's last reading expires within 15 seconds of the last observed update.
 
 <details>
-<summary><strong>Mark a problem and find it in the logs, even with F9 hidden</strong></summary>
+<summary><strong>Mark a problem and find it in the logs, even with F1 hidden</strong></summary>
 
-Press **Ctrl + F9** when you see or hear a problem. After playing, choose **Tools → Save Logs** and open `timeline-<date>-<time>.txt` in the ZIP. Tell the developer what happened at each mark, for example “mark #2, the road disappeared.” Normal info logging is enough.
+Press **Ctrl + F1** when you see or hear a problem. After playing, choose **Tools → Save Logs** and open `timeline-<date>-<time>.txt` in the ZIP. Tell the developer what happened at each mark, for example “mark #2, the road disappeared.” Normal info logging is enough.
 
-For recurring problems, choose **F10 → HUD → Ctrl+F9 category** and confirm General, Visual, Audio, Stutter, Input or Streaming. The choice lasts until you change it or restart. You can still press **Ctrl + F9** with the HUD hidden. Automatic checks run even if you never press it.
+For recurring problems, choose **F10 → HUD → Ctrl+F1 category** and confirm General, Visual, Audio, Stutter, Input or Streaming. The choice lasts until you change it or restart. You can still press **Ctrl + F1** with the HUD hidden. Automatic checks run even if you never press it.
 
 The timeline lists boot milestones, marks, frame spikes, stalls and recognized failures in log order, plus the latest available hitch totals. Compare frame numbers because the spike report can arrive after your mark. A mark records the category, frame number when you pressed the keys, pending pipelines, draws and dispatches dropped since the frame meter last reset, and running totals for shader cache misses, logged errors and warnings.
 
@@ -252,7 +254,7 @@ After the first successful base-frame Present and a frame with at least 500 draw
 
 For startup problems, search the run log for `boot stage=`. Times are milliseconds since engine startup. `first_scene` marks the first frame with at least 500 draws. The game may still be loading at that point. **Tools → Open Logs** opens the folder containing `launcher/play-history.csv`. The launcher keeps the latest 20 Play attempts locally, with selected settings, exit code, last observed boot stage, latest FPS sample and hitch counts when available. It excludes this file from Save Logs. Closing the launcher early can leave an entry marked `started`.
 
-With info logging, Jaxe keeps the last eight frame intervals in memory. A **Ctrl + F9** mark, a gap of at least 100 ms, a relative frame spike or a nonzero base Present result saves that context, the triggering interval and the next three to the run log. Search for `frame trace`. Automatic captures are limited to one every five seconds. Manual marks bypass this limit. Nearby captures share rows. Every hitch still counts.
+With info logging, Jaxe keeps the last eight frame intervals in memory. A **Ctrl + F1** mark, a gap of at least 100 ms, a relative frame spike or a nonzero base Present result saves that context, the triggering interval and the next three to the run log. Search for `frame trace`. Automatic captures are limited to one every five seconds. Manual marks bypass this limit. Nearby captures share rows. Every hitch still counts.
 
 Search the run log for `hitch attribution` or look for `signal=` in the Save Logs timeline. Relative spikes can trigger below 100 ms when a new worst interval is at least 50 ms and exceeds twice the recent median. The strongest measured signal must cover at least half the interval and win outright. Ties and weak signals appear as `unexplained`. CPU preparation, GPU fence waits, pipeline waits, texture residency and Present can overlap. Background storage activity alone cannot establish what blocked the frame.
 
@@ -329,7 +331,7 @@ Open **Neural Rendering** and choose a renderer. **Off** is the default. Frame g
 
 Press **Play** to finish setup. Native Mochi downloads its runtime (119 MB) on request and reuses a compatible local Mochi model. If needed, choose your own `nvngx_dlssnr.dll` (310.9.16 or 310.8.0) so Jaxe can prepare the model locally. Jaxe supplies no model. Skipping setup keeps ordinary upscaling. A manual OptiScaler configuration takes priority.
 
-The detailed **F9** panel shows the native renderer's status, average network GPU time and allocated memory. The time excludes Jaxe's input copy. Neural rendering costs GPU time and can reduce FPS. Select **Off** to disable it on the next launch. If an older profile already says **Off** and still uses the advanced **Neural runtime**, set that to **Off** too.
+The detailed **F1** panel shows the native renderer's status, average network GPU time and allocated memory. The time excludes Jaxe's input copy. Neural rendering costs GPU time and can reduce FPS. Select **Off** to disable it on the next launch. If an older profile already says **Off** and still uses the advanced **Neural runtime**, set that to **Off** too.
 
 Native Mochi uses the [vodka-rdna D3D12 wrapper](https://github.com/VGLALALA/vodka-rdna/tree/v1.4.2/native/nr) by VGLALALA and [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD) by mochizuki0323. This community implementation of neural rendering on Radeon works alongside the selected upscaler.
 
@@ -364,7 +366,7 @@ code. Review it before sharing. Automatic game reports exclude these compiler lo
 | **Lost signal in fullscreen** | Set **System → Window → Borderless (No Signal fix)**. |
 | **Graphics broke after an update** | Close the game. Try **Tools → Repair Pipelines** first. **Tools → Fix Shaders** moves the whole cache aside so Jaxe can rebuild it. Expect a longer first launch after a full reset. |
 | **Crashes with add-ons** | Disable the mod menus, multiplayer and **Mods (mods folder)**. Re-enable one at a time to isolate the problem. |
-| **Low FPS or intermittent pauses** | Turn frame generation off and repeat the same route. Compare [F9 readings](#performance-and-stutters) and check **Last session** after exiting. |
+| **Low FPS or intermittent pauses** | Turn frame generation off and repeat the same route. Compare [F1 readings](#performance-and-stutters) and check **Last session** after exiting. |
 
 The **Fixes** page offers targeted changes. The Radeon lighting fix is opt-in and uses extra VRAM. Apply one at a time and use **Reset** to undo it.
 
@@ -390,7 +392,7 @@ Choose **Try next game** and keep the launcher open. After restarting the game, 
 ### Report a bug
 
 1. [Check existing issues](https://github.com/JaxeMaster/Jaxe/issues) or [choose a bug report or feature request](https://github.com/JaxeMaster/Jaxe/issues/new/choose). For a bug, include your Jaxe version, CPU, RAM, GPU, VRAM, driver and steps to reproduce.
-2. Use **Tools → Copy Launch Info** for the profile, resolution, upscaler and switches. Mention active mods and frame generation. For stutters, attach a **Shift + 2** capture of the full F9 panel.
+2. Use **Tools → Copy Launch Info** for the profile, resolution, upscaler and switches. Mention active mods and frame generation. For stutters, attach a **Shift + 2** capture of the full F1 panel.
 3. **Tools → Save Logs** saves a full ZIP to your desktop. For large logs, attach the smaller `jaxe-share-*.zip` if available. Review it for private information first. Enable **System → Crash data** or **Debug mode** only when collecting additional diagnostics.
 
 If your bug has the `needs-logs` label, you can attach the reviewed ZIP to the original report or a follow-up comment on GitHub. The label clears automatically when the workflow recognizes your upload.
@@ -403,7 +405,7 @@ If the game freezes and then exits, find the first `stall: no frame begun` line 
 
 #### Reading a stutter or late texture report
 
-The full **F9** panel can plot VRAM use against its budget and the fraction of storage batches still pending on their first check. **F10 → HUD** toggles this history. It holds 120 samples taken at half-second intervals while the panel updates.
+The full **F1** panel can plot VRAM use against its budget and the fraction of storage batches still pending on their first check. **F10 → HUD** toggles this history. It holds 120 samples taken at half-second intervals while the panel updates.
 
 The **storage demand** line gives peak submit lock wait and hold times in microseconds. The arrays show low, normal and high queue priorities in that order. Each status counts once, even if the game polls it repeatedly. `bcpack_batches` counts checked batches containing compressed texture work. `bcpack_pending` counts those still pending at the first check. `bcpack_pending_age_max_us` measures the longest time from enqueuing a status to that first pending check. A mixed batch can also wait on reads or other work. Compare **storage slow** and **storage waits** around the same hitch before blaming texture decoding. A pending check alone cannot show when a texture became visible.
 
@@ -413,7 +415,7 @@ The game log records the processor, memory speeds reported by firmware, and the 
 - **slow storage request** shows one slow worker request of at least 100 ms per reporting interval when available. Compare queue, source read, decode, cache and remaining worker time. Check the source first. A memory copy can also have a read time. File reads include OS and scheduling delays.
 - **storage waits** still measures the interval from submission to status completion. A status may wait for several requests. Its maximum can differ from the sampled request. To compare runs, repeat the same route in focus with settings and caches unchanged.
 
-Missing readings are unknown. Look for `cpu_c=` in **hardware sample** lines even when F9 is hidden. `hwinfo_thermal_limit` summarizes recognized thermal flags across sensors, which can include other adapters. These samples alone cannot confirm undervolting, cooling problems, or a particular app's memory use.
+Missing readings are unknown. Look for `cpu_c=` in **hardware sample** lines even when F1 is hidden. `hwinfo_thermal_limit` summarizes recognized thermal flags across sensors, which can include other adapters. These samples alone cannot confirm undervolting, cooling problems, or a particular app's memory use.
 
 The additional diagnostics omit app lists, drive serial numbers and paths. The compact sharing ZIP keeps up to four recognized hardware lines from the start of a long log. Review the rest of the logs before sharing. To disable the additional lines, set `JAXE_HARDWARE_LOG=0` in the launcher's Advanced variables and restart. Remove it to restore logging.
 

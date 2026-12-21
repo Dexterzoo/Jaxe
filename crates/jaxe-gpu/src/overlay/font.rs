@@ -368,7 +368,7 @@ mod windows_gdi {
         let units = c.encode_utf16(&mut utf16);
         let count = units.len() as i32;
 
-        // The F9 counter uses the full cell. Leave room for accents in localized text.
+        // The F1 counter uses the full cell. Leave room for accents in localized text.
         let font_px = if c.is_ascii() {
             height_px as i32
         } else {

@@ -608,17 +608,18 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
-/// F9 cycles through the performance panels (`jaxe_gpu::overlay::perf`). With Ctrl held it
-/// marks the frame in the run log and any active bench CSV. F3 is left to
-/// the title and to mods (the multiplayer mod uses F3 and F4). Shift+2 copies the frame shown, panels included, to the
-/// clipboard (`jaxe_gpu::screenshot`). The title is given none of these keys.
+/// F1 cycles the performance panels. With Ctrl held, it marks the frame in the run log
+/// and any active bench CSV. `JAXE_PERF_KEY` selects a different key. By default F9
+/// and F3 pass through to the title and mods. Shift+2 copies the frame to the clipboard.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
-    const F9: u8 = 0x78;
+    static PERF_VK: std::sync::LazyLock<u8> =
+        std::sync::LazyLock::new(|| perf_vk(std::env::var("JAXE_PERF_KEY").ok().as_deref()));
+    let key = *PERF_VK;
     const TWO: u8 = b'2';
     static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static TWO_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static SWALLOW_TWO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let held = keys.iter().any(|k| k.virtual_key == F9);
+    let held = keys.iter().any(|k| k.virtual_key == key);
     if HELD.swap(held, Ordering::Relaxed) != held && held {
         // Ctrl: either one, or the generic code (0x11, 0xA2, 0xA3).
         if keys
@@ -649,20 +650,39 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
         SWALLOW_TWO.store(true, Ordering::Relaxed);
     }
     let swallow_two = SWALLOW_TWO.load(Ordering::Relaxed);
-    keys.retain(|k| k.virtual_key != F9 && !(swallow_two && k.virtual_key == TWO));
+    keys.retain(|k| k.virtual_key != key && !(swallow_two && k.virtual_key == TWO));
     keys
+}
+
+/// The performance panel's key: F1 unless `JAXE_PERF_KEY` names another key.
+fn perf_vk(name: Option<&str>) -> u8 {
+    const F1: u8 = 0x70;
+    name.and_then(mouse::parse_vk).unwrap_or(F1)
 }
 
 #[cfg(test)]
 #[test]
-fn ctrl_f9_logs_one_frame_snapshot_per_press_without_a_bench() {
+fn ctrl_perf_key_logs_one_frame_snapshot_per_press_without_a_bench() {
     // Isolate both the keyboard edge state and the process-wide logger.
     const CHILD: &str = "JAXE_TEST_MARK_CHILD";
     if std::env::var_os(CHILD).is_some() {
         jaxe_core::logging::init();
-        let panel = jaxe_gpu::overlay::perf::state();
+        use jaxe_gpu::overlay::perf;
+        let (key, free) = if std::env::var(CHILD).unwrap() == "default" {
+            (0x70, 0x78)
+        } else {
+            (0x78, 0x70)
+        };
+        let panel = perf::state();
+        let other = [free, 0x72].map(|virtual_key| KeyState {
+            virtual_key,
+            ..KeyState::default()
+        });
+        let (_, passed) = held_at_menu(menu_input([None; PADS], perf_key(other.to_vec())));
+        assert_eq!(passed, other);
+        assert_eq!(perf::state(), panel);
         let press = |modifier| {
-            let keys = [modifier, 0x78, b'W'].map(|virtual_key| KeyState {
+            let keys = [modifier, key, b'W'].map(|virtual_key| KeyState {
                 virtual_key,
                 ..KeyState::default()
             });
@@ -676,37 +696,49 @@ fn ctrl_f9_logs_one_frame_snapshot_per_press_without_a_bench() {
         press(0xa3);
         assert_eq!(jaxe_gpu::overlay::perf::state(), panel);
         perf_key(Vec::new());
-        press(b'A');
-        assert_ne!(jaxe_gpu::overlay::perf::state(), panel);
+        for mode in [perf::FULL, perf::COMPACT, perf::STRIP, perf::FPS_ONLY, 0] {
+            press(b'A');
+            press(b'A');
+            assert_eq!(perf::state(), mode);
+            perf_key(Vec::new());
+        }
         return;
     }
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--nocapture",
-            "--exact",
-            "modules::gameinput::ctrl_f9_logs_one_frame_snapshot_per_press_without_a_bench",
-        ])
-        .env(CHILD, "1")
-        .env("JAXE_LOG", "info")
-        .env_remove("JAXE_PERF_LOG")
-        .output()
-        .unwrap();
-    assert!(child.status.success());
-    let stderr = String::from_utf8_lossy(&child.stderr);
-    let marks: Vec<_> = stderr
-        .lines()
-        .filter(|line| line.contains("perf log: mark"))
-        .collect();
-    assert_eq!(marks.len(), 2, "{stderr}");
-    for (i, line) in marks.iter().enumerate() {
-        assert!(line.contains(&format!("mark={} frame=0", i + 1)), "{line}");
-        assert!(
-            line.contains("pipelines_pending=0 dropped_since_reset=0 shader_misses=0"),
-            "{line}"
-        );
-        assert!(line.contains(&format!("errors=0 warnings={i}")), "{line}");
-        let category = ["general", "audio"][i];
-        assert!(line.contains(&format!("category={category}")), "{line}");
+    for case in ["default", "override"] {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.env_remove("JAXE_PERF_KEY");
+        if case == "override" {
+            cmd.env("JAXE_PERF_KEY", "F9");
+        }
+        let child = cmd
+            .args([
+                "--nocapture",
+                "--exact",
+                "modules::gameinput::ctrl_perf_key_logs_one_frame_snapshot_per_press_without_a_bench",
+            ])
+            .env(CHILD, case)
+            .env_remove("JAXE_PERF_OVERLAY")
+            .env("JAXE_LOG", "info")
+            .env_remove("JAXE_PERF_LOG")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{case}: {stderr}");
+        let marks: Vec<_> = stderr
+            .lines()
+            .filter(|line| line.contains("perf log: mark"))
+            .collect();
+        assert_eq!(marks.len(), 2, "{stderr}");
+        for (i, line) in marks.iter().enumerate() {
+            assert!(line.contains(&format!("mark={} frame=0", i + 1)), "{line}");
+            assert!(
+                line.contains("pipelines_pending=0 dropped_since_reset=0 shader_misses=0"),
+                "{line}"
+            );
+            assert!(line.contains(&format!("errors=0 warnings={i}")), "{line}");
+            let category = ["general", "audio"][i];
+            assert!(line.contains(&format!("category={category}")), "{line}");
+        }
     }
 }
 
@@ -2576,5 +2608,15 @@ mod keyboard_value_tests {
             )
             .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod perf_key_tests {
+    #[test]
+    fn perf_panel_key_defaults_to_f1_and_accepts_a_named_key() {
+        assert_eq!(super::perf_vk(None), 0x70);
+        assert_eq!(super::perf_vk(Some("F9")), 0x78);
+        assert_eq!(super::perf_vk(Some("not a key")), 0x70);
     }
 }

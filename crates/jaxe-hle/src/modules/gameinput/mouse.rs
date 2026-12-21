@@ -72,7 +72,7 @@ struct Bindings {
     move_right: u8,
 }
 
-fn parse_vk(name: &str) -> Option<u8> {
+pub(crate) fn parse_vk(name: &str) -> Option<u8> {
     let s = name.trim().to_ascii_uppercase();
     if s.len() == 1 {
         let b = s.as_bytes()[0];

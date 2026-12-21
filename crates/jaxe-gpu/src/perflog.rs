@@ -13,7 +13,7 @@
 //! private memory resident and committed, the PC's free memory, the card's
 //! memory used and budgeted, the PC memory the card uses), pipelines being
 //! made, shader cache hits and misses so far, and `mark`: how many marks
-//! were dropped so far (Ctrl+F9, [`mark`]), so that a bench run can say
+//! were dropped so far (Ctrl+F1, [`mark`]), so that a bench run can say
 //! where it began.
 //!
 //! Rows are written whole and flushed, so a run that ends in a crash keeps
@@ -61,7 +61,7 @@ pub fn set_category(index: usize) {
     }
 }
 
-/// Ctrl+F9 also works without a bench log. Read the existing counters without
+/// Ctrl+F1 also works without a bench log. Read the existing counters without
 /// resetting the frame meter or waiting on the presenting thread.
 pub fn mark() {
     let n = MARKS.fetch_add(1, Ordering::Relaxed) + 1;
@@ -268,7 +268,7 @@ fn open() -> Option<Log> {
     });
     match made {
         Ok(out) => {
-            tracing::info!(path = %path.display(), "perf log: a row a second (JAXE_PERF_LOG=1 turned it on; Ctrl+F9 drops a mark)");
+            tracing::info!(path = %path.display(), "perf log: a row a second (JAXE_PERF_LOG=1 turned it on; Ctrl+F1 drops a mark)");
             Some(Log {
                 out,
                 started: std::time::Instant::now(),

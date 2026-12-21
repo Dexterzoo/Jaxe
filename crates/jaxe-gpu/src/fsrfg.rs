@@ -827,7 +827,7 @@ unsafe extern "C" fn generation_callback(params: *mut Header, effect: *mut c_voi
     let mut effect = effect;
     // SAFETY: the SDK's dispatch description; the effect lives while configured (`off` before its drop).
     let result = unsafe { (api.dispatch)(&mut effect, params) };
-    // AMD's chain presents the generated frame itself: counted with ours (F9 counter, benchmark).
+    // AMD's chain presents the generated frame itself: counted with ours (F1 counter, benchmark).
     if result == OK {
         crate::overlay::perf::presented();
     }

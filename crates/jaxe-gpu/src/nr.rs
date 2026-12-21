@@ -707,7 +707,7 @@ impl Pass<'_> {
     }
 }
 
-/// Queried only for the detailed F9 panel. A loaded DLL alone isn't proof of a recorded pass.
+/// Queried only for the detailed F1 panel. A loaded DLL alone isn't proof of a recorded pass.
 pub(crate) fn status() -> Option<(String, bool)> {
     mode()?;
     let inactive = |s: &str| Some((s.to_owned(), false));

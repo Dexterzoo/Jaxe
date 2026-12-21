@@ -4,7 +4,7 @@
 //! once a second and takes each one's CPU time. A thread's share is its
 //! CPU time over the second, in percent of one core. The process's share is of all
 //! the logical processors (`GetProcessTimes`). The same samples provide
-//! context for hitches even with F9 hidden.
+//! context for hitches even with F1 hidden.
 //!
 //! Threads are named as they were named (`SetThreadDescription`); the
 //! thread that sends the host's submissions (`crate::host`) is named for
