@@ -3094,19 +3094,17 @@ fn create() -> windows::core::Result<Host> {
             radeon_guard = is_amd,
             "descriptor guard build: deferred freed views and typed heap loads"
         );
-        // The kill form the pixel programs are translated with: on an AMD card under
-        // Windows the console's form removed the device seconds after entering the world
-        // (0x887A0006), so the killed pixels leave at the kill there.
+        // The RX 6000 guard below can supersede these fallback policies.
         if let Some(programs) = jaxe_shader::emit::no_live_quads_key() {
             tracing::info!(
                 programs,
-                "shader translation: immediate discard candidates (JAXE_NO_LIVE_QUADS, after continuation overrides)"
+                "shader translation: immediate discard candidates (JAXE_NO_LIVE_QUADS, after live lane and continuation overrides)"
             );
         }
         if let Some(programs) = jaxe_shader::emit::kills_go_on_key() {
             tracing::info!(
                 programs,
-                "shader translation: pixel programs continuing after discard (JAXE_KILLS_GO_ON)"
+                "shader translation: pixel programs continuing after discard (JAXE_KILLS_GO_ON, after live lane overrides)"
             );
         }
         let unread = jaxe_shader::emit::no_live_quads_unread();
@@ -3150,6 +3148,7 @@ fn create() -> windows::core::Result<Host> {
         crate::cardmem::auto::init(bytes, discrete_device(&device));
         let rx_name = desc.map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
         let rx6000 = crate::cardmem::rx6000::init(&rx_name, is_amd);
+        jaxe_shader::emit::set_host_rx6000(is_amd && crate::cardmem::rx6000::matches_card(&rx_name));
         tracing::info!(
             radeon = is_amd,
             "descriptor guard: per-heap synchronization and null fallback enabled"
@@ -3177,6 +3176,8 @@ fn create() -> windows::core::Result<Host> {
                 bvh_fences = jaxe_shader::emit::bvh_fences_enabled(),
                 rdna2,
                 heap_first_lane = jaxe_shader::emit::heap_first_lane(),
+                rx6000_live_lanes = jaxe_shader::emit::rx6000_live_lanes(),
+                pixel_guard = jaxe_shader::emit::guard_pixel_lanes(),
                 heap_nonuniform = ?jaxe_shader::emit::heap_nonuniform_programs()
                     .iter()
                     .map(|h| format!("{h:016x}"))

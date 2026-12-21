@@ -10,7 +10,7 @@ foreach ($helper in $ast.FindAll({param($n)
         'Get-LinkedFrameGen','Set-UploadPolicy','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
         'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
         'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-GameSettings',
-        'Load-Settings','Save-Settings','Get-UserSwitches'
+        'Load-Settings','Save-Settings','Get-UserSwitches','Update-ProfileAdapter','Get-GpuGeneration'
 },$true)) { . ([scriptblock]::Create($helper.Extent.Text)) }
 foreach ($node in $ast.EndBlock.Statements) {
     if ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
@@ -134,12 +134,58 @@ try {
                 $hw.VramGB = $gb
                 Test-TextureLaunch $(if ($gb -lt 6) {'1 level down'} elseif ($gb -lt 10) {'full'} else {'default'})
             }
+            foreach ($value in 'Off','Auto') {
+                $s.CrashFix = $value
+                Save-Settings $s
+                $s = Load-Settings
+                $envMap = (Get-Launch $hw $s -ForGame).Env
+                if (($envMap.JAXE_RX6000_LIVE_LANES -eq '1') -ne ($value -eq 'Auto')) {
+                    throw "Restart lost RX 6000 crash setting $value"
+                }
+            }
         } finally {
             foreach ($path in $gameIni,$stamp,$script:Ini,$dir) {
                 if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
             }
         }
     }
+    # Re-evaluate the selected engine and card for preparation as well as Play.
+    $guards = @{} + $Defaults
+    $selected = $hw.Clone()
+    foreach ($name in 'AMD Radeon RX 6700 XT','AMD Radeon RX 9070 XT','AMD Radeon RX 6600M') {
+        $probe = @{Gpu=$name; Kind='discrete'; DedicatedMB=8192; Pci='1002:0000'}
+        if (!(Update-ProfileAdapter $selected $probe)) { throw "Adapter probe ignored $name" }
+        foreach ($game in $false,$true) {
+            $map = (Get-Launch $selected $guards -ForGame:$game).Env
+            if (($map.JAXE_RX6000_LIVE_LANES -eq '1') -ne ($name -match 'RX 6')) {
+                throw "Auto guard did not follow $name"
+            }
+        }
+    }
+    foreach ($engine in 'Auto','Newest','RX 6000 build') {
+        $guards.Engine = $engine
+        foreach ($fix in 'Auto','On (all AMD cards)','Off') {
+            $guards.CrashFix = $fix
+            foreach ($gen in 'RDNA2','RDNA3','RDNA4','Other') {
+                $card = $hw.Clone()
+                $card.Gen = $gen
+                $card.IsAMD = $gen -ne 'Other'
+                $want = $gen -eq 'RDNA2' -and $engine -ne 'RX 6000 build' -and $fix -ne 'Off'
+                foreach ($game in $false,$true) {
+                    $map = (Get-Launch $card $guards -ForGame:$game).Env
+                    if (($map.JAXE_RX6000_LIVE_LANES -eq '1') -ne $want) {
+                        throw "Live lanes selection: $gen / $engine / $fix / Play=$game"
+                    }
+                    if ($want -and ($map.JAXE_HEAP_FIRST_LANE -ne 1 -or $map.JAXE_MESH_COUNTS -ne 'exact')) {
+                        throw 'RX 6000 lost the mesh or scalar heap guard'
+                    }
+                }
+            }
+        }
+    }
+    $guards = @{} + $Defaults
+    $guards.Extra = 'JAXE_RX6000_LIVE_LANES=0'
+    if ((Get-Launch $hw $guards -ForGame).Env.JAXE_RX6000_LIVE_LANES -ne '0') { throw 'Live lane rollback' }
     if ($Defaults.ShaderOptimizer -cne 'Auto') { throw 'New profiles must use Auto' }
     foreach ($case in @(@('RDNA2',196863), @('RDNA3',33493247), @('RDNA4',16716031), @('Other',200959))) {
         $cardHw = $hw.Clone()

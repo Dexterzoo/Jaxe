@@ -599,6 +599,9 @@ pub enum LaneExit {
 #[derive(Debug, Clone)]
 pub struct Structured {
     pub bools: Bools,
+    /// Only on the RX 6000 whole-quad path. A site at which the live mask
+    /// permanently narrows EXEC can retire its killed lanes.
+    pub(crate) helper_exits: Option<Box<HashMap<(usize, usize), Value>>>,
     /// Per block.
     pub exits: Vec<LaneExit>,
     /// Per block and instruction: the condition, beyond reaching it, under
@@ -647,6 +650,71 @@ pub struct Structured {
 }
 
 impl Structured {
+    /// Adapted from Triple-J's Sacirema b4bd864. A temporary narrow around
+    /// a store must keep the helpers for the next derivative. Require every
+    /// reachable later EXEC write to stay inside the mask. Skip cyclic sites
+    /// and unknown control flow rather than returning a lane prematurely.
+    pub(crate) fn prepare_helper_exits(&mut self, p: &Program) -> Result<(), ShaderError> {
+        let mut exits = HashMap::new();
+        let masks: Vec<_> = self.bools.atoms.iter().filter_map(|a| match *a {
+            Atom::QuadLive(v) => Some(v),
+            _ => None,
+        }).collect();
+        for value in masks {
+            let Some(&live) = self.masks.get(&value) else { continue };
+            for (b, block) in p.blocks.iter().enumerate() {
+                for (i, inst) in block.insts.iter().enumerate() {
+                    if !matches!(inst.fields, Fields::Sop { .. }) { continue; }
+                    let Some(after) = self.exec_write(p, inst) else { continue };
+                    let before = inst.read(Reg::S(EXEC)).and_then(|lo| {
+                        let hi = if p.wave64 { Some(inst.read(Reg::S(EXEC + 1))?) } else { None };
+                        self.mask_bits(lo, hi)
+                    });
+                    if before.is_some_and(|mask| self.bools.implies(mask, live)) { continue; }
+                    if self.bools.implies(after, live) && self.stays_live(p, b, i, live) {
+                        exits.insert((b, i), value);
+                    }
+                }
+            }
+        }
+        if self.bools.overflowed() {
+            return Err(TOO_LARGE);
+        }
+        self.helper_exits = Some(Box::new(exits));
+        Ok(())
+    }
+
+    fn exec_write(&self, p: &Program, inst: &Inst) -> Option<Bool> {
+        let lo = inst.write(Reg::S(EXEC))?;
+        let hi = if p.wave64 { Some(inst.write(Reg::S(EXEC + 1))?) } else { None };
+        self.mask_bits(lo, hi)
+    }
+
+    fn stays_live(&mut self, p: &Program, start: usize, i: usize, live: Bool) -> bool {
+        let mut seen = vec![false; p.blocks.len()];
+        let mut pending = vec![start];
+        while let Some(b) = pending.pop() {
+            if std::mem::replace(&mut seen[b], true) { continue; }
+            let block = &p.blocks[b];
+            if block.exit == Exit::Indirect { return false; }
+            let from = if b == start { i + 1 } else { 0 };
+            for inst in &block.insts[from..] {
+                if inst.name().starts_with("v_cmpx_") { continue; } // can only narrow
+                if inst.write(Reg::S(EXEC)).is_some()
+                    || (p.wave64 && inst.write(Reg::S(EXEC + 1)).is_some())
+                {
+                    let Some(mask) = self.exec_write(p, inst) else { return false };
+                    if !self.bools.implies(mask, live) { return false; }
+                }
+            }
+            for next in block.exit.successors() {
+                if next == start { return false; }
+                if !seen[next] { pending.push(next); }
+            }
+        }
+        true
+    }
+
     pub(crate) fn mask_bits(&self, low: Value, high: Option<Value>) -> Option<Bool> {
         match high {
             Some(high) => self.paired_masks.get(&(low, high)),
@@ -1208,6 +1276,7 @@ impl<'a> Lanes<'a> {
             return Err(TOO_LARGE);
         }
         Ok(Structured {
+            helper_exits: None,
             masks: self.masks.iter().map(|(&(lo, _), &m)| (lo, m)).collect(),
             highs: self
                 .masks
