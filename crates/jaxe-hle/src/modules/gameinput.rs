@@ -608,17 +608,20 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
-/// F9 cycles through the performance panels (`jaxe_gpu::overlay::perf`). With Ctrl held it
-/// drops a mark in the performance log instead (`jaxe_gpu::perflog::mark`: where a bench run begins). F3 is left to
-/// the title and to mods (the multiplayer mod uses F3 and F4). Shift+2 copies the frame shown, panels included, to the
-/// clipboard (`jaxe_gpu::screenshot`). The title is given none of these keys.
+/// F3 cycles through the performance panels (`jaxe_gpu::overlay::perf`); `JAXE_PERF_KEY` (a key name such as
+/// `F9`, see `mouse::parse_vk`) picks another. With Ctrl held it drops a mark in the performance log instead
+/// (`jaxe_gpu::perflog::mark`: where a bench run begins). F9 is left to the title and to mods (mod menus use it).
+/// Shift+2 copies the frame shown, panels included, to the clipboard (`jaxe_gpu::screenshot`). The title is given
+/// none of these keys.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
-    const F9: u8 = 0x78;
+    static PERF_VK: std::sync::LazyLock<u8> =
+        std::sync::LazyLock::new(|| perf_vk(std::env::var("JAXE_PERF_KEY").ok().as_deref()));
+    let key = *PERF_VK;
     const TWO: u8 = b'2';
     static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static TWO_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static SWALLOW_TWO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let held = keys.iter().any(|k| k.virtual_key == F9);
+    let held = keys.iter().any(|k| k.virtual_key == key);
     if HELD.swap(held, Ordering::Relaxed) != held && held {
         // Ctrl: either one, or the generic code (0x11, 0xA2, 0xA3).
         if keys
@@ -642,8 +645,14 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
         SWALLOW_TWO.store(true, Ordering::Relaxed);
     }
     let swallow_two = SWALLOW_TWO.load(Ordering::Relaxed);
-    keys.retain(|k| k.virtual_key != F9 && !(swallow_two && k.virtual_key == TWO));
+    keys.retain(|k| k.virtual_key != key && !(swallow_two && k.virtual_key == TWO));
     keys
+}
+
+/// The performance panel's key: F3 unless `JAXE_PERF_KEY` names another key.
+fn perf_vk(name: Option<&str>) -> u8 {
+    const F3: u8 = 0x72;
+    name.and_then(mouse::parse_vk).unwrap_or(F3)
 }
 
 /// Diagnostics: F7 captures the next frame with its targets
@@ -2502,5 +2511,15 @@ mod keyboard_value_tests {
             )
             .is_none()
         );
+    }
+}
+
+#[cfg(test)]
+mod perf_key_tests {
+    #[test]
+    fn perf_panel_key_defaults_to_f3_and_accepts_a_named_key() {
+        assert_eq!(super::perf_vk(None), 0x72);
+        assert_eq!(super::perf_vk(Some("F9")), 0x78);
+        assert_eq!(super::perf_vk(Some("not a key")), 0x72);
     }
 }

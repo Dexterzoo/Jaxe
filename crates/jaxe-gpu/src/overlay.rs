@@ -25,7 +25,7 @@ pub(crate) mod threads;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-/// The additional run-log diagnostics leave F9 and the benchmark counters unchanged.
+/// The additional run-log diagnostics leave F3 and the benchmark counters unchanged.
 pub fn hardware_log() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
@@ -179,7 +179,7 @@ pub(crate) fn show_in_corner(panel: Panel) {
     put(Place::Corner, panel);
 }
 
-/// Which corner the performance panel (F9) sits in: `JAXE_PERF_CORNER` = `top-left` (default),
+/// Which corner the performance panel (F3) sits in: `JAXE_PERF_CORNER` = `top-left` (default),
 /// `top-right`, `bottom-left` or `bottom-right` (also `tl`/`tr`/`bl`/`br`). Read once.
 fn perf_corner() -> (bool, bool) {
     static AT: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
@@ -278,7 +278,7 @@ struct Look {
     row: u32,
     /// A line around the panel.
     border: bool,
-    /// Only the text pixels are copied out in F9's FPS-only mode.
+    /// Only the text pixels are copied out in F3's FPS-only mode.
     bare: bool,
 }
 
@@ -305,7 +305,7 @@ impl Look {
         }
     }
 
-    // The F9 mode can change after the sampler publishes a panel. Style
+    // The F3 mode can change after the sampler publishes a panel. Style
     // the rows being drawn, even if a newer mode has been requested.
     fn performance(scale: f32, panel: &Panel) -> Look {
         let mut look = Self::corner(scale);
@@ -323,7 +323,7 @@ impl Look {
     }
 }
 
-// jaxe's look, shared by the F10 menu and the F9 panel, as the launcher's: its Theme pick (JAXE_THEME): purple
+// jaxe's look, shared by the F10 menu and the F3 panel, as the launcher's: its Theme pick (JAXE_THEME): purple
 // (purple panels, magenta rim, sunset headings) or red (near-black panels, a red rim and headings).
 // Cyan values, orange figures fixed elsewhere, green "at once" in both. The other skins follow [`palette`].
 #[derive(Clone, Copy)]
@@ -445,7 +445,7 @@ fn launched() -> &'static Palette {
     })
 }
 
-/// The skin's accent (its headings' colour), for a panel's own marks: the F9 panel's "FPS".
+/// The skin's accent (its headings' colour), for a panel's own marks: the F3 panel's "FPS".
 pub(crate) fn accent() -> [u8; 3] {
     palette().heading
 }
@@ -973,7 +973,7 @@ mod copy {
         ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(MIN_CORNER_SCALE, 4.0)
     }
 
-    // The full F9 panel grows as pools cross the reporting threshold. Use
+    // The full F3 panel grows as pools cross the reporting threshold. Use
     // the largest scale that fits, in the same eighths as corner_scale.
     fn fit_corner(
         place: Place,
@@ -1024,7 +1024,7 @@ mod copy {
                 (384, 1080, 1.0, 0.75),
             ] {
                 let look = fit_corner(Place::Corner, &panel, Look::corner(scale), width, height)
-                    .expect("full F9 with VRAM by pool");
+                    .expect("full F3 with VRAM by pool");
                 assert_eq!(look.scale, expected);
                 let (w, h) = size(&panel, &look);
                 let (w, h) = (look.px(w), look.px(h));
@@ -1137,7 +1137,7 @@ mod copy {
                 };
                 let fit = fit_corner(place, panel, look, width, height);
                 if fit.is_none() && place == Place::Corner {
-                    // This is a new panel. Never replay a smaller, stale F9 reading.
+                    // This is a new panel. Never replay a smaller, stale F3 reading.
                     d.buffer = None;
                 }
                 fit
