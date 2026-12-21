@@ -339,6 +339,25 @@ try {
         Read-Form
     }
 
+    $gi = @{}
+    foreach ($k in $s.Keys) { $gi[$k] = $s[$k] }
+    $gi.Console = 'Series S'
+    $gi.D_global_illumination_quality = 'low'
+    $gi.D_rt_directional_shadows = 'low'
+    $gi.D_rt_dynamic_shadows = 'off'
+    $experiment = Get-FlickerPlan $hw $gi (Get-Launch $hw $gi)
+    if ($experiment.Action -ne 'gi') { throw 'Expected a Series S GI test' }
+    $script:flickerTrial = $experiment.Key
+    Start-Game $gi $hw | Out-Null
+    $written = [IO.File]::ReadAllLines("$dir\settings.ini")
+    if ($script:flickerTrial -or ($runs[-1] | Select-Object -First 8) -notcontains "shadowTest=$($experiment.Key) trial" -or
+        'global_illumination_quality = medium' -notin $written -or 'rt_directional_shadows = low' -notin $written -or
+        'rt_dynamic_shadows = off' -notin $written) { throw 'Play missed the GI test or changed shadows' }
+    Start-Game $gi $hw | Out-Null
+    if ('global_illumination_quality = low' -notin [IO.File]::ReadAllLines("$dir\settings.ini") -or
+        $gi.D_global_illumination_quality -ne 'low') { throw 'GI test persisted on second Play' }
+    'PASS Series S Play tests Medium GI once and restores Low'
+
     # A missing patched core only excludes a requested menu in multiplayer.
     $script:uiReadyForMsg = $true
     $mp = @{}

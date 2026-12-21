@@ -4421,12 +4421,18 @@ function Test-DualSense {
 function Get-FlickerPlan($hw, $s, $launch) {
     if (!$launch.FlickerEngine -or $launch.Env.JAXE_RADEON_LIGHTING -eq '1' -or
         $hw.Gen -notin 'RDNA2','RDNA3','RDNA3.5','RDNA4' -or !$hw.Gpu -or
-        $launch.Cmd[1] -notin 'series-x','ps5-pro' -or $s.Contains('_Bench')) { return }
+        $launch.Cmd[1] -notin 'series-s','series-x','ps5-pro' -or $s.Contains('_Bench')) { return }
     $pro = $launch.Cmd[1] -eq 'ps5-pro'
     $sun = Remove-Star $s.D_rt_directional_shadows
-    $manual = $sun -ne 'Profile'
     $changes = @{}
-    if ($manual) {
+    # Low GI can flicker even with a still camera and either RT sun setting.
+    # Ultra reflections force High in the engine, regardless of the stored pick.
+    if ($launch.Game.global_illumination_quality -eq 'low' -and $launch.Game.full_size_reflections -ne 'on') {
+        $action = 'gi'
+        $changes.global_illumination_quality = 'medium'
+    } elseif ($launch.Cmd[1] -eq 'series-s') {
+        return
+    } elseif ($sun -ne 'Profile') {
         # Only an explicit test or a confirmed result may release a manual pick.
         $action = 'reset'
         $changes.rt_directional_shadows = 'default'
@@ -4454,7 +4460,7 @@ function Get-FlickerPlan($hw, $s, $launch) {
     if ($s.FlickerProtection -in 'Auto','Aggressive') {
         if ($key -in ($s.FlickerSaved -split ';')) { $state = 'saved' }
         elseif ($script:flickerTrial -eq $key) { $state = 'trial' }
-        elseif ($s.FlickerProtection -eq 'Aggressive' -and !$manual) { $state = 'aggressive' }
+        elseif ($s.FlickerProtection -eq 'Aggressive' -and $action -ne 'reset') { $state = 'aggressive' }
     } else { $state = 'off' }
     [pscustomobject]@{ Key = $key; Action = $action; Changes = $changes; State = $state }
 }
@@ -6446,7 +6452,8 @@ $i18n['English'] = @{
     'shadow.cancel' = 'Cancel test'
     'shadow.undo' = 'Undo'
     'shadow.disabled' = 'No tests or saved changes will apply.'
-    'shadow.unavailable' = 'Use Series X or PS5 Pro on the current Radeon engine with bundled shaders. Check manual shadow settings and turn off Radeon lighting before testing.'
+    'shadow.unavailable' = 'No test available. Use the current Radeon engine with bundled shaders and Radeon lighting off. Series S only has a test for Low global illumination.'
+    'shadow.gi' = 'Medium global illumination leaves shadow settings unchanged and may lower FPS.'
     'shadow.base' = 'Auto suggests a test after repeated flashes. Aggressive applies the experiment on every eligible launch.'
     'shadow.detected' = 'Possible flicker in the last game.'
     'shadow.tested' = 'Did the test help? Keep it or play again with your original settings.'
@@ -6493,7 +6500,8 @@ shadow.keep|Guardar para esta configuraci\u00f3n
 shadow.cancel|Cancelar prueba
 shadow.undo|Deshacer
 shadow.disabled|No se aplicar\u00e1n pruebas ni cambios guardados.
-shadow.unavailable|Usa Series X o PS5 Pro en el motor actual para Radeon con los shaders incluidos. Revisa las sombras manuales y desactiva la iluminaci\u00f3n Radeon.
+shadow.unavailable|No hay pruebas disponibles. Usa el motor actual con los shaders incluidos y desactiva la iluminaci\u00f3n Radeon. En Series S solo se prueba si la iluminaci\u00f3n global est\u00e1 en Bajo.
+shadow.gi|La iluminaci\u00f3n global en Medio mantiene los ajustes de sombras y puede reducir los FPS.
 shadow.base|Auto sugiere una prueba tras varios destellos. Agresiva aplica la prueba en cada inicio compatible.
 shadow.detected|Posible parpadeo en la \u00faltima partida.
 shadow.tested|\u00bfFuncion\u00f3? Guarda el cambio o vuelve a jugar con los ajustes originales.
@@ -6878,7 +6886,8 @@ shadow.keep|Garder pour cette configuration
 shadow.cancel|Annuler le test
 shadow.undo|R\u00e9tablir
 shadow.disabled|Aucun test ou r\u00e9glage enregistr\u00e9 ne sera appliqu\u00e9.
-shadow.unavailable|Utilisez Series X ou PS5 Pro sur le moteur actuel avec les shaders fournis. V\u00e9rifiez les ombres manuelles et d\u00e9sactivez l\u2019\u00e9clairage Radeon.
+shadow.unavailable|Aucun test disponible. Utilisez le moteur actuel avec les shaders fournis et d\u00e9sactivez l\u2019\u00e9clairage Radeon. Sur Series S, le test exige un \u00e9clairage global faible.
+shadow.gi|Un \u00e9clairage global moyen conserve les r\u00e9glages des ombres et peut r\u00e9duire les FPS.
 shadow.base|Auto propose un test apr\u00e8s plusieurs \u00e9clairs. Le mode agressif le lance \u00e0 chaque d\u00e9marrage compatible.
 shadow.detected|Scintillement possible lors de la derni\u00e8re partie.
 shadow.tested|Le test a aid\u00e9 ? Gardez ce r\u00e9glage ou rejouez avec les r\u00e9glages initiaux.
@@ -7262,7 +7271,8 @@ shadow.keep|Salvar para esta configura\u00e7\u00e3o
 shadow.cancel|Cancelar teste
 shadow.undo|Desfazer
 shadow.disabled|Nenhum teste ou ajuste salvo ser\u00e1 aplicado.
-shadow.unavailable|Use Series X ou PS5 Pro no motor atual com os shaders inclu\u00eddos. Confira as sombras manuais e desative a ilumina\u00e7\u00e3o Radeon.
+shadow.unavailable|Nenhum teste dispon\u00edvel. Use o motor atual com os shaders inclu\u00eddos e desative a ilumina\u00e7\u00e3o Radeon. No Series S, o teste exige ilumina\u00e7\u00e3o global baixa.
+shadow.gi|A ilumina\u00e7\u00e3o global m\u00e9dia mant\u00e9m as configura\u00e7\u00f5es de sombras e pode reduzir os FPS.
 shadow.base|Auto sugere um teste ap\u00f3s v\u00e1rios clar\u00f5es. Agressiva aplica o teste em cada inicializa\u00e7\u00e3o compat\u00edvel.
 shadow.detected|Poss\u00edvel cintila\u00e7\u00e3o na \u00faltima partida.
 shadow.tested|O teste ajudou? Salve ou jogue novamente com os ajustes originais.
@@ -7646,7 +7656,8 @@ shadow.keep|\u4e3a\u6b64\u914d\u7f6e\u4fdd\u7559
 shadow.cancel|\u53d6\u6d88\u6d4b\u8bd5
 shadow.undo|\u64a4\u9500
 shadow.disabled|\u4e0d\u5e94\u7528\u6d4b\u8bd5\u6216\u5df2\u4fdd\u5b58\u7684\u66f4\u6539\u3002
-shadow.unavailable|\u8bf7\u4f7f\u7528\u5f53\u524d\u5f15\u64ce\u3001\u5185\u7f6e\u7740\u8272\u5668\u548c Series X \u6216 PS5 Pro\u3002\u68c0\u67e5\u624b\u52a8\u9634\u5f71\u8bbe\u7f6e\u5e76\u5173\u95ed Radeon \u5149\u7167\u3002
+shadow.unavailable|\u6ca1\u6709\u53ef\u7528\u7684\u6d4b\u8bd5\u3002\u8bf7\u4f7f\u7528\u5f53\u524d\u5f15\u64ce\u548c\u5185\u7f6e\u7740\u8272\u5668\uff0c\u5e76\u5173\u95ed Radeon \u5149\u7167\u3002Series S \u4ec5\u5728\u5168\u5c40\u5149\u7167\u4e3a\u4f4e\u65f6\u53ef\u6d4b\u8bd5\u3002
+shadow.gi|\u5168\u5c40\u5149\u7167\u8c03\u81f3\u4e2d\uff0c\u9634\u5f71\u8bbe\u7f6e\u4e0d\u53d8\u3002\u5e27\u7387\u53ef\u80fd\u964d\u4f4e\u3002
 shadow.base|\u81ea\u52a8\u6a21\u5f0f\u5728\u53cd\u590d\u95ea\u70c1\u540e\u5efa\u8bae\u6d4b\u8bd5\u3002\u5f3a\u529b\u6a21\u5f0f\u5728\u6bcf\u6b21\u7b26\u5408\u6761\u4ef6\u7684\u542f\u52a8\u65f6\u5e94\u7528\u6d4b\u8bd5\u3002
 shadow.detected|\u4e0a\u6b21\u6e38\u620f\u53ef\u80fd\u51fa\u73b0\u95ea\u70c1\u3002
 shadow.tested|\u6d4b\u8bd5\u6709\u6548\u5417\uff1f\u53ef\u4fdd\u7559\u66f4\u6539\uff0c\u6216\u6309\u539f\u8bbe\u7f6e\u518d\u6b21\u542f\u52a8\u3002
@@ -8033,7 +8044,8 @@ shadow.keep|\u70ba\u6b64\u8a2d\u5b9a\u4fdd\u7559
 shadow.cancel|\u53d6\u6d88\u6e2c\u8a66
 shadow.undo|\u5fa9\u539f
 shadow.disabled|\u4e0d\u5957\u7528\u6e2c\u8a66\u6216\u5df2\u5132\u5b58\u7684\u8b8a\u66f4\u3002
-shadow.unavailable|\u8acb\u4f7f\u7528\u76ee\u524d\u5f15\u64ce\u3001\u5167\u5efa\u8457\u8272\u5668\u53ca Series X \u6216 PS5 Pro\u3002\u6aa2\u67e5\u624b\u52d5\u9670\u5f71\u8a2d\u5b9a\u4e26\u95dc\u9589 Radeon \u5149\u7167\u3002
+shadow.unavailable|\u6c92\u6709\u53ef\u7528\u7684\u6e2c\u8a66\u3002\u8acb\u4f7f\u7528\u76ee\u524d\u7684\u5f15\u64ce\u548c\u5167\u5efa\u8457\u8272\u5668\uff0c\u4e26\u95dc\u9589 Radeon \u5149\u7167\u3002Series S \u50c5\u5728\u5168\u57df\u5149\u7167\u70ba\u4f4e\u6642\u53ef\u6e2c\u8a66\u3002
+shadow.gi|\u5168\u57df\u5149\u7167\u8abf\u81f3\u4e2d\uff0c\u9670\u5f71\u8a2d\u5b9a\u4e0d\u8b8a\u3002\u5e40\u7387\u53ef\u80fd\u964d\u4f4e\u3002
 shadow.base|\u81ea\u52d5\u6a21\u5f0f\u5728\u53cd\u8986\u9583\u720d\u5f8c\u5efa\u8b70\u6e2c\u8a66\u3002\u5f37\u529b\u6a21\u5f0f\u5728\u6bcf\u6b21\u7b26\u5408\u689d\u4ef6\u7684\u555f\u52d5\u6642\u5957\u7528\u6e2c\u8a66\u3002
 shadow.detected|\u4e0a\u6b21\u904a\u6232\u53ef\u80fd\u51fa\u73fe\u9583\u720d\u3002
 shadow.tested|\u6e2c\u8a66\u6709\u6548\u55ce\uff1f\u53ef\u4fdd\u7559\u8b8a\u66f4\uff0c\u6216\u4ee5\u539f\u8a2d\u5b9a\u518d\u6b21\u555f\u52d5\u3002
@@ -8421,7 +8433,8 @@ shadow.keep|\uc774 \uad6c\uc131\uc5d0 \uc800\uc7a5
 shadow.cancel|\ud14c\uc2a4\ud2b8 \ucde8\uc18c
 shadow.undo|\ub418\ub3cc\ub9ac\uae30
 shadow.disabled|\ud14c\uc2a4\ud2b8\ub098 \uc800\uc7a5\ud55c \ubcc0\uacbd \uc0ac\ud56d\uc744 \uc801\uc6a9\ud558\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4.
-shadow.unavailable|\ucd5c\uc2e0 \uc5d4\uc9c4\uacfc \uae30\ubcf8 \uc170\uc774\ub354\ub85c Series X \ub610\ub294 PS5 Pro\ub97c \uc120\ud0dd\ud558\uc138\uc694. \uc218\ub3d9 \uadf8\ub9bc\uc790 \uc124\uc815\uc744 \ud655\uc778\ud558\uace0 Radeon \uc870\uba85\uc744 \ub044\uc138\uc694.
+shadow.unavailable|\uc0ac\uc6a9 \uac00\ub2a5\ud55c \ud14c\uc2a4\ud2b8\uac00 \uc5c6\uc2b5\ub2c8\ub2e4. \ucd5c\uc2e0 \uc5d4\uc9c4\uacfc \uae30\ubcf8 \uc170\uc774\ub354\ub97c \uc0ac\uc6a9\ud558\uace0 Radeon \uc870\uba85\uc744 \ub044\uc138\uc694. Series S\uc5d0\uc11c\ub294 \uae00\ub85c\ubc8c \uc77c\ub8e8\ubbf8\ub124\uc774\uc158\uc774 \ub0ae\uc74c\uc77c \ub54c\ub9cc \ud14c\uc2a4\ud2b8\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
+shadow.gi|\uae00\ub85c\ubc8c \uc77c\ub8e8\ubbf8\ub124\uc774\uc158\uc744 \uc911\uac04\uc73c\ub85c \uc124\uc815\ud569\ub2c8\ub2e4. \uadf8\ub9bc\uc790 \uc124\uc815\uc740 \uc720\uc9c0\ub429\ub2c8\ub2e4. FPS\uac00 \ub0ae\uc544\uc9c8 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 shadow.base|\uc790\ub3d9 \ubaa8\ub4dc\ub294 \uc12c\uad11\uc774 \ubc18\ubcf5\ub418\uba74 \ud14c\uc2a4\ud2b8\ub97c \uad8c\uc7a5\ud569\ub2c8\ub2e4. \uac15\ud558\uac8c \ubaa8\ub4dc\ub294 \uc870\uac74\uc774 \ub9de\uc744 \ub54c\ub9c8\ub2e4 \ud14c\uc2a4\ud2b8\ub97c \uc801\uc6a9\ud569\ub2c8\ub2e4.
 shadow.detected|\uc9c0\ub09c \uac8c\uc784\uc5d0\uc11c \uae5c\ubc15\uc784\uc774 \uc758\uc2ec\ub429\ub2c8\ub2e4.
 shadow.tested|\ud14c\uc2a4\ud2b8\uac00 \ud6a8\uacfc\uc801\uc774\uc5c8\ub098\uc694? \uc800\uc7a5\ud558\uac70\ub098 \uc6d0\ub798 \uc124\uc815\uc73c\ub85c \ub2e4\uc2dc \uc2e4\ud589\ud558\uc138\uc694.
@@ -8808,7 +8821,8 @@ shadow.keep|\u3053\u306e\u69cb\u6210\u306b\u4fdd\u5b58
 shadow.cancel|\u30c6\u30b9\u30c8\u3092\u4e2d\u6b62
 shadow.undo|\u5143\u306b\u623b\u3059
 shadow.disabled|\u30c6\u30b9\u30c8\u3084\u4fdd\u5b58\u6e08\u307f\u306e\u5909\u66f4\u306f\u9069\u7528\u3057\u307e\u305b\u3093\u3002
-shadow.unavailable|\u73fe\u884c\u30a8\u30f3\u30b8\u30f3\u3068\u4ed8\u5c5e\u30b7\u30a7\u30fc\u30c0\u30fc\u3067 Series X \u307e\u305f\u306f PS5 Pro \u3092\u9078\u629e\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u624b\u52d5\u306e\u5f71\u8a2d\u5b9a\u3092\u78ba\u8a8d\u3057\u3001Radeon \u7167\u660e\u3092\u30aa\u30d5\u306b\u3057\u307e\u3059\u3002
+shadow.unavailable|\u30c6\u30b9\u30c8\u306f\u5229\u7528\u3067\u304d\u307e\u305b\u3093\u3002\u73fe\u884c\u30a8\u30f3\u30b8\u30f3\u3068\u4ed8\u5c5e\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u4f7f\u3044\u3001Radeon \u30e9\u30a4\u30c6\u30a3\u30f3\u30b0\u3092\u30aa\u30d5\u306b\u3057\u3066\u304f\u3060\u3055\u3044\u3002Series S \u3067\u306f\u30b0\u30ed\u30fc\u30d0\u30eb\u30a4\u30eb\u30df\u30cd\u30fc\u30b7\u30e7\u30f3\u304c\u4f4e\u306e\u5834\u5408\u306e\u307f\u30c6\u30b9\u30c8\u3067\u304d\u307e\u3059\u3002
+shadow.gi|\u30b0\u30ed\u30fc\u30d0\u30eb\u30a4\u30eb\u30df\u30cd\u30fc\u30b7\u30e7\u30f3\u3092\u4e2d\u306b\u3057\u307e\u3059\u3002\u5f71\u306e\u8a2d\u5b9a\u306f\u5909\u308f\u308a\u307e\u305b\u3093\u3002FPS \u304c\u4e0b\u304c\u308b\u5834\u5408\u304c\u3042\u308a\u307e\u3059\u3002
 shadow.base|\u81ea\u52d5\u3067\u306f\u70b9\u6ec5\u304c\u7e70\u308a\u8fd4\u3055\u308c\u308b\u3068\u30c6\u30b9\u30c8\u3092\u63d0\u6848\u3057\u307e\u3059\u3002\u5f37\u529b\u3067\u306f\u6761\u4ef6\u3092\u6e80\u305f\u3059\u8d77\u52d5\u6642\u306b\u6bce\u56de\u9069\u7528\u3057\u307e\u3059\u3002
 shadow.detected|\u524d\u56de\u306e\u30d7\u30ec\u30a4\u3067\u3061\u3089\u3064\u304d\u306e\u53ef\u80fd\u6027\u304c\u3042\u308a\u307e\u3059\u3002
 shadow.tested|\u6539\u5584\u3057\u307e\u3057\u305f\u304b\uff1f\u4fdd\u5b58\u3059\u308b\u304b\u5143\u306e\u8a2d\u5b9a\u3067\u518d\u8d77\u52d5\u3057\u3066\u304f\u3060\u3055\u3044\u3002
@@ -9196,7 +9210,8 @@ shadow.keep|\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0434\u043b\
 shadow.cancel|\u041e\u0442\u043c\u0435\u043d\u0438\u0442\u044c \u0442\u0435\u0441\u0442
 shadow.undo|\u0412\u0435\u0440\u043d\u0443\u0442\u044c \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438
 shadow.disabled|\u0422\u0435\u0441\u0442\u044b \u0438 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d\u043d\u044b\u0435 \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u044f \u043d\u0435 \u043f\u0440\u0438\u043c\u0435\u043d\u044f\u044e\u0442\u0441\u044f.
-shadow.unavailable|\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 Series X \u0438\u043b\u0438 PS5 Pro \u043d\u0430 \u0430\u043a\u0442\u0443\u0430\u043b\u044c\u043d\u043e\u043c \u0434\u0432\u0438\u0436\u043a\u0435 \u0441\u043e \u0448\u0442\u0430\u0442\u043d\u044b\u043c\u0438 \u0448\u0435\u0439\u0434\u0435\u0440\u0430\u043c\u0438. \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0440\u0443\u0447\u043d\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0442\u0435\u043d\u0435\u0439 \u0438 \u043e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u043e\u0441\u0432\u0435\u0449\u0435\u043d\u0438\u0435 Radeon.
+shadow.unavailable|\u041d\u0435\u0442 \u0434\u043e\u0441\u0442\u0443\u043f\u043d\u044b\u0445 \u0442\u0435\u0441\u0442\u043e\u0432. \u0418\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0439\u0442\u0435 \u0442\u0435\u043a\u0443\u0449\u0438\u0439 \u0434\u0432\u0438\u0436\u043e\u043a \u0438 \u0432\u0441\u0442\u0440\u043e\u0435\u043d\u043d\u044b\u0435 \u0448\u0435\u0439\u0434\u0435\u0440\u044b. \u041e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u043e\u0441\u0432\u0435\u0449\u0435\u043d\u0438\u0435 Radeon. \u041d\u0430 Series S \u0442\u0435\u0441\u0442 \u0434\u043e\u0441\u0442\u0443\u043f\u0435\u043d \u0442\u043e\u043b\u044c\u043a\u043e \u043f\u0440\u0438 \u043d\u0438\u0437\u043a\u043e\u043c \u043a\u0430\u0447\u0435\u0441\u0442\u0432\u0435 \u0433\u043b\u043e\u0431\u0430\u043b\u044c\u043d\u043e\u0433\u043e \u043e\u0441\u0432\u0435\u0449\u0435\u043d\u0438\u044f.
+shadow.gi|\u041f\u0440\u0438 \u0441\u0440\u0435\u0434\u043d\u0435\u043c \u043a\u0430\u0447\u0435\u0441\u0442\u0432\u0435 \u0433\u043b\u043e\u0431\u0430\u043b\u044c\u043d\u043e\u0433\u043e \u043e\u0441\u0432\u0435\u0449\u0435\u043d\u0438\u044f \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0442\u0435\u043d\u0435\u0439 \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u044e\u0442\u0441\u044f. FPS \u043c\u043e\u0436\u0435\u0442 \u0441\u043d\u0438\u0437\u0438\u0442\u044c\u0441\u044f.
 shadow.base|\u0410\u0432\u0442\u043e \u043f\u0440\u0435\u0434\u043b\u043e\u0436\u0438\u0442 \u0442\u0435\u0441\u0442 \u043f\u043e\u0441\u043b\u0435 \u043f\u043e\u0432\u0442\u043e\u0440\u043d\u044b\u0445 \u0432\u0441\u043f\u044b\u0448\u0435\u043a. \u0410\u0433\u0440\u0435\u0441\u0441\u0438\u0432\u043d\u044b\u0439 \u0440\u0435\u0436\u0438\u043c \u043f\u0440\u0438\u043c\u0435\u043d\u044f\u0435\u0442 \u0435\u0433\u043e \u043f\u0440\u0438 \u043a\u0430\u0436\u0434\u043e\u043c \u043f\u043e\u0434\u0445\u043e\u0434\u044f\u0449\u0435\u043c \u0437\u0430\u043f\u0443\u0441\u043a\u0435.
 shadow.detected|\u0412 \u043f\u0440\u043e\u0448\u043b\u043e\u0439 \u0438\u0433\u0440\u0435 \u0437\u0430\u043c\u0435\u0447\u0435\u043d\u044b \u043f\u0440\u0438\u0437\u043d\u0430\u043a\u0438 \u043c\u0435\u0440\u0446\u0430\u043d\u0438\u044f.
 shadow.tested|\u0422\u0435\u0441\u0442 \u043f\u043e\u043c\u043e\u0433? \u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u0435 \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u0435 \u0438\u043b\u0438 \u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0438\u0433\u0440\u0443 \u0441 \u0438\u0441\u0445\u043e\u0434\u043d\u044b\u043c\u0438 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430\u043c\u0438.
@@ -9583,7 +9598,8 @@ shadow.keep|F\u00fcr diese Konfiguration speichern
 shadow.cancel|Test abbrechen
 shadow.undo|R\u00fcckg\u00e4ngig
 shadow.disabled|Tests und gespeicherte \u00c4nderungen sind deaktiviert.
-shadow.unavailable|Series X oder PS5 Pro mit aktueller Engine und mitgelieferten Shadern w\u00e4hlen. Manuelle Schatten pr\u00fcfen und Radeon-Beleuchtung ausschalten.
+shadow.unavailable|Kein Test verf\u00fcgbar. Aktuelle Engine mit mitgelieferten Shadern verwenden und Radeon-Beleuchtung ausschalten. Auf Series S ist der Test nur bei niedriger globaler Beleuchtung verf\u00fcgbar.
+shadow.gi|Globale Beleuchtung auf Mittel l\u00e4sst die Schatteneinstellungen unver\u00e4ndert. Die FPS k\u00f6nnen sinken.
 shadow.base|Auto schl\u00e4gt nach wiederholten Blitzen einen Test vor. Aggressiv wendet ihn bei jedem geeigneten Start an.
 shadow.detected|M\u00f6gliches Flackern im letzten Spiel.
 shadow.tested|Hat der Test geholfen? \u00c4nderung speichern oder mit den urspr\u00fcnglichen Einstellungen spielen.
@@ -9971,7 +9987,8 @@ shadow.keep|Bu yap\u0131land\u0131rma i\u00e7in sakla
 shadow.cancel|Testi iptal et
 shadow.undo|Geri al
 shadow.disabled|Testler ve kay\u0131tl\u0131 de\u011fi\u015fiklikler uygulanmaz.
-shadow.unavailable|G\u00fcncel motor ve yerle\u015fik g\u00f6lgelendiricilerle Series X veya PS5 Pro se\u00e7. Elle se\u00e7ilen g\u00f6lgeleri kontrol et ve Radeon ayd\u0131nlatmas\u0131n\u0131 kapat.
+shadow.unavailable|Uygun test yok. G\u00fcncel motoru ve birlikte gelen g\u00f6lgelendiricileri kullan\u0131n. Radeon ayd\u0131nlatmas\u0131n\u0131 kapat\u0131n. Series S testi yaln\u0131zca genel ayd\u0131nlatma d\u00fc\u015f\u00fckken kullan\u0131labilir.
+shadow.gi|Genel ayd\u0131nlatma Orta d\u00fczeydeyken g\u00f6lge ayarlar\u0131 de\u011fi\u015fmez. FPS d\u00fc\u015febilir.
 shadow.base|Otomatik, tekrarlayan parlamalarda test \u00f6nerir. Agresif her uygun ba\u015flatmada testi uygular.
 shadow.detected|Son oyunda olas\u0131 titre\u015fim alg\u0131land\u0131.
 shadow.tested|Test i\u015fe yarad\u0131 m\u0131? Kaydet veya eski ayarlarla oyna.
@@ -14699,8 +14716,8 @@ function Get-LastSession($folder = $Root) {
     $inv = [Globalization.CultureInfo]::InvariantCulture
     $fpsRx = [regex]'^(\S+?)Z\s.*?jaxe_gpu::host\S*\s+([\d.]+) fps, .*?, (\d+) draws/frame'
     $gapRx = [regex]'^(\S+?)Z\s.*?jaxe_gpu::host\S*\s+times between presents.*?longest ([\d.]+)'
-    # Use the existing background log scan. A single dip can trip several lags.
-    # Require two distinct intervals with gameplay and at least 30 samples each.
+    # flash::report runs once per second, host FPS about every five seconds.
+    # Keep one severe report per host window, even if quiet seconds follow it.
     $shadowKey = $null; $shadowState = $null; $lastDip = $null; $pendingDip = $null; $windows = 0
     if ($err.Name -match '^run-(\d{8}-\d{6})\.log\.err$') {
         $meta = Join-Path $err.DirectoryName "settings-$($Matches[1]).txt"
@@ -14722,14 +14739,14 @@ function Get-LastSession($folder = $Root) {
         $rd = New-Object IO.StreamReader($fs)
         while ($null -ne ($line = $rd.ReadLine())) {
             if ($shadowKey -and $line.Contains('AMD lighting: sampled frames')) {
-                $pendingDip = $null
                 $sample = $line -replace "\x1b\[[0-9;]*m", ''
                 if ($sample -match '^(\S+?)Z\s.*?jaxe_gpu::flash\S*\s+AMD lighting: sampled frames samples=(\d{1,8})\b.*?\bsevere=(\d{1,8})\b') {
                     $count = [int]$Matches[3]; $frames = [int]$Matches[2]
                     $time = [datetime]::MinValue
-                    if ($frames -ge 30 -and $count -gt 0 -and $count -le $frames -and
+                    if ($frames -ge 12 -and $count -gt 0 -and $count -le $frames -and
                         [datetime]::TryParse($Matches[1], $inv, [Globalization.DateTimeStyles]::None, [ref]$time)) {
                         $pendingDip = $time
+                        $pendingFrames = $frames
                     }
                 }
                 continue
@@ -14738,17 +14755,21 @@ function Get-LastSession($folder = $Root) {
             $line = $line -replace "\x1b\[[0-9;]*m", ''
             $m = $fpsRx.Match($line)
             if ($m.Success) {
-                # flash::report precedes the host stats for the same interval.
+                # Consume the window even in menus. Ignore stale samples after gaps.
                 $dip = $pendingDip; $pendingDip = $null
                 $draws = [int]$m.Groups[3].Value
                 if ($draws -lt 1000) { continue }
                 $ts = [datetime]::Parse($m.Groups[1].Value, $inv)
-                if ($dip -and ($ts - $dip).TotalSeconds -ge 0 -and ($ts - $dip).TotalSeconds -le 2 -and
-                    (!$lastDip -or ($dip - $lastDip).TotalSeconds -ge 4)) {
+                $f = [double]::Parse($m.Groups[2].Value, $inv)
+                # Allow lower frame rates with at least half a second of samples,
+                # capped at the original 30. Reject a dip straddling a boundary.
+                if ($dip -and $pendingFrames -ge [Math]::Min(30.0, $f / 2) -and
+                    ($ts - $dip).TotalSeconds -ge 0 -and ($ts - $dip).TotalSeconds -le 6 -and
+                    (!$lastDip -or ($dip - $lastDip).TotalSeconds -ge 2)) {
                     $lastDip = $dip; $windows++
                 }
                 if (-not $start) { $start = $ts }; $end = $ts
-                $f = [double]::Parse($m.Groups[2].Value, $inv); $all.Add($f); if ($draws -ge 7000) { $busy.Add($f) }
+                $all.Add($f); if ($draws -ge 7000) { $busy.Add($f) }
                 continue
             }
             $m = $gapRx.Match($line)
@@ -15696,7 +15717,11 @@ function Update-FlickerCard($launch) {
     $flickerCard.Tag = $plan.Key
     $flickerTitle.Text = T 'shadow.title'
     if ($plan) {
-        $consoleName = if ($launch.Cmd[1] -eq 'ps5-pro') { 'PS5 Pro' } else { 'Series X' }
+        $consoleName = switch ($launch.Cmd[1]) {
+            'series-s' { 'Series S' }
+            'series-x' { 'Series X' }
+            'ps5-pro'  { 'PS5 Pro' }
+        }
         $flickerTitle.Text += "  ·  $($hw.Gen)  ·  $consoleName"
     }
     foreach ($id in $flickerButtons.Keys) {

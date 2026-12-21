@@ -289,15 +289,24 @@ code. Review it before sharing. Automatic game reports exclude these compiler lo
 
 The **Fixes** page offers targeted changes. The Radeon lighting fix is opt-in and uses extra VRAM. Apply one at a time and use **Reset** to undo it.
 
-### Testing Radeon shadow flicker
+### Testing Radeon lighting and shadow flicker
 
-On RDNA 2, 3, 3.5 and 4, **Fixes → Flicker protection** defaults to **Auto**. If the last session shows repeated severe lighting dips during gameplay, **Play** suggests a shadow test. The detector can miss flicker or flag normal lighting changes. Auto leaves your settings alone until you choose a test.
+On RDNA 2, 3, 3.5 and 4, **Fixes → Flicker protection** defaults to **Auto**. You can try the suggested test immediately. **Play** also shows a hint after repeated severe brightness dips during gameplay. The monitor can miss visible flicker or count changes you cannot see.
 
-1. Select **Try next game** and keep the launcher open. Play the same scene under the same lighting. You can try this even without a suggestion.
-2. On PS5 Pro the test lowers RT sun shadows to Low. On RDNA 2, 3 and 3.5 it also uses Medium regular sun shadows when set to Profile. On Series X it disables RT moving shadows, so moving objects may lose shadows. If you set RT sun shadows manually, the test only restores that setting to Profile for the run.
-3. After exiting, choose **Keep for this setup** to use the result automatically for this GPU, engine and console profile. Otherwise the next normal launch uses the original settings. **Undo** forgets the result.
+The launcher picks the first matching test.
 
-**Off** suspends tests and saved changes. **Aggressive** tries the change on every eligible launch without waiting for a warning. A manual RT sun setting still needs an explicit test. Use the current engine with bundled shaders. The separate Radeon lighting workaround stays opt-in and disables these tests when active.
+| Current settings | One-game change |
+| --- | --- |
+| Low global illumination on Series S, Series X or PS5 Pro | Raise global illumination to Medium. Shadow settings stay the same. FPS may drop. |
+| Manual RT sun shadows on Series X or PS5 Pro | Return RT sun shadows to Profile. |
+| PS5 Pro with RT sun shadows on Profile | Set RT sun shadows to Low. On RDNA 2, 3 and 3.5, also set regular sun shadows to Medium if on Profile. |
+| Series X with RT sun and moving shadows on Profile | Turn off RT moving shadows. Moving objects may lose shadows. |
+
+Ultra reflections already force High global illumination. Series S only offers the global illumination test.
+
+Choose **Try next game** and keep the launcher open. After restarting the game, compare the picture and frame rate at the same spot under the same lighting. If it helps, choose **Keep for this setup** after exiting. Auto then reuses that change for the same GPU, engine, shader package and console profile. Otherwise the next normal launch restores your original settings. **Undo** forgets a saved result.
+
+**Off** suspends tests and saved changes. **Aggressive** tries the suggested change on every eligible launch, including Medium global illumination when you selected Low. Resetting manual RT sun shadows still requires an explicit test. Use the current engine with bundled shaders. The separate Radeon lighting workaround stays opt-in and disables these tests when active.
 
 ### Report a bug
 

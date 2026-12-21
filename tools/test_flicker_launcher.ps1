@@ -218,8 +218,104 @@ try {
     $null = Get-TestLaunch
     Assert-FileValue rt_directional_shadows high
     Select-TestPick Console 'Series S'
-    if ((Get-TestLaunch).TestMarker) { throw 'Unsupported console got a trial' }
+    if ((Get-TestLaunch).TestMarker) { throw 'Series S with Profile GI got a trial' }
     'PASS RDNA 2/3/3.5/4, manual override and scoped recovery'
+
+    # A full one-second flash report at 24 FPS can precede the next host line
+    # by several quiet reports. Require separate gameplay windows.
+    function Test-Window($severe, $samples, $draws, $wanted, $time = '17', $fps = 24) {
+        $lines = @(
+            "2026-12-21T12:00:12Z INFO jaxe_gpu::flash: AMD lighting: sampled frames samples=24 candidates=8 severe=2"
+            "2026-12-21T12:00:14Z INFO jaxe_gpu::flash: AMD lighting: sampled frames samples=23 candidates=1 severe=0"
+            "2026-12-21T12:00:15Z INFO jaxe_gpu::host: 23.8 fps, 42 ms/frame, 6100 draws/frame"
+            "2026-12-21T12:00:$($time)Z INFO jaxe_gpu::flash: AMD lighting: sampled frames samples=$samples candidates=9 severe=$severe"
+            "2026-12-21T12:00:19Z INFO jaxe_gpu::flash: AMD lighting: sampled frames samples=25 candidates=8 severe=0"
+            "2026-12-21T12:00:20Z INFO jaxe_gpu::host: $fps fps, 42 ms/frame, $draws draws/frame"
+            "2026-12-21T12:00:25Z INFO jaxe_gpu::host: 24.0 fps, 42 ms/frame, 6100 draws/frame"
+        )
+        [IO.File]::WriteAllLines($errFile, [string[]]$lines)
+        $ls = Get-LastSession $fixture
+        if (!$ls -or $ls.Avg -ne [Math]::Round((47.8 + $fps) / 3) -or $ls.RepeatedDips -ne $wanted) {
+            throw "Unexpected $fps FPS signal at $time ($samples/$severe/$draws)"
+        }
+    }
+    Test-Window 0 24 6000 $false
+    Test-Window 1 24 10 $false
+    Test-Window 1 4 6000 $false
+    Test-Window 25 24 6000 $false
+    Test-Window 2 24 6000 $false '12'
+    Test-Window 2 24 6000 $false 'bad'
+    Test-Window 2 24 6000 $true
+    Test-Window 2 24 6000 $false '17' 60
+    Test-Window 2 30 6000 $true '17' 90
+    'PASS 24 FPS with quiet intervals, menu, sparse, invalid and stale reports'
+
+    Invoke-TestClick Auto
+    $hw.Gpu = 'AMD Radeon RX 6600 XT'
+    $hw.Gen = Get-GpuGeneration $hw.Gpu
+    $hw.VramGB = 8
+    Select-TestPick Engine 'Auto'
+    Select-TestPick D_rt_directional_shadows low
+    Select-TestPick D_rt_dynamic_shadows off
+    Select-TestPick D_reflection_quality low
+    Select-TestPick D_global_illumination_quality low
+    $before = Get-TestLaunch
+    Assert-FileValue global_illumination_quality low
+    if ($before.TestMarker -notlike '*-newest-rx6000-series-s-gi-low base') { throw 'RX 6600 XT missed the Series S GI test' }
+    [IO.File]::WriteAllText($metaFile, $before.TestMarker)
+    Test-Dips 0 7000 $false
+    if ($flickerTitle.Text -notlike '*Series S' -or !$flickerText.Text.Contains((T 'shadow.gi'))) { throw 'Missing Series S advice' }
+    Invoke-TestClick 'try'
+    $trial = Get-TestLaunch
+    Assert-FileValue global_illumination_quality medium
+    Assert-FileValue rt_directional_shadows low
+    Assert-FileValue rt_dynamic_shadows off
+    if ($trial.TestMarker -notlike '* trial') { throw 'Missing GI trial marker' }
+    foreach ($k in $before.Game.Keys) {
+        if ($k -ne 'global_illumination_quality' -and $before.Game[$k] -ne $trial.Game[$k]) { throw "GI trial changed $k" }
+    }
+    $script:flickerTrial = $null
+    [IO.File]::WriteAllText($metaFile, $trial.TestMarker)
+    Test-Dips 1 7000 $true
+    if (!$script:sessionTip.Text.Contains((T 'shadow.tested'))) { throw 'Monitor overruled visual confirmation' }
+    Invoke-TestClick keep
+    $saved = Load-Settings
+    $next = Get-Launch $hw $saved
+    if ($saved.D_global_illumination_quality -ne 'low' -or (Set-FlickerPlan $hw $saved $next) -notlike '* saved' -or
+        $next.Game.global_illumination_quality -ne 'medium') { throw 'GI confirmation lost the manual choice or failed to reload' }
+    foreach ($con in 'Series X','PS5 Pro') {
+        $saved.Console = $con
+        $l = Get-Launch $hw $saved
+        if ((Set-FlickerPlan $hw $saved $l) -notlike '*-gi-low base' -or $l.Game.global_illumination_quality -ne 'low') {
+            throw "Wrong GI priority or confirmation leaked to $con"
+        }
+    }
+    Select-TestPick D_global_illumination_quality high
+    if ((Get-TestLaunch).TestMarker) { throw 'Saved test overrode High GI' }
+    Assert-FileValue global_illumination_quality high
+    Select-TestPick D_global_illumination_quality low
+    Invoke-TestClick Off
+    $null = Get-TestLaunch
+    Assert-FileValue global_illumination_quality low
+    Invoke-TestClick Auto
+    $null = Get-TestLaunch
+    Assert-FileValue global_illumination_quality medium
+    Invoke-TestClick undo
+    $null = Get-TestLaunch
+    Assert-FileValue global_illumination_quality low
+    Invoke-TestClick Aggressive
+    $forced = Get-TestLaunch
+    if ($forced.TestMarker -notlike '* aggressive') { throw 'Aggressive missed Low GI' }
+    Assert-FileValue global_illumination_quality medium
+    Select-TestPick D_reflection_quality ultra
+    if ((Get-TestLaunch).TestMarker) { throw 'Test offered under the Ultra reflections GI lock' }
+    Assert-FileValue full_size_reflections on
+    Select-TestPick D_reflection_quality low
+    $null = Get-TestLaunch
+    Set-TestF10 global_illumination_quality default
+    if ((Get-TestLaunch).TestMarker -or $s.D_global_illumination_quality -ne 'Profile') { throw 'F10 reset kept the GI trial' }
+    Assert-FileValue global_illumination_quality medium
+    'PASS Series S Low GI, one-setting test, confirmation, undo, Aggressive, Ultra reflections and F10 reset'
 
     foreach ($lang in $LangShow.Keys) {
         foreach ($k in $i18n.English.Keys) {
