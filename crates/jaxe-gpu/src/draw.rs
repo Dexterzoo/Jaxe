@@ -9460,6 +9460,17 @@ impl State {
                 source: &bounded, at, max, counted: counter.is_some(), split: parts.is_some(), irradiance,
             }, || self.record_views(p, true))
         } else { None };
+        if kind != DISPATCH
+            && p.stages.iter().any(|s| window_mask(&s.shader.stage, &s.shader.hash))
+            && jaxe_shader::emit::host_is_amd_vendor()
+        {
+            static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+                std::env::var("JAXE_WINDOW_BARRIER").as_deref() != Ok("0")
+            });
+            if *ENABLED {
+                crate::barriers::window_wait(list);
+            }
+        }
         list.note_gpu_work();
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
@@ -10376,4 +10387,15 @@ fn indirect_counts_preserve_all_three_dimensions() {
         [1024, 17, 1]
     );
     assert_eq!(decode_group_counts([255; 12]), [u32::MAX; 3]);
+}
+
+fn window_mask(stage: &str, hash: &str) -> bool {
+    stage == "pixel" && hash == "a09dcf112c9345a7"
+}
+
+#[test]
+fn window_mask_is_limited_to_the_distant_window_pixel_program() {
+    assert!(window_mask("pixel", "a09dcf112c9345a7"));
+    assert!(!window_mask("compute", "a09dcf112c9345a7"));
+    assert!(!window_mask("pixel", "a09dcf112c9345a6"));
 }
