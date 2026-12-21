@@ -6084,12 +6084,24 @@ function Check-Update([switch]$BeforePlay) {
         param($mirror, $repo)
         $ErrorActionPreference = 'Stop'
         $h = @{ 'User-Agent' = 'jaxe-launcher' }
-        try { Invoke-RestMethod "https://api.github.com/repos/$mirror/releases/latest" -Headers $h -TimeoutSec 10 }
-        catch {
-            try { Invoke-RestMethod "https://git.gtahub.st/api/v1/repos/$repo/releases/latest" -Headers $h -TimeoutSec 10 }
-            catch { [pscustomobject]@{ Error = $_.Exception.Message } }
-        }
-    } @($MirrorRepo, $Repo) 22
+        try { return Invoke-RestMethod "https://api.github.com/repos/$mirror/releases/latest" -Headers $h -TimeoutSec 10 } catch { Write-Verbose $_ }
+        # The API allows 60 requests an hour per address. The release page has no such limit, and its redirect names
+        # the newest tag. Install-Update checks that download against the release's SHA256SUMS.txt.
+        try {
+            $q = [Net.WebRequest]::Create("https://github.com/$mirror/releases/latest")
+            $q.AllowAutoRedirect = $false; $q.UserAgent = 'jaxe-launcher'; $q.Timeout = 10000
+            $rs = $q.GetResponse()
+            try { $tag = ("$($rs.Headers['Location'])" -split '/')[-1] } finally { $rs.Close() }
+            if ($tag -match '^(?:jaxe-)?v([0-9]+(?:\.[0-9]+){1,3})\z') {
+                $assets = foreach ($name in "jaxe-v$($Matches[1]).zip", 'SHA256SUMS.txt') {
+                    [pscustomobject]@{ name = $name; browser_download_url = "https://github.com/$mirror/releases/download/$tag/$name" }
+                }
+                return [pscustomobject]@{ tag_name = $tag; assets = @($assets) }
+            }
+        } catch { Write-Verbose $_ }
+        try { Invoke-RestMethod "https://git.gtahub.st/api/v1/repos/$repo/releases/latest" -Headers $h -TimeoutSec 10 }
+        catch { [pscustomobject]@{ Error = $_.Exception.Message } }
+    } @($MirrorRepo, $Repo) 32
     if ($script:closing) { return }
     $asset = Get-LauncherPackage $r
     $latest = if ($asset) { $asset.name -replace '^jaxe-v|\.zip$', '' }
@@ -6111,7 +6123,10 @@ function Check-Update([switch]$BeforePlay) {
         if ($answer -eq 'Yes') { Install-Update $r | Out-Null }
         if ($BeforePlay) { return ($answer -eq 'No') }
     } elseif ($BeforePlay) { return $true }
-    else { Show-Msg "You have the latest version ($Version)." | Out-Null }
+    elseif ($new -lt $mine -and $asset.browser_download_url -like 'https://git.gtahub.st/*') {
+        # The fallback server can be releases behind, so an older version there says nothing about the newest one.
+        Show-Msg "Could not check for updates: GitHub did not answer and the backup server only has $latest (you have $Version). Try again later." 'OK' 'Warning' | Out-Null
+    } else { Show-Msg "You have the latest version ($Version)." | Out-Null }
 }
 
 # A desktop shortcut with jaxe's icon, made once (deleting it is respected unless $force is set from Tools).
