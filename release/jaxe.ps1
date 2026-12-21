@@ -12325,6 +12325,8 @@ lbl.DirectPieces|Do\u011frudan geometri aktar\u0131m\u0131
 help.DirectPieces|Deneyseldir. M\u00fcmk\u00fcn oldu\u011funda geometri verilerini do\u011frudan video belle\u011fine yazar. VRAM kullan\u0131m\u0131n\u0131 art\u0131rabilir.
 lbl.DiscordPresence|Discord etkinlik durumu
 help.DiscordPresence|Ba\u015flat\u0131c\u0131da oldu\u011funu veya ne kadar s\u00fcredir oynad\u0131\u011f\u0131n\u0131 Discord'da g\u00f6sterir. Bu bilgisayarda Discord a\u00e7\u0131k olmal\u0131d\u0131r. Kapal\u0131yken ba\u015flat\u0131c\u0131 Discord'a ba\u011flanmaz.
+ui.fluxerServer|Fluxer sunucusu
+tool.Join the Fluxer server|Fluxer sunucusuna kat\u0131l
 ui.compileTitle|G\u00f6lgelendiriciler derleniyor
 ui.compileNote|\u015eimdi de\u011fi\u015ftirdi\u011finiz ayarlar bir sonraki ba\u015flatmada uygulan\u0131r.
 ui.compileLater|Bir sonraki ba\u015flatma i\u00e7in kaydedildi. \u0130ndirme, g\u00f6lgelendiriciler bitince ba\u015flayabilir.
