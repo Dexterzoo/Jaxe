@@ -16072,7 +16072,16 @@ function New-LsStat([string]$label, [string]$value, [string]$sub, [int]$col, [bo
     [void](Add-Kids $st @($l, $v, $n)); Set-Cell $st $col
 }
 function Update-LastSession {
-    Start-UiRead 'session' (Get-Command Get-LastSession).ScriptBlock @($Root) { param($session) Set-LastSessionCard $session } -Refresh
+    Start-UiRead 'session' (Get-Command Get-LastSession).ScriptBlock @($Root) {
+        param($session)
+        Set-LastSessionCard $session
+        # The first session can replace the placeholder after ContentRendered.
+        # Leave later refreshes and manual resizes alone.
+        if (!$script:uiSessionLoaded) {
+            $script:uiSessionLoaded = $true
+            if ($script:uiFitHeight -eq $script:uiWin.Height) { Expand-PlayWindow }
+        }
+    } -Refresh
 }
 function Set-LastSessionCard($ls) {
     $script:flickerSession = $ls
@@ -18985,14 +18994,14 @@ $uiPagesHost.Add_SizeChanged({
 })
 # Window size and place (winpos.json): kept within the screen.
 $uiWork = [Windows.SystemParameters]::WorkArea
-$uiDefW = [math]::Min(1480, [math]::Floor($uiWork.Width * 0.88)); $uiDefH = [math]::Min(1020, [math]::Floor($uiWork.Height * 0.95))
+$uiDefW = [math]::Min(1480, [math]::Floor($uiWork.Width * 0.88)); $uiDefH = [math]::Floor($uiWork.Height * 0.95)
 $script:uiWin.Width = $uiDefW; $script:uiWin.Height = $uiDefH
 $script:uiWin.MinWidth = [math]::Min(1020, $uiWork.Width); $script:uiWin.MinHeight = [math]::Min(660, $uiWork.Height)
 $uiWp = $null
 try { $uiWpFile = Join-Path $Root 'winpos.json'; if (Test-Path -LiteralPath $uiWpFile) { $uiWp = Get-Content -LiteralPath $uiWpFile -Raw | ConvertFrom-Json } } catch { $uiWp = $null }
 if ($uiWp -and $null -ne $uiWp.WinW -and $null -ne $uiWp.WinH -and $null -ne $uiWp.WinX -and $null -ne $uiWp.WinY -and $uiWp.Ui -eq 'wpf') {
     $rw = [math]::Min([math]::Max([double]$uiWp.WinW, $script:uiWin.MinWidth), $uiWork.Width)
-    $rh = [math]::Min([math]::Max([double]$uiWp.WinH, $uiDefH), $uiWork.Height)
+    $rh = [math]::Min([math]::Max([double]$uiWp.WinH, $script:uiWin.MinHeight), $uiWork.Height)
     $script:uiWin.Width = $rw; $script:uiWin.Height = $rh
     $script:uiWin.Left = [math]::Max($uiWork.X, [math]::Min([double]$uiWp.WinX, $uiWork.Right - $rw))
     $script:uiWin.Top = [math]::Max($uiWork.Y, [math]::Min([double]$uiWp.WinY, $uiWork.Bottom - $rh))
@@ -19021,9 +19030,26 @@ $script:uiWin.Add_Closing({
 $script:uiWin.Add_Closed({ try { $script:padTimer.Stop() } catch { }; $script:uiApp.Shutdown() })
 $script:uiWin.Add_Activated({ try { [void](Sync-FromGame) } catch { }; try { Update-Status } catch { }; try { Update-GameRunning } catch { } })
 $script:uiFirstShow = $true
+function Expand-PlayWindow {
+    if ($script:uiWin.WindowState -ne 'Normal' -or $script:uiCurPage -ne 0 -or $script:searchActive) { return }
+    $script:uiWin.UpdateLayout()
+    $over = $uiScroll.ScrollableHeight
+    if ($over -le 0) { return }
+    # The scroll viewer measures content before the root's scale transform.
+    $work = [Windows.SystemParameters]::WorkArea
+    $h = [math]::Min($work.Height, [math]::Ceiling($script:uiWin.ActualHeight + $over * $script:uiScaleNow) + 8)
+    if ($h -le $script:uiWin.ActualHeight) { return }
+    $script:uiWin.Height = $h
+    $script:uiWin.Top = [math]::Max($work.Y, [math]::Min($script:uiWin.Top, $work.Bottom - $h))
+}
 $script:uiWin.Add_ContentRendered({
     if (-not $script:uiFirstShow) { return }
     $script:uiFirstShow = $false
+    # Grow to fit the whole Play page (down to Last session) when the screen has room.
+    try {
+        Expand-PlayWindow
+        if ($script:uiWin.WindowState -eq 'Normal') { $script:uiFitHeight = $script:uiWin.Height }
+    } catch { Write-Verbose $_ }
     Start-SettingsWarmup
     try { Start-RebarProbe } catch { Write-Verbose $_; Set-RebarStatus $null }
     try { Ask-CrashUpload } catch { Write-Verbose $_ }

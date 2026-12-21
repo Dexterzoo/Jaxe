@@ -10,6 +10,8 @@ if ($Wpf) {
         $env:LOCALAPPDATA = $fixture
         foreach ($sub in 'logs','mods','bin\scripts','jaxe\cache') { [void][IO.Directory]::CreateDirectory("$fixture\$sub") }
         [IO.File]::WriteAllText("$fixture\jaxe.ini", "GameDir=UnavailableJaxeDrive:\game`nProfile=RX 7000`nSmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nLanguage=English`nDiscordPresence=Off")
+        [IO.File]::WriteAllText("$fixture\logs\run-20260101-120000.log.err", '2026-01-01T12:00:00Z INFO jaxe_gpu::host 72 fps, test, 8000 draws/frame')
+        [IO.File]::WriteAllText("$fixture\winpos.json", '{"Ui":"wpf","WinX":-30000,"WinY":400,"WinW":1480,"WinH":900}')
         # Trim before Show(), skip desktop integration, and let failures reach the test.
         $source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Launcher).Path)
         $source = $source.Substring(0, $source.IndexOf('$script:uiWin.Show()'))
@@ -18,6 +20,7 @@ if ($Wpf) {
         $source = $source -replace '(?m)^if \(-not \$NoGui\) \{ \[void\]\[jaxeLauncher.Con\]::ShowWindow.*', ''
         $source = $source.Replace('New-DesktopShortcut $s', '').Replace('function Get-Hardware {', "function Get-CimInstance { throw 'Invalid namespace' }`nfunction Get-Hardware {")
         $source = $source.Replace('try { Update-GameRunning } catch { }', '')
+        $source = $source.Replace('[Windows.SystemParameters]::WorkArea', '([Windows.Rect]::new(-30000,24,2560,1392))')
         $source += "`n} catch { throw }"
         [IO.File]::WriteAllText("$fixture\launcher.ps1", $source, [Text.UTF8Encoding]::new($true))
         . "$fixture\launcher.ps1"
@@ -41,6 +44,29 @@ if ($Wpf) {
         function Update-GameRunning {}
         function Start-Game($settings,$hardware) { $script:playEnv = (Get-Launch $hardware $settings).Env }
         function Show-Msg { throw "Unexpected prompt $($args[0])" }
+        # Show off screen to exercise ContentRendered and the asynchronous Last session card.
+        function Start-SettingsWarmup {}
+        function Start-RebarProbe {}
+        function Ask-CrashUpload {}
+        if ($uiWin.Height -ne 900) { throw 'Saved height was replaced before measuring Play' }
+        $uiWin.ShowActivated = $false
+        $uiWin.ShowInTaskbar = $false
+        $uiWin.Opacity = 0
+        $uiWin.Show()
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while ($script:uiFirstShow -or !$script:flickerSession) {
+            if ($watch.Elapsed.TotalSeconds -gt 10) { throw 'Timed out waiting for Last session' }
+            $uiWin.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::SystemIdle)
+            Start-Sleep -Milliseconds 10
+        }
+        $uiWin.UpdateLayout()
+        if ($script:flickerSession.Avg -ne 72 -or $uiScroll.ScrollableHeight -gt 0 -or
+            $uiWin.Top -lt $uiWork.Top -or $uiWin.Top + $uiWin.ActualHeight -gt $uiWork.Bottom + 1) {
+            throw "Play does not fit after Last session loaded ($($uiScroll.ScrollableHeight) hidden)"
+        }
+        $uiWin.Hide()
+        'PASS Play fits the screen after Last session loads'
+
         function Invoke-TestPlay([string]$expected) {
             $script:playEnv = $null
             $uiPlayBtn.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))

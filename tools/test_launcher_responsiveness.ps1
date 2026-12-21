@@ -19,7 +19,7 @@ try {
     [IO.File]::WriteAllText("$fixture\bin\scripts\example.luau", 'script')
     # A nested shaders folder in an unrelated cache belongs to Other, as do root files.
     $files = @{ 'example.bin'=5; 'Shaders\one'=7; 'Shaders\sub\two'=11; 'pipelines\p'=13
-                'dstorage\data.bin'=17; 'images\i'=19; 'extra\shaders\other'=23 }
+                'dstorage\data.bin'=17; 'extra\i'=19; 'extra\shaders\other'=23 }
     foreach ($entry in $files.GetEnumerator()) {
         $path = Join-Path "$fixture\jaxe\cache" $entry.Key
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
@@ -102,7 +102,7 @@ try {
     [IO.File]::WriteAllText("$fixture\jaxe\cache\images\jaxe-image-0123456789abcdef.dll",'bytes')
     Show-CacheInventory
     Wait-Ui { $null -ne $script:toolDialog }
-    $entry = $script:toolDialog.Body.Children[0].Children[1]
+    $entry = $script:toolDialog.Body.Children[0].Children | Where-Object Tag -eq 'images'
     Assert-Ui ($entry.IsEnabled -and $entry.Tag -eq 'images') 'Cache scan lost group'
     $script:toolDialog.Win.Close()
     [IO.File]::WriteAllText("$fixture\jaxe\cache\images\untouched.txt",'private')
@@ -177,6 +177,7 @@ try {
     $xt.Text = ''
     Wait-Ui { !$script:editTimer.IsEnabled }
     Assert-Ui ($lighting.State.Label.Text -eq 'Not applied') 'Clear fix with advanced switches'
+    $pageHeight = $uiWin.Height
     Update-LastSession
     Update-LastSession
     Set-LogView 'release'
@@ -186,6 +187,7 @@ try {
     Assert-Ui ($script:relText -match 'Sample release' -and $script:uiLogDoc.Children[0] -eq $modsFirst) 'Late release notes must not replace the current page'
     Assert-Ui ($uiLsCard.Child.Children[1].Children[1].Text -eq '72 fps') 'Read session off the UI thread'
 
+    Assert-Ui ($uiWin.Height -eq $pageHeight) 'Later session reads must leave other pages at the chosen height'
     $s.Language = $LangRu
     $s.AutoHideHelp = 'On'
     Apply-Language
