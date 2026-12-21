@@ -7169,7 +7169,7 @@ $i18n['English'] = @{
     'nav.Play' = 'Play'; 'nav.Fixes' = 'Fixes'; 'nav.Graphics' = 'Graphics'; 'nav.Detail' = 'Detail'; 'nav.Neural' = 'Neural Rendering'; 'nav.Frame warp' = 'Frame warp'; 'nav.Frame generation' = 'Frame generation'; 'nav.Controls' = 'Controls'; 'nav.Mods' = 'Mods'; 'nav.System' = 'System'; 'nav.Tools' = 'Tools'; 'nav.Changelog' = 'Changelog'
     'btn.play' = 'PLAY - F5'; 'btn.resetTab' = 'Reset tab'; 'btn.controls' = '? Controls'; 'btn.switches' = 'Switches'
     'footer.launchWith' = 'LAUNCH WITH'; 'footer.tweak' = 'custom tweak'; 'footer.tweaks' = 'custom tweaks'
-    'search.placeholder' = 'Search settings...'
+    'search.placeholder' = 'Search settings, tools and fixes...'
     'slot.Load' = 'Load'; 'slot.Save' = 'Save'; 'slot.word' = 'Slot'
     'slot.rename' = 'Rename setup'
     'slot.hint' = 'Double-click or press F2 to rename.'
@@ -14685,7 +14685,7 @@ $uiWinXaml = @'
         <Grid>
           <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" FontSize="14" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-          <TextBlock x:Name="SearchPh" Grid.Column="1" Text="Search settings..." FontSize="13.5" Foreground="{DynamicResource FaintBrush}" VerticalAlignment="Center" IsHitTestVisible="False"/>
+          <TextBlock x:Name="SearchPh" Grid.Column="1" Text="Search settings, tools and fixes..." FontSize="13.5" Foreground="{DynamicResource FaintBrush}" VerticalAlignment="Center" IsHitTestVisible="False"/>
           <TextBox x:Name="SearchText" Grid.Column="1" Style="{StaticResource BareText}"/>
           <Border x:Name="SearchKey" Grid.Column="2" Style="{StaticResource Keycap}" Margin="0,0,10,0">
             <TextBlock Text="Ctrl F" FontSize="11" FontWeight="SemiBold" FontFamily="{StaticResource Mono}" Foreground="{DynamicResource MutedBrush}"/>
@@ -16783,10 +16783,11 @@ $pSy.Acts.Children.Insert(0, $ctlBtn); $pSy.Acts.Children.Insert(1, $swBtn)
 $pTo = New-UiPage 'Tools' 'Shaders, saves, logs and updates.' 'E90F'
 $script:uiToolGrids = New-Object Collections.ArrayList
 $script:uiToolGroups = @{}
+$script:uiToolCards = New-Object Collections.ArrayList
 function Get-ToolGroup([string]$name) {
     if ($script:uiToolGroups.ContainsKey($name)) { return $script:uiToolGroups[$name] }
     $h = New-Eyebrow $name; Reg-T $h ('sec.' + $name) $name '' 'Text' { param($v) $v.ToUpper() }
-    $grid = New-Object Windows.Controls.Primitives.UniformGrid; $grid.Columns = 2; $grid.Margin = '-7,0,-7,22'
+    $grid = New-Object Windows.Controls.Primitives.UniformGrid; $grid.Columns = 2; $grid.Margin = '-7,0,-7,22'; $grid.Tag = $h
     [void](Add-Kids $pTo.Body @($h, $grid))
     [void]$script:uiToolGrids.Add($grid)
     $script:uiToolGroups[$name] = $grid
@@ -17310,6 +17311,7 @@ function Add-Tool([string]$group, [string]$glyph, [string]$caption, [string]$des
     $b.Content = $g
     $b.Add_Click({ & $this.Tag })
     [void]$grid.Children.Add($b)
+    [void]$script:uiToolCards.Add([pscustomobject]@{ Card = $b; Title = $t; Desc = $d; Grid = $grid })
 }
 Add-Tool 'Saves' 'E77B' 'Save Profiles' 'Create, copy, rename or select independent saves and backups. Switch from F10 with a restart.' { Show-IdentityPicker }
 Add-Tool 'Settings' 'E890' 'Preview Launch' 'Review the exact game command, save profile, settings and overrides after setup. Confirm to start.' { Start-ReviewedPlay }
@@ -17516,7 +17518,7 @@ $flickerCard.Child = Add-Kids (New-Stack) @($flickerTitle,$flickerMode,$flickerT
 
 function Update-FlickerCard($launch) {
     $plan = Get-FlickerPlan $hw $s $launch
-    $flickerCard.Visibility = if ($hw.IsAMD) { 'Visible' } else { 'Collapsed' }
+    $flickerCard.Visibility = if ($hw.IsAMD -and !$script:searchActive) { 'Visible' } else { 'Collapsed' }
     $flickerCard.Tag = $plan.Key
     $flickerTitle.Text = T 'shadow.title'
     if ($plan) {
@@ -17735,7 +17737,7 @@ foreach ($fxItem in $FixList) {
     [void]$fxG.Children.Add($fxIc); [void]$fxG.Children.Add((Set-Cell $fxTx 1)); [void]$fxG.Children.Add((Set-Cell $fxR 2))
     $fxCard.Child = $fxG
     [void]$pFx.Body.Children.Add($fxCard)
-    $script:fixRows += [pscustomobject]@{ Fix = $fxItem; Description = $fxDl; State = $fxSt; Apply = $fxAb; Reset = $fxRb; Card = $fxCard }
+    $script:fixRows += [pscustomobject]@{ Fix = $fxItem; Title = $fxTl; Description = $fxDl; State = $fxSt; Apply = $fxAb; Reset = $fxRb; Card = $fxCard }
 }
 Update-FixRows  # so the Fixes tab shows its count from the start, not only once the page is opened
 
@@ -17855,6 +17857,7 @@ function Stop-GlobalSearch($restore) {
             Update-RowLines $sec
         }
     }
+    Reset-SearchCards
     Update-LensEffectsView
     Update-NeuralView
     if ($restore) { Select-Page $script:searchPrev }
@@ -17862,6 +17865,45 @@ function Stop-GlobalSearch($restore) {
 function Reset-GlobalSearchBox {
     $script:searchBusy = $true
     try { $uiSearchText.Text = '' } finally { $script:searchBusy = $false }
+}
+# Search also shows the Tools and Fixes cards whose name or description has every typed word;
+# a click there works as on their own page.
+function Test-SearchWords([string]$text, $words) {
+    $text = $text.ToLower()
+    foreach ($wd in $words) { if (-not $text.Contains($wd)) { return $false } }
+    $true
+}
+function Find-SearchCards($pg, $words) {
+    $hits = 0
+    if ($pg.Key -eq 'Tools') {
+        foreach ($g in $script:uiToolGrids) { $g.Visibility = 'Collapsed'; if ($g.Tag) { $g.Tag.Visibility = 'Collapsed' } }
+        foreach ($c in $script:uiToolCards) {
+            $hit = Test-SearchWords "$($c.Title.Text) $($c.Desc.Text) $($c.Grid.Tag.Text)" $words
+            $c.Card.Visibility = $(if ($hit) { 'Visible' } else { 'Collapsed' })
+            if ($hit) { $hits++; $c.Grid.Visibility = 'Visible'; if ($c.Grid.Tag) { $c.Grid.Tag.Visibility = 'Visible' } }
+        }
+    } elseif ($pg.Key -eq 'Fixes') {
+        if ($null -eq $script:searchHidden) { $script:searchHidden = @{} }
+        $fixCards = @($script:fixRows | ForEach-Object { $_.Card })
+        foreach ($el in @($pg.Body.Children)) {
+            if ($fixCards -contains $el) { continue }
+            if (!$script:searchHidden.ContainsKey($el)) { $script:searchHidden[$el] = $el.Visibility }
+            $el.Visibility = 'Collapsed'
+        }
+        foreach ($r in $script:fixRows) {
+            $hit = Test-SearchWords "$($r.Title.Text) $($r.Description.Text)" $words
+            $r.Card.Visibility = $(if ($hit) { 'Visible' } else { 'Collapsed' })
+            if ($hit) { $hits++ }
+        }
+    }
+    $hits
+}
+function Reset-SearchCards {
+    foreach ($c in $script:uiToolCards) { $c.Card.Visibility = 'Visible' }
+    foreach ($g in $script:uiToolGrids) { $g.Visibility = 'Visible'; if ($g.Tag) { $g.Tag.Visibility = 'Visible' } }
+    foreach ($r in $script:fixRows) { $r.Card.Visibility = 'Visible' }
+    if ($script:searchHidden) { foreach ($el in @($script:searchHidden.Keys)) { $el.Visibility = $script:searchHidden[$el] } }
+    $script:searchHidden = @{}
 }
 function Update-GlobalSearch($query) {
     $q = "$query".Trim()
@@ -17876,7 +17918,7 @@ function Update-GlobalSearch($query) {
     }
     Update-NeuralView
     $words = @($q.ToLower() -split '\s+' | Where-Object { $_ })
-    $n = 0
+    $n = 0; $m = 0
     foreach ($pg in $script:uiPages) {
         $pgHits = 0
         $pg.Head.Visibility = 'Collapsed'
@@ -17901,14 +17943,18 @@ function Update-GlobalSearch($query) {
             Update-RowLines $sec
             $pgHits += $secHits
         }
-        $show = ($pg.Settings -and $pgHits -gt 0)
+        $cards = $pg.Key -in 'Tools', 'Fixes'
+        if ($cards) { $pgHits = Find-SearchCards $pg $words; $m += $pgHits }
+        $show = (($pg.Settings -or $cards) -and $pgHits -gt 0)
         $pg.Panel.Visibility = $(if ($show) { 'Visible' } else { 'Collapsed' })
         $pg.SearchHead.Visibility = $(if ($show) { 'Visible' } else { 'Collapsed' })
         $pg.SearchTitle.Text = (T ('nav.' + $pg.Key)).ToUpper() + "   $pgHits"
         $pg.Panel.Opacity = 1; $pg.Panel.RenderTransform = $null
-        $n += $pgHits
+        if (!$cards) { $n += $pgHits }
     }
-    $uiSearchSub.Text = if ($n -eq 0) { T 'search.none' } else { (T $(if ($n -eq 1) { 'search.found.one' } else { 'search.found.many' })) -f $n }
+    $more = if ($m) { (TL 'search.found.cards' 'Tools and Fixes: {0} found below.') -f $m }
+    $uiSearchSub.Text = if ($n -eq 0 -and $m -eq 0) { T 'search.none' } elseif ($n -eq 0) { $more }
+        else { ((T $(if ($n -eq 1) { 'search.found.one' } else { 'search.found.many' })) -f $n) + $(if ($more) { ' ' + $more }) }
     $uiScroll.ScrollToTop()
     Clear-Desc
     Update-InspectorVisibility
@@ -17954,7 +18000,7 @@ function Clear-Desc {
     $tips = New-Stack; $tips.Margin = '0,26,0,0'
     foreach ($tp in @(@('E8FB', (TL 'ui.tipProfile' "'Profile' keeps what your profile picks. Change only what you want different.")),
             @('E91F', (TL 'ui.tipDot' 'A dot next to a setting means it differs from the default; the tabs count them.')),
-            @('E721', (TL 'ui.tipSearch' 'Ctrl+F searches every setting at once.')))) {
+            @('E721', (TL 'ui.tipSearch' 'Ctrl+F searches every setting, tool and fix at once.')))) {
         $g = New-Grid @('Auto', '*'); $g.Margin = '0,0,0,14'
         $gi = New-Glyph $tp[0] 14 'AccentBrush'; $gi.VerticalAlignment = 'Top'; $gi.Margin = '0,2,12,0'
         $tipText = New-Tb $tp[1] 12.5 'MutedBrush' -Wrap; $tipText.LineHeight = 18
