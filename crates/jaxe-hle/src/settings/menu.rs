@@ -473,6 +473,14 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return true;
     }
 
+    // The frame rate, the card's memory and the shaders on the settings pages, once a second.
+    if s.menu.open
+        && s.menu.rebind.is_none()
+        && matches!(s.menu.page, TAB_PICTURE | TAB_UNTESTED)
+        && refresh_live()
+    {
+        show(s);
+    }
     if s.menu.open && shortcuts::handle(s, raw_vks) {
         s.menu.held = held;
         s.menu.repeat = None;
@@ -1233,6 +1241,209 @@ fn rule() -> Row {
     row(Band::Rule, Vec::new())
 }
 
+/// A value's box: from the column before the value's to the one before its effect's.
+const FIELD_AT: u16 = VALUE_AT - 2;
+const FIELD_W: u16 = WHEN_AT - 1 - FIELD_AT;
+
+/// When a change takes effect, as a tag (a pill of its tone).
+fn tag(tone: Tone) -> Tone {
+    match tone {
+        Tone::Now => Tone::NowTag,
+        Tone::Later => Tone::LaterTag,
+        Tone::Fixed => Tone::FixedTag,
+        other => other,
+    }
+}
+
+/// A value in its box: in the middle, between arrows when it has other choices and they fit.
+fn field(text: String, tone: Tone, arrows: bool) -> Vec<Span> {
+    let blank = " ".repeat(FIELD_W as usize);
+    let mut spans = vec![span(FIELD_AT, blank, Tone::Field)];
+    let w = jaxe_core::i18n::display_width(&text) as u16;
+    let arrows = arrows && w + 6 <= FIELD_W;
+    if arrows {
+        spans.push(span(FIELD_AT + 1, "<", Tone::Heading));
+        spans.push(span(FIELD_AT + FIELD_W - 2, ">", Tone::Heading));
+    }
+    let start = FIELD_AT + FIELD_W.saturating_sub(w).div_ceil(2).max(1);
+    spans.push(span(start, text, tone));
+    spans
+}
+
+/// Lays a card behind `rows` (the panel's whole width).
+fn card(rows: &mut [Row]) {
+    let last = rows.len().saturating_sub(1);
+    let blank = " ".repeat(COLUMNS as usize);
+    for (n, r) in rows.iter_mut().enumerate() {
+        r.spans.insert(
+            0,
+            span(
+                0,
+                blank.clone(),
+                Tone::Card {
+                    first: n == 0,
+                    last: n == last,
+                },
+            ),
+        );
+    }
+}
+
+/// Shows a page in the menu's look: in the list (between the first two rules), a value in its box (a switch for
+/// on and off), when it takes effect as a tag; the lines after the list on a card; the hints' keys in caps.
+/// What a page has laid out so already is left.
+/// Every page's size: the settings pages' width, and the most any page needs of height (before scaling), so the
+/// menu keeps its size from tab to tab.
+const PAGE_HEIGHT: u32 = 763;
+
+fn present(panel: Panel) {
+    overlay::show(laid_out(panel));
+}
+
+/// A page as [`present`] shows it.
+fn laid_out(mut panel: Panel) -> Panel {
+    let rules: Vec<usize> = (0..panel.rows.len())
+        .filter(|&n| panel.rows[n].band == Band::Rule)
+        .collect();
+    let last = panel.rows.len().saturating_sub(1);
+    let hints = panel.rows.last().and_then(|r| match r.spans.as_slice() {
+        [only] if r.band == Band::Plain && only.column == 1 && only.tone == Tone::Dim => {
+            Some(only.text.clone())
+        }
+        _ => None,
+    });
+    if let Some(text) = &hints {
+        panel.rows[last] = hint_row(text);
+    }
+    if let [a, b, ..] = rules[..] {
+        for r in &mut panel.rows[a + 1..b] {
+            restyle_row(r);
+        }
+        let keys = panel.rows[last].spans.iter().any(|s| s.tone == Tone::Key);
+        let end = rules.get(2).copied().unwrap_or(if hints.is_some() || keys {
+            last
+        } else {
+            last + 1
+        });
+        let carded = panel.rows[b + 1..end]
+            .iter()
+            .any(|r| r.spans.iter().any(|s| matches!(s.tone, Tone::Card { .. })));
+        if end > b + 1 && !carded {
+            card(&mut panel.rows[b + 1..end]);
+        }
+    }
+    // Every page as wide as the settings pages: a card across the page goes across all of it.
+    if panel.columns < SETTINGS_COLUMNS {
+        let blank = " ".repeat(SETTINGS_COLUMNS as usize);
+        for r in &mut panel.rows {
+            for sp in &mut r.spans {
+                if sp.column == 0 && matches!(sp.tone, Tone::Card { .. }) {
+                    sp.text = blank.clone();
+                }
+            }
+        }
+        panel.columns = SETTINGS_COLUMNS;
+    }
+    // And as high: the room left goes above the hints (the last rule).
+    let short = PAGE_HEIGHT.saturating_sub(overlay::menu_height(&panel));
+    if short > 0 {
+        let at = panel
+            .rows
+            .iter()
+            .rposition(|r| r.band == Band::Rule)
+            .unwrap_or(panel.rows.len());
+        panel.rows.insert(
+            at,
+            row(Band::Gap(short.min(u32::from(u16::MAX)) as u16), Vec::new()),
+        );
+    }
+    panel
+}
+
+/// One row of a page's list in the menu's look ([`present`]).
+fn restyle_row(r: &mut Row) {
+    if r.spans.iter().any(|s| s.tone == Tone::Field) {
+        return;
+    }
+    let mut spans = Vec::with_capacity(r.spans.len() + 3);
+    for sp in r.spans.drain(..) {
+        let text = sp.text.trim();
+        if sp.column == VALUE_AT
+            && !text.is_empty()
+            && !matches!(sp.tone, Tone::Heading | Tone::Text)
+        {
+            let (inner, arrows) = match text.strip_prefix("< ").and_then(|t| t.strip_suffix(" >")) {
+                Some(inner) => (inner, true),
+                None => (text, false),
+            };
+            if inner == on_off(true) || inner == on_off(false) {
+                spans.push(span(
+                    FIELD_AT + (FIELD_W - 3) / 2,
+                    "   ",
+                    Tone::Switch(inner == on_off(true)),
+                ));
+            } else {
+                spans.extend(field(inner.to_owned(), sp.tone, arrows));
+            }
+        } else if sp.column == WHEN_AT {
+            spans.push(Span {
+                tone: tag(sp.tone),
+                ..sp
+            });
+        } else {
+            spans.push(sp);
+        }
+    }
+    r.spans = spans;
+}
+
+/// The hints' row: each key's name (one with a "+" or "/" in it, a function key, or one of a few named
+/// keys) in a cap, the words between plain.
+fn hint_row(text: &str) -> Row {
+    fn is_key(word: &str) -> bool {
+        let word = word.trim_matches(|c: char| c == ',' || c == ':');
+        let capital = word
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+        word.len() > 1 && capital && (word.contains('+') || word.contains('/'))
+            || matches!(
+                word,
+                "Enter" | "Esc" | "Tab" | "Space" | "Home" | "End" | "Del" | "Delete" | "Backspace"
+            )
+            || word.len() >= 2
+                && word.starts_with('F')
+                && word[1..].chars().all(|c| c.is_ascii_digit())
+    }
+    // The groups three columns apart, fewer when they would not fit.
+    for gap in [3u16, 2, 1] {
+        let mut spans = Vec::new();
+        let mut column = 1u16;
+        for (g, group) in text
+            .split("  ")
+            .filter(|g| !g.trim().is_empty())
+            .enumerate()
+        {
+            if g > 0 {
+                column += gap;
+            }
+            for (n, word) in group.split(' ').filter(|w| !w.is_empty()).enumerate() {
+                let key = is_key(word);
+                if n > 0 {
+                    column += if key { 2 } else { 1 };
+                }
+                let w = jaxe_core::i18n::display_width(word) as u16;
+                spans.push(span(column, word, if key { Tone::Key } else { Tone::Dim }));
+                column += w + u16::from(key);
+            }
+        }
+        if column <= COLUMNS || gap == 1 {
+            return row(Band::Plain, spans);
+        }
+    }
+    unreachable!()
+}
+
 fn when_text(when: When) -> (&'static str, Tone) {
     match when {
         When::Now => (jaxe_core::i18n::text("menu.when.now"), Tone::Now),
@@ -1256,19 +1467,12 @@ fn title_row(page: usize) -> Row {
     let mut title = vec![span(1, heading, Tone::Heading)];
     let names: Vec<String> = TAB_NAMES
         .iter()
-        .enumerate()
-        .map(|(i, key)| {
-            let name = jaxe_core::i18n::text(key);
-            if i == page {
-                format!("[{name}]")
-            } else {
-                format!(" {name} ")
-            }
-        })
+        .map(|key| jaxe_core::i18n::text(key).to_owned())
         .collect();
-    // The tabs against the right edge, a column apart, after the heading whatever the language's words.
+    // The tabs against the right edge, three columns apart (room for the page's pill), after the heading
+    // whatever the language's words.
     let width = |text: &str| jaxe_core::i18n::display_width(text) as u16;
-    let total: u16 = names.iter().map(|t| width(t) + 1).sum();
+    let total: u16 = names.iter().map(|t| width(t) + 3).sum();
     if total + width(heading) + 4 > COLUMNS {
         return row(
             Band::Plain,
@@ -1282,10 +1486,10 @@ fn title_row(page: usize) -> Row {
             ],
         );
     }
-    let mut column = COLUMNS.saturating_sub(total + 1).max(width(heading) + 3);
+    let mut column = width(heading) + 4;
     for (i, text) in names.into_iter().enumerate() {
-        let tone = if i == page { Tone::Value } else { Tone::Dim };
-        let next = column + width(&text) + 1;
+        let tone = if i == page { Tone::Tab } else { Tone::Dim };
+        let next = column + width(&text) + 3;
         title.push(span(column, text, tone));
         column = next;
     }
@@ -1519,7 +1723,7 @@ fn show_controls(s: &State) {
         "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
-    overlay::show(Panel {
+    present(Panel {
         columns: COLUMNS,
         rows,
     });
@@ -1543,7 +1747,188 @@ fn show(s: &State) {
         show_pad(s);
         return;
     }
-    overlay::show(settings_panel(s));
+    present(settings_panel(s));
+}
+
+/// A settings page's row of the setting labelled `label` (tests).
+#[cfg(test)]
+fn list_row<'a>(panel: &'a Panel, label: &str) -> &'a Row {
+    panel
+        .rows
+        .iter()
+        .find(|r| {
+            r.spans
+                .iter()
+                .any(|s| s.column == LABEL_AT && s.text == label)
+        })
+        .unwrap_or_else(|| panic!("no row for {label}"))
+}
+
+/// The settings pages' width: the list, and the cards beside it.
+const SETTINGS_COLUMNS: u16 = 104;
+/// The cards beside the list: their left column, and where their text starts.
+const SIDE_CARD: u16 = 73;
+const SIDE_AT: u16 = 75;
+/// The cards' text is wrapped to this many characters (the interface font's are narrower than a column).
+const SIDE_WRAP: usize = 42;
+
+/// The run's figures the settings pages show, taken at most once a second while the menu is open: the title's
+/// frame rate, the card's memory in use and its budget (tenths of a GB), and the shaders queued and not made yet.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Live {
+    fps: Option<u32>,
+    vram: Option<(u32, u32)>,
+    waiting: u64,
+}
+
+static LIVE: std::sync::Mutex<(Option<(Instant, u64)>, Live)> = std::sync::Mutex::new((
+    None,
+    Live {
+        fps: None,
+        vram: None,
+        waiting: 0,
+    },
+));
+
+fn live() -> Live {
+    LIVE.lock().unwrap_or_else(|e| e.into_inner()).1
+}
+
+/// Takes the run's figures again once a second has passed since the last time; whether what the page shows of
+/// them changed.
+fn refresh_live() -> bool {
+    let now = Instant::now();
+    let (frames, vram, waiting) = perf::menu_figures();
+    let mut held = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let (since, old) = *held;
+    let mut next = old;
+    match since {
+        Some((at, _)) if now.duration_since(at) < Duration::from_secs(1) => return false,
+        Some((at, count)) => {
+            let secs = now.duration_since(at).as_secs_f64();
+            // Paused or in a loading screen for a while: nothing to tell.
+            next.fps = (secs < 5.0 && frames > count)
+                .then(|| ((frames - count) as f64 / secs).round() as u32);
+        }
+        None => next.fps = None,
+    }
+    let tenths = |b: u64| (b as f64 / f64::from(1u32 << 30) * 10.0).round() as u32;
+    next.vram = vram
+        .filter(|&(_, budget)| budget > 0)
+        .map(|(used, budget)| (tenths(used), tenths(budget)));
+    next.waiting = waiting;
+    *held = (Some((now, frames)), next);
+    next != old
+}
+
+/// The heading a setting is listed under on its page, if any (its text's key).
+fn group_of(def: &jaxe_game::settings::Setting) -> Option<&'static str> {
+    if def.page != Page::Picture {
+        return None;
+    }
+    Some(match def.label {
+        "Language" | "Interface colour" => "menu.group.general",
+        "Resolution" | "Ultrawide" | "Frame-rate cap" => "menu.group.screen",
+        "Upscaler"
+        | "Render resolution"
+        | "FSR technology"
+        | "Upscaler sharpening"
+        | "Lens flare intensity"
+        | "Exposure (EV)"
+        | "Field of view" => "menu.group.image",
+        "Borderless fullscreen" | "Display mode" => "menu.group.output",
+        "AMD Anti-Lag 2" | "Frame generation" | "Frame generator" | "NVIDIA Reflex" => {
+            "menu.group.smoothness"
+        }
+        "Texture detail"
+        | "Full-size reflections"
+        | "Full-size glass reflections"
+        | "Full-size water reflections"
+        | "Rain Fix override (F10)" => "menu.group.detail",
+        _ => "menu.group.extras",
+    })
+}
+
+/// The list's lines from the setting at `top`: a heading where the group changes (the first's always), then the
+/// setting, [`VISIBLE`] settings in all. `None` for a heading.
+fn list_lines(s: &State, list: &[usize], top: usize) -> Vec<(Option<usize>, Option<&'static str>)> {
+    let mut lines = Vec::new();
+    let mut group = None;
+    for (slot, &o) in list.iter().enumerate().skip(top).take(VISIBLE) {
+        let g = group_of(s.opts[o].def);
+        if g.is_some() && (slot == top || g != group) {
+            lines.push((None, g));
+        }
+        group = g;
+        lines.push((Some(slot), None));
+    }
+    lines
+}
+
+/// The most lines the list takes from any setting at its top, so the page keeps its height as it scrolls.
+fn list_height(s: &State, list: &[usize]) -> usize {
+    (0..list.len().saturating_sub(VISIBLE) + 1)
+        .map(|top| list_lines(s, list, top).len())
+        .max()
+        .unwrap_or(VISIBLE)
+        .max(VISIBLE)
+}
+
+/// The choice a setting's default is, if it is one of them.
+fn default_choice(def: &jaxe_game::settings::Setting) -> Option<usize> {
+    let ours = def.target.layer_default()?;
+    def.choices.iter().position(|c| c.text == ours)
+}
+
+/// A span that ends at the panel's right edge.
+fn at_right(columns: u16, text: impl Into<String>, tone: Tone) -> Span {
+    let text = text.into();
+    let w = jaxe_core::i18n::display_width(&text) as u16;
+    span(columns.saturating_sub(w), text, tone)
+}
+
+/// A value's control in the list: a switch for off and on, a slider for a run of figures, else its box (between
+/// arrows when it has other choices) with dashes for which choice it is.
+fn value_spans(opt: &super::Opt, shown: Pick, editing: bool) -> Vec<Span> {
+    let choices = opt.def.choices;
+    let index = shown.or_else(|| default_choice(opt.def));
+    let switch = choices.len() == 2 && choices[0].text == "off" && choices[1].text == "on";
+    let figures = choices.len() >= 8 && choices.windows(2).all(|w| w[0].value < w[1].value);
+    if switch && let Some(i) = index {
+        return vec![span(FIELD_AT + FIELD_W - 4, "   ", Tone::Switch(i == 1))];
+    }
+    if figures && let Some(i) = index {
+        let track = FIELD_W - 8;
+        let at = i as f64 / (choices.len() - 1) as f64;
+        let text = if opt.def.target == Target::LensFlareIntensity {
+            format!("{:.0}%", choices[i].value * 100.0)
+        } else {
+            opt.display_text(Some(i))
+        };
+        return vec![
+            span(
+                FIELD_AT + 1,
+                " ".repeat(track as usize),
+                Tone::Slider((at * f64::from(u16::MAX)) as u16),
+            ),
+            span(FIELD_AT + track + 3, text, Tone::Value),
+        ];
+    }
+    let mut spans = field(
+        opt.display_text(shown),
+        Tone::Value,
+        editing || choices.len() > 1,
+    );
+    if (2..=8).contains(&choices.len())
+        && let Some(i) = index
+    {
+        spans.push(span(
+            FIELD_AT,
+            " ".repeat(FIELD_W as usize),
+            Tone::Dots(((i as u16) << 8) | choices.len() as u16),
+        ));
+    }
+    spans
 }
 
 fn settings_panel(s: &State) -> Panel {
@@ -1551,71 +1936,55 @@ fn settings_panel(s: &State) -> Panel {
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let top = s.menu.top[page];
+    let columns = SETTINGS_COLUMNS;
+    let figures = live();
     let mut rows = Vec::new();
-    rows.push(title_row(page));
-    let about_page = match page {
-        TAB_PICTURE => "Read in the title's code.",
-        _ => "Read by the title; their effect on this host is not known.",
-    };
-    rows.push(row(
-        Band::Plain,
-        vec![
-            span(1, about_page, Tone::Dim),
-            span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
-        ],
-    ));
+    let mut title = title_row(page);
+    if let Some(fps) = figures.fps {
+        title
+            .spans
+            .push(at_right(columns, format!("{fps} FPS"), Tone::Text));
+    }
+    rows.push(title);
     rows.push(rule());
-    for slot in 0..VISIBLE {
-        let Some(&o) = list.get(top + slot) else {
+    let lines = list_lines(s, &list, top);
+    for line in 0..list_height(s, &list) {
+        let Some(&(item, heading)) = lines.get(line) else {
             rows.push(row(Band::Plain, Vec::new()));
             continue;
         };
+        let Some(slot) = item else {
+            let heading = jaxe_core::i18n::text(heading.unwrap_or_default());
+            rows.push(row(Band::Plain, vec![span(1, heading, Tone::Heading)]));
+            continue;
+        };
+        let o = list[slot];
         let opt = &s.opts[o];
-        let selected = top + slot == at;
+        let selected = slot == at;
         let label_tone = if selected { Tone::Heading } else { Tone::Text };
         let mut spans = vec![span(LABEL_AT, setting_label(opt.def), label_tone)];
         match (&opt.env, s.menu.edit.filter(|_| selected)) {
             _ if opt.fixed_by_reflections => {
-                spans.push(span(VALUE_AT, opt.display_text(opt.running), Tone::Fixed));
+                spans.extend(field(opt.display_text(opt.running), Tone::Fixed, false));
                 spans.push(span(
                     WHEN_AT,
                     jaxe_core::i18n::text("menu.when.locked"),
-                    Tone::Fixed,
+                    Tone::FixedTag,
                 ));
             }
             (Some((text, _, _)), _) => {
-                spans.push(span(VALUE_AT, text.clone(), Tone::Fixed));
+                spans.extend(field(text.clone(), Tone::Fixed, false));
                 spans.push(span(
                     WHEN_AT,
                     jaxe_core::i18n::text("menu.when.env"),
-                    Tone::Fixed,
+                    Tone::FixedTag,
                 ));
             }
-            (None, Some(e)) => {
-                spans.push(span(
-                    VALUE_AT,
-                    if opt.def.target == Target::LensFlareIntensity {
-                        let value = pick(e)
-                            .map_or(crate::screenfx::DEFAULT_FLARE, |i| opt.def.choices[i].value);
-                        let step = (value * 20.0).round() as usize;
-                        format!(
-                            "{}|{} {:>3.0}%",
-                            "-".repeat(step),
-                            "-".repeat(20 - step),
-                            value * 100.0
-                        )
-                    } else {
-                        format!("< {} >", opt.display_text(pick(e)))
-                    },
-                    Tone::Value,
-                ));
+            (None, edit) => {
+                let shown = edit.map_or(opt.wanted, pick);
+                spans.extend(value_spans(opt, shown, edit.is_some()));
                 let (w, t) = when_text(opt.when(s.live));
-                spans.push(span(WHEN_AT, w, t));
-            }
-            (None, None) => {
-                spans.push(span(VALUE_AT, opt.display_text(opt.wanted), Tone::Value));
-                let (w, t) = when_text(opt.when(s.live));
-                spans.push(span(WHEN_AT, w, t));
+                spans.push(span(WHEN_AT, w, tag(t)));
             }
         }
         rows.push(row(
@@ -1627,73 +1996,167 @@ fn settings_panel(s: &State) -> Panel {
             spans,
         ));
     }
-    rows.push(rule());
-    let selected = list.get(at).map(|&o| &s.opts[o]);
-    let mut about = selected.map_or_else(Vec::new, |o| {
-        wrap(setting_about(o.def), (COLUMNS - 2) as usize)
-    });
-    about.resize(ABOUT_ROWS, String::new());
-    for line in about.into_iter().take(ABOUT_ROWS) {
-        rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
-    }
-    let (effect, effect_tone, state_line) = match selected {
-        Some(o) if o.fixed_by_reflections => (
-            jaxe_core::i18n::text("menu.effect.reflections").to_owned(),
-            Tone::Fixed,
-            String::new(),
-        ),
-        Some(o) => match (&o.env, o.def.env) {
-            (Some((text, _, _)), Some(var)) => (
-                jaxe_core::i18n::format("menu.effect.env", &[&var, text]),
-                Tone::Fixed,
-                String::new(),
+    let list_rows = 2..rows.len();
+    // The cards beside the list: the card's memory, and what the setting at the cursor is.
+    let mut side: Vec<Vec<Span>> = Vec::new();
+    let mut cards: Vec<(usize, usize)> = Vec::new();
+    if let Some((used, budget)) = figures.vram {
+        side.push(vec![
+            span(SIDE_AT, "VRAM", Tone::Text),
+            at_right(
+                columns,
+                format!(
+                    "{:.1} / {:.0} GB",
+                    f64::from(used) / 10.0,
+                    f64::from(budget) / 10.0
+                ),
+                Tone::Value,
             ),
-            _ => {
-                let when = o.when(s.live);
-                let tone = if matches!(when, When::Now | When::Reset) {
-                    Tone::Now
-                } else {
-                    Tone::Later
-                };
-                let running = if let Some((w, h)) = s.ultrawide_output
-                    && matches!(o.def.target, Target::OutputSize { .. } | Target::Ultrawide)
-                {
-                    jaxe_core::i18n::format("menu.status.this_run", &[&format!("{w}x{h}")])
-                } else if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
-                    // Controls > Restart the game takes it up now (the launcher starts the game again).
-                    format!(
-                        "{}  {}",
-                        jaxe_core::i18n::format(
-                            "menu.status.this_run",
-                            &[&o.display_text(o.running)]
-                        ),
-                        jaxe_core::i18n::text("menu.status.restart_hint")
-                    )
-                } else {
-                    super::ours_status(o.def.target)
-                };
-                (file::when_localized(when), tone, running)
-            }
-        },
-        None => (String::new(), Tone::Dim, String::new()),
-    };
-    let mut effect = wrap(&effect, (COLUMNS - 2) as usize);
-    effect.resize(EFFECT_ROWS, String::new());
-    for line in effect.into_iter().take(EFFECT_ROWS) {
-        rows.push(row(Band::Plain, vec![span(1, line, effect_tone)]));
+        ]);
+        let share = (f64::from(used) / f64::from(budget.max(1))).clamp(0.0, 1.0);
+        side.push(vec![span(
+            SIDE_AT,
+            " ".repeat((columns - 1 - SIDE_AT) as usize),
+            Tone::Slider((share * f64::from(u16::MAX)) as u16),
+        )]);
+        cards.push((0, 1));
+        side.push(Vec::new());
     }
-    let line = s.menu.note.clone().unwrap_or(state_line);
-    rows.push(row(Band::Plain, vec![span(1, line, Tone::Later)]));
-    if s.manager.is_none() && selected.is_some_and(|o| o.def.target.in_block()) {
-        let last = rows.len() - 1;
-        rows[last] = row(
-            Band::Plain,
-            vec![span(
-                1,
-                jaxe_core::i18n::text("menu.status.no_hooks"),
+    let selected = list.get(at).map(|&o| &s.opts[o]);
+    if let Some(o) = selected {
+        let first = side.len();
+        side.push(vec![span(SIDE_AT, setting_label(o.def), Tone::Heading)]);
+        for line in wrap(setting_about(o.def), SIDE_WRAP).into_iter().take(5) {
+            side.push(vec![span(SIDE_AT, line, Tone::Dim)]);
+        }
+        side.push(Vec::new());
+        let (applies, applies_tone, notes) = if o.fixed_by_reflections {
+            (
+                jaxe_core::i18n::text("menu.when.locked").to_owned(),
                 Tone::Fixed,
-            )],
-        );
+                vec![(
+                    jaxe_core::i18n::text("menu.effect.reflections").to_owned(),
+                    Tone::Fixed,
+                )],
+            )
+        } else if let (Some((text, _, _)), Some(var)) = (&o.env, o.def.env) {
+            (
+                jaxe_core::i18n::text("menu.when.env").to_owned(),
+                Tone::Fixed,
+                vec![(
+                    jaxe_core::i18n::format("menu.effect.env", &[&var, text]),
+                    Tone::Fixed,
+                )],
+            )
+        } else {
+            let when = o.when(s.live);
+            let (word, tone) = when_text(when);
+            let running = if let Some((w, h)) = s.ultrawide_output
+                && matches!(o.def.target, Target::OutputSize { .. } | Target::Ultrawide)
+            {
+                jaxe_core::i18n::format("menu.status.this_run", &[&format!("{w}x{h}")])
+            } else if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
+                // Controls > Restart the game takes it up now (the launcher starts the game again).
+                format!(
+                    "{}  {}",
+                    jaxe_core::i18n::format("menu.status.this_run", &[&o.display_text(o.running)]),
+                    jaxe_core::i18n::text("menu.status.restart_hint")
+                )
+            } else {
+                super::ours_status(o.def.target)
+            };
+            // What the change waits for, where nothing of this run is to be told instead.
+            let line = if running.is_empty() {
+                (file::when_localized(when), tone)
+            } else {
+                (running, Tone::Later)
+            };
+            (word.to_owned(), tone, vec![line])
+        };
+        side.push(vec![
+            span(
+                SIDE_AT,
+                jaxe_core::i18n::text("menu.side.applies"),
+                Tone::Dim,
+            ),
+            at_right(columns, applies, applies_tone),
+        ]);
+        let default = o.display_text(None);
+        let default = default
+            .strip_prefix(jaxe_core::i18n::text("menu.value.default"))
+            .and_then(|d| d.trim().strip_prefix('('))
+            .and_then(|d| d.strip_suffix(')'))
+            .map_or(default.clone(), str::to_owned);
+        side.push(vec![
+            span(
+                SIDE_AT,
+                jaxe_core::i18n::text("menu.side.default"),
+                Tone::Dim,
+            ),
+            at_right(columns, default, Tone::Text),
+        ]);
+        let mut notes = notes;
+        if let Some(note) = &s.menu.note {
+            notes.insert(0, (note.clone(), Tone::Later));
+        }
+        if s.manager.is_none() && o.def.target.in_block() {
+            notes.push((
+                jaxe_core::i18n::text("menu.status.no_hooks").to_owned(),
+                Tone::Fixed,
+            ));
+        }
+        for (text, tone) in notes {
+            for line in wrap(&text, SIDE_WRAP).into_iter().take(3) {
+                side.push(vec![span(SIDE_AT, line, tone)]);
+            }
+        }
+        if o.env.is_none() && !o.fixed_by_reflections && s.menu.edit.is_none() {
+            side.push(Vec::new());
+            side.push(vec![
+                span(SIDE_AT, "Del", Tone::Key),
+                span(
+                    SIDE_AT + 5,
+                    jaxe_core::i18n::text("menu.side.reset"),
+                    Tone::Dim,
+                ),
+            ]);
+        }
+        cards.push((first, side.len() - 1));
+    }
+    let about_page = match page {
+        TAB_PICTURE => "Read in the title's code.",
+        _ => "Read by the title; their effect on this host is not known.",
+    };
+    let room = list_rows.len();
+    let count = vec![span(
+        SIDE_AT,
+        format!("{} / {}   {about_page}", at + 1, list.len()),
+        Tone::Dim,
+    )];
+    if side.len() + 2 <= room {
+        side.resize(room - 1, Vec::new());
+        side.push(count);
+    }
+    side.truncate(room);
+    for (n, spans) in side.into_iter().enumerate() {
+        rows[list_rows.start + n].spans.extend(spans);
+    }
+    let blank = " ".repeat((columns - SIDE_CARD) as usize);
+    for (first, last) in cards {
+        let last = last.min(room - 1);
+        for n in first..=last.max(first) {
+            rows[list_rows.start + n].spans.insert(
+                0,
+                span(
+                    SIDE_CARD,
+                    blank.clone(),
+                    Tone::Card {
+                        first: n == first,
+                        last: n == last,
+                    },
+                ),
+            );
+        }
     }
     rows.push(rule());
     let hints = if s.menu.edit.is_some() {
@@ -1701,11 +2164,25 @@ fn settings_panel(s: &State) -> Panel {
     } else {
         jaxe_core::i18n::text("menu.hints.browse")
     };
-    rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
-    Panel {
-        columns: COLUMNS,
-        rows,
+    let mut hints = hint_row(hints);
+    let (status, tone) = if figures.waiting > 0 {
+        (
+            jaxe_core::i18n::format("menu.shaders.compiling", &[&figures.waiting]),
+            Tone::Later,
+        )
+    } else {
+        (
+            jaxe_core::i18n::text("menu.shaders.ready").to_owned(),
+            Tone::Now,
+        )
+    };
+    let shift = jaxe_core::i18n::display_width(&status) as u16 + 3;
+    for sp in &mut hints.spans {
+        sp.column += shift;
     }
+    hints.spans.insert(0, span(1, status, tone));
+    rows.push(hints);
+    Panel { columns, rows }
 }
 
 /// hud.ini, beside the settings file ([`load_hud`]).
@@ -2084,7 +2561,7 @@ fn show_hud(s: &State) {
         jaxe_core::i18n::text("menu.hud.hints")
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
-    overlay::show(Panel {
+    present(Panel {
         columns: COLUMNS,
         rows,
     });
@@ -2464,7 +2941,7 @@ fn show_pad(s: &State) {
         jaxe_core::i18n::text("menu.pad.hints")
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
-    overlay::show(Panel {
+    present(Panel {
         columns: COLUMNS,
         rows,
     });
@@ -2631,8 +3108,15 @@ mod reflection_tests {
                 });
                 crate::settings::reflection_gi(&mut s.opts, active);
                 let panel = settings_panel(&s);
-                let spans = &panel.rows[3 + at].spans;
-                let value = spans.iter().find(|v| v.column == VALUE_AT).unwrap();
+                let spans = &list_row(&panel, setting_label(s.opts[i].def)).spans;
+                // The value, in the middle of its box.
+                let value = spans
+                    .iter()
+                    .find(|v| {
+                        (FIELD_AT..FIELD_AT + FIELD_W).contains(&v.column)
+                            && matches!(v.tone, Tone::Value | Tone::Fixed)
+                    })
+                    .unwrap();
                 assert_eq!(value.text, expected, "saved={saved}, active={active}");
                 assert_eq!(value.tone == Tone::Fixed, active);
                 if active {
@@ -2897,8 +3381,8 @@ mod display_tests {
                 s.menu.cursor[TAB_UNTESTED] = row;
                 keep_cursor_in_view(s);
                 let panel = settings_panel(s);
-                let selected = &panel.rows[3 + row - s.menu.top[TAB_UNTESTED]];
-                assert_eq!(selected.spans[0].text, "Volumetric raymarch quality");
+                let selected = list_row(&panel, "Volumetric raymarch quality");
+                assert_eq!(selected.band, Band::Selected);
                 let i = rows[row];
                 assert_eq!(s.opts[i].when(true), When::Reset);
                 for action in [CONFIRM, RIGHT, CONFIRM] {
@@ -2988,5 +3472,90 @@ mod display_tests {
             assert_eq!(requested_resolution(), Some((1920, 1080)));
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    fn every_setting(tag: &str) -> State {
+        State {
+            path: std::env::temp_dir().join(format!("jaxe-layout-{tag}-{}.ini", std::process::id())),
+            file: file::File::parse(""),
+            menu: Menu::default(),
+            opts: jaxe_game::settings::SETTINGS
+                .iter()
+                .map(|def| super::super::Opt {
+                    def,
+                    wanted: None,
+                    running: None,
+                    fixed_by_reflections: false,
+                    queued: None,
+                    title: None,
+                    env: None,
+                })
+                .collect(),
+            manager: None,
+            live: false,
+            applied: false,
+            ultrawide_output: None,
+        }
+    }
+
+    #[test]
+    fn every_page_is_laid_out_at_the_same_size() {
+        let mut s = every_setting("size");
+        let mut pages = Vec::new();
+        for page in [TAB_PICTURE, TAB_UNTESTED] {
+            s.menu.page = page;
+            pages.push(settings_panel(&s));
+        }
+        // A page of a few rows, narrower than the settings pages.
+        pages.push(Panel {
+            columns: COLUMNS,
+            rows: vec![
+                title_row(TAB_QUICK),
+                rule(),
+                row(Band::Plain, Vec::new()),
+                rule(),
+                hint_row("Esc close"),
+            ],
+        });
+        let raw: Vec<(u16, u32)> = pages.iter().map(|p| (p.columns, overlay::menu_height(p))).collect();
+        assert!(raw.iter().any(|&r| r != raw[0]), "the pages differ before they are laid out: {raw:?}");
+        for page in pages {
+            let page = laid_out(page);
+            assert_eq!((page.columns, overlay::menu_height(&page)), (SETTINGS_COLUMNS, PAGE_HEIGHT));
+            // The hints stay the last row, under the room added.
+            assert!(page.rows.last().unwrap().spans.iter().any(|s| s.tone == Tone::Key));
+        }
+    }
+
+    #[test]
+    fn delete_returns_only_the_highlighted_setting_to_its_default() {
+        let mut s = every_setting("delete");
+        s.menu.page = TAB_PICTURE;
+        let list = on_page(&s, TAB_PICTURE);
+        let at = |label: &str| list.iter().position(|&o| s.opts[o].def.label == label).unwrap();
+        let (a, b) = (at("Upscaler sharpening"), at("Exposure (EV)"));
+        let (oa, ob) = (list[a], list[b]);
+        s.opts[oa].wanted = Some(3);
+        s.opts[ob].wanted = Some(2);
+        s.menu.cursor[TAB_PICTURE] = a;
+        let key = |s: &mut State, k: &[u8]| {
+            shortcuts::handle(s, k);
+            shortcuts::handle(s, &[]);
+        };
+        key(&mut s, &[0x2e]);
+        assert_eq!(s.opts[oa].wanted, None);
+        assert_eq!(s.opts[ob].wanted, Some(2), "another setting keeps its value");
+        // While a value is being chosen, Delete does nothing.
+        s.menu.cursor[TAB_PICTURE] = b;
+        act_on(&mut s, CONFIRM);
+        assert!(s.menu.edit.is_some());
+        key(&mut s, &[0x2e]);
+        assert_eq!(s.opts[ob].wanted, Some(2));
+        let _ = std::fs::remove_file(&s.path);
     }
 }

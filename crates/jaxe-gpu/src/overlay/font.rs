@@ -194,6 +194,28 @@ pub(super) fn rasterize_unicode(
     }
 }
 
+/// A line of text in the system's interface font (Segoe UI), as coverage (0..=255) row by row: `width` x `height`
+/// pixels, the baseline `ascent` pixels down. Kept per text, size and weight.
+pub(super) struct Line {
+    pub width: usize,
+    pub height: usize,
+    pub ascent: usize,
+    pub cover: Vec<u8>,
+}
+
+/// `text` set in the interface font, `em_px` pixels to the em, bold or not. `None` off Windows, or when GDI fails.
+pub(super) fn line(text: &str, em_px: u32, bold: bool) -> Option<std::sync::Arc<Line>> {
+    #[cfg(windows)]
+    {
+        windows_gdi::line(text, em_px, bold)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (text, em_px, bold);
+        None
+    }
+}
+
 #[cfg(windows)]
 mod windows_gdi {
     use std::collections::HashMap;
@@ -268,10 +290,159 @@ mod windows_gdi {
             size: *mut GdiSize,
         ) -> i32;
         fn GetTextFaceW(hdc: *mut c_void, count: i32, face: *mut u16) -> i32;
+        fn GetTextMetricsW(hdc: *mut c_void, metrics: *mut TextMetric) -> i32;
         fn GdiFlush() -> i32;
     }
 
+    #[repr(C)]
+    #[derive(Default)]
+    struct TextMetric {
+        height: i32,
+        ascent: i32,
+        descent: i32,
+        internal_leading: i32,
+        external_leading: i32,
+        ave_char_width: i32,
+        max_char_width: i32,
+        weight: i32,
+        overhang: i32,
+        digitized_aspect_x: i32,
+        digitized_aspect_y: i32,
+        first_char: u16,
+        last_char: u16,
+        default_char: u16,
+        break_char: u16,
+        italic: u8,
+        underlined: u8,
+        struck_out: u8,
+        pitch_and_family: u8,
+        char_set: u8,
+    }
+
     const TRANSPARENT: i32 = 1;
+    const FW_SEMIBOLD: i32 = 600;
+
+    fn ui_face() -> &'static [u16] {
+        static FACE: OnceLock<Vec<u16>> = OnceLock::new();
+        FACE.get_or_init(|| installed(&["Segoe UI", "Tahoma", "Arial"]))
+    }
+
+    pub(super) fn line(text: &str, em_px: u32, bold: bool) -> Option<std::sync::Arc<super::Line>> {
+        use std::sync::Arc;
+        type Key = (String, u32, bool);
+        static CACHE: OnceLock<Mutex<HashMap<Key, Option<Arc<super::Line>>>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let key = (text.to_owned(), em_px, bold);
+        if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return hit.clone();
+        }
+        let made = draw_line(text, em_px, bold).map(Arc::new);
+        let mut held = cache.lock().unwrap_or_else(|e| e.into_inner());
+        // Figures that change (a frame rate) would grow it without end.
+        if held.len() > 4096 {
+            held.clear();
+        }
+        held.insert(key, made.clone());
+        made
+    }
+
+    fn draw_line(text: &str, em_px: u32, bold: bool) -> Option<super::Line> {
+        if em_px == 0 {
+            return None;
+        }
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let count = units.len() as i32;
+        // SAFETY: the DCs, bitmap and font are this call's own and released before it returns.
+        unsafe {
+            let dc = CreateCompatibleDC(std::ptr::null_mut());
+            if dc.is_null() {
+                return None;
+            }
+            let font = CreateFontW(
+                -(em_px as i32),
+                0,
+                0,
+                0,
+                if bold { FW_SEMIBOLD } else { FW_NORMAL },
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                ANTIALIASED_QUALITY,
+                0,
+                ui_face().as_ptr(),
+            );
+            if font.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            let old_font = SelectObject(dc, font);
+            let mut metrics = TextMetric::default();
+            GetTextMetricsW(dc, &mut metrics);
+            let mut extent = GdiSize { cx: 0, cy: 0 };
+            if count > 0 {
+                GetTextExtentPoint32W(dc, units.as_ptr(), count, &mut extent);
+            }
+            // A pixel either side for what overhangs (an italic-ish tail, a "j"'s hook).
+            let pad = 2;
+            let width = (extent.cx.max(0) + 2 * pad).max(1) as u32;
+            let height = metrics.height.max(extent.cy).max(1) as u32;
+            let info = BitmapInfo {
+                header: BitmapInfoHeader {
+                    size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                    width: width as i32,
+                    height: -(height as i32),
+                    planes: 1,
+                    bit_count: 32,
+                    compression: 0,
+                    size_image: 0,
+                    x_pels_per_meter: 0,
+                    y_pels_per_meter: 0,
+                    clr_used: 0,
+                    clr_important: 0,
+                },
+                colors: [0],
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let bmp = CreateDIBSection(dc, &info, 0, &mut bits, std::ptr::null_mut(), 0);
+            if bmp.is_null() || bits.is_null() {
+                if !bmp.is_null() {
+                    DeleteObject(bmp);
+                }
+                SelectObject(dc, old_font);
+                DeleteObject(font);
+                DeleteDC(dc);
+                return None;
+            }
+            let old_bmp = SelectObject(dc, bmp);
+            let total = (width * height) as usize;
+            std::ptr::write_bytes(bits.cast::<u32>(), 0, total);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, 0x00FF_FFFF);
+            if count > 0 {
+                TextOutW(dc, pad, 0, units.as_ptr(), count);
+            }
+            GdiFlush();
+            let raw = std::slice::from_raw_parts(bits.cast::<u32>(), total);
+            let cover = raw
+                .iter()
+                .map(|&p| ((((p >> 16) & 0xFF) + 2 * ((p >> 8) & 0xFF) + (p & 0xFF)) / 4) as u8)
+                .collect();
+            SelectObject(dc, old_bmp);
+            DeleteObject(bmp);
+            SelectObject(dc, old_font);
+            DeleteObject(font);
+            DeleteDC(dc);
+            Some(super::Line {
+                width: width as usize,
+                height: height as usize,
+                ascent: metrics.ascent.max(0) as usize,
+                cover,
+            })
+        }
+    }
     const ANTIALIASED_QUALITY: u32 = 4;
     const FW_NORMAL: i32 = 400;
 
