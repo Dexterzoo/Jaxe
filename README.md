@@ -293,6 +293,25 @@ code. Review it before sharing. Automatic game reports exclude these compiler lo
 
 The **Fixes** page offers targeted changes. The Radeon lighting fix is opt-in and uses extra VRAM. Apply one at a time and use **Reset** to undo it.
 
+### Testing Radeon lighting and shadow flicker
+
+On RDNA 2, 3, 3.5 and 4, **Fixes → Flicker protection** defaults to **Auto**. You can try the suggested test immediately. **Play** also shows a hint after repeated severe brightness dips during gameplay. The monitor can miss visible flicker or count changes you cannot see.
+
+The launcher picks the first matching test.
+
+| Current settings | One-game change |
+| --- | --- |
+| Low global illumination on Series S, Series X or PS5 Pro | Raise global illumination to Medium. Shadow settings stay the same. FPS may drop. |
+| Manual RT sun shadows on Series X or PS5 Pro | Return RT sun shadows to Profile. |
+| PS5 Pro with RT sun shadows on Profile | Set RT sun shadows to Low. On RDNA 2, 3 and 3.5, also set regular sun shadows to Medium if on Profile. |
+| Series X with RT sun and moving shadows on Profile | Turn off RT moving shadows. Moving objects may lose shadows. |
+
+Ultra reflections already force High global illumination. Series S only offers the global illumination test.
+
+Choose **Try next game** and keep the launcher open. After restarting the game, compare the picture and frame rate at the same spot under the same lighting. If it helps, choose **Keep for this setup** after exiting. Auto then reuses that change for the same GPU, engine, shader package and console profile. Otherwise the next normal launch restores your original settings. **Undo** forgets a saved result.
+
+**Off** suspends tests and saved changes. **Aggressive** tries the suggested change on every eligible launch, including Medium global illumination when you selected Low. Resetting manual RT sun shadows still requires an explicit test. Use the current engine with bundled shaders. The separate Radeon lighting workaround stays opt-in and disables these tests when active.
+
 ### Report a bug
 
 1. [Check existing issues](https://github.com/JaxeMaster/Jaxe/issues) or [choose a bug report or feature request](https://github.com/JaxeMaster/Jaxe/issues/new/choose). For a bug, include your Jaxe version, CPU, RAM, GPU, VRAM, driver and steps to reproduce.
