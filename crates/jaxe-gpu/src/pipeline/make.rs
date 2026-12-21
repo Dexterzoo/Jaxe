@@ -2588,9 +2588,16 @@ fn workers() -> bool {
                         use windows::Win32::System::Threading::*;
                         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                     }
+                    let mut phase = crate::frame_lab::Worker::new();
                     loop {
+                        phase.set(0);
                         let asked = Instant::now();
                         let work = next(worker);
+                        phase.set(if matches!(&work, Work::Shader(_)) {
+                            1
+                        } else {
+                            2
+                        });
                         if let Some(record) = record {
                             let key = match &work {
                                 Work::Shader(shader) => &shader.hash,

@@ -21,6 +21,12 @@ pub fn run(
     // A title that relaunched itself: the old process must be gone first.
     jaxe_hle::modules::lifecycle::wait_for_previous();
     let cfg = jaxe_core::Config::load()?;
+    if execute {
+        jaxe_hle::capture_audio::start();
+        if std::env::var("JAXE_IMPORT_LEDGER").as_deref() == Ok("1") {
+            jaxe_gpu::on_every_report(jaxe_loader::report_missing);
+        }
+    }
     let original = std::fs::read(exe).with_context(|| format!("reading {}", exe.display()))?;
     let prepared = jaxe_loader::prepare(&original)?;
     let hash = prepared.original_hash.to_hex();

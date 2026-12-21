@@ -14,6 +14,8 @@ if (-not $NoGui) { [void][jaxeLauncher.Con]::ShowWindow([jaxeLauncher.Con]::GetC
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 $Root = $PSScriptRoot
+$script:startupEvent = $env:JAXE_LAUNCHER_READY
+$env:JAXE_LAUNCHER_READY = $null
 $Bin = Join-Path $Root 'bin'
 $Exe = Join-Path $Bin 'jaxe.exe'
 if ($IrradianceLimit) {
@@ -5837,7 +5839,8 @@ function Assert-LauncherIdle {
 }
 
 # Keep the old files on the same volume until the last copy succeeds.
-function Install-LauncherFiles($source, [string]$build) {
+function Install-LauncherFiles($source, [string]$build, [scriptblock]$Restart) {
+    $archivedPack = $null
     Assert-LauncherIdle
     if ($build -notmatch '^\d+(?:\.\d+){1,3}$') { throw 'Invalid release version.' }
     foreach ($required in 'jaxe.ps1','bin\jaxe.exe') {
@@ -5892,8 +5895,14 @@ function Install-LauncherFiles($source, [string]$build) {
                 Where-Object { ![IO.File]::Exists("$Root\bin\shader-replace" + $_.FullName.Substring($pack.Length)) }
             if ($extra) {
                 [void][IO.Directory]::CreateDirectory("$Root\backups")
-                [IO.Directory]::Move($pack, "$Root\backups\shaders-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')")
+                $candidatePack = "$Root\backups\shaders-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')"
+                [IO.Directory]::Move($pack, $candidatePack)
+                $archivedPack = $candidatePack
             }
+        }
+        if ($Restart) {
+            $updating = 'launcher restart'
+            & $Restart
         }
         $clean = $true
     } catch {
@@ -5903,7 +5912,8 @@ function Install-LauncherFiles($source, [string]$build) {
             foreach ($rel in $saved) {
                 if ($rel -eq 'bin\shader-replace') {
                     if ([IO.Directory]::Exists("$Root\$rel")) { [IO.Directory]::Move("$Root\$rel", "$backup\failed-shaders") }
-                    [IO.Directory]::Move("$backup\$rel", "$Root\$rel")
+                    $original = if ($archivedPack) { $archivedPack } else { "$backup\$rel" }
+                    [IO.Directory]::Move($original, "$Root\$rel")
                 } else { [IO.File]::Move("$backup\$rel", "$Root\$rel") }
             }
             $clean = $true
@@ -5915,6 +5925,54 @@ function Install-LauncherFiles($source, [string]$build) {
             Remove-Item -LiteralPath $backup -Force -Recurse -ErrorAction SilentlyContinue
         }
     }
+}
+
+function Invoke-ShaderUpdate([switch]$Rollback, [string]$Folder) {
+    Assert-LauncherIdle
+    $engine = Join-Path $Root 'bin\jaxe.exe'
+    if ($Rollback) {
+        $reply = & $engine rollback-shaders 2>&1
+    } else {
+        if (!$Folder) {
+            $page = Get-LauncherReleasePage 1
+            if (!$page -or $page.Error) { throw 'Could not load shader releases.' }
+            $packs = @($page.Rows | Where-Object { !$_.draft -and !$_.prerelease } |
+                ForEach-Object { $_.assets } | Where-Object {
+                    $_.name -match '^jaxe-shaders-v[0-9.]+\.zip$' -and
+                    $_.browser_download_url -match '^https://github\.com/JaxeMaster/Jaxe/releases/download/[a-zA-Z0-9._-]+/jaxe-shaders-v[0-9.]+\.zip$' -and
+                    $_.digest -match '^sha256:[0-9a-f]{64}$' -and $_.size -gt 0 -and $_.size -le 256MB
+                })
+            if (!$packs) { throw 'No compatible shader release was published. You can install a trusted local folder.' }
+            $asset = $packs[0]
+            if ((Show-Msg "Install $($asset.name) from JaxeMaster/Jaxe?" 'YesNo' 'Question') -ne 'Yes') { return }
+            $staging = Join-Path $env:TEMP ('jaxe-shaders-' + [guid]::NewGuid())
+            [void][IO.Directory]::CreateDirectory($staging)
+            try {
+                $archive = Join-Path $staging 'shaders.zip'
+                Invoke-WebRequest $asset.browser_download_url -UseBasicParsing -OutFile $archive -TimeoutSec 120 -ErrorAction Stop
+                if ((Get-Item $archive).Length -ne $asset.size -or "sha256:$((Get-FileHash $archive -Algorithm SHA256).Hash)" -ne $asset.digest) { throw 'Shader download is incomplete or damaged.' }
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                $zip = [IO.Compression.ZipFile]::OpenRead($archive)
+                try {
+                    if ($zip.Entries.Count -gt 4096 -or ($zip.Entries | Measure-Object Length -Sum).Sum -gt 512MB) { throw 'Shader package exceeds limits.' }
+                    foreach ($entry in $zip.Entries) {
+                        if ($entry.FullName -notmatch '^shader-replace/(?:[A-Za-z0-9_-]+/)*(?:[a-zA-Z0-9_.-]+\.(?:dxil|views|lit-v1|interface))?$' -or $entry.Length -gt 64MB) { throw 'Invalid shader package layout.' }
+                    }
+                } finally { $zip.Dispose() }
+                [IO.Compression.ZipFile]::ExtractToDirectory($archive, "$staging\unpacked")
+                Invoke-ShaderUpdate -Folder "$staging\unpacked\shader-replace"
+                return
+            } finally {
+                $resolved = (Resolve-Path -LiteralPath $staging).Path
+                if ($resolved -eq [IO.Path]::GetFullPath($staging) -and [IO.Path]::GetDirectoryName($resolved) -eq [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\')) {
+                    Remove-Item -LiteralPath $resolved -Force -Recurse
+                }
+            }
+        }
+        $reply = & $engine install-shaders $Folder 2>&1
+    }
+    if ($LASTEXITCODE) { throw ($reply -join [Environment]::NewLine) }
+    Show-Msg ($reply | Select-Object -Last 1) | Out-Null
 }
 
 function Install-Update($r) {
@@ -5968,18 +6026,37 @@ function Install-Update($r) {
         if ($got -ne 'ok') { throw $(if ($got) { $got } else { 'The download timed out.' }) }
         $src = @(Get-ChildItem -LiteralPath $out -Recurse -File -Filter 'jaxe.ps1')
         if ($src.Count -ne 1) { throw 'Expected one launcher in the release ZIP.' }
-        Install-LauncherFiles $src[0].DirectoryName $build
+        Install-LauncherFiles $src[0].DirectoryName $build {
+            $again = Join-Path $Root 'jaxe Launcher.exe'
+            if (!(Test-Path -LiteralPath $again)) { $again = Join-Path $Root 'jaxe Launcher.cmd' }
+            $ErrorActionPreference = 'Stop'
+            # New packages acknowledge a rendered window. Older releases
+            # can only report a launch error or an immediate failed exit.
+            if ([IO.File]::ReadAllText("$Root\jaxe.ps1").Contains('JAXE_LAUNCHER_READY')) {
+                $id = 'Local\JaxeReady-' + [guid]::NewGuid().ToString('N')
+                $ready = [Threading.EventWaitHandle]::new($false, 'ManualReset', $id)
+                $previous = $env:JAXE_LAUNCHER_READY
+                try {
+                    $env:JAXE_LAUNCHER_READY = $id
+                    Start-Process -FilePath $again -WorkingDirectory $Root
+                    if (!$ready.WaitOne(45000)) { throw 'The updated launcher did not display its window.' }
+                } finally {
+                    $env:JAXE_LAUNCHER_READY = $previous
+                    $ready.Dispose()
+                }
+            } else {
+                $child = Start-Process -FilePath $again -WorkingDirectory $Root -PassThru
+                if ($child -and $child.WaitForExit(1500) -and $child.ExitCode -ne 0) {
+                    throw 'The updated launcher exited during startup.'
+                }
+            }
+        }
     } catch {
         Show-Msg "Update failed. $($_.Exception.Message)" 'OK' 'Error' | Out-Null
         return
     } finally {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    Show-Msg "Installed Jaxe $build. The launcher will restart." | Out-Null
-    $again = Join-Path $Root 'jaxe Launcher.exe'
-    if (!(Test-Path -LiteralPath $again)) { $again = Join-Path $Root 'jaxe Launcher.cmd' }
-    try { Start-Process -FilePath $again -WorkingDirectory $Root }
-    catch { Show-Msg "Installed $build. Restart the launcher manually. $($_.Exception.Message)" 'OK' 'Warning' | Out-Null }
     if ($f) { $f.Close() }
 }
 # With -BeforePlay only an explicit true allows this Play attempt to continue.
@@ -7423,6 +7500,12 @@ tool.Portable Profile|Perfil port\u00e1til
 tooldesc.Portable Profile|Transfiere ajustes, controles y orden de mods.
 tool.Shader Archive|Archivo de shaders
 tooldesc.Shader Archive|Guarda shaders compatibles con el mismo juego, motor, GPU y controlador.
+tool.Update Shaders|Actualizar shaders
+tooldesc.Update Shaders|Busca un paquete de shaders publicado sin actualizar el lanzador.
+tool.Install Local Shaders|Instalar shaders locales
+tooldesc.Install Local Shaders|Selecciona una carpeta shader-replace extra\u00edda de confianza.
+tool.Roll Back Shaders|Restaurar shaders
+tooldesc.Roll Back Shaders|Restaura el paquete de shaders compatible anterior.
 portable.out|Exportar
 portable.in|Importar
 portable.confirm|Importa solo copias propias de confianza. \u00bfContinuar?
@@ -7861,6 +7944,12 @@ tool.Portable Profile|Profil portable
 tooldesc.Portable Profile|Transf\u00e9rer r\u00e9glages, commandes et ordre des mods.
 tool.Shader Archive|Archive de shaders
 tooldesc.Shader Archive|Sauvegarder les shaders pour le m\u00eame jeu, moteur, GPU et pilote.
+tool.Update Shaders|Mettre \u00e0 jour les shaders
+tooldesc.Update Shaders|Rechercher un pack de shaders publi\u00e9 sans mettre \u00e0 jour le lanceur.
+tool.Install Local Shaders|Installer des shaders locaux
+tooldesc.Install Local Shaders|S\u00e9lectionner un dossier shader-replace extrait d\u2019une source fiable.
+tool.Roll Back Shaders|Restaurer les shaders
+tooldesc.Roll Back Shaders|Revenir au pack de shaders compatible pr\u00e9c\u00e9dent.
 portable.out|Exporter
 portable.in|Importer
 portable.confirm|Utilisez uniquement vos sauvegardes fiables. Continuer ?
@@ -8298,6 +8387,12 @@ tool.Portable Profile|Perfil port\u00e1til
 tooldesc.Portable Profile|Transferir configura\u00e7\u00f5es, controles e ordem de mods.
 tool.Shader Archive|Arquivo de shaders
 tooldesc.Shader Archive|Salvar shaders para o mesmo jogo, motor, GPU e driver.
+tool.Update Shaders|Atualizar shaders
+tooldesc.Update Shaders|Procure um pacote de shaders publicado sem atualizar o inicializador.
+tool.Install Local Shaders|Instalar shaders locais
+tooldesc.Install Local Shaders|Selecione uma pasta shader-replace extra\u00edda de uma fonte confi\u00e1vel.
+tool.Roll Back Shaders|Restaurar shaders
+tooldesc.Roll Back Shaders|Volte ao pacote de shaders compat\u00edvel anterior.
 portable.out|Exportar
 portable.in|Importar
 portable.confirm|Importe apenas seus backups confi\u00e1veis. Continuar?
@@ -8754,6 +8849,12 @@ tool.Portable Profile|\u4fbf\u643a\u914d\u7f6e
 tooldesc.Portable Profile|\u8fc1\u79fb\u542f\u52a8\u5668\u548c\u6e38\u620f\u8bbe\u7f6e\u3001\u6309\u952e\u4e0e\u6a21\u7ec4\u987a\u5e8f\u3002
 tool.Shader Archive|\u7740\u8272\u5668\u5b58\u6863
 tooldesc.Shader Archive|\u5907\u4efd\u6216\u6062\u590d\u540c\u4e00\u6e38\u620f\u3001\u5f15\u64ce\u3001\u663e\u5361\u548c\u9a71\u52a8\u7684\u7740\u8272\u5668\u3002
+tool.Update Shaders|\u66f4\u65b0\u7740\u8272\u5668
+tooldesc.Update Shaders|\u5355\u72ec\u68c0\u67e5\u5df2\u53d1\u5e03\u7684\u7740\u8272\u5668\u5305\uff0c\u65e0\u9700\u66f4\u65b0\u542f\u52a8\u5668\u3002
+tool.Install Local Shaders|\u5b89\u88c5\u672c\u5730\u7740\u8272\u5668
+tooldesc.Install Local Shaders|\u9009\u62e9\u4ece\u53ef\u4fe1\u6765\u6e90\u89e3\u538b\u7684 shader-replace \u6587\u4ef6\u5939\u3002
+tool.Roll Back Shaders|\u56de\u9000\u7740\u8272\u5668
+tooldesc.Roll Back Shaders|\u6062\u590d\u4e0a\u4e00\u4e2a\u517c\u5bb9\u7684\u7740\u8272\u5668\u5305\u3002
 portable.out|\u5bfc\u51fa
 portable.in|\u5bfc\u5165
 portable.confirm|\u53ea\u5bfc\u5165\u53ef\u4fe1\u7684\u4e2a\u4eba\u5907\u4efd\u3002\u7ee7\u7eed\uff1f
@@ -9194,6 +9295,12 @@ tool.Portable Profile|\u53ef\u651c\u8a2d\u5b9a
 tooldesc.Portable Profile|\u8f49\u79fb\u555f\u52d5\u5668\u53ca\u904a\u6232\u8a2d\u5b9a\u3001\u6309\u9375\u548c\u6a21\u7d44\u9806\u5e8f\u3002
 tool.Shader Archive|\u8457\u8272\u5668\u5c01\u5b58
 tooldesc.Shader Archive|\u5099\u4efd\u6216\u9084\u539f\u76f8\u540c\u904a\u6232\u3001\u5f15\u64ce\u3001\u986f\u793a\u5361\u548c\u9a45\u52d5\u7684\u8457\u8272\u5668\u3002
+tool.Update Shaders|\u66f4\u65b0\u8457\u8272\u5668
+tooldesc.Update Shaders|\u55ae\u7368\u6aa2\u67e5\u5df2\u767c\u4f48\u7684\u8457\u8272\u5668\u5957\u4ef6\uff0c\u7121\u9700\u66f4\u65b0\u555f\u52d5\u5668\u3002
+tool.Install Local Shaders|\u5b89\u88dd\u672c\u6a5f\u8457\u8272\u5668
+tooldesc.Install Local Shaders|\u9078\u64c7\u5f9e\u53ef\u4fe1\u4f86\u6e90\u89e3\u58d3\u7e2e\u7684 shader-replace \u8cc7\u6599\u593e\u3002
+tool.Roll Back Shaders|\u9084\u539f\u8457\u8272\u5668
+tooldesc.Roll Back Shaders|\u9084\u539f\u4e0a\u4e00\u500b\u76f8\u5bb9\u7684\u8457\u8272\u5668\u5957\u4ef6\u3002
 portable.out|\u532f\u51fa
 portable.in|\u532f\u5165
 portable.confirm|\u50c5\u532f\u5165\u53ef\u4fe1\u7684\u500b\u4eba\u5099\u4efd\u3002\u7e7c\u7e8c\uff1f
@@ -9635,6 +9742,12 @@ tool.Portable Profile|\ud734\ub300\uc6a9 \uc124\uc815
 tooldesc.Portable Profile|\uac8c\uc784\uacfc \ub7f0\ucc98 \uc124\uc815, \ud0a4 \ubc0f \ubaa8\ub4dc \uc21c\uc11c\ub97c \uc774\uc804\ud569\ub2c8\ub2e4.
 tool.Shader Archive|\uc170\uc774\ub354 \ubcf4\uad00
 tooldesc.Shader Archive|\uac8c\uc784, \uc5d4\uc9c4, GPU \ubc0f \ub4dc\ub77c\uc774\ubc84\uac00 \uac19\uc740 \uc170\uc774\ub354\ub97c \ubc31\uc5c5\ud569\ub2c8\ub2e4.
+tool.Update Shaders|\uc170\uc774\ub354 \uc5c5\ub370\uc774\ud2b8
+tooldesc.Update Shaders|\ub7f0\ucc98 \uc5c5\ub370\uc774\ud2b8 \uc5c6\uc774 \ubc30\ud3ec\ub41c \uc170\uc774\ub354 \ud329\uc744 \ud655\uc778\ud569\ub2c8\ub2e4.
+tool.Install Local Shaders|\ub85c\uceec \uc170\uc774\ub354 \uc124\uce58
+tooldesc.Install Local Shaders|\uc2e0\ub8b0\ud560 \uc218 \uc788\ub294 \ucd9c\ucc98\uc5d0\uc11c \uc555\ucd95\uc744 \ud47c shader-replace \ud3f4\ub354\ub97c \uc120\ud0dd\ud569\ub2c8\ub2e4.
+tool.Roll Back Shaders|\uc170\uc774\ub354 \ubcf5\uc6d0
+tooldesc.Roll Back Shaders|\uc774\uc804 \ud638\ud658 \uc170\uc774\ub354 \ud329\uc73c\ub85c \ub418\ub3cc\ub9bd\ub2c8\ub2e4.
 portable.out|\ub0b4\ubcf4\ub0b4\uae30
 portable.in|\uac00\uc838\uc624\uae30
 portable.confirm|\uc2e0\ub8b0\ud560 \uc218 \uc788\ub294 \uac1c\uc778 \ubc31\uc5c5\ub9cc \uac00\uc838\uc624\uc138\uc694. \uacc4\uc18d\ud560\uae4c\uc694?
@@ -10075,6 +10188,12 @@ tool.Portable Profile|\u30dd\u30fc\u30bf\u30d6\u30eb\u8a2d\u5b9a
 tooldesc.Portable Profile|\u30e9\u30f3\u30c1\u30e3\u30fc\u3068\u30b2\u30fc\u30e0\u306e\u8a2d\u5b9a\u3001\u30ad\u30fc\u3001MOD \u9806\u3092\u79fb\u884c\u3057\u307e\u3059\u3002
 tool.Shader Archive|\u30b7\u30a7\u30fc\u30c0\u30fc\u4fdd\u7ba1
 tooldesc.Shader Archive|\u540c\u3058\u30b2\u30fc\u30e0\u3001\u30a8\u30f3\u30b8\u30f3\u3001GPU\u3001\u30c9\u30e9\u30a4\u30d0\u30fc\u7528\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u4fdd\u5b58\u30fb\u5fa9\u5143\u3002
+tool.Update Shaders|\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u66f4\u65b0
+tooldesc.Update Shaders|\u30e9\u30f3\u30c1\u30e3\u30fc\u3092\u66f4\u65b0\u305b\u305a\u306b\u516c\u958b\u6e08\u307f\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u30d1\u30c3\u30af\u3092\u78ba\u8a8d\u3057\u307e\u3059\u3002
+tool.Install Local Shaders|\u30ed\u30fc\u30ab\u30eb\u304b\u3089\u30a4\u30f3\u30b9\u30c8\u30fc\u30eb
+tooldesc.Install Local Shaders|\u4fe1\u983c\u3067\u304d\u308b\u914d\u5e03\u5143\u304b\u3089\u5165\u624b\u3057\u3066\u5c55\u958b\u3057\u305f shader-replace \u30d5\u30a9\u30eb\u30c0\u30fc\u3092\u9078\u629e\u3057\u307e\u3059\u3002
+tool.Roll Back Shaders|\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u5fa9\u5143
+tooldesc.Roll Back Shaders|\u524d\u306e\u4e92\u63db\u30b7\u30a7\u30fc\u30c0\u30fc\u30d1\u30c3\u30af\u306b\u623b\u3057\u307e\u3059\u3002
 portable.out|\u66f8\u304d\u51fa\u3057
 portable.in|\u8aad\u307f\u8fbc\u307f
 portable.confirm|\u4fe1\u983c\u3067\u304d\u308b\u81ea\u5206\u306e\u30d0\u30c3\u30af\u30a2\u30c3\u30d7\u306e\u307f\u4f7f\u7528\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u7d9a\u884c\uff1f
@@ -10516,6 +10635,12 @@ tool.Portable Profile|\u041f\u0435\u0440\u0435\u043d\u043e\u0441 \u043d\u0430\u0
 tooldesc.Portable Profile|\u041f\u0435\u0440\u0435\u043d\u043e\u0441 \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043a \u0438\u0433\u0440\u044b \u0438 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430, \u0443\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u044f \u0438 \u043f\u043e\u0440\u044f\u0434\u043a\u0430 \u043c\u043e\u0434\u043e\u0432.
 tool.Shader Archive|\u0410\u0440\u0445\u0438\u0432 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432
 tooldesc.Shader Archive|\u041a\u043e\u043f\u0438\u044f \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 \u0434\u043b\u044f \u0442\u043e\u0439 \u0436\u0435 \u0438\u0433\u0440\u044b, \u0432\u0435\u0440\u0441\u0438\u0438 \u0434\u0432\u0438\u0436\u043a\u0430, \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u044b \u0438 \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u0430.
+tool.Update Shaders|\u041e\u0431\u043d\u043e\u0432\u0438\u0442\u044c \u0448\u0435\u0439\u0434\u0435\u0440\u044b
+tooldesc.Update Shaders|\u041f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u043d\u0430\u043b\u0438\u0447\u0438\u0435 \u043f\u0430\u043a\u0435\u0442\u0430 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 \u0431\u0435\u0437 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430.
+tool.Install Local Shaders|\u0423\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c \u0441 \u0434\u0438\u0441\u043a\u0430
+tooldesc.Install Local Shaders|\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0440\u0430\u0441\u043f\u0430\u043a\u043e\u0432\u0430\u043d\u043d\u0443\u044e \u043f\u0430\u043f\u043a\u0443 shader-replace \u0438\u0437 \u043d\u0430\u0434\u0451\u0436\u043d\u043e\u0433\u043e \u0438\u0441\u0442\u043e\u0447\u043d\u0438\u043a\u0430.
+tool.Roll Back Shaders|\u041e\u0442\u043a\u0430\u0442\u0438\u0442\u044c \u0448\u0435\u0439\u0434\u0435\u0440\u044b
+tooldesc.Roll Back Shaders|\u0412\u0435\u0440\u043d\u0443\u0442\u044c \u043f\u0440\u0435\u0434\u044b\u0434\u0443\u0449\u0438\u0439 \u0441\u043e\u0432\u043c\u0435\u0441\u0442\u0438\u043c\u044b\u0439 \u043f\u0430\u043a\u0435\u0442 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432.
 portable.out|\u042d\u043a\u0441\u043f\u043e\u0440\u0442
 portable.in|\u0418\u043c\u043f\u043e\u0440\u0442
 portable.confirm|\u0418\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0439\u0442\u0435 \u0442\u043e\u043b\u044c\u043a\u043e \u0441\u043e\u0431\u0441\u0442\u0432\u0435\u043d\u043d\u044b\u0435 \u043f\u0440\u043e\u0432\u0435\u0440\u0435\u043d\u043d\u044b\u0435 \u043a\u043e\u043f\u0438\u0438. \u041f\u0440\u043e\u0434\u043e\u043b\u0436\u0438\u0442\u044c?
@@ -10956,6 +11081,12 @@ tool.Portable Profile|Portables Profil
 tooldesc.Portable Profile|Einstellungen, Steuerung und Mod-Reihenfolge \u00fcbertragen.
 tool.Shader Archive|Shader-Archiv
 tooldesc.Shader Archive|Shader f\u00fcr dasselbe Spiel, Engine, GPU und Treiber sichern.
+tool.Update Shaders|Shader aktualisieren
+tooldesc.Update Shaders|Nach einem ver\u00f6ffentlichten Shader-Paket suchen, ohne den Launcher zu aktualisieren.
+tool.Install Local Shaders|Lokale Shader installieren
+tooldesc.Install Local Shaders|Einen entpackten shader-replace-Ordner aus vertrauensw\u00fcrdiger Quelle ausw\u00e4hlen.
+tool.Roll Back Shaders|Shader wiederherstellen
+tooldesc.Roll Back Shaders|Zum vorherigen kompatiblen Shader-Paket zur\u00fcckkehren.
 portable.out|Exportieren
 portable.in|Importieren
 portable.confirm|Nur eigene vertrauensw\u00fcrdige Sicherungen importieren. Weiter?
@@ -11381,6 +11512,12 @@ tool.Portable Profile|Ta\u015f\u0131nabilir profil
 tooldesc.Portable Profile|Oyun ve ba\u015flat\u0131c\u0131 ayarlar\u0131n\u0131, tu\u015flar\u0131 ve mod s\u0131ras\u0131n\u0131 aktar\u0131n.
 tool.Shader Archive|G\u00f6lgelendirici ar\u015fivi
 tooldesc.Shader Archive|Ayn\u0131 oyun, motor, GPU ve s\u00fcr\u00fcc\u00fc i\u00e7in g\u00f6lgelendiricileri yedekleyin veya geri y\u00fckleyin.
+tool.Update Shaders|G\u00f6lgelendiricileri g\u00fcncelle
+tooldesc.Update Shaders|Ba\u015flat\u0131c\u0131y\u0131 g\u00fcncellemeden yay\u0131mlanm\u0131\u015f g\u00f6lgelendirici paketini denetle.
+tool.Install Local Shaders|Yerel paket y\u00fckle
+tooldesc.Install Local Shaders|G\u00fcvenilir bir kaynaktan ay\u0131klanan shader-replace klas\u00f6r\u00fcn\u00fc se\u00e7.
+tool.Roll Back Shaders|\u00d6nceki pakete d\u00f6n
+tooldesc.Roll Back Shaders|\u00d6nceki uyumlu g\u00f6lgelendirici paketini geri y\u00fckle.
 portable.out|D\u0131\u015fa aktar
 portable.in|\u0130\u00e7e aktar
 portable.confirm|Yaln\u0131z g\u00fcvenilir kendi yede\u011finizi y\u00fckleyin. Devam edilsin mi?
@@ -17320,6 +17457,17 @@ Add-Tool 'Settings' 'E8B5' 'Import Bindings' 'Validate the profile and back up y
 Add-Tool 'Shaders' 'E945' 'Compile Shaders' "Prepare known shaders before playing to reduce stutter. The game still loads the cache at startup and may compile new shaders during play." { Read-Form; Save-Settings $s; Start-Compile; Update-Status $true }
 Add-Tool 'Settings' 'E8B7' 'Portable Profile' 'Transfer launcher choices, saved setups, F10 settings, bindings and mod order. Keeps local paths and overrides.' { Invoke-PortableTransfer }
 Add-Tool 'Shaders' 'E8B7' 'Shader Archive' 'Back up or restore translated shaders for the same title, engine, GPU and driver.' { Invoke-PortableTransfer -Shaders }
+Add-Tool 'Shaders' 'E895' 'Update Shaders' 'Check for a published shader pack without updating the launcher.' {
+    try { Invoke-ShaderUpdate } catch { Show-Msg $_.Exception.Message 'OK' 'Warning' | Out-Null }
+}
+Add-Tool 'Shaders' 'E8B7' 'Install Local Shaders' 'Select a trusted extracted shader-replace folder.' {
+    $picker = New-Object Windows.Forms.FolderBrowserDialog
+    try { if ($picker.ShowDialog() -eq 'OK') { Invoke-ShaderUpdate -Folder $picker.SelectedPath } }
+    catch { Show-Msg $_.Exception.Message 'OK' 'Warning' | Out-Null } finally { $picker.Dispose() }
+}
+Add-Tool 'Shaders' 'E7A7' 'Roll Back Shaders' 'Return to the previous compatible shader pack.' {
+    try { Invoke-ShaderUpdate -Rollback } catch { Show-Msg $_.Exception.Message 'OK' 'Warning' | Out-Null }
+}
 Add-Tool 'Shaders' 'EDA2' 'Cache Storage' 'Measure each cache and recycle one group. Pipeline lists stay intact.' { Show-CacheInventory }
 Add-Tool 'Mods and add-ons' 'E8FD' 'Mod Order' 'Check mods to load. Enter prerequisite filenames separated by commas. Use the arrows to change order.' { Show-ModOrder }
 Add-Tool 'Shaders' 'E73E' 'Repair Pipelines' "Check driver cache entries and set aside only damaged files. Keep translated shaders and pipeline lists." { Repair-Pipelines }
@@ -19045,6 +19193,12 @@ function Expand-PlayWindow {
 $script:uiWin.Add_ContentRendered({
     if (-not $script:uiFirstShow) { return }
     $script:uiFirstShow = $false
+    if ($script:startupEvent -match '^Local\\JaxeReady-[a-f0-9]{32}$') {
+        # The updater may already have restored the old version on timeout.
+        try { $ack = [Threading.EventWaitHandle]::OpenExisting($script:startupEvent) }
+        catch { [Environment]::Exit(1) }
+        try { [void]$ack.Set() } finally { $ack.Dispose() }
+    }
     # Grow to fit the whole Play page (down to Last session) when the screen has room.
     try {
         Expand-PlayWindow

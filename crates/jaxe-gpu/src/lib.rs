@@ -67,6 +67,7 @@ mod copystat;
 pub mod dlss;
 pub mod dlssfg;
 pub mod ffx;
+mod frame_lab;
 pub mod frame_trace;
 pub mod framewaits;
 pub mod fsr;

@@ -350,6 +350,7 @@ dependencies = [
  "steamworks",
  "tracing",
  "windows",
+ "windows-core",
  "windows-sys",
  "zlib-rs",
 ]

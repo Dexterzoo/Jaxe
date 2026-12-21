@@ -1984,6 +1984,7 @@ fn compute_history_preserves_unknown_and_mixed_producers() {
 /// say of each texture (`HostList::stated`). Whether an entry orders
 /// execute-indirect after it.
 pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bool {
+    crate::frame_lab::note(crate::frame_lab::Op::Barrier);
     thread_local! {
         static READ: std::cell::RefCell<Read> = Default::default();
     }

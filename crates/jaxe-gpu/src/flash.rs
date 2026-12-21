@@ -33,12 +33,12 @@ fn recorder() -> bool {
 }
 
 pub(crate) fn enabled() -> bool {
-    monitor() || recorder()
+    monitor() || recorder() || crate::screenshot::rolling_enabled()
 }
 
 pub(crate) fn poll() {
     crate::lighting_probe::poll();
-    if monitor() && !recorder() {
+    if (monitor() || crate::screenshot::rolling_enabled()) && !recorder() {
         let _ = flash_poll();
     }
 }
@@ -330,7 +330,11 @@ pub(crate) fn flash_poll() -> Option<(u64, u32, f32)> {
     let mut guard = lock(&ROWS);
     let r = guard.as_mut()?;
     let mut read: Vec<(u64, Vec<f32>)> = Vec::new();
-    let step = if recorder() { 1 } else { 8 };
+    let step = if recorder() || crate::screenshot::rolling_enabled() {
+        1
+    } else {
+        8
+    };
     for s in r
         .slots
         .iter_mut()
@@ -390,7 +394,7 @@ pub(crate) fn flash_poll() -> Option<(u64, u32, f32)> {
         while r.history.len() > 61 {
             r.history.pop_front();
         }
-        if monitor() {
+        if monitor() || crate::screenshot::rolling_enabled() {
             SAMPLES.fetch_add(1, Relaxed);
             for lag in [1, 4, 12, 30] {
                 let n = r.history.len();
@@ -430,6 +434,7 @@ pub(crate) fn flash_poll() -> Option<(u64, u32, f32)> {
                             SEVERE.fetch_add(1, Relaxed);
                         }
                     }
+                    crate::screenshot::flash_at(*frame as u64);
                     if EVENTS.fetch_add(1, Relaxed) == 0 {
                         tracing::info!(
                             frame = *frame,

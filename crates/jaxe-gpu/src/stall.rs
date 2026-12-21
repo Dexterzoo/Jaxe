@@ -537,6 +537,7 @@ pub(crate) fn say(why: &str) {
     // signal a queue holds behind a wait (`crate::queue::held_report`).
     let mut queues = crate::queue::held_report();
     queues.push(crate::host::relay_report());
+    queues.push(crate::frame_lab::snapshot());
     let locks = crate::watch::locks_state();
     let taker = |w: usize| {
         let (t, at) = (TAKER[w][0].load(Relaxed), TAKER[w][1].load(Relaxed));

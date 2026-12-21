@@ -34,6 +34,36 @@ pub enum UnimplementedPolicy {
     ReturnZero,
 }
 
+static LEDGER: std::sync::OnceLock<std::sync::Mutex<Vec<(&'static ImportSite, u32)>>> =
+    std::sync::OnceLock::new();
+pub(crate) fn register(site: &'static ImportSite, slot: u32) {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ENABLED.get_or_init(|| std::env::var("JAXE_IMPORT_LEDGER").as_deref() == Ok("1")) {
+        LEDGER
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((site, slot));
+    }
+}
+pub fn report_missing() {
+    let Some(items) = LEDGER.get() else { return };
+    let Ok(items) = items.try_lock() else { return };
+    let mut used: Vec<_> = items
+        .iter()
+        .map(|(site, slot)| (site.calls.load(Ordering::Relaxed), site, slot))
+        .collect();
+    used.sort_by_key(|x| std::cmp::Reverse(x.0));
+    tracing::info!(
+        missing = used.len(),
+        used = used.iter().filter(|x| x.0 > 0).count(),
+        "import inventory"
+    );
+    for (n, item, slot) in used {
+        tracing::info!(dll = %item.dll, symbol = %item.symbol, iat_rva = slot, calls = n, "missing import");
+    }
+}
+
 /// Identifies one unresolved import. Leaked: lives as long as the process.
 #[derive(Debug)]
 pub struct ImportSite {
@@ -45,6 +75,14 @@ pub struct ImportSite {
 
 extern "system" fn unimplemented_import(site: &'static ImportSite) -> u64 {
     let previous = site.calls.fetch_add(1, Ordering::Relaxed);
+    if previous == 0 && LEDGER.get().is_some() {
+        tracing::warn!(
+            dll = %site.dll,
+            symbol = %site.symbol,
+            caller = %std::backtrace::Backtrace::force_capture(),
+            "first missing import call"
+        );
+    }
     match site.policy {
         UnimplementedPolicy::ReturnZero => {
             if previous == 0 {
@@ -138,5 +176,25 @@ impl ThunkBlock {
         // SAFETY: flushing our own process's instruction cache for our own block.
         unsafe { FlushInstructionCache(GetCurrentProcess(), self.base as _, self.len) };
         Ok(())
+    }
+}
+
+#[test]
+#[ignore = "isolated process with JAXE_IMPORT_LEDGER=1"]
+fn ledger_tracks_calls_and_preserves_return_zero() {
+    let site = Box::leak(Box::new(ImportSite {
+        dll: "fixture".into(),
+        symbol: "unused_api".into(),
+        policy: UnimplementedPolicy::ReturnZero,
+        calls: AtomicU64::new(0),
+    }));
+    register(site, 32);
+    for expected in 1..=2 {
+        assert_eq!(unimplemented_import(site), 0);
+        report_missing();
+        let ledger = LEDGER.get().unwrap().lock().unwrap();
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(ledger[0].1, 32);
+        assert_eq!(ledger[0].0.calls.load(Ordering::Relaxed), expected);
     }
 }

@@ -36,6 +36,7 @@ pub mod resolve;
 mod stacks;
 mod threads;
 mod thunks;
+pub use thunks::report_missing;
 mod tls;
 #[cfg(feature = "diagnostics")]
 mod tls_watch;

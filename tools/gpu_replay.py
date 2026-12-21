@@ -65,7 +65,22 @@ def replay(rd, path, job):
                     raise RuntimeError("Unreadable target at event {}".format(action.eventId))
                 outputs.append(dict(slot=slot, width=t.width, height=t.height,
                                     format=t.format.Name(), digest=hashlib.sha256(bytes(data)).hexdigest()))
-            records.append(dict(draw=index, event=action.eventId, indices=action.numIndices,
+            state = controller.GetPipelineState()
+            programs = []
+            for stage in (rd.ShaderStage.Vertex, rd.ShaderStage.Pixel, rd.ShaderStage.Geometry,
+                          rd.ShaderStage.Hull, rd.ShaderStage.Domain, rd.ShaderStage.Mesh):
+                shader = state.GetShaderReflection(stage)
+                if shader is not None:
+                    code = bytes(shader.rawBytes)
+                    programs.append([str(stage), hashlib.sha256(code).hexdigest() if code else str(shader.resourceId)])
+            buffers = [[str(v.resourceId), v.byteOffset, v.byteStride] for v in state.GetVBuffers()
+                       if v.resourceId != rd.ResourceId.Null()]
+            ib = state.GetIBuffer()
+            signature = dict(programs=programs, vertex=buffers, index=[str(ib.resourceId), ib.byteOffset],
+                             first_index=action.indexOffset, vertex_offset=action.vertexOffset,
+                             base_vertex=action.baseVertex, first_instance=action.instanceOffset,
+                             topology=str(state.GetPrimitiveTopology()))
+            records.append(dict(draw=index, event=action.eventId, signature=signature, indices=action.numIndices,
                                 instances=action.numInstances, targets=outputs))
             last_texture = targets[job["slot"]]
         if not records or not any(r["targets"] for r in records):
@@ -98,6 +113,22 @@ def difference(a, b):
     return None
 
 
+def recurring(frames):
+    """Report matching draw signatures shared by all captures as candidates only."""
+    from collections import defaultdict
+    tables = []
+    for frame in frames:
+        table = defaultdict(list)
+        for row in frame["records"]:
+            sig = row.get("signature")
+            if sig and sig.get("programs"):
+                key = json.dumps([sig, row["indices"], row["instances"]], sort_keys=True)
+                table[key].append(row["draw"])
+        tables.append(table)
+    return [dict(draws=[table[key] for table in tables], signature=json.loads(key))
+            for key in sorted(set.intersection(*(set(table) for table in tables)))] if len(tables) > 1 else []
+
+
 def worker():
     job = json.loads(os.environ["JAXE_REPLAY_JOB"])
     try:
@@ -105,6 +136,8 @@ def worker():
         result = dict(a=replay(rd, job["capture"], job))
         if job["other"]:
             result["b"] = replay(rd, job["other"], job)
+            frames = [result["a"], result["b"]] + [replay(rd, path, job) for path in job["more"]]
+            result["recurring_candidates"] = recurring(frames)
             result["first_difference"] = difference(result["a"], result["b"])
     except Exception:
         result = dict(error=traceback.format_exc())
@@ -121,6 +154,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("capture", type=Path)
     p.add_argument("--other", type=Path)
+    p.add_argument("--more", nargs="+", type=Path, default=[], help="Additional captures for the draw census")
     p.add_argument("--renderdoc", default="qrenderdoc.exe")
     p.add_argument("--first", type=int, default=1, help="first draw, one-based")
     p.add_argument("--last", type=int, help="last draw inclusive")
@@ -130,13 +164,16 @@ def main():
     args = p.parse_args()
     if args.first < 1 or (args.last is not None and args.last < args.first):
         p.error("invalid draw range")
+    if args.more and not args.other:
+        p.error("--more requires --other")
     if args.output.exists():
         p.error("choose a new output file")
     with tempfile.TemporaryDirectory() as tmp:
         result = Path(tmp) / "report.json"
         job = dict(capture=str(args.capture.resolve(strict=True)), first=args.first, last=args.last,
                    other=str(args.other.resolve(strict=True)) if args.other else None,
-                   pixel=args.pixel, slot=args.slot, result=str(result))
+                   pixel=args.pixel, slot=args.slot, result=str(result),
+                   more=[str(p.resolve(strict=True)) for p in args.more])
         subprocess.run([args.renderdoc, "--python", str(Path(__file__).resolve())],
                        env=dict(os.environ, JAXE_REPLAY_JOB=json.dumps(job)), check=True)
         if not result.is_file():

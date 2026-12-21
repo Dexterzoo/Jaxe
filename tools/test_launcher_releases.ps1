@@ -80,7 +80,18 @@ function Invoke-WebRequest($Url, $OutFile, [switch]$UseBasicParsing, $Headers, $
 }
 function Get-Process { if ($script:running) { [pscustomobject]@{ Id = 42 } } }
 function Show-Msg($text,$buttons,$icon) { $script:message = $text }
-function Start-Process($FilePath,$WorkingDirectory) {
+$script:failRestart = $false
+function Start-Process($FilePath,$WorkingDirectory,[switch]$PassThru) {
+    if ($script:exitEarly) {
+        $fake = [pscustomobject]@{ ExitCode = 1 }
+        $fake | Add-Member ScriptMethod WaitForExit { $true }
+        return $fake
+    }
+    if ($env:JAXE_LAUNCHER_READY) {
+        $ack = [Threading.EventWaitHandle]::OpenExisting($env:JAXE_LAUNCHER_READY)
+        try { [void]$ack.Set() } finally { $ack.Dispose() }
+    }
+    if ($script:failRestart) { throw 'Synthetic failed start' }
     if ($WorkingDirectory -ne $Root -or $FilePath -ne "$Root\jaxe Launcher.cmd") { throw "Wrong restart path $FilePath" }
     $script:restarts++
 }
@@ -170,6 +181,17 @@ try {
     foreach ($name in 'version.txt','bin\jaxe.exe','jaxe.ps1','jaxe Launcher.cmd') { Assert-Text $name 'current' }
     Assert-Text 'bin\shader-replace\only-new' 'new shader'
     if (Test-Path "$Root\bin\shader-replace\only-old") { throw 'Mixed shaders after failure' }
+    $script:failRestart = $true
+    try { Install-Update $old } finally { $script:failRestart = $false }
+    if ($message -notlike '*previous version was restored*launcher restart*' -or $restarts) { throw "Restart recovery failed. $message" }
+    Assert-Text 'version.txt' 'current'
+    Assert-Text 'bin\jaxe.exe' 'current'
+    Assert-Text 'bin\shader-replace\only-new' 'new shader'
+    $script:exitEarly = $true
+    try { Install-Update $old } finally { $script:exitEarly = $false }
+    if ($message -notlike '*previous version was restored*exited during startup*') { throw "Early exit recovery failed. $message" }
+    Assert-Text 'bin\jaxe.exe' 'current'
+    Assert-Text 'bin\shader-replace\only-new' 'new shader'
     # The fallback server publishes a separate checksum list and can have other ZIPs first.
     $sum = $asset.digest.Substring(7)
     $asset.digest = $null
@@ -187,7 +209,17 @@ try {
     if (Get-ChildItem -LiteralPath $Root -Force -Filter '.jaxe-update*') { throw 'Update left a lock or staging files' }
     Assert-Text 'bin\scripts\mod' 'custom'
     foreach ($name in $keep) { Assert-Text $name 'player' }
-    'Release tags, Play checks, download integrity, fallback checksum, file rollback and downgrade passed'
+    # The current launcher holds the transaction open until the window acknowledges startup.
+    Write-Fixture "$source\jaxe.ps1" 'JAXE_LAUNCHER_READY'
+    $archive = Join-Path $testDir 'ready.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory("$testDir\package",$archive)
+    $ready = New-Release '2026.12.20.1'
+    $ready.assets[0].digest = 'sha256:' + (Get-FileHash $archive).Hash
+    $ready.assets[0].size = (Get-Item $archive).Length
+    Install-Update $ready
+    if ($restarts -ne 2 -or $env:JAXE_LAUNCHER_READY) { throw "Window acknowledgement failed. $message" }
+    Assert-Text 'version.txt' '2026.12.20.1'
+    'Release tags, Play checks, download integrity, fallback checksum, file rollback, startup acknowledgement and downgrade passed'
 } finally {
     if ((Split-Path $testDir -Parent) -eq $env:TEMP -and (Split-Path $testDir -Leaf) -like 'jx-release-*') {
         Remove-Item -LiteralPath $testDir -Recurse -Force
