@@ -66,9 +66,11 @@ const KEPT: &[Kept] = &[
     },
     // RET-B's compute and vertex shaders are private, memory-only alternatives.
     // Extending their input allowlist does not change ordinary translations.
+    // Removing the probe adapter re-export leaves the global key unchanged.
+    // The new Auto selection is keyed by the probe's own rule.
     Kept {
         path: "emit/mod.rs",
-        ours: 0x21a77898c924ef91,
+        ours: 0xb81d95c98c492359,
         upstream: include_str!("../key-sources/v2026.12.19.2/emit/mod.rs.txt"),
         upstream_fnv: 0xa61776a1f8d479af,
     },

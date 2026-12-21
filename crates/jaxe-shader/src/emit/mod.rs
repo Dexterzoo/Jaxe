@@ -109,7 +109,6 @@ pub mod optics;
 mod made;
 mod own_bits;
 mod probe;
-pub use probe::set_probe_adapter;
 mod rect;
 mod relay;
 mod sampler;
@@ -383,8 +382,8 @@ pub fn nonuniform_helper() -> bool {
 }
 
 /// `JAXE_SPLIT_JOINS`: whether this program's joins that nested ifs cannot have are split
-/// ([`bitcode::Module::split_joins`]), the form the AMD compiler takes as it comes. The probe
-/// profile can request it for that shader alone. Explicit values take precedence: `1` (or
+/// ([`bitcode::Module::split_joins`]), the form the AMD compiler takes as it comes. Auto enables
+/// it for screen probe ray activation alone. Explicit values take precedence: `1` (or
 /// `on`), the programs of [`SPLIT_PROGRAMS`]; `2`, those and the raymarched light
 /// gathers ([`SPLIT_RAYMARCHED`]); `all`, every compute program; anything else, none. With any, the
 /// loop limits of the programs named for it are tested at the loops' own ways out ([`loop_fold`],

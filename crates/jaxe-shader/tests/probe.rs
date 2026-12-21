@@ -63,8 +63,7 @@ fn probe_variants_preserve_bindings_and_control() {
             variants.insert(case, rows);
         }
         let base = &variants["base"];
-        let expected = if mask == "196863" { "place" } else { "base" };
-        assert_eq!(variants["unset"], variants[expected], "{mask} default");
+        assert_eq!(variants["unset"], variants["both"], "{mask} default");
         assert_eq!(variants["auto"], variants["unset"], "{mask} explicit Auto");
         assert_eq!(variants["force-split"], variants["both"]);
         assert_eq!(variants["disable-split"], variants["place"]);
@@ -98,12 +97,6 @@ fn translate_pair() {
     emit::set_host_rdna2(mask == "196863");
     emit::set_host_max_wave(if rdna { 64 } else { 32 });
     emit::set_host_native_16bit(true);
-    let adapter = if mask == "196863" {
-        "AMD Radeon RX 6600"
-    } else {
-        "Unlisted adapter"
-    };
-    emit::set_probe_adapter(adapter, rdna, mask == "196863");
     emit::set_view_heap_limit(999_999);
     emit::set_view_title_limit(606_782);
     assert_eq!(emit::shader_opt() & emit::OPT_PLAIN_LEGACY_MUL, 0);
