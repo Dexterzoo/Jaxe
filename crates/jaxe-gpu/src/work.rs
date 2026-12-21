@@ -311,8 +311,52 @@ fn detail() {
             inactive.push(format!("{label} ({why})"));
         }
     }
+    for (name, value) in [
+        ("bc7_other_format", &ROW_FORMAT),
+        ("bc7_size", &ROW_SIZE),
+        ("bc7_off", &ROW_OFF),
+        ("bc7_misses", &ROW_MISSES),
+        ("bc1_size", &BC1_SIZE),
+        ("bc1_off", &BC1_OFF),
+        ("bc1_device", &BC1_DEVICE),
+        ("bc1_busy", &BC1_BUSY),
+        ("bc1_input", &BC1_INPUT),
+        ("bc1_error", &BC1_ERROR),
+        ("lighting_direct_list", &DIRECT_LIST),
+        ("lighting_queue_off", &QUEUE_OFF),
+        ("lighting_unrecognized", &OTHER_COMPUTE),
+        ("rt_table_hits", &TABLE_REUSE),
+        ("rt_table_bytes", &TABLE_BYTES),
+        ("stage_narrowed", &STAGE_NARROWED),
+        ("refresh_deferred", &DEFERRED),
+        ("ahead_upload_bytes", &AHEAD_BYTES),
+        ("packed_hits", &PACKED_HITS),
+        ("shader_migrated", &MIGRATED),
+    ] {
+        let _ = write!(counts, " {name}={}", value.load(Relaxed));
+    }
     tracing::info!(%counts,inactive=%inactive.join(", "),"runtime activity");
 }
+
+pub(crate) static ROW_FORMAT: AtomicU64 = AtomicU64::new(0);
+pub(crate) static ROW_SIZE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static ROW_OFF: AtomicU64 = AtomicU64::new(0);
+pub(crate) static BC1_SIZE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static BC1_OFF: AtomicU64 = AtomicU64::new(0);
+pub(crate) static BC1_DEVICE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static BC1_BUSY: AtomicU64 = AtomicU64::new(0);
+pub(crate) static BC1_INPUT: AtomicU64 = AtomicU64::new(0);
+pub(crate) static BC1_ERROR: AtomicU64 = AtomicU64::new(0);
+pub(crate) static DIRECT_LIST: AtomicU64 = AtomicU64::new(0);
+pub(crate) static QUEUE_OFF: AtomicU64 = AtomicU64::new(0);
+pub(crate) static OTHER_COMPUTE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static TABLE_REUSE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static TABLE_BYTES: AtomicU64 = AtomicU64::new(0);
+pub(crate) static STAGE_NARROWED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static DEFERRED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static AHEAD_BYTES: AtomicU64 = AtomicU64::new(0);
+pub(crate) static MIGRATED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static PACKED_HITS: AtomicU64 = AtomicU64::new(0);
 
 #[test]
 fn memory_growth_uses_elapsed_time_and_signed_deltas() {

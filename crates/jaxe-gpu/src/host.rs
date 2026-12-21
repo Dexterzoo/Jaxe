@@ -3459,6 +3459,7 @@ const HELD_LATELY: usize = 8;
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
 pub(crate) struct HostList {
+    pub(crate) stages: crate::barriers::Stages,
     pub(crate) local_shadow: crate::local_shadow::OnList,
     pub(crate) list: ID3D12GraphicsCommandList,
     /// Its allocator kind (`crate::allocators`): a compute list where host
@@ -8835,6 +8836,7 @@ impl Host {
                 .then(|| list.cast::<ID3D12GraphicsCommandList9>().ok())
                 .flatten();
             Ok(HostList {
+                stages: Default::default(),
                 local_shadow: Default::default(),
                 list,
                 kind,
@@ -10162,15 +10164,7 @@ impl Host {
                 to_read: Vec::new(),
             });
         }
-        TEX_SCRATCH.with_borrow_mut(|sc| {
-            let t0 = std::time::Instant::now();
-            crate::mips::submission();
-            crate::mips::take_into(&mut sc.ops);
-            let mips_take_us = t0.elapsed().as_micros() as u64;
-            let t1 = std::time::Instant::now();
-            let drained = crate::texevents::take();
-            TEX_PARTS[1].fetch_add(t1.elapsed().as_micros() as u64, Ordering::Relaxed);
-
+        let send = |sc: &mut Scratch, drained: Option<crate::texevents::Drained>, mips_take_us: u64| {
             let t2 = std::time::Instant::now();
             let has_mips = !sc.ops.is_empty();
             let has_drain_uploads = drained.as_ref().is_some_and(|d| !d.uploads.is_empty());
@@ -10592,6 +10586,24 @@ impl Host {
                 TEX_PARTS[0].fetch_add(mips_take_us + tail_us / 2, Ordering::Relaxed);
                 TEX_PARTS[2].fetch_add(tail_us - tail_us / 2, Ordering::Relaxed);
             }
+        };
+        TEX_SCRATCH.with_borrow_mut(|sc| {
+            let t0 = std::time::Instant::now();
+            crate::mips::submission();
+            crate::mips::take_into(&mut sc.ops);
+            let mips_take_us = t0.elapsed().as_micros() as u64;
+            // Same graphics queue and submission lifetime. A ready prefix can
+            // execute while take() finishes the remaining CPU detiles.
+            if sc.ops.is_empty()
+                && crate::perf_flags::upload_ahead()
+                && let Some(prefix) = crate::texevents::ready_prefix()
+            {
+                send(sc, Some(prefix), 0);
+            }
+            let t1 = std::time::Instant::now();
+            let drained = crate::texevents::take();
+            TEX_PARTS[1].fetch_add(t1.elapsed().as_micros() as u64, Ordering::Relaxed);
+            send(sc, drained, mips_take_us);
             let t3 = std::time::Instant::now();
             let due = crate::texevents::due();
             if !due.is_empty() {
@@ -14511,6 +14523,7 @@ impl HostList {
     /// with nothing recorded since: it is opened, and holds nothing of what
     /// it held before.
     pub(crate) fn open(&self) {
+        self.stages.reset();
         if let Err(e) = self.open_side(LEASE_LIST, &self.list) {
             fail(format_args!("a host command list did not reset ({e})"));
         }
@@ -16434,7 +16447,7 @@ impl HostList {
                         crate::safecopy::count_step(made, crate::safecopy::how::CARD, len);
                         continue;
                     }
-                    batch.title_written();
+                    batch.writing(dst, len);
                     let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::Steps);
                     let read = crate::safecopy::step();
                     copy_mapped(dst as *mut u8, src as *const u8, len, true);
@@ -16622,6 +16635,7 @@ static WIDE_REFRESH: [std::sync::atomic::AtomicU64; 6] =
 /// once, it is checked again only after a step that writes title memory.
 #[derive(Default)]
 struct Batch {
+    pages: Option<RefreshPages>,
     refreshes: Vec<Gathered>,
     /// Where each copy (by address) is in `refreshes`: the list that makes
     /// the heap's buffers ready adds some 4,100 copies, and searching them
@@ -16647,9 +16661,57 @@ struct Gathered {
     exact_members: Vec<(usize, usize, Ask)>,
 }
 
+#[derive(Default)]
+struct RefreshPages {
+    by_page: FastMap<usize, Vec<usize>>,
+    count: usize,
+}
+
+impl RefreshPages {
+    fn insert(&mut self, key: usize, from: usize, to: usize) -> bool {
+        if from >= to {
+            return true;
+        }
+        let first = from >> 16;
+        let last = (to - 1) >> 16;
+        self.count += last - first + 1;
+        if self.count > 16384 || last - first >= 256 {
+            return false;
+        }
+        for page in first..=last {
+            self.by_page.entry(page).or_default().push(key);
+        }
+        true
+    }
+    fn build(items: &[Gathered]) -> Option<Self> {
+        let mut pages = Self::default();
+        for r in items {
+            let key = std::sync::Arc::as_ptr(&r.shadow) as usize;
+            if !pages.insert(key, r.from, r.to)
+                || !r.exact.iter().all(|&(a, b)| pages.insert(key, a, b))
+            {
+                return None;
+            }
+        }
+        Some(pages)
+    }
+}
+
+#[test]
+fn refresh_pages_span_boundaries_and_refuse_wide_ranges() {
+    let mut p = RefreshPages::default();
+    assert!(p.insert(7, 65535, 65537));
+    assert!(p.insert(8, 65536, 131072));
+    assert_eq!(p.by_page[&0], vec![7]);
+    assert_eq!(p.by_page[&1], vec![7, 8]);
+    assert!(!p.by_page.contains_key(&2));
+    assert!(!p.insert(9, 0, 257 << 16));
+}
+
 impl Batch {
     /// The copy's entry, made if it has none.
     fn entry(&mut self, shadow: &std::sync::Arc<crate::shadow::Shadow>) -> &mut Gathered {
+        self.pages = None;
         let key = std::sync::Arc::as_ptr(shadow) as usize;
         let at = match self.index.get(&key) {
             Some(&at) => at,
@@ -16789,6 +16851,44 @@ impl Batch {
         }
     }
 
+    // A mapped destination might alias an unrelated virtual address. Only
+    // filter private, narrow writes. Unknown callbacks still flush everything.
+    fn writing(&mut self, dst: usize, len: usize) {
+        if self.refreshes.is_empty() || len == 0 {
+            return;
+        }
+        let first = dst >> 16;
+        let last = dst.saturating_add(len - 1) >> 16;
+        if !crate::perf_flags::refresh_pages()
+            || last - first >= 64
+            || last >= usize::MAX >> 16
+            || !crate::regions::pool_pages(first << 16, (last + 1) << 16)
+                .is_some_and(|p| p.is_empty())
+        {
+            self.flush();
+            return;
+        }
+        if self.pages.is_none() {
+            self.pages = RefreshPages::build(&self.refreshes);
+        }
+        let Some(pages) = self.pages.as_ref() else {
+            self.flush();
+            return;
+        };
+        let keys: Vec<_> = (first..=last)
+            .filter_map(|p| pages.by_page.get(&p))
+            .flatten()
+            .copied()
+            .collect();
+        for key in keys {
+            if let Some(&idx) = self.index.get(&key) {
+                let shadow = self.refreshes[idx].shadow.clone();
+                self.flush_one(&shadow);
+            }
+        }
+        crate::work::DEFERRED.fetch_add(self.refreshes.len() as u64, Ordering::Relaxed);
+    }
+
     /// Before a step that writes title memory: pending refreshes are done
     /// first.
     fn title_written(&mut self) {
@@ -16796,6 +16896,7 @@ impl Batch {
     }
 
     fn flush(&mut self) {
+        self.pages = None;
         let _zone = jaxe_tracy::zone!("flush: refreshes");
         self.index.clear();
         let _phase = crate::vmcalls::enter(if self.refreshes.len() >= WIDE_FROM {

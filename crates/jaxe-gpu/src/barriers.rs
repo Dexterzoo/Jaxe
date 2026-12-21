@@ -1909,6 +1909,72 @@ fn process_barriers(read: &mut Read, order_fix: bool, tex_dedup: impl FnOnce(&mu
     }
 }
 
+/// Track shader producers between full barriers. Unknown history at the
+/// beginning of a direct list includes earlier lists on that queue.
+#[derive(Default)]
+pub(crate) struct Stages(std::sync::atomic::AtomicU8);
+
+impl Stages {
+    pub(crate) fn reset(&self) {
+        self.0.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub(crate) fn shader(&self, compute: bool) {
+        self.0.fetch_or(
+            if compute { 2 } else { 4 },
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+    fn before(&self, globals: &mut [Global], compute_queue: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let history = self.0.load(Relaxed);
+        if history == 3 || (compute_queue && history == 2) {
+            for g in globals.iter_mut() {
+                if g.sync[0] == SYNC_ALL_SHADING
+                    && g.sync[1] & (SYNC_ALL_SHADING | SYNC_COMPUTE_SHADING) != 0
+                    && g.access[0] == ACCESS_UNORDERED_ACCESS
+                    && matches!(
+                        g.access[1],
+                        ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE
+                    )
+                    && !g.orders_indirect()
+                {
+                    g.sync[0] = SYNC_COMPUTE_SHADING;
+                    crate::work::STAGE_NARROWED.fetch_add(1, Relaxed);
+                }
+            }
+        }
+        if globals.contains(&FULL) {
+            self.0.store(1, Relaxed);
+        }
+    }
+}
+
+#[test]
+fn compute_history_preserves_unknown_and_mixed_producers() {
+    let stages = Stages::default();
+    let g = Global {
+        sync: [SYNC_ALL_SHADING; 2],
+        access: [ACCESS_UNORDERED_ACCESS; 2],
+    };
+    let mut group = [g, FULL];
+    stages.shader(true);
+    stages.before(&mut group, false);
+    assert_eq!(group[0].sync[0], SYNC_ALL_SHADING);
+    stages.shader(true);
+    stages.before(&mut group, false);
+    assert_eq!(group[0].sync[0], SYNC_COMPUTE_SHADING);
+    assert_eq!(group[1].sync, FULL.sync);
+    stages.shader(true);
+    stages.shader(false);
+    let mut mixed = [g];
+    stages.before(&mut mixed, false);
+    assert_eq!(mixed[0].sync, g.sync);
+    stages.reset();
+    stages.shader(true);
+    stages.before(&mut mixed, true);
+    assert_eq!(mixed[0].sync[0], SYNC_COMPUTE_SHADING);
+}
+
 /// A title call `(count, groups)` on `list`: read, and recorded as one
 /// `Barrier` call of its buffer entries as global barriers (those
 /// ordering execute-indirect widened for the clamp's read,
@@ -2017,6 +2083,9 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
                 let both = g.sync[0] | g.sync[1];
                 both & (SYNC_ALL | SYNC_EXECUTE_INDIRECT | SYNC_COPY) != 0 || g.access[1] == ACCESS_COMMON
             });
+        }
+        if crate::perf_flags::stage_barriers() && !read.kept.is_empty() {
+            list.stages.before(&mut read.kept,list.kind==crate::allocators::COMPUTE && crate::queues::hw_compute());
         }
         if !(read.kept.is_empty() && read.textures.is_empty()) {
             #[cfg(feature = "diagnostics")]

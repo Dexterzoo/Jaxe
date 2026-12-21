@@ -280,7 +280,10 @@ pub fn run(
     jaxe_hle::modules::kernel::report_host_aborts();
     jaxe_hle::runtime::use_console_timers();
     // Every thread's stack when the title stops for good (the stall observer).
-    jaxe_hle::modules::d3d12x::stacks_at_stall(jaxe_loader::dump_stacks);
+    jaxe_hle::modules::d3d12x::stacks_at_stall(|| {
+        jaxe_loader::hang_dump();
+        jaxe_loader::dump_stacks();
+    });
     #[cfg(feature = "diagnostics")]
     diagnostics();
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.

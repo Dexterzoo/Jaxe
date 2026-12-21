@@ -506,8 +506,118 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
 /// # Safety
 /// `info` comes from the system, for an exception being dispatched.
 pub unsafe fn report_unhandled(info: *const EXCEPTION_POINTERS) {
+    capture_dump("crash", info);
     // SAFETY: forwarded from the caller.
     unsafe { report("unhandled exception", info, true) };
+}
+
+/// Called by the watchdog once on entry to a sustained stall.
+pub fn hang_dump() {
+    capture_dump("hang", std::ptr::null());
+}
+
+fn capture_dump(kind: &'static str, exception: *const EXCEPTION_POINTERS) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WRITING: AtomicBool = AtomicBool::new(false);
+    let Some(log) = LOG.get() else { return };
+    if std::env::var_os("JAXE_MINIDUMPS").is_some_and(|s| s == "0")
+        || WRITING.swap(true, Ordering::AcqRel)
+    {
+        return;
+    }
+    let dir = log.with_file_name("jaxe-dumps");
+    if let Err(error) = write_dump(&dir, kind, exception) {
+        append_to_log(&format!("minidump failed: {error}\n"));
+    }
+    WRITING.store(false, Ordering::Release);
+}
+
+fn write_dump(
+    dir: &std::path::Path,
+    kind: &str,
+    exception: *const EXCEPTION_POINTERS,
+) -> std::io::Result<()> {
+    use std::{fs, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::System::{Diagnostics::Debug::*, Threading::*};
+    fs::create_dir_all(dir)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let path = dir.join(format!(
+        "jaxe-{}-{}-{kind}.dmp",
+        now.as_nanos(),
+        std::process::id()
+    ));
+    let file = fs::File::create_new(&path)?;
+    // SAFETY: the filter's exception record remains live during this synchronous call.
+    // The hang path has no exception. The process and file handles are valid here.
+    let ok = unsafe {
+        let info = MINIDUMP_EXCEPTION_INFORMATION {
+            ThreadId: GetCurrentThreadId(),
+            ExceptionPointers: exception.cast_mut(),
+            ClientPointers: 0,
+        };
+        MiniDumpWriteDump(
+            GetCurrentProcess(),
+            GetCurrentProcessId(),
+            file.as_raw_handle(),
+            MiniDumpWithThreadInfo | MiniDumpIgnoreInaccessibleMemory,
+            if exception.is_null() {
+                std::ptr::null()
+            } else {
+                &info
+            },
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if ok == 0 {
+        let err = std::io::Error::last_os_error();
+        drop(file);
+        let _ = fs::remove_file(path);
+        return Err(err);
+    }
+    drop(file);
+    let mut dumps: Vec<_> = fs::read_dir(dir)?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let body = name.to_str()?.strip_prefix("jaxe-")?.strip_suffix(".dmp")?;
+            let mut fields = body.split('-');
+            let timestamp = fields.next()?.parse::<u128>().ok()?;
+            fields.next()?.parse::<u32>().ok()?;
+            if !matches!(fields.next(), Some("hang" | "crash")) || fields.next().is_some() {
+                return None;
+            }
+            Some((timestamp, entry.path()))
+        })
+        .collect();
+    dumps.sort_unstable();
+    for (_, old) in dumps.iter().rev().skip(3) {
+        let _ = fs::remove_file(old);
+    }
+    Ok(())
+}
+
+#[test]
+fn watchdog_dump_contains_minidump_header() {
+    let dir = std::env::temp_dir().join(format!("jaxe-dump-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let foreign = dir.join("jaxe-other.dmp");
+    std::fs::write(&foreign, []).unwrap();
+    for i in 1..=3 {
+        std::fs::write(dir.join(format!("jaxe-{i}-1-hang.dmp")), []).unwrap();
+    }
+    write_dump(&dir, "hang", std::ptr::null()).unwrap();
+    assert!(foreign.exists());
+    assert!(!dir.join("jaxe-1-1-hang.dmp").exists());
+    assert!(
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| std::fs::read(e.path()).unwrap().starts_with(b"MDMP"))
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The bytes at `at` as hex, as many as the longest x86 instruction (15),

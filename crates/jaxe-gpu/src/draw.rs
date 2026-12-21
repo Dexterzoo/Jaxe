@@ -3982,6 +3982,9 @@ impl State {
 
     /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
     fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> Result<(), Miss> {
+        if crate::perf_flags::stage_barriers() {
+            list.stages.shader(false);
+        }
         self.reflection = None;
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return Err(Miss::Skipped);
@@ -5549,6 +5552,9 @@ impl State {
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, threads: bool) {
+        if crate::perf_flags::stage_barriers() {
+            list.stages.shader(true);
+        }
         let prior = self.reflection.take();
         if crate::pipeline::is_skipped(self.pipeline as This) {
             crate::pipeline::chain_drop(self.pipeline as This, "skipped");
@@ -9028,6 +9034,9 @@ impl State {
         arguments: u64,
         count: Option<u64>,
     ) -> Result<(), &'static str> {
+        if crate::perf_flags::stage_barriers() {
+            list.stages.shader(kind == 2);
+        }
         let prior = self.reflection.take();
         // Skip before the argument clamp can mutate the indirect buffer.
         if crate::pipeline::is_skipped(self.pipeline as This) {

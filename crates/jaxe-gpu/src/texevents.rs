@@ -1300,13 +1300,21 @@ fn ready_rows(
 ) -> bool {
     static CACHE: OnceLock<Mutex<ReadyRows>> = OnceLock::new();
     static ENABLE: OnceLock<bool> = OnceLock::new();
-    if !(65536..=4194304).contains(&f.total)
-        || !f
-            .parts
-            .first()
-            .is_some_and(|p| matches!(p.footprint.Footprint.Format.0, 97..=99))
-        || !*ENABLE.get_or_init(|| std::env::var("JAXE_BC7_ROWS").as_deref() != Ok("0"))
+    let rejected = if !f
+        .parts
+        .first()
+        .is_some_and(|p| matches!(p.footprint.Footprint.Format.0, 97..=99))
     {
+        Some(&crate::work::ROW_FORMAT)
+    } else if !(65536..=4194304).contains(&f.total) {
+        Some(&crate::work::ROW_SIZE)
+    } else if !*ENABLE.get_or_init(|| std::env::var("JAXE_BC7_ROWS").as_deref() != Ok("0")) {
+        Some(&crate::work::ROW_OFF)
+    } else {
+        None
+    };
+    if let Some(reason) = rejected {
+        reason.fetch_add(1, Relaxed);
         return crate::texture::detile_into(&shape.layout, tiled, at, &f.parts);
     }
     let key = ReadyKey {
@@ -4614,6 +4622,51 @@ pub(crate) struct Drained {
     pub(crate) mirrors: Vec<u64>,
 }
 
+// Only publish an already detiled prefix of first-use textures. Keep event
+// order and defer mirrors and unbinds until the normal drain. Never wait here.
+pub(crate) fn ready_prefix() -> Option<Drained> {
+    let (pending, bytes) = with_queue(|q| {
+        if q.uploads.len() < 2 {
+            return None;
+        }
+        let mut bytes = 0;
+        let mut count = 0;
+        for p in q.uploads.iter().take(8) {
+            if p.late.hosted.ready() || p.late.hosted.queued.load(Relaxed) != 1 {
+                break;
+            }
+            let state = p.late.state.try_lock().ok()?;
+            let Bytes::Read(Some(_), n) = &*state else {
+                break;
+            };
+            if *n == 0 || bytes + *n > 8 << 20 {
+                break;
+            }
+            bytes += *n;
+            count += 1;
+        }
+        // Extra submission is useful only if we can overlap outstanding CPU reads.
+        if count == 0
+            || !q.uploads.iter().skip(count).take(16).any(|p| {
+                p.late
+                    .state
+                    .try_lock()
+                    .is_ok_and(|s| matches!(*s, Bytes::Waiting | Bytes::Reading(_)))
+            })
+        {
+            return None;
+        }
+        q.bytes = q.bytes.saturating_sub(bytes);
+        Some((q.uploads.drain(..count).collect::<Vec<_>>(), bytes))
+    })?;
+    crate::work::AHEAD_BYTES.fetch_add(bytes, Relaxed);
+    Some(Drained {
+        uploads: consume(pending),
+        mirrors: Vec::new(),
+        unbind: Vec::new(),
+    })
+}
+
 /// What waits for the submission about to start (`Host::texture_send`):
 /// the uploads in event order, those that waited without bytes read and
 /// detiled now. None if nothing waits.
@@ -4694,6 +4747,17 @@ pub(crate) fn take() -> Option<Drained> {
         }
     };
     add(DRAINS, 1);
+    let uploads = consume(pending);
+    #[cfg(feature = "diagnostics")]
+    add(DRAIN_US, began.elapsed().as_micros() as u64);
+    Some(Drained {
+        unbind,
+        uploads,
+        mirrors,
+    })
+}
+
+fn consume(pending: Vec<Pending>) -> Vec<Upload> {
     let mut uploads = Vec::with_capacity(pending.len());
     #[cfg(feature = "diagnostics")]
     let now = crate::frame::current();
@@ -4716,13 +4780,7 @@ pub(crate) fn take() -> Option<Drained> {
             from,
         });
     }
-    #[cfg(feature = "diagnostics")]
-    add(DRAIN_US, began.elapsed().as_micros() as u64);
-    Some(Drained {
-        unbind,
-        uploads,
-        mirrors,
-    })
+    uploads
 }
 
 /// The host state of the registry's textures after a drain.

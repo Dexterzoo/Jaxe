@@ -230,3 +230,33 @@ fn boost_levels_parse() {
     assert_eq!(level_of(Some("0")), None);
     assert_eq!(level_of(None), None);
 }
+
+#[inline]
+pub(crate) fn persistent_tables() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "JAXE_PERSISTENT_TABLES", "persistent tables")
+}
+
+#[inline]
+pub(crate) fn stage_barriers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "JAXE_STAGE_BARRIERS", "stage barriers")
+}
+
+#[inline]
+pub(crate) fn refresh_pages() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "JAXE_REFRESH_PAGES", "refresh pages")
+}
+
+#[inline]
+pub(crate) fn upload_ahead() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "JAXE_UPLOAD_AHEAD", "upload ahead")
+}
+
+#[inline]
+pub(crate) fn packed_shaders() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "JAXE_PACKED_SHADERS", "packed shaders")
+}
