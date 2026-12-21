@@ -75,6 +75,76 @@ const REFLECTION_CODE: &[Code] = include!("by_hash/reflection_code.rs");
 const GLASS_CODE: &[Code] = include!("by_hash/glass.rs");
 const LDS_BYTES: &[(usize, u64, u32)] = include!("by_hash/lds_bytes.rs");
 
+// RX 7900 XT hangs in Jaxe #213 and Clancy #1123. DominickDuh and panvarg
+// isolated the LOD dither test in VIctoryBogdy #199 and #303. These are the
+// three pixel programs at the six recorded stops in Clancy's dive report.
+// Each range starts at v_cmpx_gt_f32 (noise > fade), followed by s_andn2,
+// the all-dead branch, s_wqm and s_and. Leave the incoming live mask intact
+// throughout shading, including the values selected for the MRT exports.
+// Dropping only the final discards could export undefined colours. The
+// separate quad sample mask and other materials on the mesh still apply.
+const fn lod_fade(len: usize, fnv: u64, from: usize) -> Code {
+    Code {
+        len,
+        fnv,
+        from,
+        to: from + 5 * 4,
+        words: &[],       // replace_code pads the range with s_nop
+        every_host: true, // both wave sizes on the selected host
+    }
+}
+
+const LOD_FADES: &[(u64, Code)] = &[
+    (
+        0x6590_393e_d93f_f071,
+        lod_fade(4800, 0x2456_e1cd_e348_d8f1, 0xd4),
+    ),
+    (
+        0xb564_0b10_7548_3a54,
+        lod_fade(5824, 0x11d6_3dd7_2ffa_835f, 0xd4),
+    ),
+    (
+        0xd42a_2d8a_9d2c_954a,
+        lod_fade(2240, 0x9843_5f7c_a605_b139, 0x9c),
+    ),
+];
+
+fn lod_fades() -> &'static [(u64, Code)] {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let enabled = *ASKED
+        .get_or_init(|| std::env::var("JAXE_AMD_LOD_FIX").as_deref().map(str::trim) == Ok("1"));
+    if enabled && super::live_quads_host() {
+        LOD_FADES
+    } else {
+        &[]
+    }
+}
+
+#[test]
+fn lod_fix_keys_only_the_three_exact_programs_on_an_opted_in_amd_host() {
+    let expected =
+        std::env::var("JAXE_AMD_LOD_FIX").is_ok_and(|s| s.trim() == "1") && !super::on_wine();
+    let selected = |len, fnv| feed_code(&mut Feed(blake3::Hasher::new()), len, fnv);
+    for amd in [false, true] {
+        let prior = super::lower::TEST_HOST_AMD.replace(Some(amd));
+        for &(id, ref code) in LOD_FADES {
+            assert_eq!(amd_lod_fix(id), amd && expected);
+            assert_eq!(selected(code.len, code.fnv), amd && expected);
+            assert!(!selected(code.len + 4, code.fnv));
+            assert!(!selected(code.len, code.fnv ^ 1));
+        }
+        // Same mesh, alpha-clipped material.
+        assert!(!amd_lod_fix(0x8a53_5182_2b1a_4929));
+        assert!(!selected(5056, 0xb889_2794_add4_ae85));
+        super::lower::TEST_HOST_AMD.set(prior);
+    }
+}
+
+/// Report the same selection on a translation cache hit as on a miss.
+pub fn amd_lod_fix(hash: u64) -> bool {
+    lod_fades().iter().any(|&(id, _)| id == hash)
+}
+
 fn reflection_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("JAXE_REFLECTION_RULES").map_or(cfg!(test), |s| s == "1"))
@@ -104,6 +174,7 @@ fn reflection_rule_enabled(len: usize, fnv: u64) -> bool {
 
 fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     CODE.iter()
+        .chain(lod_fades().iter().map(|(_, code)| code))
         .chain(if fog_enabled() { FOG_CODE } else { &[] })
         .chain(if reflection_rule_enabled(len, fnv) {
             REFLECTION_CODE

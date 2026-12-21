@@ -99,7 +99,7 @@
 mod alike;
 mod bitcode;
 pub(crate) mod by_hash;
-pub use by_hash::{code_key, rules_for};
+pub use by_hash::{amd_lod_fix, code_key, rules_for};
 mod container;
 mod counted;
 #[cfg(feature = "host")]

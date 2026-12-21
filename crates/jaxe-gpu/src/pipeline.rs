@@ -225,12 +225,19 @@ impl Shader {
                 if !t.replaced
                     && self.stage == "pixel"
                     && let Ok(hash) = u64::from_str_radix(&self.hash, 16)
-                    && jaxe_shader::emit::amd_immediate_discard(hash)
                 {
-                    tracing::info!(
-                        hash = %self.hash,
-                        "Radeon shader guard: immediate discard selected"
-                    );
+                    if jaxe_shader::emit::amd_immediate_discard(hash) {
+                        tracing::info!(
+                            hash = %self.hash,
+                            "Radeon shader guard: immediate discard selected"
+                        );
+                    }
+                    if jaxe_shader::emit::amd_lod_fix(hash) {
+                        tracing::info!(
+                            hash = %self.hash,
+                            "Radeon shader guard: LOD dither disabled (JAXE_AMD_LOD_FIX=1)"
+                        );
+                    }
                 }
                 crate::halves::translated(&self.hash, self.stage, &t.host);
                 #[cfg(feature = "diagnostics")]

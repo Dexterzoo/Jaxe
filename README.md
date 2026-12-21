@@ -226,6 +226,12 @@ Jaxe installations under the same Windows account share saves and in-game settin
 
 If you edit `Extra=` in `jaxe.ini` while the launcher is open, the next save or **Play** picks up the change and updates **Advanced switches**. If you also changed that field in the launcher since the last save, the launcher value wins. Use an empty `Extra=` line to clear the switches. Close the launcher before editing other settings in the file.
 
+## Testing RX 7900 XT crashes during the dive
+
+For repeated GPU hangs in Island Dreams or while driving, try `JAXE_AMD_LOD_FIX=1` in **System → Diagnostics → Advanced switches** on the **Newest** engine. Remove any manual `JAXE_LEAVE_OUT` entry for `9bfc2a16c35cb95b` first so the mesh draws. Restart and replay the same section. No shader cache reset is needed.
+
+This Windows AMD experiment keeps the draws and disables the dithered transition between detail levels in three pixel shaders. Distant objects may change detail abruptly or overlap briefly. Check the log for `LOD dither disabled` with `6590393ed93ff071` for the dive shader. If it hangs again, capture **Crash data** and note whether it happened near the jellyfish, in the trench or at the surface. Remove the switch and restart to restore normal fading.
+
 ## Testing a missing red dot on AMD
 
 On Windows, the RX 9000 reticle relay is on by default. Setting `JAXE_ASTRA_RETICLE_RELAY=1` selects that same mode. If the dot already appears, leave both reticle switches unset.
