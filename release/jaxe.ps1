@@ -84,18 +84,14 @@ function Test-FlareEngine([string]$Path, [string]$key = 'lens_flare_intensity') 
         $file = Get-Item -LiteralPath $Path -ErrorAction Stop
         $id = "$key|$Path|$($file.Length)|$($file.LastWriteTimeUtc.Ticks)"
         if (!$script:FlareEngines.ContainsKey($id)) {
-            $reader = [IO.StreamReader]::new($Path, [Text.Encoding]::ASCII, $false)
-            try {
-                $chars = New-Object char[] 65536
-                $tail = ''
-                $found = $false
-                while (($n = $reader.Read($chars, 0, $chars.Length)) -gt 0) {
-                    $block = $tail + [string]::new($chars, 0, $n)
-                    if ($block.Contains($key)) { $found = $true; break }
-                    $tail = $block.Substring([math]::Max(0, $block.Length - $key.Length + 1))
-                }
-                $script:FlareEngines[$id] = $found
-            } finally { $reader.Dispose() }
+            # One read answers every name the launcher asks about (a start asks two), so the exe is read once per
+            # build. Latin-1 maps each byte to one character, so ordinal search matches the bytes exactly.
+            $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($Path))
+            $stamp = "$Path|$($file.Length)|$($file.LastWriteTimeUtc.Ticks)"
+            foreach ($name in @($key, 'lens_flare_intensity', 'JAXE_STARBURST') | Select-Object -Unique) {
+                $script:FlareEngines["$name|$stamp"] = $text.IndexOf($name, [StringComparison]::Ordinal) -ge 0
+            }
+            $text = $null
         }
         return $script:FlareEngines[$id]
     } catch { return $false }
@@ -364,11 +360,15 @@ function Get-RamNotice($modules) {
 }
 function Get-Hardware {
     # A missing WMI class must not prevent manual profile selection.
-    function Get-HardwareClass($className) {
+    function Get-HardwareClass($className, [string]$query) {
+        # A query for some properties only; if this Windows rejects it, the whole class as before.
+        if ($query) { try { return Get-CimInstance -Query $query -ErrorAction Stop } catch { Write-Verbose $_ } }
         try { Get-CimInstance $className -ErrorAction Stop }
         catch { Write-Verbose $_ }
     }
-    $processors = @(Get-HardwareClass Win32_Processor)
+    # Only the processor properties used below: the whole class also measures live values (load, clock speed) and
+    # took about 1 s of every launcher start; these five take about 0.1 s.
+    $processors = @(Get-HardwareClass Win32_Processor 'SELECT Name, Manufacturer, NumberOfCores, NumberOfEnabledCore, NumberOfLogicalProcessors FROM Win32_Processor')
     $threads = [Environment]::ProcessorCount
     $controllers = @(Get-HardwareClass Win32_VideoController)
     $gpus = @($controllers | Where-Object { $_.Name -match 'AMD|Radeon|NVIDIA|GeForce|Intel.*Arc' -and $_.Name -notmatch 'Graphics$' })
