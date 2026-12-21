@@ -16721,7 +16721,7 @@ $uiPagesHost.Add_SizeChanged({
 })
 # Window size and place (winpos.json): kept within the screen.
 $uiWork = [Windows.SystemParameters]::WorkArea
-$uiDefW = [math]::Min(1480, [math]::Floor($uiWork.Width * 0.88)); $uiDefH = [math]::Min(1020, [math]::Floor($uiWork.Height * 0.95))
+$uiDefW = [math]::Min(1480, [math]::Floor($uiWork.Width * 0.88)); $uiDefH = [math]::Floor($uiWork.Height * 0.95)
 $script:uiWin.Width = $uiDefW; $script:uiWin.Height = $uiDefH
 $script:uiWin.MinWidth = [math]::Min(1020, $uiWork.Width); $script:uiWin.MinHeight = [math]::Min(660, $uiWork.Height)
 $uiWp = $null
