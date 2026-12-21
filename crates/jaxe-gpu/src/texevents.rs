@@ -271,17 +271,17 @@ fn footprints(d: &D3D12_RESOURCE_DESC, first: u32, base: u32) -> Option<Footprin
 /// slice: one run from 0 for one slice (`Layout::bytes_from`), one run per
 /// slice for several (slice s at s times the slice's size, its levels from
 /// `first` a prefix of it: `tex_mip_commit_levels_q` 0x1443C4850 reads and
-/// maps them so per slice). `None` where the layout's slices are not the
-/// title's (3D, thick blocks, several samples) and `first` is not 0.
+/// maps them so per slice). A thick volume needs its whole backing range
+/// even when only the smaller levels are being uploaded.
 fn runs(layout: &jaxe_formats::texture::Layout, first: u32) -> Option<Vec<(u64, u64)>> {
     let d = &layout.desc;
     if first == 0 || first >= d.mips {
         return Some(vec![(0, layout.size)]);
     }
-    if layout.slices == 1 {
+    if layout.slices == 1 || layout.thick {
         return Some(vec![(0, layout.bytes_from(first))]);
     }
-    if layout.thick || d.dimension == jaxe_formats::texture::Dimension::Tex3d || d.samples != 1 {
+    if d.dimension == jaxe_formats::texture::Dimension::Tex3d || d.samples != 1 {
         return None;
     }
     let end = layout.mips[first as usize..]
@@ -5766,5 +5766,70 @@ pub mod mips {
                  levels; last events (+n load to n levels, -n drop, =n no change, ?n asked, @frame) {history}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_BC5_UNORM;
+
+    #[test]
+    fn bc5_cloud_upload_skips_smaller_mips_between_depth_slabs() {
+        // Placed ResourceDesc for a 128³ BC5 texture with eight levels.
+        let mut key = [0; 14];
+        key[0] = D3D12_RESOURCE_DIMENSION_TEXTURE3D.0 as u32;
+        key[4] = 128;
+        key[6] = 128;
+        key[7] = 128 | (8 << 16);
+        key[8] = DXGI_FORMAT_BC5_UNORM.0 as u32;
+        key[9] = 1;
+        key[11] = 0x105; // SW_4KB_S
+        let shape = make_shape(&key, 0, false).unwrap();
+        let layout = &shape.layout;
+        // GFX10 addresses from Exxxy's skuza-oss/vodka#1628. Each group of eight
+        // planes starts with 11 pages of smaller levels, then 32 pages of mip 0.
+        // Use the published positions so a matching error in tile() cannot hide a bad read.
+        let mut source = vec![0xff; 16 * 0x2b000];
+        for (i, slab) in source.chunks_exact_mut(0x2b000).enumerate() {
+            slab[0xb000..].fill(i as u8);
+        }
+        let part = crate::texture::Part {
+            mip: 0,
+            slice: 0,
+            rows: 32,
+            footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0,
+                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                    Width: 128,
+                    Height: 128,
+                    Depth: 128,
+                    RowPitch: 512,
+                    Format: DXGI_FORMAT_BC5_UNORM,
+                },
+            },
+        };
+        let mut upload = vec![0xff; 128 * 32 * 512];
+        assert!(crate::texture::detile_into(
+            layout,
+            &source,
+            upload.as_mut_ptr(),
+            &[part]
+        ));
+        for (i, planes) in upload.chunks_exact(8 * 32 * 512).enumerate() {
+            assert!(
+                planes.iter().all(|&b| b == i as u8),
+                "wrong data in slab {i}"
+            );
+        }
+        assert_eq!(shape.size, source.len());
+        assert_eq!(shape.len, source.len() as u64);
+        // A request starting at a smaller mip still reads the whole tiled volume.
+        assert_eq!(runs(layout, 1), Some(vec![(0, 0x2b0000)]));
+        let mut written = vec![0xff; source.len()];
+        layout
+            .tile(&mut written, 0, 0, &upload, 512, 32 * 512)
+            .unwrap();
+        assert!(written == source);
     }
 }
