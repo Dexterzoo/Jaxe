@@ -343,15 +343,20 @@ pub(crate) fn tick(now: u64) {
     }
 }
 pub(crate) fn status() -> Option<String> {
-    let size = SIZE.load(Relaxed);
-    let level = level();
+    enabled().then(|| status_text(level(), RELEASED.load(Relaxed)))
+}
+
+/// The pressure level and the memory freed so far, short enough to share a
+/// panel row with its label. The VRAM row above already gives the card's size.
+pub(crate) fn status_text(level: u8, released: u64) -> String {
     let name = ["Normal", "Elevated", "High", "Critical", "Emergency"][level as usize];
-    enabled().then(|| {
-        format!(
-            "{size} GB {name} / {} MiB freed",
-            RELEASED.load(Relaxed) >> 20
-        )
-    })
+    let mib = released >> 20;
+    let freed = match mib {
+        0..1024 => format!("{mib} MiB"),
+        1024..10_240 => format!("{:.1} GiB", mib as f64 / 1024.0),
+        _ => format!("{} GiB", mib >> 10),
+    };
+    format!("{name}, {freed} freed")
 }
 pub(super) fn drop_at(band: u32, manual: u32) -> u32 {
     drop_for(SIZE.load(Relaxed), level(), band, manual)
