@@ -11,7 +11,7 @@ function Save-CpuTrial($Dir, $Root, $Fps, $Low) {
         $trial = Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
         if (!$trial.Key -or $Fps -le 0 -or $Low -le 0) { return }
         if (!$trial.Fps) {
-            $result = @{ Key = $trial.Key; Fps = $Fps; Low = $Low }
+            $result = @{ Key = $trial.Key; Camera = 'detached-v1'; Fps = $Fps; Low = $Low }
             $message = 'CPU balancing was on. Run the benchmark again to compare it with the original worker settings.'
         } else {
             # Allow for run-to-run noise and reject a drop in 1% lows.
@@ -44,9 +44,16 @@ $csv = Get-ChildItem (Join-Path $Root 'logs') -Filter 'perf-*.csv' -ErrorAction 
 $out = @()
 $camera = @($lines | Where-Object { $_ -match 'viewport check (pass|invalid) ' })
 $validView = $camera.Count -eq 1 -and $camera[0] -match 'viewport check pass '
+$detached = @($lines -match 'detached camera v1,').Count -gt 0
+if ($detached) {
+    $checks = @($lines -match 'detached=true camera mismatches=')
+    $validView = $validView -and $checks.Count -eq 1 -and $checks[0] -match 'mismatches=0\s*$' -and
+        (Test-Path -LiteralPath $done) -and ([string](Get-Content -LiteralPath $done -Raw)).Trim() -eq 'drive benchmark done'
+}
 if (!$validView) { $out += 'Unscored drive. The camera check failed or was missing.' }
 if ($camera.Count) { $out += $camera[-1] }
 if (-not $csv) { $out += 'No perf log (logs\perf-*.csv): the exe was built without the bench feature.' }
+elseif ($detached -and !$validView) { $out += 'Discard this lap and check tp-log.txt.' }
 elseif (-not $start) { $out += "The fly never started (see $tp and the run log)." }
 else {
     if (-not $end) { $end = [double]::MaxValue }
@@ -65,7 +72,7 @@ else {
         $prep = ($rows | ForEach-Object { [double]$_.preparing_ms } | Measure-Object -Average).Average
         $gw = ($rows | ForEach-Object { [double]$_.gpu_wait_ms } | Measure-Object -Average).Average
         $out += ('host: preparing {0:N1} ms, waiting for card {1:N1} ms, process CPU {2:N0}%' -f $prep, $gw, $cpu)
-        if ($validView -and !$deaths -and (Test-Path -LiteralPath $done) -and ($lines -match 'finished.*unix=') -and
+        if ($detached -and $validView -and !$deaths -and (Test-Path -LiteralPath $done) -and ($lines -match 'finished.*unix=') -and
             !($lines -match '(stopped|failed).*unix=')) {
             $comparison = Save-CpuTrial $Dir $Root $avg $low1
             if ($comparison) { $out += $comparison }

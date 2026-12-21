@@ -24,8 +24,15 @@ function Invoke-TestLap([bool]$Balanced, [int]$Fps, [int]$Low, [string]$Ending =
     if ($Ending -eq 'stalled') { $lines = @('lap 1 start unix=100.0', 'viewport check invalid stalled=true', 'fly: finished unix=125.0') }
     elseif ($Ending -eq 'missing') { $lines = @('lap 1 start unix=100.0', 'fly: finished unix=125.0') }
     else { $lines += 'viewport check pass tracked=195 samples=195' }
+    if ($Ending -ne 'legacy') {
+        $lines += 'detached camera v1, route heading'
+        if ($Ending -eq 'cut') { $lines += 'detached=true camera mismatches=1' }
+        else { $lines += 'detached=true camera mismatches=0' }
+    }
+    if ($Ending -in 'cut', 'legacy', 'cleanup') { $lines += 'fly: finished unix=125.0' }
     $lines | Set-Content -LiteralPath (Join-Path $dir 'tp-log.txt')
-    'done' | Set-Content -LiteralPath $launch.Env.JAXE_DRIVE_DONE
+    $done = if ($Ending -eq 'cleanup') { 'STOP: camera release failed' } else { 'drive benchmark done' }
+    $done | Set-Content -LiteralPath $launch.Env.JAXE_DRIVE_DONE
     $rows = foreach ($second in 100..125) {
         $value = if ($second -lt 105) { 1 } elseif ($second -eq 105) { $Low } else { $Fps }
         "$($second * 1000),$value,24,80,10,5"
@@ -37,6 +44,10 @@ function Invoke-TestLap([bool]$Balanced, [int]$Fps, [int]$Low, [string]$Ending =
     function Stop-Process { }
     function Start-Sleep { }
     & $watch -Dir $dir -Root $Root -Quiet
+    if ($Ending -in 'cut', 'cleanup') {
+        $result = Get-Content -LiteralPath (Join-Path $dir 'result.txt') -Raw
+        if ($result -notmatch 'Unscored drive' -or $result -match 'avg [0-9]') { throw "Scored an invalid camera ($Ending)" }
+    }
     if ((Split-Path -Parent $dir) -ne $logs.FullName) { throw 'Unexpected benchmark path' }
     Remove-Item -LiteralPath $dir -Recurse -Force
 }
@@ -59,7 +70,13 @@ try {
     Invoke-TestLap $true 60 40 'respawn'
     Invoke-TestLap $true 60 40 'stalled'
     Invoke-TestLap $true 60 40 'missing'
-    if (Test-Path -LiteralPath $state) { throw 'Failed run or respawn counted' }
+    Invoke-TestLap $true 60 40 'cut'
+    Invoke-TestLap $true 60 40 'cleanup'
+    Invoke-TestLap $true 60 40 'legacy'
+    if (Test-Path -LiteralPath $state) { throw 'Failed, respawn or legacy camera run counted' }
+    $key = (Get-CpuBalance $hw $bench (Get-CpuWorkerPlan $hw)).Trial.Key
+    @{ Key = $key; Fps = 60; Low = 42 } | ConvertTo-Json | Set-Content -LiteralPath $state
+    if ((Get-CpuBalance $hw $bench (Get-CpuWorkerPlan $hw)).Trial.Fps) { throw 'Reused previous player-warp score' }
     'broken json' | Set-Content -LiteralPath $state
     foreach ($case in @(@(55,40,$true), @(50,40,$false), @(48,40,$false), @(55,30,$false))) {
         Invoke-TestLap $true $case[0] $case[1]

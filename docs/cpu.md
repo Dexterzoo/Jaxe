@@ -146,7 +146,10 @@ build still picks profiles, but cannot write the performance log for this
 comparison. With **Shader build threads** on Auto, empty Advanced
 switches and the same power mode, choose **Run benchmark** twice. The first
 complete lap measures balancing and the second uses standard settings.
-The comparison skips failed runs, respawns and custom benchmark overrides.
+The comparison needs two valid [detached camera](frame-work.md#drive-camera)
+laps. It skips failed runs, respawns, custom benchmark overrides and the
+legacy chase camera. A pending score from the older camera is discarded.
+Completed balancing decisions are preserved.
 
 The launcher keeps balancing on if average FPS improves by at least 2%
 and the 1% low holds or improves. Otherwise it switches off. The 2% margin

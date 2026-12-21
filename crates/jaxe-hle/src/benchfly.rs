@@ -1,45 +1,27 @@
-//! The unattended moving benchmark ("drive bench"): teleport to a fixed
-//! start, then fly a fixed closed route with gravity and collisions off
-//! ("noclip") at a fixed speed, so every run sees the same streaming and the
-//! same scenes. Off unless `JAXE_DRIVE_BENCH=1`. One thread of ours drives
-//! it; no outside script talks to the game while it runs.
+//! The unattended moving benchmark. With `JAXE_DRIVE_BENCH=1` the default
+//! camera follows a closed route independently of the character and input.
+//! The world and population stream around the lens. The benchmark never
+//! moves the player on this path, so route obstacles cannot hit the player.
 //!
-//! The sequence:
-//! 1. Menus: Enter (the pad's A) for 0.2 s every 4 s until the world is
-//!    reached: five seconds of sustained world rendering. Gives up after
-//!    `JAXE_DRIVE_BOOT` s (600). Load your save so that Enter alone gets you
-//!    into the world.
-//! 2. 8 s later: the frame boundary must run (once a second at least; asked
-//!    again 3 s later), W held 3 s, 5 s wait, the player structure must be
-//!    plausible, the clock set to 12:00 and frozen, the player warped to the
-//!    route's start (1.5 m above it, facing along the first leg, through the
-//!    title's own matrix setter on its main thread).
-//! 3. Settle `JAXE_DRIVE_SETTLE` s (60): every 5 s a tap of W or S (0.12 s,
-//!    in turn), so the game keeps the player awake.
-//! 4. The fly: the player set on the route every frame on the main thread
-//!    (the setter with notify, physics, warp: gravity and collisions never
-//!    act, the "noclip"), `JAXE_DRIVE_SPEED` m/s of real time (20) or
-//!    `JAXE_DRIVE_STEP` m a frame, `JAXE_DRIVE_UP` m above the road (6),
-//!    `JAXE_DRIVE_LAPS` laps (2) of the closed loop (4,698.6 m), taps every
-//!    5 s unless `JAXE_DRIVE_TAPS=0`. Log lines `posfind fly: lap N of M
-//!    started unix=..` and `posfind fly: finished: .. unix=..` mark the lap
-//!    windows. Stopped if it runs past max(900 s, 1.5 x the planned time + 300 s).
-//! 5. The end, or any stop on the way: the file `JAXE_DRIVE_DONE` names (if
-//!    set) is written with the reason, for a capture script to watch. Nothing
-//!    is killed; close the game yourself.
+//! The driver waits for shader preparation, enters the world, fixes noon,
+//! and holds the camera at the start for `JAXE_DRIVE_SETTLE` seconds (60,
+//! or 0 for no warmup). Then it flies at `JAXE_DRIVE_SPEED` m/s (20) or
+//! `JAXE_DRIVE_STEP` m per frame, `JAXE_DRIVE_UP` m above the waypoints,
+//! for `JAXE_DRIVE_LAPS` laps (2). The presented viewport must match the
+//! requested position, direction and field of view. Unsupported builds
+//! refuse the drive. The route hash distinguishes the camera policy.
+//!
+//! `JAXE_DRIVE_CAMERA=0` explicitly requests the legacy player-warp route
+//! for reproduction. That mode uses the title's physics and can collide.
+//! `JAXE_DRIVE_TAPS` and the optional death guard apply to that mode.
 //!
 //! `JAXE_DRIVE_DIR=<folder>` (default: the folder of `JAXE_DRIVE_DONE`):
 //! `tp-log.txt` (the route line and `lap N start/end unix=..` lines, used to
 //! cut a frame-time capture into laps), `fly-progress.txt` every second and
 //! `fly-end.txt` (ends with `done`).
 //!
-//! Deaths: every fly counts "deaths/respawns seen" (must be 0): a game move of
-//! the player over 50 m between two of our sets, or the player more than 50 m
-//! off the warp target when the fly starts. Shown in the 30 s progress lines,
-//! `fly-progress.txt`, `fly-end.txt` and tp-log.txt (one `DEATH/RESPAWN` line
-//! each, with lap and metre). `JAXE_DRIVE_GOD=1` (off by default, acts only
-//! during the fly): a death seen refuses or ends the fly at once. The damage
-//! itself is not blocked.
+//! A player change or a displacement over 50 m invalidates a detached flight.
+//! Only a completed, validated flight reports success via `JAXE_DRIVE_DONE`.
 //!
 //! Unset (or not `1`): [`install`] returns at once, no thread, no hook; the
 //! input poll's [`pad_hold`] is one relaxed load.
@@ -57,6 +39,7 @@
 //! clock: `i32` hour, minute, second at 0x14ab5cdd0, its advance interval at
 //! 0x147f028e4.
 
+mod camera;
 mod titlecalls;
 
 use std::collections::VecDeque;
@@ -123,10 +106,8 @@ const FLY_RUNNING: u8 = 0;
 const FLY_FINISHED: u8 = 1;
 const FLY_STOPPED: u8 = 2;
 const FLY_FAILED: u8 = 3;
-/// A move by the game of more than this between two of our sets (or between
-/// the warp and the fly's start) is counted as a death or respawn: the fly
-/// itself moves at most a few cm a frame and the largest drift in 31 clean
-/// flights was 3.4 m.
+/// A displacement beyond this from the start (or between legacy warps)
+/// is treated as a possible death or respawn.
 const DEATH_DRIFT: f32 = 50.0;
 
 const _: () = assert!(size_of::<MEMORY_BASIC_INFORMATION>() == 48);
@@ -158,6 +139,7 @@ struct Plan {
     /// m per frame boundary.
     step: Option<f32>,
     up: f32,
+    detached: bool,
     taps: bool,
     /// `JAXE_DRIVE_GOD=1`.
     god: bool,
@@ -203,7 +185,9 @@ fn plan() -> Plan {
         })
         .filter(|d| !d.as_os_str().is_empty());
     let step = var("JAXE_DRIVE_STEP").map(|_| number("JAXE_DRIVE_STEP", 0.5, 0.001, 50.0));
+    let detached = var("JAXE_DRIVE_CAMERA").as_deref() != Some("0");
     Plan {
+        detached,
         laps: number("JAXE_DRIVE_LAPS", 2.0, 1.0, 100.0) as u32,
         settle_s: number("JAXE_DRIVE_SETTLE", 60.0, 0.0, 3600.0) as u64,
         speed: number("JAXE_DRIVE_SPEED", 20.0, 0.1, 200.0),
@@ -218,7 +202,7 @@ fn plan() -> Plan {
             -100.0,
             1000.0,
         ),
-        taps: var("JAXE_DRIVE_TAPS").is_none_or(|v| v != "0"),
+        taps: !detached && var("JAXE_DRIVE_TAPS").is_none_or(|v| v != "0"),
         god: var("JAXE_DRIVE_GOD").is_some_and(|v| v == "1"),
         boot: Duration::from_secs(number("JAXE_DRIVE_BOOT", 600.0, 30.0, 7200.0) as u64),
         dir,
@@ -231,13 +215,27 @@ fn plan() -> Plan {
 ///
 /// # Safety
 /// `base` is the mapped title image and no title thread runs yet.
-pub unsafe fn install(base: usize) {
+pub unsafe fn install(base: usize, hash: &str) {
     if !on() {
         return;
     }
     // SAFETY: the caller's promise.
     unsafe { titlecalls::install(base) };
     let plan = plan();
+    if plan.detached {
+        let installed = title_image().and_then(|image| {
+            if image.base != base {
+                return Err("unmatched drive image".into());
+            }
+            // SAFETY: install is only called before any title thread runs.
+            unsafe { camera::install(&image, hash) }
+        });
+        if let Err(why) = installed {
+            tracing::error!(%why, "drive camera unavailable");
+            request_exit(&plan, &format!("STOP: {why}"));
+            return;
+        }
+    }
     tracing::info!(
         "drive bench (JAXE_DRIVE_BENCH=1): laps {}, {}, up {} m, settle {} s, taps during the fly {}, boot limit {} s, folder {}, done file {}",
         plan.laps,
@@ -256,7 +254,7 @@ pub unsafe fn install(base: usize) {
             .as_ref()
             .map_or_else(|| "none".to_string(), |d| d.display().to_string()),
     );
-    if plan.god {
+    if plan.god && !plan.detached {
         tracing::info!(
             "drive bench: JAXE_DRIVE_GOD=1: death guard on: a death or respawn seen (a game move over {DEATH_DRIFT} m, or the player off the warp at the fly's start) refuses or ends the fly at once, so a polluted flight ends in seconds; the player's damage itself is NOT yet blocked (health and proof fields not located in this exe)"
         );
@@ -534,8 +532,10 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
             return Err("STOP: boundary does not run in gameplay".into());
         }
     }
-    press(Key::W, Duration::from_secs(3));
-    sleep(Duration::from_secs(5));
+    if !plan.detached {
+        press(Key::W, Duration::from_secs(3));
+        sleep(Duration::from_secs(5));
+    }
     let seen = look().map_err(|why| format!("STOP: player structure not readable: {why}"))?;
     log.say(&format!("player -> {}", seen.summary()));
     seen.checked()
@@ -543,25 +543,28 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
     match clock(12, 0) {
         Ok(line) | Err(line) => log.say(&format!("clock 12 0 freeze -> {line}")),
     }
+    let mut flight = if plan.detached {
+        log.say("detached camera v1, route heading, pitch -8 deg, vertical FOV 60 deg, player left in place");
+        Some(camera::Flight::begin(&route, plan.up)?)
+    } else {
+        None
+    };
     let start = [points[0][0], points[0][1], points[0][2] + WARP_UP];
-    let warped = warp(start, h0);
-    match &warped {
-        Ok(line) => log.say(&format!("warp {} 111 h={h0:.1} -> {line}", xyz(start))),
-        Err(line) => log.say(&format!(
-            "warp {} 111 h={h0:.1} -> ERROR {line}",
-            xyz(start)
-        )),
+    if !plan.detached {
+        let line = warp(start, h0).map_err(|why| format!("STOP: warp failed ({why})"))?;
+        log.say(&format!("warp {} 111 h={h0:.1} -> {line}", xyz(start)));
     }
-    warped.map_err(|_| "STOP: warp to the start failed".to_string())?;
     log.say(&format!("settling at the start for {} s", plan.settle_s));
-    for i in 1..=settle_ticks(plan.settle_s) {
-        sleep(Duration::from_secs(5));
-        press(
-            if i % 2 == 1 { Key::W } else { Key::S },
-            Duration::from_millis(120),
-        );
+    if plan.detached {
+        sleep(Duration::from_secs(plan.settle_s));
+    } else {
+        for i in 1..=settle_ticks(plan.settle_s) {
+            sleep(Duration::from_secs(5));
+            press(if i % 2 == 1 { Key::W } else { Key::S }, Duration::from_millis(120));
+        }
     }
     let fly_plan = FlyPlan {
+        detached: plan.detached,
         speed: plan.speed,
         step: plan.step,
         up: plan.up,
@@ -569,7 +572,11 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
         guard: plan.god,
     };
     jaxe_gpu::dlssfg::watch_drive();
-    let route_hash = blake3::hash(pts.as_bytes());
+    let route_hash = if plan.detached {
+        blake3::hash(format!("camera-v1|{pts}|{}", plan.up).as_bytes())
+    } else {
+        blake3::hash(pts.as_bytes())
+    };
     log.say(&format!("viewport check required route_blake3={route_hash}"));
     let (shared, reporter) =
         match fly_start(&route, fly_plan, start, plan.dir.clone(), log.dir.clone()) {
@@ -628,7 +635,11 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
     if shared.state.load(Ordering::Acquire) == FLY_RUNNING {
         fly_stop(&shared);
     }
-    let _ = reporter.join();
+    let report = reporter.join();
+    if let Some(guard) = &mut flight {
+        guard.release()?;
+    }
+    report.map_err(|_| "STOP: drive reporter failed")?;
     log.say(&format!(
         "fly ended: {}",
         shared.report(None).lines().next().unwrap_or("")
@@ -638,9 +649,12 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
         Ok(l) => log.say(&format!("player -> {}", l.summary())),
         Err(why) => log.say(&format!("player -> ERROR {why}")),
     }
-    if shared.state.load(Ordering::Acquire) == FLY_FINISHED
-        && shared.deaths.load(Ordering::Relaxed) == 0
+    if shared.state.load(Ordering::Acquire) != FLY_FINISHED
+        || !shared.view_valid.load(Ordering::Acquire)
     {
+        return Err("STOP: flight or rendered viewport check failed".to_string());
+    }
+    if shared.deaths.load(Ordering::Relaxed) == 0 {
         crate::settings::activity::result(
             shared.frames.load(Ordering::Relaxed).saturating_sub(1),
             shared.elapsed.get().copied().unwrap_or_default().as_secs_f64(),
@@ -1356,6 +1370,7 @@ impl Route {
 }
 
 struct FlyPlan {
+    detached: bool,
     speed: f32,
     step: Option<f32>,
     up: f32,
@@ -1374,6 +1389,8 @@ struct Event {
 
 /// What the fly's per-frame routine (main thread) and its reporter share.
 struct FlyShared {
+    detached: bool,
+    view_valid: AtomicBool,
     plan: String,
     started: String,
     length: f64,
@@ -1448,7 +1465,7 @@ impl FlyShared {
     fn deaths_line(&self) -> String {
         let n = self.deaths.load(Ordering::Relaxed);
         format!(
-            "deaths/respawns seen {n} (must be 0; {}): a game move over {DEATH_DRIFT} m between two sets of ours, or the player off the warp at the fly's start",
+            "deaths/respawns seen {n} (must be 0; {}): player displacement over {DEATH_DRIFT} m",
             if n == 0 {
                 "clean"
             } else {
@@ -1488,16 +1505,17 @@ impl FlyShared {
         let _ = writeln!(body, "plan {}", self.plan);
         let _ = writeln!(
             body,
-            "drift last {:.2} m, most {:.2} m (how far the game moved the player between two sets of ours)",
+            "drift last {:.2} m, most {:.2} m ({})",
             f32_of(&self.drift),
             f32_of(&self.drift_most),
+            if self.detached { "player displacement from start" } else { "player displacement between warps" },
         );
         let _ = writeln!(body, "{}", self.deaths_line());
         match focus {
             Some((last, mean, most)) => {
                 let _ = writeln!(
                     body,
-                    "focus from the player across the ground: last {last:.1} m, mean {mean:.1} m, most {most:.1} m"
+                    "focus from the route across the ground: last {last:.1} m, mean {mean:.1} m, most {most:.1} m"
                 );
             }
             None => body.push_str("focus not measured\n"),
@@ -1514,8 +1532,7 @@ impl FlyShared {
     }
 }
 
-/// Checks as the warp does, then installs the routine that sets the player
-/// on the route every frame on the main thread; a reporter thread logs.
+/// Install the route on the main thread. The player setter is legacy-only.
 fn fly_start(
     route: &Route,
     plan: FlyPlan,
@@ -1527,39 +1544,28 @@ fn fly_start(
     let route = route.clone();
     let before = look()?;
     let (entity, t) = before.checked()?;
-    let setter = matrix_setter(&before.image, entity)?;
+    let setter = if plan.detached {
+        None
+    } else {
+        Some(matrix_setter(&before.image, entity)?)
+    };
     let (global, pointer) = (before.global, entity as u64);
-    let (vtable, slot_at, function, target) = (
-        setter.vtable,
-        setter.slot_at,
-        setter.function,
-        setter.expected,
-    );
     let raw_at = entity + BASIS_AT;
     let pace = plan.step.map_or_else(
         || format!("{} m/s of real time", plan.speed),
         |s| format!("{s} m per frame (fixed step)"),
     );
     let total = route.length * f64::from(plan.laps);
+    let mode = if plan.detached { "detached camera" } else { "player warp" };
     let describe = format!(
-        "{pace}, {} m up, {} lap(s) of {:.1} m (closed), flags 111, {} waypoints: {}",
-        plan.up,
-        plan.laps,
-        route.length,
-        ROUTE.len(),
-        ROUTE
-            .iter()
-            .map(|p| xyz(*p))
-            .collect::<Vec<_>>()
-            .join(" ; "),
+        "{pace}, {} m up, {} lap(s) of {:.1} m (closed), {mode}, {} waypoints: {}",
+        plan.up, plan.laps, route.length, route.points.len() - 1,
+        route.points[..route.points.len() - 1].iter().map(|p| xyz(*p)).collect::<Vec<_>>().join(" ; "),
     );
-    let started = format!(
-        "fly: started from {}, {:.1} m in all; entity 0x{entity:x}, setter {} (0x{target:x})",
-        xyz(world(t.local, t.cell)),
-        total,
-        setter.known
-    );
+    let started = format!("fly: {mode} from {}, {total:.1} m in all", xyz(route.points[0]));
     let shared = Arc::new(FlyShared {
+        detached: plan.detached,
+        view_valid: AtomicBool::new(false),
         plan: describe,
         started,
         length: route.length,
@@ -1579,7 +1585,7 @@ fn fly_start(
     });
     let from = world(t.local, t.cell);
     let off = across(from, warped_to);
-    if off > DEATH_DRIFT {
+    if !plan.detached && off > DEATH_DRIFT {
         shared.death(format!(
             "before the fly: the player is at {}, {off:.1} m from where the warp put it ({}), so the game moved it during the settle",
             xyz(from),
@@ -1599,6 +1605,7 @@ fn fly_start(
     }
     let s = Arc::clone(&shared);
     let FlyPlan {
+        detached,
         speed,
         step,
         up,
@@ -1622,6 +1629,7 @@ fn fly_start(
         let now = Instant::now();
         let ticks = s.frames.fetch_add(1, Ordering::Relaxed) + 1;
         let start = *first.get_or_insert(now);
+        let elapsed = last.map_or(Duration::ZERO, |l| now.duration_since(l));
         if let Some(l) = last {
             let gap = u64::try_from(now.duration_since(l).as_micros()).unwrap_or(u64::MAX);
             s.gap_most_us.fetch_max(gap, Ordering::Relaxed);
@@ -1659,8 +1667,10 @@ fn fly_start(
             s.end(FLY_FAILED, format!("failed: the player global points elsewhere now (a death, a load, a cut scene?) unix={:.3}", unix_now()));
             return false;
         }
-        if ticks % FLY_RECHECK_EVERY == 1
-            && (read_u64(entity) != Some(vtable) || read_u64(slot_at) != Some(function as u64))
+        if let Some(setter) = &setter
+            && ticks % FLY_RECHECK_EVERY == 1
+            && (read_u64(entity) != Some(setter.vtable)
+                || read_u64(setter.slot_at) != Some(setter.function as u64))
         {
             s.end(
                 FLY_FAILED,
@@ -1681,7 +1691,7 @@ fn fly_start(
             );
             return false;
         };
-        if let (Some(prev), Some(now_t)) = (set_last, decode(&raw)) {
+        if let (Some(prev), Some(now_t)) = (if detached { Some(from) } else { set_last }, decode(&raw)) {
             let moved = distance(world(now_t.local, now_t.cell), prev);
             s.drift.store(moved.to_bits(), Ordering::Relaxed);
             if moved > f32::from_bits(s.drift_most.load(Ordering::Relaxed)) {
@@ -1689,10 +1699,10 @@ fn fly_start(
             }
             if moved > DEATH_DRIFT {
                 s.death(format!(
-                    "the game moved the player {moved:.1} m between two sets of ours (now at {}, frame {frame})",
+                    "player displacement reached {moved:.1} m (now at {}, frame {frame})",
                     xyz(world(now_t.local, now_t.cell))
                 ));
-                if guard {
+                if guard || detached {
                     s.end(
                         FLY_FAILED,
                         format!("failed: a death or respawn was seen (JAXE_DRIVE_GOD=1 ends a polluted fly at once) unix={:.3} frame {frame}", unix_now()),
@@ -1703,36 +1713,41 @@ fn fly_start(
         }
         let (p, heading) = route.at(along);
         let p = [p[0], p[1], p[2] + up];
-        let Some(packed) = pack(p) else {
-            s.end(
-                FLY_FAILED,
-                format!(
-                    "failed: {} does not pack (a cell outside 16 bits) unix={:.3}",
-                    xyz(p),
-                    unix_now()
-                ),
-            );
+        if let Some(setter) = &setter {
+            let Some(packed) = pack(p) else {
+                s.end(
+                    FLY_FAILED,
+                    format!(
+                        "failed: {} does not pack (a cell outside 16 bits) unix={:.3}",
+                        xyz(p),
+                        unix_now()
+                    ),
+                );
+                return false;
+            };
+            let m = matrix(&raw, heading, &packed);
+            let flag = |bit: u8| u64::from(FLAGS >> bit & 1);
+            // SAFETY: as the warp's call: the base setter, the entity's slot
+            // checked at the start and every FLY_RECHECK_EVERY boundaries, on the
+            // title's main thread at the start of a frame, the player global
+            // checked to still point at the entity just now. The matrix is 64
+            // bytes, aligned to 16, and lives over the call.
+            let _ = unsafe {
+                titlecalls::call5(
+                    setter.expected,
+                    [
+                        pointer,
+                        std::ptr::from_ref(&m) as u64,
+                        flag(0),
+                        flag(1),
+                        flag(2),
+                    ],
+                )
+            };
+        } else if let Err(why) = camera::publish(&route, along, up, elapsed) {
+            s.end(FLY_FAILED, format!("failed: {why} unix={:.3}", unix_now()));
             return false;
-        };
-        let m = matrix(&raw, heading, &packed);
-        let flag = |bit: u8| u64::from(FLAGS >> bit & 1);
-        // SAFETY: as the warp's call: the base setter, the entity's slot
-        // checked at the start and every FLY_RECHECK_EVERY boundaries, on the
-        // title's main thread at the start of a frame, the player global
-        // checked to still point at the entity just now. The matrix is 64
-        // bytes, aligned to 16, and lives over the call.
-        let _ = unsafe {
-            titlecalls::call5(
-                target,
-                [
-                    pointer,
-                    std::ptr::from_ref(&m) as u64,
-                    flag(0),
-                    flag(1),
-                    flag(2),
-                ],
-            )
-        };
+        }
         for (a, v) in s.at.iter().zip(p) {
             a.store(v.to_bits(), Ordering::Relaxed);
         }
@@ -1796,10 +1811,19 @@ struct ViewCheck {
     anchor: Option<([f32; 3], [f32; 3])>,
     stalled: bool,
     missing: u32,
+    mismatches: u32,
 }
 
 impl ViewCheck {
-    fn observe(&mut self, player: [f32; 3], camera: Option<jaxe_gpu::dlssfg::DriveCamera>, now: Instant) {
+    /// Return the first unexpected view for this sample, including a cut back
+    /// to a player far outside the normal chase-camera tracking radius.
+    fn observe(
+        &mut self,
+        target: [f32; 3],
+        camera: Option<jaxe_gpu::dlssfg::DriveCamera>,
+        now: Instant,
+        accepts: impl FnOnce(&jaxe_gpu::dlssfg::DriveCamera) -> bool,
+    ) -> Option<jaxe_gpu::dlssfg::DriveCamera> {
         self.total += 1;
         let Some(c) = camera.filter(|c| {
             c.position.iter().all(|n| n.is_finite())
@@ -1807,21 +1831,27 @@ impl ViewCheck {
                 && self.last != Some((c.recorded, c.presented))
         }) else {
             self.missing += 1;
-            return;
+            return None;
         };
         self.last = Some((c.recorded, c.presented));
-        if distance(c.position, player) <= 50.0 {
+        if distance(c.position, target) <= 50.0 {
             self.tracked += 1;
         }
-        let (from, eye) = *self.anchor.get_or_insert((player, c.position));
-        if distance(player, from) >= 25.0 {
+        let (from, eye) = *self.anchor.get_or_insert((target, c.position));
+        if distance(target, from) >= 25.0 {
             self.stalled |= distance(c.position, eye) < 1.0;
-            self.anchor = Some((player, c.position));
+            self.anchor = Some((target, c.position));
+        }
+        if accepts(&c) {
+            None
+        } else {
+            self.mismatches += 1;
+            Some(c)
         }
     }
 
     fn valid(&self) -> bool {
-        self.total >= 10 && self.tracked * 10 >= self.total * 9 && !self.stalled
+        self.mismatches == 0 && self.total >= 10 && self.tracked * 10 >= self.total * 9 && !self.stalled
     }
 
     fn summary(&self) -> String {
@@ -1838,19 +1868,46 @@ fn moving_chase_camera_passes_but_frozen_or_missing_views_do_not() {
     for frame in 0..30 {
         let player = [frame as f32 * 2.0, 0.0, 0.0];
         let sample = jaxe_gpu::dlssfg::DriveCamera {
-            recorded: frame, presented: frame + 1, when: now,
+            recorded: frame,
+            presented: frame + 1,
+            when: now,
             position: [player[0] - 8.0, 0.0, 1.5],
+            forward: [0., 1., 0.],
+            fov_degrees: 60.,
         };
-        checks[0].observe(player, Some(sample), now);
-        checks[1].observe(player, Some(jaxe_gpu::dlssfg::DriveCamera { position: [0.0; 3], ..sample }), now);
-        checks[2].observe(player, None, now);
-        checks[3].observe(player, Some(sample), now + Duration::from_secs(1));
+        let frozen = jaxe_gpu::dlssfg::DriveCamera { position: [0.0; 3], ..sample };
+        checks[0].observe(player, Some(sample), now, |_| true);
+        checks[1].observe(player, Some(frozen), now, |_| true);
+        checks[2].observe(player, None, now, |_| true);
+        checks[3].observe(player, Some(sample), now + Duration::from_secs(1), |_| true);
     }
     assert!(checks[0].valid());
     assert!(checks[1].stalled);
     assert!(checks[1..].iter().all(|check| !check.valid()));
 }
 
+#[test]
+fn one_cut_to_the_distant_player_invalidates_a_detached_lap() {
+    let now = Instant::now();
+    let mut view = ViewCheck::default();
+    for frame in 0..20 {
+        let target = [frame as f32 * 2.0, 0., 0.];
+        let cut = frame == 15;
+        let sample = jaxe_gpu::dlssfg::DriveCamera {
+            recorded: frame,
+            presented: frame + 1,
+            when: now,
+            position: if cut { [1000., 0., 0.] } else { target },
+            forward: [1., 0., 0.],
+            fov_degrees: 60.,
+        };
+        let mismatch = view.observe(target, Some(sample), now, |v| v.position == target);
+        assert_eq!(mismatch.is_some(), cut);
+    }
+    assert_eq!(view.tracked, 19);
+    assert_eq!(view.mismatches, 1);
+    assert!(!view.valid());
+}
 
 /// The reporter: tells the log each lap's start and the end (`posfind fly: ..`,
 /// the scorer's text), `tp-log.txt` the lap lines, and writes
@@ -1866,12 +1923,22 @@ fn fly_report(folder: Option<&Path>, tplog: Option<&Path>, s: &FlyShared, focus_
     loop {
         sleep(Duration::from_millis(100));
         let ended = s.state.load(Ordering::Acquire) != FLY_RUNNING;
-        if began.elapsed() >= Duration::from_secs(5) && !ended {
+        if !ended && (s.detached || began.elapsed() >= Duration::from_secs(5)) {
             let camera = jaxe_gpu::dlssfg::drive_camera();
-            view.observe(s.at(), camera, Instant::now());
+            if let Some(viewport) = view.observe(s.at(), camera, Instant::now(), |c| {
+                !s.detached || camera::matches(c)
+            }) && view.mismatches <= 3 {
+                tp.say(&format!(
+                    "camera mismatch at {:.1} m, eye {:?}, forward {:?}, fov {:.3}",
+                    f64::from_bits(s.travelled.load(Ordering::Relaxed)),
+                    viewport.position, viewport.forward, viewport.fov_degrees
+                ));
+            }
         }
         if ended {
             tp.say(&view.summary());
+            tp.say(&format!("detached={} camera mismatches={}", s.detached, view.mismatches));
+            s.view_valid.store(view.valid(), Ordering::Release);
         }
         let fresh: Vec<(String, Option<u32>, Option<&'static str>, f64)> = s
             .events

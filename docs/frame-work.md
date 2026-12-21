@@ -40,11 +40,19 @@ Confirm **Recording workers** to cycle through Default and 5–8 recording threa
 
 **Ray queries** temporarily substitutes an empty top-level structure and skips heap-only queries while keeping acceleration structures up to date. It requires RT initialized at startup. **Wireframe** changes eligible draws for the current session when selected. A dash means unavailable. These diagnostic modes can change lighting and geometry. Restart to return to normal.
 
+## Drive camera
+
+**Run benchmark** uses a detached camera on the supported 1.0.2.1 build. No mouse or controller input is required. The camera follows the route at the configured height, looks along the direction of travel and turns over a 24 m window on the city route. Short loops use a smaller window. Pitch stays 8 degrees down and vertical FOV stays at 60 degrees. The camera moves through obstacles and may pass through geometry. Streaming and population focus follow it. The benchmark leaves the character at the starting save without moving them into traffic or changing their collision flags.
+
+During the lap the reporter samples the presented viewport every 100 ms. It compares position, direction and FOV with recent camera requests to allow for presentation latency. Check `tp-log.txt` for the detached camera marker, a passing viewport check, zero camera mismatches and zero respawns. Position must be within 0.25 m, direction within 2 degrees and FOV within 0.5 degrees of the same recent view. A mismatch, a stalled camera or an unsupported build prevents a scored result. The driver releases the view and streaming override when finished. Normal Play installs no benchmark camera.
+
+Compare like camera modes only. The detached route hash includes its version and height. For historical reproduction, `JAXE_DRIVE_CAMERA=0` uses the previous player-warp path with ordinary game physics and chase camera. The two paths can show very different scenes. Camera frame and streaming focus references come from ReVIctory `4c40792`.
+
 ## Reproduction and offline tools
 
 These operations need explicit inputs. An ordinary launch never resets caches, moves the player, collects a training profile or changes the gameplay HUD.
 
-- **Street routes.** Supply `JAXE_STREET_ROUTE` as a UTF-8 file of 3–512 world positions, one `x y z` triple per line. Use positions recorded on a continuous street. The drive follows the closed polyline with a 1.5 m offset unless `JAXE_DRIVE_UP` overrides it. The original route and bookmark are preserved. Match the route hash, lap markers, viewport movement and zero respawns. The camera travels through waypoints with collisions disabled.
+- **Street routes.** Supply `JAXE_STREET_ROUTE` as a UTF-8 file of 3–512 world positions, one `x y z` triple per line. Use positions recorded on a continuous street. The drive follows the closed polyline with a 1.5 m offset unless `JAXE_DRIVE_UP` overrides it. The original route and bookmark are preserved. Match the route hash, lap markers, viewport movement and zero respawns. The default camera traverses the waypoints independently of player physics.
 - **Memory soak.** Run the isolated drive with `JAXE_DRIVE_LAPS=5` or more. Run `python -B tools/drive_soak.py DRIVE_FOLDER` against its log and single performance CSV. It compares medians over the last five seconds of each lap. Positive trend and over 128 MiB total growth in private RAM or local VRAM flags investigation. Change the thresholds with `--ram` and `--vram`. Cache growth can trigger this signal.
 - **Translation.** Use `python -B tools/shader_corpus.py OLD NEW CORPUS --output NEW_FOLDER --inventory EXPECTED.txt`. Supply an independent list of DXIL filenames to find missing outputs shared by both builds. `coverage.json` includes per-input outcomes from builds with the new accounting. The checker fails for incomplete candidate records. Only readable, scanned inputs are enumerated.
 - **Repeated draws.** The [RenderDoc replay tool](shader-cache-and-frame-analysis.md) now reports matching windows of three adjacent indexed draws across all captures. A match cannot establish identical resource contents or prove that skipping a draw is safe.
