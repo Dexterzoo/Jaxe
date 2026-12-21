@@ -363,11 +363,12 @@ fn hash_runs(bytes: &[u8], runs: &[(u64, u64)]) -> blake3::Hash {
     h.finalize()
 }
 
+static UNALIGNED_BLOCKS: OnceLock<bool> = OnceLock::new();
+
 /// Whether the host takes block-compressed textures whose top level is no
 /// multiple of the block.
 fn unaligned_blocks() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
+    *UNALIGNED_BLOCKS.get_or_init(|| {
         let Some(host) = crate::host::host() else { return false };
         let mut o = D3D12_FEATURE_DATA_D3D12_OPTIONS8::default();
         // SAFETY: a plain query into a struct of its size.
@@ -459,6 +460,14 @@ const AGAIN: usize = 3;
 /// [`Hosted`]'s counts (no event's kind is [`AGAIN`]).
 const MIP_HANDLE: usize = 3;
 
+/// Publish the resource and its backing together. The resource must be
+/// released before the tile lease can return to the pool at retirement.
+struct HostTexture {
+    resource: ID3D12Resource,
+    bytes: u64,
+    tiles: Option<Box<crate::host::mip_tiles::Tiles>>,
+}
+
 /// A host texture of the registry.
 ///
 /// The event that makes it only describes it. The texture itself is made
@@ -477,7 +486,8 @@ pub(crate) struct Hosted {
     title: [u32; 14],
     /// The texture and its bytes on the card, once made; `None` inside:
     /// the host had no memory for it.
-    made: OnceLock<Option<(ID3D12Resource, u64)>>,
+    made: OnceLock<Option<HostTexture>>,
+    first_tiled: u32,
     /// The kind of event that made it (not [`AGAIN`]), or [`MIP_HANDLE`].
     kind: usize,
     /// It has had a drain: it is in the shader-read state.
@@ -570,6 +580,7 @@ impl Hosted {
             desc,
             title: shape.desc,
             made: OnceLock::new(),
+            first_tiled: 0,
             kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -585,7 +596,9 @@ impl Hosted {
     /// For the levels of a mip handle's `shape` (`crate::mips`): described,
     /// not made yet. `None`: the description is no texture's.
     pub(crate) fn for_handle(shape: &Shape) -> Option<Arc<Hosted>> {
-        Hosted::make(shape, MIP_HANDLE).map(Arc::new)
+        let mut hosted = Hosted::make(shape, MIP_HANDLE)?;
+        hosted.first_tiled = crate::host::mip_tiles::candidate(&hosted.desc, shape.levels());
+        Some(Arc::new(hosted))
     }
 
     /// A texture of the same description, not made yet: where a texture's
@@ -596,6 +609,7 @@ impl Hosted {
             desc: self.desc,
             title: self.title,
             made: OnceLock::new(),
+            first_tiled: 0,
             kind: self.kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -657,14 +671,27 @@ impl Hosted {
             .get_or_init(|| {
                 let _zone = jaxe_tracy::zone!("texture events: a host texture for the placement");
                 let host = crate::host::host()?;
-                let Some(texture) = crate::resource::placed_host_texture(&self.title) else {
+                let reserved = if self.first_tiled != 0 {
+                    crate::host::mip_tiles::reserve(host, self.desc, self.first_tiled)
+                } else {
+                    None
+                };
+                let (texture, tiles) = if let Some((texture, tiles)) = reserved {
+                    (texture, Some(tiles))
+                } else if let Some(texture) = crate::resource::placed_host_texture(&self.title) {
+                    (texture, None)
+                } else {
                     NOT_MADE.fetch_add(1, Relaxed);
                     return None;
                 };
                 // SAFETY: plain queries on a live resource and device.
                 let (made, bytes) = unsafe {
                     let made = texture.GetDesc();
-                    (made, host.device.GetResourceAllocationInfo(0, &[made]).SizeInBytes)
+                    let bytes = tiles.as_ref().map_or_else(
+                        || host.device.GetResourceAllocationInfo(0, &[made]).SizeInBytes,
+                        |tiles| tiles.bytes(),
+                    );
+                    (made, bytes)
                 };
                 // What the footprints go by ([`footprints`]).
                 let d = &self.desc;
@@ -686,20 +713,42 @@ impl Hosted {
                 sized[1].fetch_add(bytes, Relaxed);
                 MADE[self.kind].fetch_add(1, Relaxed);
                 MADE_BY[by as usize].fetch_add(1, Relaxed);
-                Some((texture, bytes))
+                Some(HostTexture { resource: texture, bytes, tiles })
             })
             .as_ref()
-            .map(|(texture, _)| texture)
+            .map(|t| &t.resource)
     }
 
     /// The texture if it was made.
     pub(crate) fn made(&self) -> Option<&ID3D12Resource> {
-        self.made.get()?.as_ref().map(|(texture, _)| texture)
+        self.made.get()?.as_ref().map(|t| &t.resource)
     }
 
     /// Its bytes on the card, if it was made.
     pub(crate) fn bytes(&self) -> Option<u64> {
-        self.made.get()?.as_ref().map(|(_, bytes)| *bytes)
+        self.made.get()?.as_ref().map(|t| t.bytes)
+    }
+
+    /// Overrides and backups operate on this same immutable mip suffix.
+    pub(crate) fn first_backed(&self) -> u32 {
+        self.made
+            .get()
+            .and_then(Option::as_ref)
+            .and_then(|t| t.tiles.as_ref())
+            .map_or(0, |tiles| tiles.first())
+    }
+
+    pub(crate) fn activate_tiles(
+        &self,
+        host: &crate::host::Host,
+        list: &ID3D12GraphicsCommandList,
+    ) {
+        if self.first_tiled != 0
+            && let Some(Some(t)) = self.made.get()
+            && let Some(tiles) = &t.tiles
+        {
+            tiles.activate(host, &t.resource, list);
+        }
     }
 
     /// The host had no memory for it (it never will).
@@ -746,9 +795,10 @@ impl Hosted {
 impl Drop for Hosted {
     fn drop(&mut self) {
         // (One that left before any needed it was never made.)
-        let Some(Some((texture, bytes))) = self.made.take() else {
+        let Some(Some(texture)) = self.made.take() else {
             return;
         };
+        let bytes = texture.bytes;
         ALIVE[0].fetch_sub(1, Relaxed);
         ALIVE[1].fetch_sub(bytes, Relaxed);
         let by = &ALIVE_BY[size_class(bytes)];
@@ -756,7 +806,11 @@ impl Drop for Hosted {
         by[1].fetch_sub(bytes, Relaxed);
         RETIRED[self.kind].fetch_add(1, Relaxed);
         // A running submission may still read it.
-        crate::host::retire(texture);
+        if texture.tiles.is_some() {
+            crate::host::retire(texture);
+        } else {
+            crate::host::retire(texture.resource);
+        }
     }
 }
 
@@ -6224,5 +6278,87 @@ mod tests {
             .tile(&mut written, 0, 0, &upload, 512, 32 * 512)
             .unwrap();
         assert!(written == source);
+    }
+}
+
+// In an isolated process, so the first handle and its retirement own the device.
+#[cfg(test)]
+pub(crate) fn legacy_bc7_tail() -> Arc<Shape> {
+    // Isolated test process. Simulate only the adapter capability, then
+    // use the ordinary handle layout and resource creation path.
+    UNALIGNED_BLOCKS.set(false).unwrap();
+    let key = bc7_handle_shape(0, 0).desc;
+    let aligned = handle_shape(&key, 9).unwrap();
+    assert_eq!(aligned.levels(), (9, 9));
+    let compact = Hosted::for_handle(&aligned).unwrap();
+    compact.texture(Maker::Thread).unwrap();
+    assert!(!compact.test_tiled());
+    let tail = handle_shape(&key, 10).unwrap();
+    assert_eq!(tail.levels(), (0, 10));
+    tail
+}
+
+#[cfg(test)]
+pub(crate) fn bc7_handle_shape(base: u32, held: u32) -> Shape {
+    // 2048 square, 12 levels. Force the full-sized host fallback even on
+    // drivers supporting non-block-aligned top levels.
+    let key = [3, 0, 0, 0, 2048, 0, 2048, 1 | (12 << 16), 98, 1, 0, 0, 0, 0];
+    let mut shape = make_shape(&key, held, true).unwrap();
+    shape.base = base;
+    shape.levels = 12 - base;
+    shape.desc = crate::resource::placed_desc_from(&key, base, 12);
+    shape
+}
+
+#[test]
+#[ignore = "isolated D3D12 host with JAXE_MIP_TILES=1"]
+fn complete_and_compact_handles_keep_placed_storage() {
+    assert!(crate::host::mip_tiles::enabled());
+    for (base, held) in [(0, 0), (1, 1)] {
+        let shape = bc7_handle_shape(base, held);
+        let t = Hosted::for_handle(&shape).unwrap();
+        let res = t.texture(Maker::Thread).unwrap();
+        // SAFETY: the handle keeps the host texture alive.
+        let desc = unsafe { res.GetDesc() };
+        assert_eq!(desc.Width, 2048 >> base);
+        assert!(!t.test_tiled(), "unexpected tiling for {base}/{held}");
+        assert_eq!(desc.Layout, D3D12_TEXTURE_LAYOUT_UNKNOWN);
+    }
+}
+
+#[cfg(test)]
+impl Hosted {
+    pub(crate) fn test_tiled(&self) -> bool {
+        self.made
+            .get()
+            .and_then(Option::as_ref)
+            .is_some_and(|t| t.tiles.is_some())
+    }
+}
+
+#[test]
+#[ignore = "isolated D3D12 host with JAXE_MIP_TILES=1"]
+fn native_shape_selects_tiles_only_for_a_missing_host_prefix() {
+    assert!(crate::host::mip_tiles::enabled());
+    let key = bc7_handle_shape(0, 0).desc;
+    for held in [0, 1, 6, 9, 10, 11] {
+        let shape = handle_shape(&key, held).unwrap();
+        let texture = Hosted::for_handle(&shape).unwrap();
+        let res = texture.texture(Maker::Slot).unwrap();
+        let (base, first) = shape.levels();
+        // SAFETY: the test holds the live host texture.
+        let width = unsafe { res.GetDesc().Width };
+        eprintln!(
+            "native BC7 requested={held} host_base={base} width={width} pooled={} bytes={}",
+            texture.test_tiled(),
+            texture.bytes().unwrap()
+        );
+        assert_eq!(width, 2048 >> base);
+        assert_eq!(first, held);
+        if base == held {
+            assert!(!texture.test_tiled());
+        } else {
+            assert_eq!(texture.first_backed(), held - base);
+        }
     }
 }

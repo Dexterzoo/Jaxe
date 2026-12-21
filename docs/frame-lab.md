@@ -24,6 +24,10 @@ The order of `stages_us` is defined by [submitzones.rs](../crates/jaxe-gpu/src/s
 - During ordinary FSR gameplay, three consistent windows of 300 eligible frames can suggest a 0.05 scale adjustment. The default target is 60 FPS. Change it with `JAXE_FSR_TARGET_FPS` from 24 through 360. Advice goes to the log and, when available, `fsr-recommendation.txt` under the launcher directory. Advice does not change settings or impose a frame limit. Drive benchmarks skip recommendations.
 - Regenerate [runtime-switches.md](runtime-switches.md) with `python tools/switch_index.py` and check for drift with `python tools/switch_index.py --check`.
 
+## Experimental texture allocation
+
+See [physical allocation for incomplete mip chains](hybrid-mip-allocation.md) for the opt-in allocator, memory counters and device checks.
+
 ## Verifying the tools
 
 Run `python -B tools/test_frame_lab.py` for archive validation and draw matching. With a release build and its matching extracted shader directory, run `pwsh -NoProfile -STA -File tools/test_launcher_shaders.ps1 -Engine target/release/jaxe.exe -Pack <path-to-shader-replace>`. The test copies the engine and shaders into a disposable folder, simulates a release download and checks the actual active pack after installation, rollback and a bad digest. The restart tests in `tools/test_launcher_releases.ps1` also use disposable fixtures.

@@ -8,6 +8,7 @@
 
 #[cfg(test)]
 mod diagnostic_tests;
+pub(crate) mod mip_tiles;
 pub(crate) mod hitches;
 
 /// `JAXE_SEND_AS_PREPARED`: a submission's lists go to the queue in groups, each once
@@ -10248,6 +10249,7 @@ impl Host {
                         let t_f = std::time::Instant::now();
                         let was_made = hosted.made().is_some();
                         let texture = hosted.texture(crate::texevents::Maker::Drain)?.clone();
+                        hosted.activate_tiles(self, &list);
                         mips_find_us += t_f.elapsed().as_micros() as u64;
                         if !was_made {
                             mips_created += 1;
