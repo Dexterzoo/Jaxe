@@ -47,6 +47,7 @@ mod registry;
 pub mod runtime;
 pub mod screenfx;
 pub mod settings;
+mod snapgun;
 pub mod switch;
 
 pub use host::HostPolicy;
