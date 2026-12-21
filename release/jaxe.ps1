@@ -392,6 +392,7 @@ function Get-Hardware {
 
 $Defaults = [ordered]@{
     ShaderOptimizer = 'Auto'
+    FlickerProtection = 'Auto'; FlickerSaved = ''
     CameraFov = 'Default'
     UploadMode = 'Auto'; DirectObjects = 'Auto'; DirectPieces = 'Off'; UploadReserve = 'Off'
     LensEffects = 'Native'; StarburstStrength = '100%'; GhostStrength = '100%'
@@ -479,6 +480,7 @@ function Load-Settings {
         if ($s.ProfileRules -ne 'Updated') { $s.ProfileRules = 'Classic' }
     }
     if ($s.Contains('Language')) { $s['Language'] = ([string]$s['Language'] -replace '\s*\([^)]+\)$', '') }
+    if ($s.FlickerProtection -notin 'Auto','Off','Aggressive') { $s.FlickerProtection = 'Auto' }
     # Read profiles saved by the single-selector preview too. Keep the two
     # established keys on disk so Auto can retain its numeric height limit.
     if ($LinkedUw.Contains("$($s.Resolution)") -and $s.Resolution -ne 'Off') {
@@ -1918,6 +1920,11 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # directory owns its own variants. Never reinterpret the RX 6000 package.
     # Allow for the extra 1.3 GB measured on the RX 9070 XT.
     $lightingAvailable = $hw.IsAMD -and !$oldEngine -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_SHADER_REPLACE')
+    # RX 6000 Auto uses the current engine with its own bundled shaders.
+    # It supports shadow settings, even though the separate lighting fix is unavailable.
+    $flickerEngine = if ($lightingAvailable) { 'newest' }
+        elseif ($hw.IsAMD -and $rxPackage -and !$oldEngine -and !$script:IrradianceLimit -and
+            $extra.JAXE_SHADER_REPLACE -eq (Join-Path $Bin 'shader-replace-rx6000')) { 'newest-rx6000' }
     # 2026-12-18: off by default on every card (it costs frames and VRAM); Fixes > Lighting turns it on.
     $lightingDefault = $false
     $wanted = if ($extra.Contains('JAXE_RADEON_LIGHTING')) { $extra.JAXE_RADEON_LIGHTING -eq '1' } else { $lightingDefault }
@@ -2042,6 +2049,7 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     }
     $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; Opti = $opti; AmdNr = $amdnr
         FirstDred = $firstDred; CaptureOnce = $captureOnce; CpuPolicy = $cpuPolicy
+        FlickerEngine = $flickerEngine
         LightingAvailable = $lightingAvailable; LightingDefault = $lightingDefault; LightingConflicts = $lightingConflicts }
     Set-FrameGenKey $l
     $l
@@ -2097,7 +2105,7 @@ function Sync-FromGameNow {
     $file = Join-Path $dir 'settings.ini'; $wroteFile = Join-Path $dir 'launcher-wrote.ini'
     if (-not (Test-Path -LiteralPath $file) -or -not (Test-Path -LiteralPath $wroteFile)) { return $false }
     $inFile = @{}; $wrote = @{}
-    foreach ($line in [IO.File]::ReadAllLines($file)) { if ($line -match '^[ \t]*(upscaler_mode|fsr_version|frame_gen|resolution|ultrawide|fov_scale|display_mode|frame_rate|anti_lag|upscaler_sharpening|lens_flare_intensity|reflection_quality|full_size_glass|full_size_water)[ \t]*=[ \t]*(.*?)[ \t]*$') { $inFile[$Matches[1]] = $Matches[2] } }
+    foreach ($line in [IO.File]::ReadAllLines($file)) { if ($line -match '^[ \t]*(upscaler_mode|fsr_version|frame_gen|resolution|ultrawide|fov_scale|display_mode|frame_rate|anti_lag|upscaler_sharpening|lens_flare_intensity|directional_shadow_quality|rt_directional_shadows|rt_dynamic_shadows|global_illumination_quality|reflection_quality|full_size_glass|full_size_water)[ \t]*=[ \t]*(.*?)[ \t]*$') { $inFile[$Matches[1]] = $Matches[2] } }
     foreach ($line in [IO.File]::ReadAllLines($wroteFile)) { if ($line -match '^(\w+)=(.*)$') { $wrote[$Matches[1]] = $Matches[2] } }
     # The launcher's picks as its window shows them (a pick changed there and not yet played counts as changed).
     if ($boxes) { try { Read-Form } catch { } }
@@ -2107,7 +2115,12 @@ function Sync-FromGameNow {
     $sharpMap = @{}
     foreach ($v in $LinkedSharpening) { $sharpMap[$v] = $v }
     $layerMap = @{ Profile = 'default'; off = 'off'; on = 'on' }
+    $shadowMap = @{ Profile = 'default'; low = 'low'; medium = 'medium'; high = 'high' }
     $links = @(
+        @{ Key = 'directional_shadow_quality'; Pick = 'D_directional_shadow_quality'; Map = $shadowMap },
+        @{ Key = 'rt_directional_shadows'; Pick = 'D_rt_directional_shadows'; Map = $shadowMap },
+        @{ Key = 'rt_dynamic_shadows'; Pick = 'D_rt_dynamic_shadows'; Map = $layerMap },
+        @{ Key = 'global_illumination_quality'; Pick = 'D_global_illumination_quality'; Map = $shadowMap },
         @{ Key = 'reflection_quality'; Pick = 'D_reflection_quality'
            Map = @{ Profile = 'default'; low = 'low'; medium = 'medium'; high = 'high'; ultra = 'ultra' } },
         @{ Key = 'full_size_glass'; Pick = 'D_full_size_glass'; Map = $layerMap },
@@ -2124,7 +2137,7 @@ function Sync-FromGameNow {
         @{ Key = 'frame_rate'; Pick = 'FrameRate'; Map = $LinkedRate },
         @{ Key = 'anti_lag'; Pick = 'AntiLag'; Map = $LinkedAntiLag })
     $taken = $false
-    $sharpChanged = $false
+    $adopted = @{}
     # The single Resolution row owns both saved picks. A new launcher
     # selection wins over older F10 edits to either part of the pair.
     $displayEdited = ($wrote.ContainsKey('pick_Resolution') -and $s.Resolution -ne $wrote.pick_Resolution) -or
@@ -2139,6 +2152,9 @@ function Sync-FromGameNow {
         # another size from run to run, which made an F10 resolution never stick: back to the monitor's 4K).
         $pk = "pick_$($ln.Pick)"
         $launcherSame = if ($wrote.ContainsKey($pk)) { "$($s[$ln.Pick])" -eq $wrote[$pk] } else { "$($now[$k])" -eq $wrote[$k] }
+        if ($k -in 'directional_shadow_quality','rt_directional_shadows','rt_dynamic_shadows','global_illumination_quality' -and $wrote.ContainsKey($pk)) {
+            $launcherSame = (Remove-Star $s[$ln.Pick]) -eq (Remove-Star $wrote[$pk])
+        }
         # Earlier builds wrote the old profile at 50% without a pick marker.
         if ($k -eq 'lens_flare_intensity' -and !$wrote.ContainsKey($pk) -and $s[$ln.Pick] -eq 'Profile') { $launcherSame = $true }
         if ($f10 -eq $wrote[$k] -or -not $launcherSame) { continue }
@@ -2159,20 +2175,21 @@ function Sync-FromGameNow {
             elseif ($k -eq 'resolution' -and $f10 -eq 'default') { 'Game' }
             else { @($ln.Map.Keys | Where-Object { $ln.Map[$_] -eq $f10 })[0] }
         if (-not $pick) { continue }
-        if ($k -eq 'upscaler_sharpening') { $sharpChanged = $true }
+        if ($k -in 'upscaler_sharpening','directional_shadow_quality','rt_directional_shadows','rt_dynamic_shadows','global_illumination_quality') {
+            $adopted[$k] = $inFile[$k]
+            $adopted["pick_$($ln.Pick)"] = $pick
+        }
         $s[$ln.Pick] = $pick; $taken = $true
         if ($ln.Pick -eq 'Ultrawide' -and $boxes -and $boxes.Contains('Resolution')) { Set-Val 'Resolution' }
         elseif ($boxes -and $boxes.Contains($ln.Pick)) { Set-Val $ln.Pick }
     }
     if ($taken) {
         Save-Settings $s
-        if ($sharpChanged) {
-            # A second F10 edit before Play must compare against the last imported value.
-            # Leave every other setting's last-write markers untouched.
-            $lines = [IO.File]::ReadAllLines($wroteFile) -notmatch '^(pick_D_)?upscaler_sharpening='
+        if ($adopted.Count) {
+            # Remember each adopted choice for a further F10 edit before the next launch.
+            $lines = [IO.File]::ReadAllLines($wroteFile) | Where-Object { !$adopted.ContainsKey(($_ -split '=', 2)[0]) }
             [IO.File]::WriteAllLines($wroteFile, [string[]](@($lines) + @(
-                "upscaler_sharpening=$($inFile.upscaler_sharpening)"
-                "pick_D_upscaler_sharpening=$($s.D_upscaler_sharpening)")))
+                $adopted.Keys | ForEach-Object { "$_=$($adopted[$_])" })))
         }
         try { Show-Tier } catch { }
     }
@@ -2224,7 +2241,7 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
             $wrote[$k] -in 'full','1 level down' -and $game[$k] -in 'full','1 level down') {
             $take = $inFile -ne $wrote[$k]
         }
-        if (($layer -or $k -in 'reflection_quality','texture_detail') -and $wrote.ContainsKey("pick_$d") -and $s[$d] -ne $wrote["pick_$d"]) {
+        if (($layer -or $k -in 'reflection_quality','texture_detail','directional_shadow_quality','rt_directional_shadows','rt_dynamic_shadows','global_illumination_quality') -and $wrote.ContainsKey("pick_$d") -and (Remove-Star $s[$d]) -ne (Remove-Star $wrote["pick_$d"])) {
             $take = $false
         }
         if ($layer) {
@@ -2279,7 +2296,7 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
             $flareStamp = if ($game.Contains('lens_flare_intensity')) { "pick_D_lens_flare_intensity=$($s.D_lens_flare_intensity)" }
                 else { foreach ($k in 'lens_flare_intensity','pick_D_lens_flare_intensity') { if ($wrote.ContainsKey($k)) { "$k=$($wrote[$k])" } } }
             [IO.File]::WriteAllLines($wroteFile, [string[]](@($flareStamp | Where-Object { $_ }) + @($game.Keys | ForEach-Object { "$_=$($game[$_])" }) +
-                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'CameraFov', 'Window', 'FrameRate', 'AntiLag', 'D_upscaler_sharpening', 'D_texture_detail', 'D_reflection_quality', 'D_full_size_glass', 'D_full_size_water' | ForEach-Object { "pick_$_=$($s[$_])" })))
+                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'CameraFov', 'Window', 'FrameRate', 'AntiLag', 'D_upscaler_sharpening', 'D_texture_detail', 'D_reflection_quality', 'D_full_size_glass', 'D_full_size_water', 'D_directional_shadow_quality', 'D_rt_directional_shadows', 'D_rt_dynamic_shadows', 'D_global_illumination_quality' | ForEach-Object { "pick_$_=$($s[$_])" })))
             break
         } catch { if ($try -eq 5) { throw }; Start-Sleep -Milliseconds 200 }
     }
@@ -4399,6 +4416,58 @@ function Test-DualSense {
         return [bool](Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match $pattern } | Select-Object -First 1)
     }
 }
+# Trial values belong to the next normal Play only. Keep the saved Detail choices
+# intact, including a manual sun override when the player tests a reset.
+function Get-FlickerPlan($hw, $s, $launch) {
+    if (!$launch.FlickerEngine -or $launch.Env.JAXE_RADEON_LIGHTING -eq '1' -or
+        $hw.Gen -notin 'RDNA2','RDNA3','RDNA3.5','RDNA4' -or !$hw.Gpu -or
+        $launch.Cmd[1] -notin 'series-x','ps5-pro' -or $s.Contains('_Bench')) { return }
+    $pro = $launch.Cmd[1] -eq 'ps5-pro'
+    $sun = Remove-Star $s.D_rt_directional_shadows
+    $manual = $sun -ne 'Profile'
+    $changes = @{}
+    if ($manual) {
+        # Only an explicit test or a confirmed result may release a manual pick.
+        $action = 'reset'
+        $changes.rt_directional_shadows = 'default'
+    } elseif ($pro) {
+        $action = 'sun'
+        $changes.rt_directional_shadows = 'low'
+        # Mirror the RX 6000/7000 sun rule without changing the Pro console,
+        # GI, BVH or an explicit regular Shadows choice.
+        if ($hw.Gen -in 'RDNA2','RDNA3','RDNA3.5' -and (Remove-Star $s.D_directional_shadow_quality) -eq 'Profile') {
+            $action = 'both'
+            $changes.directional_shadow_quality = 'medium'
+        }
+    } elseif ((Remove-Star $s.D_rt_dynamic_shadows) -eq 'Profile') {
+        # Series X already owns the sun value. Isolate moving shadows instead.
+        $action = 'moving'
+        $changes.rt_dynamic_shadows = 'off'
+    } else { return }
+
+    # Only the current engine with bundled shaders is eligible. A different
+    # adapter, console or sun choice must not inherit the previous experiment.
+    $gpu = $hw.Gpu -replace '[^a-zA-Z0-9]', ''
+    if (!$gpu) { return }
+    $key = "v1-$gpu-$($hw.Gen)-$($hw.VramGB)-$($launch.FlickerEngine)-$($launch.Cmd[1])-$action-$sun"
+    $state = 'base'
+    if ($s.FlickerProtection -in 'Auto','Aggressive') {
+        if ($key -in ($s.FlickerSaved -split ';')) { $state = 'saved' }
+        elseif ($script:flickerTrial -eq $key) { $state = 'trial' }
+        elseif ($s.FlickerProtection -eq 'Aggressive' -and !$manual) { $state = 'aggressive' }
+    } else { $state = 'off' }
+    [pscustomobject]@{ Key = $key; Action = $action; Changes = $changes; State = $state }
+}
+
+function Set-FlickerPlan($hw, $s, $launch) {
+    $plan = Get-FlickerPlan $hw $s $launch
+    if (!$plan -or $plan.State -eq 'off') { return }
+    if ($plan.State -ne 'base') {
+        foreach ($k in $plan.Changes.Keys) { $launch.Game[$k] = $plan.Changes[$k] }
+    }
+    "shadowTest=$($plan.Key) $($plan.State)"
+}
+
 function Start-Game($s, $hw, [string]$TuneInput) {
     # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
     if ($script:bgBusy) { return }
@@ -4593,6 +4662,10 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     $hasFlare = Test-FlareEngine $Exe
     if (!$hasFlare) { $l.Game.Remove('lens_flare_intensity') }
     $settingsRoot = if ($s.Contains('_Bench')) { $l.Env.JAXE_DATA_DIR } else { $DataRoot }
+    $shadowTest = if (!$TuneInput -and !$s.Contains('_Bench') -and !$script:Rx6700Test -and
+        !$script:MeshGuardTest -and !$script:MeshLaneTest -and !$script:IrradianceLimit) {
+        Set-FlickerPlan $hw $s $l
+    }
     Set-GameSettings $l.Game -TuneStep:([bool]$TuneInput) -SettingsRoot $settingsRoot
     if (!$s.Contains('_Bench') -and $l.Env.JAXE_DATA_DIR -and $TitleId) {
         Copy-Item -LiteralPath (Join-Path $DataRoot "$TitleId\settings.ini") -Destination (Join-Path $l.Env.JAXE_DATA_DIR "$TitleId\settings.ini") -Force -ErrorAction SilentlyContinue
@@ -4622,6 +4695,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     @("$($hw.Cpu) | $($hw.Threads) threads | $($hw.RamGB) GB RAM | $($hw.Gpu) $($hw.Gen) $($hw.VramGB) GB", $l.Summary,
         "cpuPolicy=$($l.CpuPolicy) vendor=$($hw.CpuVendor) cores=$($hw.CpuLayout.Cores) fastest=$($hw.CpuLayout.Fast) fastThreads=$($hw.CpuLayout.FastThreads) classes=$($hw.CpuLayout.Classes)",
         "engine=$Exe sha256=$engineHash rxStamp=$rxStamp flareControl=$hasFlare", "shaderDirectory=$shaderPath", "command: $($l.Cmd -join ' ')") +
+        @($shadowTest | Where-Object { $_ }) +
         ($l.Game.GetEnumerator() | Sort-Object Name | ForEach-Object { "game: $($_.Name) = $($_.Value)" }) +
         (Get-ChildItem env: | Where-Object Name -match '^JAXE_' | Sort-Object Name | ForEach-Object {
             # Keep the actual launch environment intact. Only log diagnostic values.
@@ -4646,6 +4720,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     # The log is the engine's output (stdout and stderr), as the reference launcher kept it.
     $gameProcess = Start-Process -FilePath $Exe -WorkingDirectory $Root -ArgumentList $a -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
     if (!$gameProcess) { return }
+    if ($shadowTest -like '* trial') { $script:flickerTrial = $null }
     # Windows PowerShell 5.1 can lose ExitCode if the handle is first requested after exit.
     try { [void]$gameProcess.Handle } catch { Write-Verbose $_ }
     $gameProcess | Add-Member -NotePropertyName JaxeRunLog -NotePropertyValue "$log.err"
@@ -6362,6 +6437,26 @@ function Get-LangKey($v) { return [string](([string]$v) -replace '\s*\([^)]+\)$'
 function Get-LangLabel($v) { $k = Get-LangKey $v; if ($script:LangShow.Contains($k)) { return [string]$script:LangShow[$k] }; return [string]$v }
 $i18n = @{}
 $i18n['English'] = @{
+    'shadow.title' = 'Flicker protection'
+    'shadow.Auto' = 'Auto'
+    'shadow.Off' = 'Off'
+    'shadow.Aggressive' = 'Aggressive'
+    'shadow.try' = 'Try next game'
+    'shadow.keep' = 'Keep for this setup'
+    'shadow.cancel' = 'Cancel test'
+    'shadow.undo' = 'Undo'
+    'shadow.disabled' = 'No tests or saved changes will apply.'
+    'shadow.unavailable' = 'Use Series X or PS5 Pro on the current Radeon engine with bundled shaders. Check manual shadow settings and turn off Radeon lighting before testing.'
+    'shadow.base' = 'Auto suggests a test after repeated flashes. Aggressive applies the experiment on every eligible launch.'
+    'shadow.detected' = 'Possible flicker in the last game.'
+    'shadow.tested' = 'Did the test help? Keep it or play again with your original settings.'
+    'shadow.trial' = 'Next game only. Your saved settings stay intact.'
+    'shadow.saved' = 'Saved for this GPU, engine and console profile.'
+    'shadow.forcing' = 'Experimental change active on every eligible launch.'
+    'shadow.reset' = 'Test the profile''s RT sun shadows instead of your manual value. Requires approval.'
+    'shadow.sun' = 'PS5 Pro with Low RT sun shadows.'
+    'shadow.both' = 'PS5 Pro with Medium sun shadows and Low RT sun shadows.'
+    'shadow.moving' = 'Test with RT moving shadows off. Moving objects may lose shadows.'
     'nav.Play' = 'Play'; 'nav.Fixes' = 'Fixes'; 'nav.Graphics' = 'Graphics'; 'nav.Detail' = 'Detail'; 'nav.Neural' = 'Neural Rendering'; 'nav.Frame warp' = 'Frame warp'; 'nav.Frame generation' = 'Frame generation'; 'nav.Controls' = 'Controls'; 'nav.Mods' = 'Mods'; 'nav.System' = 'System'; 'nav.Tools' = 'Tools'; 'nav.Changelog' = 'Changelog'
     'btn.play' = 'PLAY - F5'; 'btn.resetTab' = 'Reset tab'; 'btn.controls' = '? Controls'; 'btn.switches' = 'Switches'
     'footer.launchWith' = 'LAUNCH WITH'; 'footer.tweak' = 'custom tweak'; 'footer.tweaks' = 'custom tweaks'
@@ -6389,6 +6484,26 @@ $i18n[$LangZhS] = @{}; $i18n[$LangZhT] = @{}; $i18n[$LangKo] = @{}; $i18n[$LangJ
 $i18n[$LangTr] = @{}
 # Espanol: key|text lines, ASCII-safe (\uXXXX escapes, \n = new line). Anything not listed falls back to English.
 $esData = @'
+shadow.title|Protecci\u00f3n contra parpadeos
+shadow.Auto|Auto
+shadow.Off|Desactivada
+shadow.Aggressive|Agresiva
+shadow.try|Probar en la pr\u00f3xima partida
+shadow.keep|Guardar para esta configuraci\u00f3n
+shadow.cancel|Cancelar prueba
+shadow.undo|Deshacer
+shadow.disabled|No se aplicar\u00e1n pruebas ni cambios guardados.
+shadow.unavailable|Usa Series X o PS5 Pro en el motor actual para Radeon con los shaders incluidos. Revisa las sombras manuales y desactiva la iluminaci\u00f3n Radeon.
+shadow.base|Auto sugiere una prueba tras varios destellos. Agresiva aplica la prueba en cada inicio compatible.
+shadow.detected|Posible parpadeo en la \u00faltima partida.
+shadow.tested|\u00bfFuncion\u00f3? Guarda el cambio o vuelve a jugar con los ajustes originales.
+shadow.trial|Solo para la pr\u00f3xima partida. Se conservan tus ajustes.
+shadow.saved|Guardado para esta GPU, motor y perfil de consola.
+shadow.forcing|Cambio experimental activo en cada inicio compatible.
+shadow.reset|Probar las sombras solares RT del perfil en vez del valor manual. Requiere aprobaci\u00f3n.
+shadow.sun|PS5 Pro con sombras solares RT bajas.
+shadow.both|PS5 Pro con sombras solares medias y sombras solares RT bajas.
+shadow.moving|Probar sin sombras RT de objetos en movimiento. Pueden perder sus sombras.
 msg.enhancedBarriers|Jaxe requiere barreras mejoradas de Direct3D 12. Actualiza el controlador gr\u00e1fico o selecciona una GPU compatible y reinicia Jaxe.
 nav.Play|Jugar
 nav.Graphics|Gr\u00e1ficos
@@ -6754,6 +6869,26 @@ msg.launchInfoCopied|\u00a1Informaci\u00f3n de inicio copiada al portapapeles!
 foreach ($esLn in ($esData -split "`r?`n")) { if ($esLn -match '^([^|]+)\|(.*)$') { $i18n[$LangEs][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Francais (complete: core UI, help texts, Tools, dialogs, guides, switches and changelog).
 $frData = @'
+shadow.title|Protection contre le scintillement
+shadow.Auto|Auto
+shadow.Off|D\u00e9sactiv\u00e9e
+shadow.Aggressive|Agressive
+shadow.try|Tester \u00e0 la prochaine partie
+shadow.keep|Garder pour cette configuration
+shadow.cancel|Annuler le test
+shadow.undo|R\u00e9tablir
+shadow.disabled|Aucun test ou r\u00e9glage enregistr\u00e9 ne sera appliqu\u00e9.
+shadow.unavailable|Utilisez Series X ou PS5 Pro sur le moteur actuel avec les shaders fournis. V\u00e9rifiez les ombres manuelles et d\u00e9sactivez l\u2019\u00e9clairage Radeon.
+shadow.base|Auto propose un test apr\u00e8s plusieurs \u00e9clairs. Le mode agressif le lance \u00e0 chaque d\u00e9marrage compatible.
+shadow.detected|Scintillement possible lors de la derni\u00e8re partie.
+shadow.tested|Le test a aid\u00e9 ? Gardez ce r\u00e9glage ou rejouez avec les r\u00e9glages initiaux.
+shadow.trial|Prochaine partie uniquement. Vos r\u00e9glages restent enregistr\u00e9s.
+shadow.saved|Enregistr\u00e9 pour ce GPU, ce moteur et ce profil de console.
+shadow.forcing|Modification exp\u00e9rimentale active \u00e0 chaque d\u00e9marrage compatible.
+shadow.reset|Tester les ombres solaires RT du profil \u00e0 la place du choix manuel. Accord requis.
+shadow.sun|PS5 Pro avec ombres solaires RT basses.
+shadow.both|PS5 Pro avec ombres solaires moyennes et ombres solaires RT basses.
+shadow.moving|Tester sans ombres RT des objets mobiles. Ils peuvent perdre leurs ombres.
 msg.enhancedBarriers|Jaxe n\u00e9cessite les barri\u00e8res am\u00e9lior\u00e9es de Direct3D 12. Mettez \u00e0 jour le pilote graphique ou s\u00e9lectionnez un GPU compatible, puis relancez Jaxe.
 nav.Play|Jouer
 nav.Graphics|Graphismes
@@ -7118,6 +7253,26 @@ msg.launchInfoCopied|Infos de lancement copi\u00e9es dans le presse-papiers !
 foreach ($frLn in ($frData -split "`r?`n")) { if ($frLn -match '^([^|]+)\|(.*)$') { $i18n[$LangFr][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Portugues (first half: core UI; help texts, Tools, guides, changelog fall back to English until Part 2).
 $ptData = @'
+shadow.title|Prote\u00e7\u00e3o contra cintila\u00e7\u00e3o
+shadow.Auto|Auto
+shadow.Off|Desativada
+shadow.Aggressive|Agressiva
+shadow.try|Testar na pr\u00f3xima partida
+shadow.keep|Salvar para esta configura\u00e7\u00e3o
+shadow.cancel|Cancelar teste
+shadow.undo|Desfazer
+shadow.disabled|Nenhum teste ou ajuste salvo ser\u00e1 aplicado.
+shadow.unavailable|Use Series X ou PS5 Pro no motor atual com os shaders inclu\u00eddos. Confira as sombras manuais e desative a ilumina\u00e7\u00e3o Radeon.
+shadow.base|Auto sugere um teste ap\u00f3s v\u00e1rios clar\u00f5es. Agressiva aplica o teste em cada inicializa\u00e7\u00e3o compat\u00edvel.
+shadow.detected|Poss\u00edvel cintila\u00e7\u00e3o na \u00faltima partida.
+shadow.tested|O teste ajudou? Salve ou jogue novamente com os ajustes originais.
+shadow.trial|S\u00f3 na pr\u00f3xima partida. Seus ajustes ser\u00e3o mantidos.
+shadow.saved|Salvo para esta GPU, motor e perfil de console.
+shadow.forcing|Altera\u00e7\u00e3o experimental ativa a cada inicializa\u00e7\u00e3o compat\u00edvel.
+shadow.reset|Testar as sombras solares RT do perfil no lugar do valor manual. Requer aprova\u00e7\u00e3o.
+shadow.sun|PS5 Pro com sombras solares RT baixas.
+shadow.both|PS5 Pro com sombras solares m\u00e9dias e sombras solares RT baixas.
+shadow.moving|Testar sem sombras RT de objetos em movimento. Eles podem perder as sombras.
 msg.enhancedBarriers|O Jaxe requer barreiras avan\u00e7adas do Direct3D 12. Atualize o driver de v\u00eddeo ou selecione uma GPU compat\u00edvel e reinicie o Jaxe.
 nav.Play|Jogar
 nav.Graphics|Gr\u00e1ficos
@@ -7482,6 +7637,26 @@ msg.launchInfoCopied|Informa\u00e7\u00f5es de in\u00edcio copiadas para a \u00e1
 foreach ($ptLn in ($ptData -split "`r?`n")) { if ($ptLn -match '^([^|]+)\|(.*)$') { $i18n[$LangPt][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Chinese Part 1 (core UI): Simplified and Traditional. Help texts, Tools, guides, switches and changelog fall back to English until Part 2.
 $ZhSData = @'
+shadow.title|\u95ea\u70c1\u4fdd\u62a4
+shadow.Auto|\u81ea\u52a8
+shadow.Off|\u5173\u95ed
+shadow.Aggressive|\u5f3a\u529b
+shadow.try|\u4e0b\u6b21\u542f\u52a8\u65f6\u6d4b\u8bd5
+shadow.keep|\u4e3a\u6b64\u914d\u7f6e\u4fdd\u7559
+shadow.cancel|\u53d6\u6d88\u6d4b\u8bd5
+shadow.undo|\u64a4\u9500
+shadow.disabled|\u4e0d\u5e94\u7528\u6d4b\u8bd5\u6216\u5df2\u4fdd\u5b58\u7684\u66f4\u6539\u3002
+shadow.unavailable|\u8bf7\u4f7f\u7528\u5f53\u524d\u5f15\u64ce\u3001\u5185\u7f6e\u7740\u8272\u5668\u548c Series X \u6216 PS5 Pro\u3002\u68c0\u67e5\u624b\u52a8\u9634\u5f71\u8bbe\u7f6e\u5e76\u5173\u95ed Radeon \u5149\u7167\u3002
+shadow.base|\u81ea\u52a8\u6a21\u5f0f\u5728\u53cd\u590d\u95ea\u70c1\u540e\u5efa\u8bae\u6d4b\u8bd5\u3002\u5f3a\u529b\u6a21\u5f0f\u5728\u6bcf\u6b21\u7b26\u5408\u6761\u4ef6\u7684\u542f\u52a8\u65f6\u5e94\u7528\u6d4b\u8bd5\u3002
+shadow.detected|\u4e0a\u6b21\u6e38\u620f\u53ef\u80fd\u51fa\u73b0\u95ea\u70c1\u3002
+shadow.tested|\u6d4b\u8bd5\u6709\u6548\u5417\uff1f\u53ef\u4fdd\u7559\u66f4\u6539\uff0c\u6216\u6309\u539f\u8bbe\u7f6e\u518d\u6b21\u542f\u52a8\u3002
+shadow.trial|\u4ec5\u7528\u4e8e\u4e0b\u6b21\u542f\u52a8\uff0c\u4fdd\u7559\u539f\u8bbe\u7f6e\u3002
+shadow.saved|\u5df2\u4e3a\u6b64\u663e\u5361\u3001\u5f15\u64ce\u548c\u4e3b\u673a\u914d\u7f6e\u4fdd\u5b58\u3002
+shadow.forcing|\u6bcf\u6b21\u7b26\u5408\u6761\u4ef6\u7684\u542f\u52a8\u90fd\u4f1a\u5e94\u7528\u5b9e\u9a8c\u6027\u66f4\u6539\u3002
+shadow.reset|\u6d4b\u8bd5\u914d\u7f6e\u4e2d\u7684\u5149\u8ffd\u9633\u5149\u9634\u5f71\uff0c\u4ee3\u66ff\u624b\u52a8\u503c\u3002\u9700\u8981\u786e\u8ba4\u3002
+shadow.sun|PS5 Pro \u4f7f\u7528\u4f4e\u8d28\u91cf\u5149\u8ffd\u9633\u5149\u9634\u5f71\u3002
+shadow.both|PS5 Pro \u4f7f\u7528\u4e2d\u7b49\u9633\u5149\u9634\u5f71\u548c\u4f4e\u8d28\u91cf\u5149\u8ffd\u9633\u5149\u9634\u5f71\u3002
+shadow.moving|\u6d4b\u8bd5\u5173\u95ed\u79fb\u52a8\u7269\u4f53\u7684\u5149\u8ffd\u9634\u5f71\u3002\u79fb\u52a8\u7269\u4f53\u53ef\u80fd\u5931\u53bb\u9634\u5f71\u3002
 msg.enhancedBarriers|Jaxe \u9700\u8981 Direct3D 12 \u589e\u5f3a\u5c4f\u969c\u3002\u8bf7\u66f4\u65b0\u663e\u5361\u9a71\u52a8\u7a0b\u5e8f\u6216\u9009\u62e9\u517c\u5bb9\u7684\u663e\u5361\uff0c\u7136\u540e\u91cd\u65b0\u542f\u52a8 Jaxe\u3002
 nav.Play|\u5f00\u59cb
 nav.Graphics|\u56fe\u5f62
@@ -7849,6 +8024,26 @@ msg.launchInfoCopied|\u542f\u52a8\u4fe1\u606f\u5df2\u590d\u5236\u5230\u526a\u8d3
 '@
 foreach ($ZhSP2Ln in ($ZhSP2Data -split "`r?`n")) { if ($ZhSP2Ln -match '^([^|]+)\|(.*)$') { $i18n[$LangZhS][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 $ZhTData = @'
+shadow.title|\u9583\u720d\u9632\u8b77
+shadow.Auto|\u81ea\u52d5
+shadow.Off|\u95dc\u9589
+shadow.Aggressive|\u5f37\u529b
+shadow.try|\u4e0b\u6b21\u555f\u52d5\u6642\u6e2c\u8a66
+shadow.keep|\u70ba\u6b64\u8a2d\u5b9a\u4fdd\u7559
+shadow.cancel|\u53d6\u6d88\u6e2c\u8a66
+shadow.undo|\u5fa9\u539f
+shadow.disabled|\u4e0d\u5957\u7528\u6e2c\u8a66\u6216\u5df2\u5132\u5b58\u7684\u8b8a\u66f4\u3002
+shadow.unavailable|\u8acb\u4f7f\u7528\u76ee\u524d\u5f15\u64ce\u3001\u5167\u5efa\u8457\u8272\u5668\u53ca Series X \u6216 PS5 Pro\u3002\u6aa2\u67e5\u624b\u52d5\u9670\u5f71\u8a2d\u5b9a\u4e26\u95dc\u9589 Radeon \u5149\u7167\u3002
+shadow.base|\u81ea\u52d5\u6a21\u5f0f\u5728\u53cd\u8986\u9583\u720d\u5f8c\u5efa\u8b70\u6e2c\u8a66\u3002\u5f37\u529b\u6a21\u5f0f\u5728\u6bcf\u6b21\u7b26\u5408\u689d\u4ef6\u7684\u555f\u52d5\u6642\u5957\u7528\u6e2c\u8a66\u3002
+shadow.detected|\u4e0a\u6b21\u904a\u6232\u53ef\u80fd\u51fa\u73fe\u9583\u720d\u3002
+shadow.tested|\u6e2c\u8a66\u6709\u6548\u55ce\uff1f\u53ef\u4fdd\u7559\u8b8a\u66f4\uff0c\u6216\u4ee5\u539f\u8a2d\u5b9a\u518d\u6b21\u555f\u52d5\u3002
+shadow.trial|\u50c5\u5728\u4e0b\u6b21\u555f\u52d5\u6642\u4f7f\u7528\uff0c\u4fdd\u7559\u539f\u8a2d\u5b9a\u3002
+shadow.saved|\u5df2\u70ba\u6b64\u986f\u793a\u5361\u3001\u5f15\u64ce\u548c\u4e3b\u6a5f\u8a2d\u5b9a\u5132\u5b58\u3002
+shadow.forcing|\u6bcf\u6b21\u7b26\u5408\u689d\u4ef6\u7684\u555f\u52d5\u90fd\u6703\u5957\u7528\u5be6\u9a57\u6027\u8b8a\u66f4\u3002
+shadow.reset|\u6e2c\u8a66\u8a2d\u5b9a\u6a94\u4e2d\u7684\u5149\u8ffd\u967d\u5149\u9670\u5f71\uff0c\u53d6\u4ee3\u624b\u52d5\u503c\u3002\u9700\u8981\u78ba\u8a8d\u3002
+shadow.sun|PS5 Pro \u4f7f\u7528\u4f4e\u54c1\u8cea\u5149\u8ffd\u967d\u5149\u9670\u5f71\u3002
+shadow.both|PS5 Pro \u4f7f\u7528\u4e2d\u7b49\u967d\u5149\u9670\u5f71\u53ca\u4f4e\u54c1\u8cea\u5149\u8ffd\u967d\u5149\u9670\u5f71\u3002
+shadow.moving|\u6e2c\u8a66\u95dc\u9589\u79fb\u52d5\u7269\u9ad4\u7684\u5149\u8ffd\u9670\u5f71\u3002\u79fb\u52d5\u7269\u9ad4\u53ef\u80fd\u5931\u53bb\u9670\u5f71\u3002
 msg.enhancedBarriers|Jaxe \u9700\u8981 Direct3D 12 \u589e\u5f37\u578b\u5c4f\u969c\u3002\u8acb\u66f4\u65b0\u986f\u793a\u5361\u9a45\u52d5\u7a0b\u5f0f\u6216\u9078\u64c7\u76f8\u5bb9\u7684\u986f\u793a\u5361\uff0c\u518d\u91cd\u65b0\u555f\u52d5 Jaxe\u3002
 nav.Play|\u958b\u59cb
 nav.Graphics|\u5716\u5f62
@@ -8217,6 +8412,26 @@ msg.launchInfoCopied|\u555f\u52d5\u8cc7\u8a0a\u5df2\u8907\u88fd\u5230\u526a\u8cb
 foreach ($ZhTP2Ln in ($ZhTP2Data -split "`r?`n")) { if ($ZhTP2Ln -match '^([^|]+)\|(.*)$') { $i18n[$LangZhT][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Korean and Japanese Part 1 (core UI). Help texts, Tools, guides, switches and changelog fall back to English until Part 2.
 $KoData = @'
+shadow.title|\uae5c\ubc15\uc784 \ubc29\uc9c0
+shadow.Auto|\uc790\ub3d9
+shadow.Off|\ub044\uae30
+shadow.Aggressive|\uac15\ud558\uac8c
+shadow.try|\ub2e4\uc74c \uc2e4\ud589 \uc2dc \ud14c\uc2a4\ud2b8
+shadow.keep|\uc774 \uad6c\uc131\uc5d0 \uc800\uc7a5
+shadow.cancel|\ud14c\uc2a4\ud2b8 \ucde8\uc18c
+shadow.undo|\ub418\ub3cc\ub9ac\uae30
+shadow.disabled|\ud14c\uc2a4\ud2b8\ub098 \uc800\uc7a5\ud55c \ubcc0\uacbd \uc0ac\ud56d\uc744 \uc801\uc6a9\ud558\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4.
+shadow.unavailable|\ucd5c\uc2e0 \uc5d4\uc9c4\uacfc \uae30\ubcf8 \uc170\uc774\ub354\ub85c Series X \ub610\ub294 PS5 Pro\ub97c \uc120\ud0dd\ud558\uc138\uc694. \uc218\ub3d9 \uadf8\ub9bc\uc790 \uc124\uc815\uc744 \ud655\uc778\ud558\uace0 Radeon \uc870\uba85\uc744 \ub044\uc138\uc694.
+shadow.base|\uc790\ub3d9 \ubaa8\ub4dc\ub294 \uc12c\uad11\uc774 \ubc18\ubcf5\ub418\uba74 \ud14c\uc2a4\ud2b8\ub97c \uad8c\uc7a5\ud569\ub2c8\ub2e4. \uac15\ud558\uac8c \ubaa8\ub4dc\ub294 \uc870\uac74\uc774 \ub9de\uc744 \ub54c\ub9c8\ub2e4 \ud14c\uc2a4\ud2b8\ub97c \uc801\uc6a9\ud569\ub2c8\ub2e4.
+shadow.detected|\uc9c0\ub09c \uac8c\uc784\uc5d0\uc11c \uae5c\ubc15\uc784\uc774 \uc758\uc2ec\ub429\ub2c8\ub2e4.
+shadow.tested|\ud14c\uc2a4\ud2b8\uac00 \ud6a8\uacfc\uc801\uc774\uc5c8\ub098\uc694? \uc800\uc7a5\ud558\uac70\ub098 \uc6d0\ub798 \uc124\uc815\uc73c\ub85c \ub2e4\uc2dc \uc2e4\ud589\ud558\uc138\uc694.
+shadow.trial|\ub2e4\uc74c \uc2e4\ud589\uc5d0\ub9cc \uc801\uc6a9\ud558\uace0 \uc800\uc7a5\ud55c \uc124\uc815\uc740 \uc720\uc9c0\ud569\ub2c8\ub2e4.
+shadow.saved|\uc774 GPU, \uc5d4\uc9c4 \ubc0f \ucf58\uc194 \ud504\ub85c\ud544\uc5d0 \uc800\uc7a5\ud588\uc2b5\ub2c8\ub2e4.
+shadow.forcing|\uc870\uac74\uc774 \ub9de\ub294 \ubaa8\ub4e0 \uc2e4\ud589\uc5d0 \uc2e4\ud5d8\uc801 \ubcc0\uacbd\uc744 \uc801\uc6a9\ud569\ub2c8\ub2e4.
+shadow.reset|\uc218\ub3d9 \uac12 \ub300\uc2e0 \ud504\ub85c\ud544\uc758 RT \ud587\ube5b \uadf8\ub9bc\uc790\ub97c \ud14c\uc2a4\ud2b8\ud569\ub2c8\ub2e4. \ud655\uc778\uc774 \ud544\uc694\ud569\ub2c8\ub2e4.
+shadow.sun|PS5 Pro\uc758 RT \ud587\ube5b \uadf8\ub9bc\uc790\ub97c \ub0ae\uc74c\uc73c\ub85c \uc801\uc6a9\ud569\ub2c8\ub2e4.
+shadow.both|PS5 Pro\uc758 \ud587\ube5b \uadf8\ub9bc\uc790\ub294 \uc911\uac04, RT \ud587\ube5b \uadf8\ub9bc\uc790\ub294 \ub0ae\uc74c\uc73c\ub85c \uc801\uc6a9\ud569\ub2c8\ub2e4.
+shadow.moving|\uc6c0\uc9c1\uc774\ub294 \ubb3c\uccb4\uc758 RT \uadf8\ub9bc\uc790\ub97c \ub055\ub2c8\ub2e4. \uadf8\ub9bc\uc790\uac00 \uc0ac\ub77c\uc9c8 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 msg.enhancedBarriers|Jaxe\uc5d0\ub294 Direct3D 12 \ud5a5\uc0c1\ub41c \ubc30\ub9ac\uc5b4\uac00 \ud544\uc694\ud569\ub2c8\ub2e4. \uadf8\ub798\ud53d \ub4dc\ub77c\uc774\ubc84\ub97c \uc5c5\ub370\uc774\ud2b8\ud558\uac70\ub098 \ud638\ud658\ub418\ub294 GPU\ub97c \uc120\ud0dd\ud55c \ud6c4 Jaxe\ub97c \ub2e4\uc2dc \uc2dc\uc791\ud558\uc138\uc694.
 nav.Play|\ud50c\ub808\uc774
 nav.Graphics|\uadf8\ub798\ud53d
@@ -8584,6 +8799,26 @@ msg.launchInfoCopied|\uc2e4\ud589 \uc815\ubcf4\uac00 \ud074\ub9bd\ubcf4\ub4dc\uc
 '@
 foreach ($KoP2Ln in ($KoP2Data -split "`r?`n")) { if ($KoP2Ln -match '^([^|]+)\|(.*)$') { $i18n[$LangKo][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 $JaData = @'
+shadow.title|\u3061\u3089\u3064\u304d\u5bfe\u7b56
+shadow.Auto|\u81ea\u52d5
+shadow.Off|\u30aa\u30d5
+shadow.Aggressive|\u5f37\u529b
+shadow.try|\u6b21\u56de\u306e\u8d77\u52d5\u3067\u30c6\u30b9\u30c8
+shadow.keep|\u3053\u306e\u69cb\u6210\u306b\u4fdd\u5b58
+shadow.cancel|\u30c6\u30b9\u30c8\u3092\u4e2d\u6b62
+shadow.undo|\u5143\u306b\u623b\u3059
+shadow.disabled|\u30c6\u30b9\u30c8\u3084\u4fdd\u5b58\u6e08\u307f\u306e\u5909\u66f4\u306f\u9069\u7528\u3057\u307e\u305b\u3093\u3002
+shadow.unavailable|\u73fe\u884c\u30a8\u30f3\u30b8\u30f3\u3068\u4ed8\u5c5e\u30b7\u30a7\u30fc\u30c0\u30fc\u3067 Series X \u307e\u305f\u306f PS5 Pro \u3092\u9078\u629e\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u624b\u52d5\u306e\u5f71\u8a2d\u5b9a\u3092\u78ba\u8a8d\u3057\u3001Radeon \u7167\u660e\u3092\u30aa\u30d5\u306b\u3057\u307e\u3059\u3002
+shadow.base|\u81ea\u52d5\u3067\u306f\u70b9\u6ec5\u304c\u7e70\u308a\u8fd4\u3055\u308c\u308b\u3068\u30c6\u30b9\u30c8\u3092\u63d0\u6848\u3057\u307e\u3059\u3002\u5f37\u529b\u3067\u306f\u6761\u4ef6\u3092\u6e80\u305f\u3059\u8d77\u52d5\u6642\u306b\u6bce\u56de\u9069\u7528\u3057\u307e\u3059\u3002
+shadow.detected|\u524d\u56de\u306e\u30d7\u30ec\u30a4\u3067\u3061\u3089\u3064\u304d\u306e\u53ef\u80fd\u6027\u304c\u3042\u308a\u307e\u3059\u3002
+shadow.tested|\u6539\u5584\u3057\u307e\u3057\u305f\u304b\uff1f\u4fdd\u5b58\u3059\u308b\u304b\u5143\u306e\u8a2d\u5b9a\u3067\u518d\u8d77\u52d5\u3057\u3066\u304f\u3060\u3055\u3044\u3002
+shadow.trial|\u6b21\u56de\u306e\u8d77\u52d5\u6642\u306e\u307f\u3067\u3059\u3002\u4fdd\u5b58\u6e08\u307f\u306e\u8a2d\u5b9a\u306f\u7dad\u6301\u3057\u307e\u3059\u3002
+shadow.saved|\u3053\u306e GPU\u3001\u30a8\u30f3\u30b8\u30f3\u3001\u30b3\u30f3\u30bd\u30fc\u30eb\u69cb\u6210\u306b\u4fdd\u5b58\u3057\u307e\u3057\u305f\u3002
+shadow.forcing|\u6761\u4ef6\u3092\u6e80\u305f\u3059\u8d77\u52d5\u6642\u306b\u6bce\u56de\u8a66\u9a13\u7684\u306a\u5909\u66f4\u3092\u9069\u7528\u3057\u307e\u3059\u3002
+shadow.reset|\u624b\u52d5\u8a2d\u5b9a\u306e\u4ee3\u308f\u308a\u306b\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u306e RT \u592a\u967d\u5149\u306e\u5f71\u3092\u8a66\u3057\u307e\u3059\u3002\u627f\u8a8d\u304c\u5fc5\u8981\u3067\u3059\u3002
+shadow.sun|PS5 Pro \u3067 RT \u592a\u967d\u5149\u306e\u5f71\u3092\u4f4e\u306b\u3057\u307e\u3059\u3002
+shadow.both|PS5 Pro \u3067\u592a\u967d\u5149\u306e\u5f71\u3092\u4e2d\u3001RT \u592a\u967d\u5149\u306e\u5f71\u3092\u4f4e\u306b\u3057\u307e\u3059\u3002
+shadow.moving|\u79fb\u52d5\u7269\u4f53\u306e RT \u30b7\u30e3\u30c9\u30a6\u3092\u30aa\u30d5\u306b\u3057\u307e\u3059\u3002\u5f71\u304c\u6d88\u3048\u308b\u5834\u5408\u304c\u3042\u308a\u307e\u3059\u3002
 msg.enhancedBarriers|Jaxe \u306b\u306f Direct3D 12 \u306e\u62e1\u5f35\u30d0\u30ea\u30a2\u304c\u5fc5\u8981\u3067\u3059\u3002\u30b0\u30e9\u30d5\u30a3\u30c3\u30af\u30b9\u30c9\u30e9\u30a4\u30d0\u30fc\u3092\u66f4\u65b0\u3059\u308b\u304b\u3001\u5bfe\u5fdc\u3059\u308b GPU \u3092\u9078\u3093\u3067\u304b\u3089 Jaxe \u3092\u518d\u8d77\u52d5\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 nav.Play|\u30d7\u30ec\u30a4
 nav.Graphics|\u30b0\u30e9\u30d5\u30a3\u30c3\u30af
@@ -8952,6 +9187,26 @@ msg.launchInfoCopied|\u8d77\u52d5\u60c5\u5831\u3092\u30af\u30ea\u30c3\u30d7\u30d
 foreach ($JaP2Ln in ($JaP2Data -split "`r?`n")) { if ($JaP2Ln -match '^([^|]+)\|(.*)$') { $i18n[$LangJa][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # Russian and German Part 1 (core UI). Help texts, Tools, guides, switches and changelog fall back to English until Part 2.
 $RuData = @'
+shadow.title|\u0417\u0430\u0449\u0438\u0442\u0430 \u043e\u0442 \u043c\u0435\u0440\u0446\u0430\u043d\u0438\u044f
+shadow.Auto|\u0410\u0432\u0442\u043e
+shadow.Off|\u0412\u044b\u043a\u043b.
+shadow.Aggressive|\u0410\u0433\u0440\u0435\u0441\u0441\u0438\u0432\u043d\u0430\u044f
+shadow.try|\u041f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u043f\u0440\u0438 \u0441\u043b\u0435\u0434\u0443\u044e\u0449\u0435\u043c \u0437\u0430\u043f\u0443\u0441\u043a\u0435
+shadow.keep|\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0434\u043b\u044f \u044d\u0442\u043e\u0439 \u043a\u043e\u043d\u0444\u0438\u0433\u0443\u0440\u0430\u0446\u0438\u0438
+shadow.cancel|\u041e\u0442\u043c\u0435\u043d\u0438\u0442\u044c \u0442\u0435\u0441\u0442
+shadow.undo|\u0412\u0435\u0440\u043d\u0443\u0442\u044c \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438
+shadow.disabled|\u0422\u0435\u0441\u0442\u044b \u0438 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d\u043d\u044b\u0435 \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u044f \u043d\u0435 \u043f\u0440\u0438\u043c\u0435\u043d\u044f\u044e\u0442\u0441\u044f.
+shadow.unavailable|\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 Series X \u0438\u043b\u0438 PS5 Pro \u043d\u0430 \u0430\u043a\u0442\u0443\u0430\u043b\u044c\u043d\u043e\u043c \u0434\u0432\u0438\u0436\u043a\u0435 \u0441\u043e \u0448\u0442\u0430\u0442\u043d\u044b\u043c\u0438 \u0448\u0435\u0439\u0434\u0435\u0440\u0430\u043c\u0438. \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0440\u0443\u0447\u043d\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0442\u0435\u043d\u0435\u0439 \u0438 \u043e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u043e\u0441\u0432\u0435\u0449\u0435\u043d\u0438\u0435 Radeon.
+shadow.base|\u0410\u0432\u0442\u043e \u043f\u0440\u0435\u0434\u043b\u043e\u0436\u0438\u0442 \u0442\u0435\u0441\u0442 \u043f\u043e\u0441\u043b\u0435 \u043f\u043e\u0432\u0442\u043e\u0440\u043d\u044b\u0445 \u0432\u0441\u043f\u044b\u0448\u0435\u043a. \u0410\u0433\u0440\u0435\u0441\u0441\u0438\u0432\u043d\u044b\u0439 \u0440\u0435\u0436\u0438\u043c \u043f\u0440\u0438\u043c\u0435\u043d\u044f\u0435\u0442 \u0435\u0433\u043e \u043f\u0440\u0438 \u043a\u0430\u0436\u0434\u043e\u043c \u043f\u043e\u0434\u0445\u043e\u0434\u044f\u0449\u0435\u043c \u0437\u0430\u043f\u0443\u0441\u043a\u0435.
+shadow.detected|\u0412 \u043f\u0440\u043e\u0448\u043b\u043e\u0439 \u0438\u0433\u0440\u0435 \u0437\u0430\u043c\u0435\u0447\u0435\u043d\u044b \u043f\u0440\u0438\u0437\u043d\u0430\u043a\u0438 \u043c\u0435\u0440\u0446\u0430\u043d\u0438\u044f.
+shadow.tested|\u0422\u0435\u0441\u0442 \u043f\u043e\u043c\u043e\u0433? \u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u0435 \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u0435 \u0438\u043b\u0438 \u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0438\u0433\u0440\u0443 \u0441 \u0438\u0441\u0445\u043e\u0434\u043d\u044b\u043c\u0438 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430\u043c\u0438.
+shadow.trial|\u0422\u043e\u043b\u044c\u043a\u043e \u0441\u043b\u0435\u0434\u0443\u044e\u0449\u0438\u0439 \u0437\u0430\u043f\u0443\u0441\u043a. \u0412\u0430\u0448\u0438 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0442\u0441\u044f.
+shadow.saved|\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u043e \u0434\u043b\u044f \u044d\u0442\u043e\u0439 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u044b, \u0434\u0432\u0438\u0436\u043a\u0430 \u0438 \u043f\u0440\u043e\u0444\u0438\u043b\u044f \u043a\u043e\u043d\u0441\u043e\u043b\u0438.
+shadow.forcing|\u042d\u043a\u0441\u043f\u0435\u0440\u0438\u043c\u0435\u043d\u0442\u0430\u043b\u044c\u043d\u0430\u044f \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430 \u0430\u043a\u0442\u0438\u0432\u043d\u0430 \u043f\u0440\u0438 \u043a\u0430\u0436\u0434\u043e\u043c \u043f\u043e\u0434\u0445\u043e\u0434\u044f\u0449\u0435\u043c \u0437\u0430\u043f\u0443\u0441\u043a\u0435.
+shadow.reset|\u041f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u0442\u0435\u043d\u0438 \u043e\u0442 \u0441\u043e\u043b\u043d\u0446\u0430 \u0441 \u0442\u0440\u0430\u0441\u0441\u0438\u0440\u043e\u0432\u043a\u043e\u0439 \u043f\u043e \u043f\u0440\u043e\u0444\u0438\u043b\u044e \u0432\u043c\u0435\u0441\u0442\u043e \u0440\u0443\u0447\u043d\u043e\u0433\u043e \u0437\u043d\u0430\u0447\u0435\u043d\u0438\u044f. \u041d\u0443\u0436\u043d\u043e \u043f\u043e\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043d\u0438\u0435.
+shadow.sun|PS5 Pro \u0441 \u043d\u0438\u0437\u043a\u0438\u043c \u043a\u0430\u0447\u0435\u0441\u0442\u0432\u043e\u043c \u0442\u0435\u043d\u0435\u0439 \u043e\u0442 \u0441\u043e\u043b\u043d\u0446\u0430 \u0441 \u0442\u0440\u0430\u0441\u0441\u0438\u0440\u043e\u0432\u043a\u043e\u0439.
+shadow.both|PS5 Pro \u0441\u043e \u0441\u0440\u0435\u0434\u043d\u0438\u043c \u043a\u0430\u0447\u0435\u0441\u0442\u0432\u043e\u043c \u043e\u0431\u044b\u0447\u043d\u044b\u0445 \u0442\u0435\u043d\u0435\u0439 \u043e\u0442 \u0441\u043e\u043b\u043d\u0446\u0430 \u0438 \u043d\u0438\u0437\u043a\u0438\u043c \u0434\u043b\u044f \u0442\u0435\u043d\u0435\u0439 \u0441 \u0442\u0440\u0430\u0441\u0441\u0438\u0440\u043e\u0432\u043a\u043e\u0439.
+shadow.moving|\u041e\u0442\u043a\u043b\u044e\u0447\u0438\u0442\u044c \u0442\u0440\u0430\u0441\u0441\u0438\u0440\u043e\u0432\u043a\u0443 \u0442\u0435\u043d\u0435\u0439 \u0434\u0432\u0438\u0436\u0443\u0449\u0438\u0445\u0441\u044f \u043e\u0431\u044a\u0435\u043a\u0442\u043e\u0432. \u0422\u0435\u043d\u0438 \u043c\u043e\u0433\u0443\u0442 \u0438\u0441\u0447\u0435\u0437\u043d\u0443\u0442\u044c.
 msg.enhancedBarriers|\u0414\u043b\u044f Jaxe \u043d\u0443\u0436\u043d\u044b \u0440\u0430\u0441\u0448\u0438\u0440\u0435\u043d\u043d\u044b\u0435 \u0431\u0430\u0440\u044c\u0435\u0440\u044b Direct3D 12. \u041e\u0431\u043d\u043e\u0432\u0438\u0442\u0435 \u0434\u0440\u0430\u0439\u0432\u0435\u0440 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u044b \u0438\u043b\u0438 \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0441\u043e\u0432\u043c\u0435\u0441\u0442\u0438\u043c\u0443\u044e \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0443 \u0438 \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 Jaxe.
 nav.Play|\u0418\u0433\u0440\u0430\u0442\u044c
 nav.Graphics|\u0413\u0440\u0430\u0444\u0438\u043a\u0430
@@ -9319,6 +9574,26 @@ msg.launchInfoCopied|\u0414\u0430\u043d\u043d\u044b\u0435 \u0437\u0430\u043f\u04
 '@
 foreach ($RuP2Ln in ($RuP2Data -split "`r?`n")) { if ($RuP2Ln -match '^([^|]+)\|(.*)$') { $i18n[$LangRu][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 $DeData = @'
+shadow.title|Schutz vor Flackern
+shadow.Auto|Auto
+shadow.Off|Aus
+shadow.Aggressive|Aggressiv
+shadow.try|Beim n\u00e4chsten Start testen
+shadow.keep|F\u00fcr diese Konfiguration speichern
+shadow.cancel|Test abbrechen
+shadow.undo|R\u00fcckg\u00e4ngig
+shadow.disabled|Tests und gespeicherte \u00c4nderungen sind deaktiviert.
+shadow.unavailable|Series X oder PS5 Pro mit aktueller Engine und mitgelieferten Shadern w\u00e4hlen. Manuelle Schatten pr\u00fcfen und Radeon-Beleuchtung ausschalten.
+shadow.base|Auto schl\u00e4gt nach wiederholten Blitzen einen Test vor. Aggressiv wendet ihn bei jedem geeigneten Start an.
+shadow.detected|M\u00f6gliches Flackern im letzten Spiel.
+shadow.tested|Hat der Test geholfen? \u00c4nderung speichern oder mit den urspr\u00fcnglichen Einstellungen spielen.
+shadow.trial|Nur beim n\u00e4chsten Start. Gespeicherte Einstellungen bleiben erhalten.
+shadow.saved|F\u00fcr diese GPU, Engine und dieses Konsolenprofil gespeichert.
+shadow.forcing|Experimentelle \u00c4nderung bei jedem geeigneten Start aktiv.
+shadow.reset|RT-Sonnenschatten des Profils anstelle des manuellen Werts testen. Zustimmung erforderlich.
+shadow.sun|PS5 Pro mit niedrigen RT-Sonnenschatten.
+shadow.both|PS5 Pro mit mittleren Sonnenschatten und niedrigen RT-Sonnenschatten.
+shadow.moving|RT-Schatten bewegter Objekte deaktivieren. Ihre Schatten k\u00f6nnen verschwinden.
 msg.enhancedBarriers|Jaxe ben\u00f6tigt erweiterte Barrieren f\u00fcr Direct3D 12. Aktualisiere den Grafiktreiber oder w\u00e4hle eine kompatible GPU aus und starte Jaxe neu.
 nav.Play|Spielen
 nav.Graphics|Grafik
@@ -9687,6 +9962,26 @@ msg.launchInfoCopied|Startinfos in die Zwischenablage kopiert!
 foreach ($DeP2Ln in ($DeP2Data -split "`r?`n")) { if ($DeP2Ln -match '^([^|]+)\|(.*)$') { $i18n[$LangDe][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 # T\u00fcrk\u00e7e (Turkish) - Complete launcher panel translation (all tabs, sections, labels, options, help texts, Play, Neural, Tools, Fixes, Controls, Switches and dialogs).
 $trData = @'
+shadow.title|Titre\u015fim korumas\u0131
+shadow.Auto|Otomatik
+shadow.Off|Kapal\u0131
+shadow.Aggressive|Agresif
+shadow.try|Sonraki oyunda dene
+shadow.keep|Bu yap\u0131land\u0131rma i\u00e7in sakla
+shadow.cancel|Testi iptal et
+shadow.undo|Geri al
+shadow.disabled|Testler ve kay\u0131tl\u0131 de\u011fi\u015fiklikler uygulanmaz.
+shadow.unavailable|G\u00fcncel motor ve yerle\u015fik g\u00f6lgelendiricilerle Series X veya PS5 Pro se\u00e7. Elle se\u00e7ilen g\u00f6lgeleri kontrol et ve Radeon ayd\u0131nlatmas\u0131n\u0131 kapat.
+shadow.base|Otomatik, tekrarlayan parlamalarda test \u00f6nerir. Agresif her uygun ba\u015flatmada testi uygular.
+shadow.detected|Son oyunda olas\u0131 titre\u015fim alg\u0131land\u0131.
+shadow.tested|Test i\u015fe yarad\u0131 m\u0131? Kaydet veya eski ayarlarla oyna.
+shadow.trial|Yaln\u0131zca sonraki oyun i\u00e7in. Kay\u0131tl\u0131 ayarlar\u0131n korunur.
+shadow.saved|Bu GPU, motor ve konsol profili i\u00e7in kaydedildi.
+shadow.forcing|Her uygun ba\u015flatmada deneysel de\u011fi\u015fiklik etkin.
+shadow.reset|Elle se\u00e7ilen de\u011fer yerine profilin RT g\u00fcne\u015f g\u00f6lgelerini dene. Onay gerekir.
+shadow.sun|D\u00fc\u015f\u00fck RT g\u00fcne\u015f g\u00f6lgeleri ile PS5 Pro.
+shadow.both|Orta g\u00fcne\u015f g\u00f6lgeleri ve d\u00fc\u015f\u00fck RT g\u00fcne\u015f g\u00f6lgeleri ile PS5 Pro.
+shadow.moving|Hareketli nesnelerin RT g\u00f6lgelerini kapatarak dene. G\u00f6lgeleri kaybolabilir.
 msg.enhancedBarriers|Jaxe, Direct3D 12 geli\u015fmi\u015f bariyer deste\u011fi gerektirir. Ekran kart\u0131 s\u00fcr\u00fcc\u00fcs\u00fcn\u00fc g\u00fcncelleyin veya uyumlu bir GPU se\u00e7in ve Jaxe'\u0131 yeniden ba\u015flat\u0131n.
 nav.Play|Oyna
 nav.Graphics|Grafik
@@ -14404,6 +14699,21 @@ function Get-LastSession($folder = $Root) {
     $inv = [Globalization.CultureInfo]::InvariantCulture
     $fpsRx = [regex]'^(\S+?)Z\s.*?jaxe_gpu::host\S*\s+([\d.]+) fps, .*?, (\d+) draws/frame'
     $gapRx = [regex]'^(\S+?)Z\s.*?jaxe_gpu::host\S*\s+times between presents.*?longest ([\d.]+)'
+    # Use the existing background log scan. A single dip can trip several lags.
+    # Require two distinct intervals with gameplay and at least 30 samples each.
+    $shadowKey = $null; $shadowState = $null; $lastDip = $null; $pendingDip = $null; $windows = 0
+    if ($err.Name -match '^run-(\d{8}-\d{6})\.log\.err$') {
+        $meta = Join-Path $err.DirectoryName "settings-$($Matches[1]).txt"
+        if ([IO.File]::Exists($meta)) {
+            try {
+                foreach ($row in (Get-Content -LiteralPath $meta -TotalCount 8 -ErrorAction Stop)) {
+                    if ($row -match '^shadowTest=([a-z0-9.-]{1,180}) (base|trial|saved|aggressive)$') {
+                        $shadowKey = $Matches[1]; $shadowState = $Matches[2]; break
+                    }
+                }
+            } catch { Write-Verbose $_ }
+        }
+    }
     $all = New-Object Collections.Generic.List[double]; $busy = New-Object Collections.Generic.List[double]
     $gaps = New-Object Collections.Generic.List[object]; $start = $null; $end = $null; $fs = $null; $rd = $null
     try {
@@ -14411,13 +14721,33 @@ function Get-LastSession($folder = $Root) {
         $fs = New-Object IO.FileStream($err.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
         $rd = New-Object IO.StreamReader($fs)
         while ($null -ne ($line = $rd.ReadLine())) {
+            if ($shadowKey -and $line.Contains('AMD lighting: sampled frames')) {
+                $pendingDip = $null
+                $sample = $line -replace "\x1b\[[0-9;]*m", ''
+                if ($sample -match '^(\S+?)Z\s.*?jaxe_gpu::flash\S*\s+AMD lighting: sampled frames samples=(\d{1,8})\b.*?\bsevere=(\d{1,8})\b') {
+                    $count = [int]$Matches[3]; $frames = [int]$Matches[2]
+                    $time = [datetime]::MinValue
+                    if ($frames -ge 30 -and $count -gt 0 -and $count -le $frames -and
+                        [datetime]::TryParse($Matches[1], $inv, [Globalization.DateTimeStyles]::None, [ref]$time)) {
+                        $pendingDip = $time
+                    }
+                }
+                continue
+            }
             if ($line.IndexOf('jaxe_gpu::host', [StringComparison]::Ordinal) -lt 0) { continue }
             $line = $line -replace "\x1b\[[0-9;]*m", ''
             $m = $fpsRx.Match($line)
             if ($m.Success) {
+                # flash::report precedes the host stats for the same interval.
+                $dip = $pendingDip; $pendingDip = $null
                 $draws = [int]$m.Groups[3].Value
                 if ($draws -lt 1000) { continue }
-                $ts = [datetime]::Parse($m.Groups[1].Value, $inv); if (-not $start) { $start = $ts }; $end = $ts
+                $ts = [datetime]::Parse($m.Groups[1].Value, $inv)
+                if ($dip -and ($ts - $dip).TotalSeconds -ge 0 -and ($ts - $dip).TotalSeconds -le 2 -and
+                    (!$lastDip -or ($dip - $lastDip).TotalSeconds -ge 4)) {
+                    $lastDip = $dip; $windows++
+                }
+                if (-not $start) { $start = $ts }; $end = $ts
                 $f = [double]::Parse($m.Groups[2].Value, $inv); $all.Add($f); if ($draws -ge 7000) { $busy.Add($f) }
                 continue
             }
@@ -14430,6 +14760,7 @@ function Get-LastSession($folder = $Root) {
     $b = @($busy | Sort-Object)
     $when = if ($err.Name -match '^run-(\d{8}-\d{6})') { [datetime]::ParseExact($Matches[1], 'yyyyMMdd-HHmmss', $inv) } else { $err.LastWriteTime }
     [pscustomobject]@{
+        ShadowKey = $shadowKey; ShadowState = $shadowState; RepeatedDips = ($windows -ge 2)
         When = $when; Minutes = [int]($end - $start).TotalMinutes; Avg = [int][Math]::Round(($all | Measure-Object -Average).Average)
         Busy = $(if ($b.Count -ge 3) { [int][Math]::Round($b[[int][Math]::Floor($b.Count / 2)]) } else { $null }); Freezes = $freezes
     }
@@ -14451,7 +14782,13 @@ function Update-LastSession {
     Start-UiRead 'session' (Get-Command Get-LastSession).ScriptBlock @($Root) { param($session) Set-LastSessionCard $session } -Refresh
 }
 function Set-LastSessionCard($ls) {
-    if (-not $ls) { $uiLsCard.Child = New-Tb (TL 'ui.lsNone' 'Play once and this shows how the game ran: time played, frame rate and freezes.') 13 'MutedBrush' -Wrap; return }
+    $script:flickerSession = $ls
+    if (-not $ls) {
+        $script:sessionTip = $null
+        $uiLsCard.Child = New-Tb (TL 'ui.lsNone' 'Play once and this shows how the game ran: time played, frame rate and freezes.') 13 'MutedBrush' -Wrap
+        if ($flickerCard) { Update-FlickerCard (Get-Launch $hw $s) }
+        return
+    }
     $tip = if ($ls.Busy -and $ls.Busy -lt 45) { TL 'ui.lsTipCpu' 'Busy areas are limited by the processor, not the card. Detail > World detail (LOD) 0.5 helps there most.' }
         elseif ($ls.Freezes -gt 2) { TL 'ui.lsTipFreeze' 'Several freezes: if they keep coming, run Tools > Compile Shaders before playing.' }
         else { TL 'ui.lsTipOk' 'Ran smoothly. Nothing to change.' }
@@ -14464,6 +14801,9 @@ function Set-LastSessionCard($ls) {
         (New-LsStat (TL 'ui.lsFreezes' 'Freezes') "$($ls.Freezes)" (TL 'ui.lsFreezesSub' 'over half a second') 3 ($ls.Freezes -gt 2)),
         (Set-Cell $tipT 4)))
     $uiLsCard.Child = $g
+    $tipT.Tag = $tip
+    $script:sessionTip = $tipT
+    if ($flickerCard) { Update-FlickerCard (Get-Launch $hw $s) }
 }
 $uiLsCard.Child = New-Tb '' 13 'MutedBrush'
 # Filled once the window is up (a long session's log takes a moment to read), and again each time a game ends.
@@ -15330,6 +15670,95 @@ function Set-LogView($mode) {
 
 # =============================== Fixes ===============================
 $pFx = New-UiPage 'Fixes' 'Common problems and their fixes. Apply one at a time; Reset takes it back out.' 'EBE8'
+# Reuse the background session reader. No log or settings file I/O during edits.
+$flickerCard = New-Card '20,18'; $flickerCard.Margin = '0,0,0,12'
+$flickerTitle = New-Tb '' 16 'TextBrush' 'SemiBold' -Wrap
+$flickerMode = New-Object Windows.Controls.WrapPanel
+$flickerMode.Margin = '0,6,0,8'
+$flickerText = New-Tb '' 13 'MutedBrush' -Wrap
+$flickerActions = New-Object Windows.Controls.WrapPanel
+$flickerButtons = @{}
+foreach ($id in 'Auto','Off','Aggressive','try','keep','cancel','undo') {
+    $button = New-Btn ''
+    $button.Margin = '0,6,8,0'
+    $button.Tag = $id
+    $button.Add_Click({ param($sender, $eventArgs) Invoke-FlickerChoice $sender.Tag })
+    $flickerButtons[$id] = $button
+    $row = if ($id -in 'Auto','Off','Aggressive') { $flickerMode } else { $flickerActions }
+    [void]$row.Children.Add($button)
+}
+$flickerCard.Child = Add-Kids (New-Stack) @($flickerTitle,$flickerMode,$flickerText,$flickerActions)
+[void]$pFx.Body.Children.Add($flickerCard)
+
+function Update-FlickerCard($launch) {
+    $plan = Get-FlickerPlan $hw $s $launch
+    $flickerCard.Visibility = if ($hw.IsAMD) { 'Visible' } else { 'Collapsed' }
+    $flickerCard.Tag = $plan.Key
+    $flickerTitle.Text = T 'shadow.title'
+    if ($plan) {
+        $consoleName = if ($launch.Cmd[1] -eq 'ps5-pro') { 'PS5 Pro' } else { 'Series X' }
+        $flickerTitle.Text += "  ·  $($hw.Gen)  ·  $consoleName"
+    }
+    foreach ($id in $flickerButtons.Keys) {
+        $b = $flickerButtons[$id]
+        $b.Label.Text = T "shadow.$id"
+        if ($id -in 'Auto','Off','Aggressive') {
+            $b.Style = Sty $(if ($id -eq $s.FlickerProtection) { 'BtnAccent' } else { 'Btn' })
+        } else { $b.Visibility = 'Collapsed' }
+    }
+    if ($script:sessionTip) { $script:sessionTip.Text = $script:sessionTip.Tag }
+    if ($s.FlickerProtection -eq 'Off') { $flickerText.Text = T 'shadow.disabled'; return }
+    if (!$plan) { $flickerText.Text = T 'shadow.unavailable'; return }
+
+    $match = !$script:gameRunning -and $script:flickerSession.ShadowKey -eq $plan.Key
+    $state = $plan.State
+    if ($state -eq 'base') {
+        $flickerButtons['try'].Visibility = 'Visible'
+        if ($match -and $script:flickerSession.ShadowState -eq 'trial') {
+            $state = 'tested'
+            $flickerButtons.keep.Visibility = 'Visible'
+        } elseif ($match -and $script:flickerSession.RepeatedDips) {
+            $state = 'detected'
+        }
+        if ($state -ne 'base' -and $script:sessionTip) {
+            $script:sessionTip.Text = (T "shadow.$state") + '  ' + (T 'nav.Fixes') + ' → ' + (T 'shadow.title')
+        }
+    } elseif ($state -eq 'trial') { $flickerButtons.cancel.Visibility = 'Visible' }
+    elseif ($state -eq 'saved') { $flickerButtons.undo.Visibility = 'Visible' }
+    if ($state -eq 'aggressive') { $state = 'forcing' }
+    $flickerText.Text = (T "shadow.$state") + '  ' + (T "shadow.$($plan.Action)")
+}
+
+function Invoke-FlickerChoice($id) {
+    $shown = $flickerCard.Tag
+    Read-Form
+    [void](Sync-FromGame)
+    $launch = Get-Launch $hw $s
+    $plan = Get-FlickerPlan $hw $s $launch
+    if ($id -in 'Auto','Off','Aggressive') {
+        $s.FlickerProtection = $id
+        $script:flickerTrial = $null
+    } elseif ($plan -and $plan.Key -eq $shown -and $plan.State -ne 'off') {
+        $keys = @($s.FlickerSaved -split ';' | Where-Object { $_ -and $_ -ne $plan.Key })
+        switch ($id) {
+            'try'    { $script:flickerTrial = $plan.Key }
+            'cancel' { $script:flickerTrial = $null }
+            'keep'   {
+                if (!$script:gameRunning -and $script:flickerSession.ShadowKey -eq $plan.Key -and $script:flickerSession.ShadowState -eq 'trial') {
+                    $s.FlickerSaved = ($keys + $plan.Key) -join ';'
+                }
+            }
+            'undo'   {
+                $s.FlickerSaved = $keys -join ';'
+                # Returning to the original settings must also stop forced tests.
+                $s.FlickerProtection = 'Auto'
+            }
+        }
+    }
+    Save-Settings $s
+    Update-FlickerCard $launch
+}
+
 # The switches in the Advanced switches box as an ordered list of 'KEY=value'.
 function Get-ExtraItems { @(([string]$xt.Text -split ';') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
 function Set-ExtraItems($fxItems) { $xt.Text = (@($fxItems) -join ';'); Read-Form; Save-Settings $s; Show-Tier }
@@ -15406,6 +15835,7 @@ function Update-FixRows {
     # Use the same resolved switches as Play. Only saved choices can be reset.
     $script:fixExtra = $s.Extra
     $fxLaunch = Get-Launch $hw $s
+    if ($flickerCard) { Update-FlickerCard $fxLaunch }
     foreach ($fxR in $script:fixRows) {
         $fxSaved = Test-Fix $fxR.Fix
         $fxOn = Test-Fix $fxR.Fix $fxLaunch.Env
@@ -15940,7 +16370,10 @@ function Update-GameRunning {
     }
     # The running time ticks on; the rest changes only when the game starts or ends.
     if ($on -or $changed) { try { Set-GameRunningLook $on } catch { Write-Verbose $_ } }
-    if ($changed -and $on) { Update-PlayState }
+    if ($changed -and $on) {
+        Update-PlayState
+        if ($flickerCard) { try { Update-FlickerCard (Get-Launch $hw $s) } catch { Write-Verbose $_ } }
+    }
     if ($changed -or $ended -or $newStart) { try { Sync-DiscordPresence } catch { Write-Verbose $_ } }
     # Check before the potentially long last-session scan. A busy file gets
     # another chance on the existing two-second timer without blocking the UI.
@@ -16011,7 +16444,11 @@ function Show-Tier([switch]$FromEdit) {
     $script:flareVisible = $s.Engine -ne 'RX 6000 build' -and (Test-FlareEngine $selectedEngine)
     if (!$script:searchActive) { Update-LensEffectsView }
     Update-NeuralView
-    $launchSummary = try { (Get-Launch $hw $s).Summary } catch { '' }
+    $launchSummary = try {
+        $preview = Get-Launch $hw $s
+        Update-FlickerCard $preview
+        $preview.Summary
+    } catch { '' }
     Set-StatusLine
 
     # Settings changed from their default: an accent dot by the name; counts on the sidebar tabs.

@@ -11,7 +11,7 @@ $functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-
     'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
     'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets','Set-StoryQuicksave','Read-ViseMenuProfile'
-$functions += 'Get-ViseInfo','Get-ViseMenuKey','Get-Sha256'
+$functions += 'Get-FlickerPlan','Set-FlickerPlan','Get-ViseInfo','Get-ViseMenuKey','Get-Sha256'
 foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true)) {
     . ([scriptblock]::Create($fn.Extent.Text))
 }
@@ -283,6 +283,9 @@ try {
     $id = $TitleId
     $TitleId = ''
     try { Assert-BenchmarkStopped 'missing title ID' } finally { $TitleId = $id }
+    $experiment = Get-FlickerPlan $hw $s (Get-Launch $hw $s)
+    if ($experiment.Action -ne 'moving') { throw 'Expected a Series X shadow test' }
+    $script:flickerTrial = $experiment.Key
     $beforeBench = [IO.File]::ReadAllText("$dir\settings.ini")
     $beforePicks = [IO.File]::ReadAllText("$dir\launcher-wrote.ini")
     Start-Benchmark $s $hw | Out-Null
@@ -304,20 +307,27 @@ try {
     Invoke-Tune 90 | Out-Null
     if ($env:JAXE_D3D12_DRED -or $env:JAXE_CULL_TRACE -or $env:JAXE_UPLOAD_JOURNAL -or
         $s.CrashData -ne 'Next game') { throw 'Tune spent one-time capture' }
+    if ($script:flickerTrial -ne $experiment.Key) { throw 'Benchmark or Tune consumed shadow test' }
     $script:failStart = $true
     try { Start-Game $s $hw | Out-Null; throw 'Expected launch failure' }
     catch { if ($_.Exception.Message -ne 'Simulated launch failure') { throw } }
     finally { $script:failStart = $false }
     if ($s.CrashData -ne 'Next game' -or 'CrashData=Next game' -notin (Get-Content -LiteralPath $Ini)) { throw 'Failed launch consumed capture' }
+    if ($script:flickerTrial -ne $experiment.Key) { throw 'Failed launch consumed shadow test' }
     $p = Start-Game $s $hw
     if ($env:JAXE_DATA_DIR -ne $DataRoot -or $env:JAXE_DRIVE_BENCH) { throw 'Play inherited the benchmark environment' }
     if ($p.JaxeRunLog -notmatch 'run-(\d{8}-\d{6})\.log\.err$') { throw 'Game handle missing' }
     $stamp = $Matches[1]
+    if ($script:flickerTrial -or 'rt_dynamic_shadows = off' -notin [IO.File]::ReadAllLines("$dir\settings.ini") -or
+        "shadowTest=$($experiment.Key) trial" -notin [IO.File]::ReadAllLines("$Root\logs\settings-$stamp.txt") -or
+        $s.D_rt_dynamic_shadows -ne 'Profile') { throw 'Play did not deliver the one-game test' }
     if ($env:JAXE_D3D12_DRED -ne '1' -or $env:JAXE_CULL_TRACE -ne "$Root\logs\cull-$stamp.bin" -or
         $env:JAXE_UPLOAD_JOURNAL -ne "$Root\logs\journal-$stamp.bin" -or $boxes.CrashData -ne 'Off' -or
         $s.CrashData -ne 'Off' -or 'CrashData=Off' -notin (Get-Content -LiteralPath $Ini)) { throw 'One-time capture failed' }
     Start-Game $s $hw | Out-Null
     if ($env:JAXE_D3D12_DRED -or $env:JAXE_CULL_TRACE -or $env:JAXE_UPLOAD_JOURNAL) { throw 'One-time capture persisted' }
+    if ('rt_dynamic_shadows = default' -notin [IO.File]::ReadAllLines("$dir\settings.ini")) { throw 'Trial persisted on second Play' }
+    'PASS trial survives benchmark, Tune and launch failure, applies to one Play and restores Profile'
     foreach ($mode in 'CrashData','DebugMode') {
         $boxes[$mode] = 'On'
         Read-Form

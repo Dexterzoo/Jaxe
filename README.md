@@ -289,6 +289,16 @@ code. Review it before sharing. Automatic game reports exclude these compiler lo
 
 The **Fixes** page offers targeted changes. The Radeon lighting fix is opt-in and uses extra VRAM. Apply one at a time and use **Reset** to undo it.
 
+### Testing Radeon shadow flicker
+
+On RDNA 2, 3, 3.5 and 4, **Fixes → Flicker protection** defaults to **Auto**. If the last session shows repeated severe lighting dips during gameplay, **Play** suggests a shadow test. The detector can miss flicker or flag normal lighting changes. Auto leaves your settings alone until you choose a test.
+
+1. Select **Try next game** and keep the launcher open. Play the same scene under the same lighting. You can try this even without a suggestion.
+2. On PS5 Pro the test lowers RT sun shadows to Low. On RDNA 2, 3 and 3.5 it also uses Medium regular sun shadows when set to Profile. On Series X it disables RT moving shadows, so moving objects may lose shadows. If you set RT sun shadows manually, the test only restores that setting to Profile for the run.
+3. After exiting, choose **Keep for this setup** to use the result automatically for this GPU, engine and console profile. Otherwise the next normal launch uses the original settings. **Undo** forgets the result.
+
+**Off** suspends tests and saved changes. **Aggressive** tries the change on every eligible launch without waiting for a warning. A manual RT sun setting still needs an explicit test. Use the current engine with bundled shaders. The separate Radeon lighting workaround stays opt-in and disables these tests when active.
+
 ### Report a bug
 
 1. [Check existing issues](https://github.com/JaxeMaster/Jaxe/issues) or [choose a bug report or feature request](https://github.com/JaxeMaster/Jaxe/issues/new/choose). For a bug, include your Jaxe version, CPU, RAM, GPU, VRAM, driver and steps to reproduce.
