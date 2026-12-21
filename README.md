@@ -77,7 +77,7 @@ If a mission uses driving controls when you need to shoot on foot, open **F10 �
 | Page | What you can change |
 | --- | --- |
 | **Play** | Select a hardware profile, compare runs and save up to five setups. |
-| **Graphics** | Choose Series X or S, resolution, ultrawide, HDR, V-Sync, frame caps, FSR, XeSS, native TAA and memory settings. |
+| **Graphics** | Choose Series X, Series S or PS5 Pro, resolution, ultrawide, HDR, V-Sync, frame caps, FSR, XeSS, native TAA and memory settings. |
 | **Detail** | Adjust traffic, crowds, draw distance, textures, ray-traced shadows, weather and [lens effects](docs/lighting/lens-effects.md). |
 | **Frame generation** | FSR 2×, XeSS 2×–4×, ANR via OptiScaler and AMD-NR up to 6×, depending on hardware. Adjust pacing, target FPS and AMD Anti-Lag 2. |
 | **Neural Rendering** | Set up [AMD-NR](#neural-rendering), choose a preset and manage its optional components. |
@@ -124,8 +124,11 @@ On Ryzen PCs with 8–16 logical processors, the current engine starts with CPU 
 
 - Leave **Graphics → Memory and stability → Memory management** on **Auto** to manage texture streaming against the Windows GPU budget on 8, 10 and 12 GB cards. Support for 6 GB is experimental. The 4 GB cards use the older streaming policy. Below 8 GB, **Play → Series S without frame generation** offers a lower-memory option. Profile keeps Series X until you choose otherwise.
 - With **Series S** and **Upscaler → Game**, choose **1080p** to use the game's built-in FSR4. At other explicit resolutions Jaxe keeps the selected output size and uses the game's temporal upscaler. Jaxe's own FSR and XeSS options remain available.
+- For **PS5 Pro**, choose **Graphics → Console profile → PS5 Pro** and restart, or use `--console ps5-pro` with `jaxe run`. Jaxe loads the game's built-in Pro graphics preset, including ray-traced sun, local and distant light shadows, while keeping the Series X hardware model. The change is in memory only. The older RX 6000 executable falls back to Series X and keeps your choice for the newest engine.
+- Leave **Detail** choices on **Profile** to use the Pro settings. Explicit overrides still apply. The lighter tier keeps its texture and hair memory limits. Resolution, upscaling and frame generation stay independent. Start at 1080p or 1440p because native 4K can run out of graphics memory. To switch back, choose **Profile** and restart.
 - On **RX 6000**, leave **Engine** and **Streaming memory** on **Auto** to use the current engine with the matching replacement shaders when available. **RX 6000 build** selects the older engine.
 - On game build **1.0.2.1**, go to **Detail → Lighting and shadows**. Set **Reflections** to **Ultra** for full-resolution car paint. Enable **Full-size glass reflections** and **Full-size water reflections** independently if desired. Both default to off. Restart after changing these settings. The launcher and F10 show **High** global illumination while Ultra controls it. To change it, leave Ultra and restart. Your saved GI choice returns automatically. Full size follows the internal render resolution. Glass can still lose reflected shadows. Full-size reflections may lower FPS.
+- Under **F10 → Untested → Volumetric raymarch quality**, choose **Low**, **Medium**, **High** or **Ultra** to adjust sampling for fog, haze and clouds. Choose **title** (for example, **title (medium)**) to restore the game's default. Lighting quality and full resolution stay independent.
 - Use **Detail → Camera and picture → Sharpening** or **F10 → Picture → Upscaler sharpening**. F10 changes carry over to the next launch unless you change the launcher slider. F10's default turns sharpening off. **Profile** restores your launcher's profile value. This control applies to FSR and DLSS. XeSS and the game's own upscaler ignore it.
 - Under **Detail → Lighting & effects → Lens effects**, choose **Native**, **Soft** or **Custom** and restart the game. Adjust **F10 → Picture → Lens flare intensity** while playing. **Native** and **100%** restore the original look.
 - To test sun shafts and moving lights in fog, set `JAXE_FOG_FIX=1` in **System → Diagnostics → Advanced switches** and restart. This reduces reuse of old lighting samples and keeps fog tile coordinates as integers on AMD. Remove the variable and restart to restore the default. See [fog comparisons](docs/lighting/lens-effects.md#fog-comparisons) for separate tests.
@@ -223,6 +226,12 @@ Jaxe installations under the same Windows account share saves and in-game settin
 | `logs\` | Session logs and benchmark results in each installation |
 
 If you edit `Extra=` in `jaxe.ini` while the launcher is open, the next save or **Play** picks up the change and updates **Advanced switches**. If you also changed that field in the launcher since the last save, the launcher value wins. Use an empty `Extra=` line to clear the switches. Close the launcher before editing other settings in the file.
+
+## Testing RX 7900 XT crashes during the dive
+
+For repeated GPU hangs in Island Dreams or while driving, try `JAXE_AMD_LOD_FIX=1` in **System → Diagnostics → Advanced switches** on the **Newest** engine. Remove any manual `JAXE_LEAVE_OUT` entry for `9bfc2a16c35cb95b` first so the mesh draws. Restart and replay the same section. No shader cache reset is needed.
+
+This Windows AMD experiment keeps the draws and disables the dithered transition between detail levels in three pixel shaders. Distant objects may change detail abruptly or overlap briefly. Check the log for `LOD dither disabled` with `6590393ed93ff071` for the dive shader. If it hangs again, capture **Crash data** and note whether it happened near the jellyfish, in the trench or at the surface. Remove the switch and restart to restore normal fading.
 
 ## Testing a missing red dot on AMD
 
@@ -335,6 +344,7 @@ Jaxe is a modified version of GPL-3.0 code distributed under the [GNU GPL v3.0 o
 
 - **Texture streaming** uses Sergey Aksenov’s [fast-bcpack](https://github.com/SergeAx/fast-bcpack), based on Ahmet Dedeler’s [bcpack-rs](https://github.com/Ahmet-Dedeler/bcpack-rs). See the [decoder notices](release/fast-bcpack-notices.md).
 - **Ultrawide support** integrates [VI-Ultrawide by PicaroDL](crates/jaxe-ultrawide/README.md) under the MIT licence.
+- **PS5 Pro graphics** use the preset selector identified by Hufflez and documented in [PengVIn](https://git.gtahub.st/Panzanella/PengVIn/src/commit/709744f53c56551fbba6647fec31e7b763bd25b0/crates/pengvin-game/src/console_preset.rs) and [VIne-xmem](https://git.gtahub.st/Wellearned/VIne-xmem/src/commit/75244757e6ed9692b555bcf55261f839f03e1c36/crates/victory-loader/src/console_preset.rs).
 
 ### AMD-NR
 

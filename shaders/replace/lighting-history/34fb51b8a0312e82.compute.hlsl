@@ -177,6 +177,10 @@ int recoveredHistory(int nativeCount, int priorCount, int capacity, uint probeAg
 #endif
 #endif
 
+#ifdef JAXE_MOTION_DENOISE
+#include "../motion_denoise.hlsli"
+#endif
+
 [numthreads(8, 4, 1)]
 void main(uint3 dtid : SV_DispatchThreadID)
 {
@@ -252,11 +256,17 @@ void main(uint3 dtid : SV_DispatchThreadID)
     // 2. Depth == 0 or optional 16x16 tile skip mask -> unified early clear.
     float depth = depthTex.Load(int3(pix, 0)).x;
     bool doClear = (depth == 0.0f);
+#ifdef JAXE_MOTION_DENOISE
+    bool useTileMask = false;
+#endif
     if (!doClear)
     {
         uint2 tileEnable = cbTile_d.Load4(raw_off(cbTile_dBase, 2512u)).zw; // +2512 .zw
         if ((tileEnable.x != 0u) & (tileEnable.y != 0u))
         {
+#ifdef JAXE_MOTION_DENOISE
+            useTileMask = true;
+#endif
             doClear = (asuint(tileMaskTex.Load(int3(pix >> 4u, 0)).x) != 0u);
         }
     }
@@ -369,6 +379,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float  negMaxPrevDepth = asfloat(0x80000000u);
     float  prevExp = 0.0f;
 
+#ifdef JAXE_MOTION_DENOISE
+    float motionStrength = 0;
+    float3 motionPlane = motion_plane(N, rayDir, screenParams.zw, cam8, cam24, cam40);
+#endif
     bool reprojInBounds = validExposure & (enableReproj != 0u) &
         (abs(mad(prevUV.x, 2.0f, -1.0f)) < 1.0f) &
         (abs(mad(prevUV.y, -2.0f, 1.0f)) < 1.0f);
@@ -460,6 +474,15 @@ void main(uint3 dtid : SV_DispatchThreadID)
         reprojW = select(tapValid, bilinW * (1.0f - disocc), 0.0f);
 
         float wSum = reprojW.x + reprojW.y + reprojW.z + reprojW.w;
+#ifdef JAXE_MOTION_DENOISE
+        motionStrength = motion_strength(pix, screenParams, (prevUV - uv) * screenParams.xy,
+            linearZ, expCur, cam8.xy, gPrevDepth, bilinW, reprojW, tapHist, wSum,
+            depthTex, mvTex, s0, mvScale, tileMaskTex, useTileMask);
+        curDiff = denoise_motion(curDiff, pix, screenParams.xy, motionStrength,
+            linearZ, motionPlane, N, surfaceClass, expCur.x, cam8.xy,
+            depthTex, gbufNormTex, gbufMatTex, curDiffTex, tileMaskTex, useTileMask);
+        diffOut = curDiff;
+#endif
         LIGHT_COUNT(5u, 4u);
         LIGHT_COUNT(6u, 4u - lightingTaps(tapValid));
         LIGHT_COUNT(7u, lightingTaps(tapValid & (disocc >= 1.0f)));
@@ -829,6 +852,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
             saturate((float)(cur16 & 63u) * 0.0158730168f),
             saturate((float)((cur16 >> 6u) & 31u) * 0.0322580636f),
             saturate((float)((cur16 >> 11u) & 31u) * 0.0322580636f));
+#ifdef JAXE_MOTION_DENOISE
+        c = denoise_motion_half(c, pix, screenParams.xy, motionStrength,
+            linearZ, motionPlane, N, surfaceClass, cam8.xy,
+            depthTex, gbufNormTex, gbufMatTex, curHalfTex, tileMaskTex, useTileMask);
+#endif
 
         if ((blendFactor > 0.0f) & (saturate(prevUV.x) == prevUV.x) & (saturate(prevUV.y) == prevUV.y))
         {

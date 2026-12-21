@@ -394,6 +394,8 @@
     "setting.vehicle_max_texture_quality.label": "载具纹理上限",
     "setting.volumetrics_lighting_quality.about": "体积效果光照品质。",
     "setting.volumetrics_lighting_quality.label": "体积光照品质",
+    "setting.volumetrics_raymarch_quality.about": "设置雾、薄雾和云层的采样质量。",
+    "setting.volumetrics_raymarch_quality.label": "体积光线步进质量",
     "setting.volumetrics_raymarch_resolution_unclamped.about": "以未限制分辨率执行体积光线步进。",
     "setting.volumetrics_raymarch_resolution_unclamped.label": "体积全分辨率",
     "setting.vrs_enabled.about": "可变速率着色（VRS）。",

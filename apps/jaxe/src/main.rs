@@ -135,7 +135,7 @@ enum Command {
         /// Actually start the title. Without it, stop after binding.
         #[arg(long)]
         execute: bool,
-        /// The console model the title sees (device type, memory).
+        /// Console profile. PS5 Pro selects the game's graphics preset on Series X hardware.
         #[arg(long, value_enum, default_value_t = Console::SeriesX)]
         console: Console,
         /// The title's budget for streamed memory (texture levels and
@@ -189,6 +189,17 @@ enum Unimplemented {
 enum Console {
     SeriesX,
     SeriesS,
+    #[value(name = "ps5-pro")]
+    Ps5Pro,
+}
+
+impl Console {
+    fn model(self) -> jaxe_hle::console::Console {
+        match self {
+            Self::SeriesX | Self::Ps5Pro => jaxe_hle::console::Console::SeriesX,
+            Self::SeriesS => jaxe_hle::console::Console::SeriesS,
+        }
+    }
 }
 
 fn main() -> Result<()> {
@@ -259,6 +270,7 @@ fn main() -> Result<()> {
                     match console {
                         Console::SeriesX => "SERIES X",
                         Console::SeriesS => "SERIES S",
+                        Console::Ps5Pro => "PS5 PRO",
                     },
                 )
             };

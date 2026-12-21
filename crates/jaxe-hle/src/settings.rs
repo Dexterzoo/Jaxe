@@ -1176,6 +1176,26 @@ pub unsafe fn applying(block: *mut u8) {
         }
     }
     if first {
+        // Check the block the title actually supplied, independently of the CLI.
+        use jaxe_game::settings::{PRESET_AT, PS5_PRO_PRESET};
+        // SAFETY: the preset field lies within the caller's settings block.
+        if unsafe { read(block, PRESET_AT, Kind::U32) } == f64::from(PS5_PRO_PRESET) {
+            let mut values = Vec::new();
+            for o in &s.opts {
+                if matches!(
+                    o.def.key,
+                    "bvh_quality"
+                        | "global_illumination_quality"
+                        | "rt_directional_shadows"
+                        | "rt_local_shadows"
+                        | "rt_lod_light_shadows"
+                ) && let Some(v) = o.written().or(o.title)
+                {
+                    values.push(format!("{}={}", o.def.key, o.number(v)));
+                }
+            }
+            println!("settings       PS5 Pro applied, {}", values.join(", "));
+        }
         println!(
             "settings       the title's first settings apply: {}",
             if ours.is_empty() {

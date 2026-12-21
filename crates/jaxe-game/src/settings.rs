@@ -12,6 +12,10 @@
 /// The size of a settings block.
 pub const BLOCK_SIZE: usize = 0x6F8;
 
+/// Named preset identifier in the title's settings block.
+pub const PRESET_AT: usize = 0x6F0;
+pub const PS5_PRO_PRESET: u32 = 0xCAFE_BABE;
+
 /// How a field is stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -1578,6 +1582,15 @@ pub const SETTINGS: &[Setting] = &[
         "Volumetric lighting quality",
         "Quality of the lighting of volumetric effects.",
         0x5e0,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "volumetrics_raymarch_quality",
+        "Volumetric raymarch quality",
+        "Sets the sampling quality for fog, haze and clouds.",
+        0x5e4,
         Kind::I32,
         QUALITY,
         When::Reset,

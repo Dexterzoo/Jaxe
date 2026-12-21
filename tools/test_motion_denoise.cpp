@@ -1,0 +1,356 @@
+// Run the actual 34fb51b8 temporal pass on a moving road and stationary controls.
+// cl /nologo /std:c++17 /EHsc tools/test_motion_denoise.cpp d3d12.lib dxgi.lib
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <fstream>
+#include <string>
+#include <vector>
+#include <wrl/client.h>
+using Microsoft::WRL::ComPtr;
+using Res = ComPtr<ID3D12Resource>;
+using U = unsigned;
+struct Pixel {
+    float x, y, z, w;
+};
+constexpr U W = 64, H = 32, pitch = W * sizeof(Pixel);
+using Plane = std::array<Pixel, W * H>;
+void check(HRESULT h) {
+    if (FAILED(h)) {
+        printf("HRESULT %08x\n", U(h));
+        exit(2);
+    }
+}
+int main() {
+    ComPtr<IDXGIFactory6> factory;
+    check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+    ComPtr<IDXGIAdapter1> gpu;
+    check(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(&gpu)));
+    DXGI_ADAPTER_DESC1 ad{};
+    gpu->GetDesc1(&ad);
+    printf("%ls\n", ad.Description);
+    ComPtr<ID3D12Device> d;
+    check(D3D12CreateDevice(gpu.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&d)));
+    D3D12_COMMAND_QUEUE_DESC qd{};
+    ComPtr<ID3D12CommandQueue> queue;
+    check(d->CreateCommandQueue(&qd, IID_PPV_ARGS(&queue)));
+    D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 606786,
+                                  D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    ComPtr<ID3D12DescriptorHeap> heap;
+    check(d->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)));
+    auto slot = [&](U i) {
+        auto h = heap->GetCPUDescriptorHandleForHeapStart();
+        h.ptr += size_t(i) * d->GetDescriptorHandleIncrementSize(hd.Type);
+        return h;
+    };
+    D3D12_ROOT_PARAMETER params[3]{};
+    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[0].Constants = {0, 0, 8};
+    for (U i = 1; i < 3; i++) {
+        params[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        params[i].Descriptor = {251 + i, 1};
+    }
+    D3D12_STATIC_SAMPLER_DESC ss[2]{};
+    for (U i = 0; i < 2; i++) {
+        auto &s = ss[i];
+        s.ShaderRegister = i;
+        s.MaxLOD = 12;
+        s.MaxAnisotropy = 1;
+        s.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+        s.AddressU = s.AddressV = s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+        s.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+    }
+    D3D12_ROOT_SIGNATURE_DESC rd{3, params, 2, ss,
+                                 D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED};
+    ComPtr<ID3DBlob> blob;
+    check(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr));
+    ComPtr<ID3D12RootSignature> root;
+    check(d->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
+    std::vector<Res> keep;
+    auto alloc = [&](D3D12_HEAP_TYPE type, bool tex, bool out) {
+        D3D12_HEAP_PROPERTIES hp{type};
+        D3D12_RESOURCE_DESC desc{tex ? D3D12_RESOURCE_DIMENSION_TEXTURE2D : D3D12_RESOURCE_DIMENSION_BUFFER,
+                                 0,
+                                 tex ? W : sizeof(Plane),
+                                 tex ? H : 1,
+                                 1,
+                                 1,
+                                 tex ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_UNKNOWN,
+                                 {1, 0},
+                                 tex ? D3D12_TEXTURE_LAYOUT_UNKNOWN : D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                                 out ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE};
+        Res r;
+        check(d->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &desc,
+                                         type == D3D12_HEAP_TYPE_UPLOAD ? D3D12_RESOURCE_STATE_GENERIC_READ
+                                         : out ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+                                               : D3D12_RESOURCE_STATE_COPY_DEST,
+                                         nullptr, IID_PPV_ARGS(&r)));
+        keep.push_back(r);
+        return r.Get();
+    };
+    auto upload = [&](const void *p, size_t n) {
+        auto r = alloc(D3D12_HEAP_TYPE_UPLOAD, false, false);
+        void *m;
+        check(r->Map(0, nullptr, &m));
+        memcpy(m, p, n);
+        r->Unmap(0, nullptr);
+        return r;
+    };
+    auto foot = [](ID3D12Resource *r) {
+        D3D12_TEXTURE_COPY_LOCATION loc{r, D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+        loc.PlacedFootprint = {0, {DXGI_FORMAT_R32G32B32A32_FLOAT, W, H, 1, pitch}};
+        return loc;
+    };
+    int failures = 0;
+    // Even entries are the shipped controls. The following entry differs
+    // only by JAXE_MOTION_DENOISE. Exercise the guard with zeroed records.
+    const char *folders[] = {"fast-cs",
+                             "motion-denoise/fast",
+                             "radeon-lighting/lighting-history",
+                             "motion-denoise",
+                             "radeon-lighting/lighting-history/stability",
+                             "motion-denoise/stability"};
+    constexpr U modes = 10;
+    std::vector<Plane> control(modes);
+    for (U arg = 0; arg < 6; arg++) {
+        std::string file =
+            std::string("target/shader-replace/") + folders[arg] + "/34fb51b8a0312e82.compute.dxil";
+        std::ifstream f(file, std::ios::binary);
+        if (!f) {
+            printf("Build jaxe first. Missing %s\n", file.c_str());
+            return 2;
+        }
+        std::vector<char> bytes{std::istreambuf_iterator<char>(f), {}};
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pd{};
+        pd.pRootSignature = root.Get();
+        pd.CS = {bytes.data(), bytes.size()};
+        ComPtr<ID3D12PipelineState> pso;
+        check(d->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pso)));
+        printf("%s (%zu bytes)\n", folders[arg], bytes.size());
+        // 0: a foreground object moved away from the top half, the camera
+        // moves over fresh history below. 1: stationary with no foreground.
+        // 2: history disabled. 3: long valid history even while moving.
+        // 4/5: a moving/parked foreground over stationary road with young, valid history.
+        // 6/7/8/9: a half-resolution outlier, stationary control, class mismatch and line.
+        for (U mode = 0; mode < modes; mode++) {
+            bool packed = mode >= 6;
+            keep.clear();
+            ComPtr<ID3D12CommandAllocator> ca;
+            check(d->CreateCommandAllocator(qd.Type, IID_PPV_ARGS(&ca)));
+            ComPtr<ID3D12GraphicsCommandList> cl;
+            check(d->CreateCommandList(0, qd.Type, ca.Get(), pso.Get(), IID_PPV_ARGS(&cl)));
+            auto transition = [&](ID3D12Resource *r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) {
+                D3D12_RESOURCE_BARRIER bar{};
+                bar.Transition = {r, 0, a, b};
+                cl->ResourceBarrier(1, &bar);
+            };
+            U tables[512]{}, shifts[256]{}, ud[8]{};
+            ud[5] = 256 * 32;
+            U *a = tables, *b = tables + 256, next = 1;
+            auto buf = [&](U &i, const std::array<U, 1024> &value) {
+                i = next++;
+                auto r = upload(value.data(), sizeof(value));
+                D3D12_SHADER_RESOURCE_VIEW_DESC v{};
+                v.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+                v.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                v.Format = DXGI_FORMAT_R32_TYPELESS;
+                v.Buffer.NumElements = 1024;
+                v.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+                d->CreateShaderResourceView(r, &v, slot(i));
+            };
+            auto tex = [&](U &i, const Plane &v) {
+                i = next++;
+                auto r = alloc(D3D12_HEAP_TYPE_DEFAULT, true, false);
+                D3D12_TEXTURE_COPY_LOCATION dst{r};
+                auto src = foot(upload(v.data(), sizeof(v)));
+                cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+                transition(r, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                d->CreateShaderResourceView(r, nullptr, slot(i));
+            };
+            auto bits = [](float x) {
+                U n;
+                memcpy(&n, &x, 4);
+                return n;
+            };
+            auto fl = [](U x) {
+                float y;
+                memcpy(&y, &x, 4);
+                return y;
+            };
+            std::array<U, 1024> mainCB{}, cam{}, exp{}, prev{}, tile{};
+            mainCB[4] = bits(W);
+            mainCB[5] = bits(H);
+            mainCB[6] = bits(1.f / W);
+            mainCB[7] = bits(1.f / H);
+            mainCB[8] = mode != 2;
+            mainCB[31] = mainCB[66] = bits(100);
+            mainCB[33] = mainCB[34] = 15;
+            mainCB[35] = bits(1);
+            mainCB[122] = bits(1);
+            cam[2] = bits(1);
+            cam[4] = cam[8] = cam[12] = bits(1);
+            cam[19] = cam[20] = bits(1);
+            prev[104] = prev[109] = prev[115] = bits(1);
+            exp[0] = exp[1] = bits(1);
+            tile[630] = tile[631] = 1;
+            buf(b[28], mainCB);
+            buf(b[0], cam);
+            buf(b[27], prev);
+            buf(a[123], tile);
+            buf(a[120], {});
+            buf(a[23], exp);
+            buf(a[38], exp);
+            Plane depth{}, normal{}, motion{}, mat{}, diff{}, prevZ{}, prevNorm{}, meta{}, prevDiff{},
+                rough{}, mask{}, halfLight{};
+            for (U y = 0; y < H; y++)
+                for (U x = 0; x < W; x++) {
+                    U j = y * W + x;
+                    bool parked = mode == 1, settled = mode == 3;
+                    float l = x < 32 ? .4f : .05f;
+                    if ((x == 0 && y == 0) || (x == 7 && y == 7) || (x == 10 && y == 21) ||
+                        (x == 24 && y == 20))
+                        l = 0;
+                    if (x >= 17 && x <= 18 && y >= 7 && y <= 8)
+                        l = 1;
+                    if (x >= 40 && x < 48)
+                        l = .6f;
+                    if (x == 43 && y == 12)
+                        l = 0; // material mismatch
+                    if (x == 53 && y == 12)
+                        l = 0; // depth break
+                    if (x == 60 && y == 12)
+                        l = 0; // opposite normal
+                    if (y == 13 && x >= 5 && x <= 25)
+                        l = 0; // thin contact line
+                    diff[j] = {l, l, l, 0};
+                    depth[j].x = x == 53 && y == 12 ? .75f : .5f;
+                    normal[j] = {0, 8.f / 255.f, 128.f / 255.f, 0};
+                    if (x == 60 && y == 12)
+                        normal[j] = {1, 1, 1, 0};
+                    if (x == 43 && y == 12)
+                        mat[j].y = fl(1);
+                    rough[j].x = fl(15);
+                    prevNorm[j] = {.5f, .5f, 0, 0};
+                    prevZ[j].x = settled || y >= 16 ? 2.f : parked ? 0.f : 1.f;
+                    prevDiff[j] = {.4f, .4f, .4f, 0};
+                    meta[j].x = fl(settled || y >= 24 ? 10 : 1);
+                    motion[j].x = parked || y < 16 ? 0 : 1.f / W;
+                    if (mode >= 4) {
+                        bool car = !packed && x >= 5 && x <= 13 && y >= 2 && y <= 4;
+                        bool cluster = x >= 8 && x <= 10 && y >= 8 && y <= 10;
+                        bool remote = x == 24 && y == 9;
+                        float c = !packed && (cluster || remote) ? 0.f : .4f;
+                        diff[j] = {c, c, c, 0};
+                        depth[j].x = car ? .25f : .5f;
+                        motion[j].x = car && mode == 4 ? 3.f / W : 0;
+                        prevZ[j].x = packed ? (mode == 7 ? 0.f : 1.f) : car ? 4.f / 3.f : 2.f;
+                        mat[j].y = fl(mode == 8 && x == 8 && y == 8 ? 1 : 0);
+                        bool line = mode == 9 && x >= 3 && x <= 8;
+                        halfLight[j].x = fl((x == 4 || line) && y == 4 ? 0xffc0u : 0xffffu);
+                    }
+                }
+            mask[0].x = 0;
+            mask[W + 1].x = 1;
+            tex(a[86], depth);
+            tex(a[56], mask);
+            tex(a[58], mat);
+            tex(a[65], motion);
+            tex(a[80], {});
+            tex(b[1], prevZ);
+            tex(b[2], normal);
+            tex(b[4], meta);
+            tex(b[6], rough);
+            tex(b[9], prevDiff);
+            tex(b[12], halfLight);
+            tex(b[14], prevNorm);
+            tex(b[15], diff);
+            tex(b[3], {});
+            for (U n = 5; n <= 13; n++)
+                if (!b[n])
+                    tex(b[n], {});
+            ID3D12Resource *out = nullptr;
+            for (U i = 16; i <= 26; i++) {
+                auto r = alloc(D3D12_HEAP_TYPE_DEFAULT, true, true);
+                b[i] = next++;
+                d->CreateUnorderedAccessView(r, nullptr, nullptr, slot(b[i]));
+                if (i == (packed ? 26 : 22))
+                    out = r;
+            }
+            // D3D12 committed resources are zero initialized unless CREATE_NOT_ZEROED is used.
+            auto stats = alloc(D3D12_HEAP_TYPE_DEFAULT, false, true);
+            D3D12_UNORDERED_ACCESS_VIEW_DESC raw{};
+            raw.Format = DXGI_FORMAT_R32_TYPELESS;
+            raw.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+            raw.Buffer.NumElements = sizeof(Plane) / 4;
+            raw.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+            d->CreateUnorderedAccessView(stats, nullptr, &raw, slot(606785));
+            auto tab = upload(tables, sizeof(tables));
+            auto shift = upload(shifts, sizeof(shifts));
+            ID3D12DescriptorHeap *heaps[] = {heap.Get()};
+            cl->SetDescriptorHeaps(1, heaps);
+            cl->SetComputeRootSignature(root.Get());
+            cl->SetComputeRoot32BitConstants(0, 8, ud, 0);
+            cl->SetComputeRootShaderResourceView(1, tab->GetGPUVirtualAddress());
+            cl->SetComputeRootShaderResourceView(2, shift->GetGPUVirtualAddress());
+            cl->Dispatch(W / 8, H / 4, 1);
+            transition(out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            auto rb = alloc(D3D12_HEAP_TYPE_READBACK, false, false);
+            auto dst = foot(rb);
+            D3D12_TEXTURE_COPY_LOCATION src{out};
+            cl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+            check(cl->Close());
+            ID3D12CommandList *lists[] = {cl.Get()};
+            queue->ExecuteCommandLists(1, lists);
+            ComPtr<ID3D12Fence> fence;
+            check(d->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
+            check(queue->Signal(fence.Get(), 1));
+            check(fence->SetEventOnCompletion(1, nullptr));
+            check(d->GetDeviceRemovedReason());
+            Pixel *data;
+            check(rb->Map(0, nullptr, (void **)&data));
+            auto at = [&](U x, U y) { return data[y * W + x].x; };
+            if (packed)
+                printf("mode %u half 0x%04x\n", mode, bits(at(4, 4)));
+            else if (mode >= 4)
+                printf("mode %u cluster %.4f remote %.4f\n", mode, at(9, 9), at(24, 9));
+            else
+                printf("mode %u dark %.4f 2x2 %.4f young %.4f edge %.4f/%.4f class %.4f depth %.4f normal %.4f "
+                   "skip %.4f\n",
+                   mode, at(7, 7), at(17, 7), at(10, 21), at(31, 7), at(32, 7), at(43, 12), at(53, 12),
+                   at(60, 12), at(24, 20));
+            if (arg % 2 == 0) {
+                memcpy(control[mode].data(), data, sizeof(Plane));
+                if (mode == 0 && (at(7, 7) != 0 || at(17, 7) != 1 || fabsf(at(10, 21) - .2f) > .001f))
+                    failures++;
+                if ((mode == 4 && fabsf(at(9, 9) - .2f) > .001f) ||
+                    (packed && (bits(at(4, 4)) & 63u) != 0))
+                    failures++;
+            } else {
+                for (U y = 0; y < (packed ? H / 2 : H); y++)
+                    for (U x = 0; x < (packed ? W / 2 : W); x++) {
+                        bool single = mode == 0 && ((x == 7 && y == 7) || (x == 10 && y == 21));
+                        bool block = mode == 0 && x >= 17 && x <= 18 && y >= 7 && y <= 8;
+                        bool cluster = mode == 4 && x >= 8 && x <= 10 && y >= 8 && y <= 10;
+                        if (mode == 6 && x == 4 && y == 4) {
+                            U value = bits(at(x, y)), before = bits(control[mode][y * W + x].x);
+                            if ((value & 63u) < 32 || (value & ~63u) != (before & ~63u))
+                                failures++;
+                        } else if (single || block || cluster) {
+                            if (!(fabsf(at(x, y) - .4f) < (block ? .3f : .10f)))
+                                failures++;
+                        } else if (memcmp(&data[y * W + x], &control[mode][y * W + x], sizeof(Pixel)) != 0) {
+                            printf("control changed at %u,%u: %g -> %g\n", x, y, control[mode][y * W + x].x,
+                                   at(x, y));
+                            failures++;
+                        }
+                    }
+            }
+            rb->Unmap(0, nullptr);
+        }
+    }
+    printf("%d failures\n", failures);
+    return failures ? 1 : 0;
+}
