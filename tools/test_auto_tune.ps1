@@ -33,7 +33,7 @@ function Use-Engine {}
 function Remove-OldMods {}
 function Get-Vise { $script:viseAvailable }
 function Set-Sixm {}
-function Set-Kerosene {}
+function Set-Kerosene($on) { $on -and $script:keroseneAvailable }
 function Get-Agility { $true }
 function Initialize-Cache { $script:cacheRates += @($s.FrameRate) }
 function Install-BundledSave {}
@@ -395,10 +395,40 @@ try {
         if ($env:JAXE_QUICKSAVE) { throw 'Multiplayer inherited story hotkeys' }
         $warned = [bool]($script:messages -match 'VISE.*[Mm]ultiplayer')
         if ($warned -ne ($menu -eq 'On')) { throw "Missing or unexpected VISE warning for $menu" }
-        $status = if ($menu -eq 'On') { 'left out (multiplayer is on)' } else { 'off' }
+        $status = if ($menu -eq 'On') { 'left out (multiplayer compatibility file is missing)' } else { 'off' }
         if ($runs[-1] -notcontains "vise: $status") { throw "Unexpected VISE log for $menu in multiplayer" }
         if ($mp.ModMenu -ne $menu -or $mp.Multiplayer -ne 'On') { throw 'Saved multiplayer choices changed' }
     }
+    # The saved summary must name what this launch really has. Each case runs the real Play.
+    foreach ($sub in 'plugins','scripts','profiles','licenses') { [void][IO.Directory]::CreateDirectory("$ViseDir\$sub") }
+    foreach ($file in $ViseNeed) { [IO.File]::WriteAllText("$ViseDir\$file", "vise $file") }
+    [void][IO.Directory]::CreateDirectory("$Root\vise-patched")
+    $rebuilt = "$Root\vise-patched\vise_core.dll"
+    $missing = ' OFF (multiplayer compatibility file is missing)'
+    $failed = ' OFF (setup failed)'
+    # multiplayer, compatibility file, VISE installs, Kerosene installs, Mods, mod menu text, Kerosene text
+    foreach ($case in @(
+        @('On',$true,$true,$true,'On','',''), @('On',$false,$true,$true,'On',$missing,$missing),
+        @('On',$true,$false,$true,'On',$failed,''), @('On',$true,$true,$false,'On','',$failed),
+        @('Off',$false,$true,$true,'On','',''), @('Off',$false,$false,$false,'On',$failed,$failed),
+        @('Off',$false,$true,$true,'Off','',' OFF (Mods is off)'))) {
+        $mp.Multiplayer, $file, $script:viseAvailable, $script:keroseneAvailable, $mp.Mods, $viseText, $keroText = $case
+        $mp.ModMenu = 'On'; $mp.Kerosene = 'On'
+        if ($file) { [IO.File]::WriteAllText($rebuilt, 'rebuilt core') } else { [IO.File]::Delete($rebuilt) }
+        $p = Start-Game $mp $hw
+        $summary = $runs[-1][1]
+        if (!$p -or !"$summary,".Contains(", mod menu$viseText, Kerosene$keroText,")) { throw "Wrong mod menus for $case in: $summary" }
+        $running = [bool]($runs[-1] -match '^vise: .*menu key:')
+        if ($running -ne !$viseText) { throw "Summary and VISE line disagree for $case" }
+    }
+    $mp.ModMenu = 'Off'; $mp.Kerosene = 'Off'
+    $p = Start-Game $mp $hw
+    if ($runs[-1][1] -match 'mod menu|Kerosene') { throw 'Unselected menus in the summary' }
+    $mp.Mods = 'On'; $mp.ModMenu = 'On'
+    [IO.File]::Delete($rebuilt)
+    $script:keroseneAvailable = $false
+    [void](Set-Vise $false)
+    'PASS launch summary matches the mod menus that were installed'
     # Inspect the actual settings file at process start, including a failed deployment with a stale profile.
     $mp.Multiplayer = 'Off'
     foreach ($sub in 'plugins','scripts','profiles','licenses') { [void][IO.Directory]::CreateDirectory("$ViseDir\$sub") }
