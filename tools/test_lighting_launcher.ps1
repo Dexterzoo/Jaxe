@@ -173,6 +173,12 @@ $Defaults.Extra = ''
 $Defaults.FrameRate = '60'
 $Defaults.CompileThreads = 'Few'
 $defaultLaunch = Get-Launch $hw $Defaults
+if ($defaultLaunch.Env.Contains('JAXE_FOG_FIX')) { throw 'Launcher must inherit the engine fog default' }
+foreach ($mode in '0','1','history','coords') {
+    $Defaults.Extra = "JAXE_FOG_FIX=$mode"
+    if ((Get-Launch $hw $Defaults).Env.JAXE_FOG_FIX -ne $mode) { throw "Fog mode $mode lost" }
+}
+$Defaults.Extra = ''
 if ($defaultLaunch.Env.Contains('JAXE_MOTION_DENOISE')) { throw 'Launcher must inherit the engine motion filter default' }
 $Defaults.Extra = 'JAXE_MOTION_DENOISE=0'
 $motion = Get-Launch $hw $Defaults

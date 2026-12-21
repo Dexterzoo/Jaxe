@@ -1,26 +1,27 @@
-//! Experimental reconstruction for moving light in fog. History weights from
+//! Reconstruction for moving light in fog. History weights from
 //! sanleesam, skuza-oss/vodka#4018 (125e9ae2). Coordinate handling adapted from
 //! whiledos, skuza-oss/vodka#1910 (a0435c2f). Both GPL-3.0-or-later.
 use super::{Code, Feed};
 use crate::{ResourceType, RootType, UsedResource};
 use std::sync::OnceLock;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Options {
     history: bool,
     coords: bool,
 }
 
+fn parse_options(value: Option<&str>) -> Options {
+    let value = value.unwrap_or("1").trim();
+    Options {
+        history: matches!(value, "1" | "history"),
+        coords: matches!(value, "1" | "coords"),
+    }
+}
+
 fn options() -> Options {
     static OPTIONS: OnceLock<Options> = OnceLock::new();
-    *OPTIONS.get_or_init(|| {
-        let value = std::env::var("JAXE_FOG_FIX").unwrap_or_default();
-        let value = value.trim();
-        Options {
-            history: matches!(value, "1" | "history"),
-            coords: matches!(value, "1" | "coords"),
-        }
-    })
+    *OPTIONS.get_or_init(|| parse_options(std::env::var("JAXE_FOG_FIX").ok().as_deref()))
 }
 
 // One of four pixels is traced per frame. Tighten the history interval from
@@ -136,8 +137,9 @@ pub(super) fn feed(hash: u64, f: &mut Feed) -> bool {
 
 #[test]
 fn fog_keys_require_the_right_program_and_coordinates_require_the_right_table() {
-    let mode = std::env::var("JAXE_FOG_FIX").unwrap_or_default();
-    let edits = if matches!(mode.trim(), "1" | "history") {
+    let mode = std::env::var("JAXE_FOG_FIX");
+    let mode = mode.as_deref().unwrap_or("1").trim();
+    let edits = if matches!(mode, "1" | "history") {
         13
     } else {
         0
@@ -149,7 +151,7 @@ fn fog_keys_require_the_right_program_and_coordinates_require_the_right_table() 
     }
     for amd in [false, true] {
         let prior = crate::emit::lower::TEST_HOST_AMD.replace(Some(amd));
-        let expected = amd && matches!(mode.trim(), "1" | "coords");
+        let expected = amd && matches!(mode, "1" | "coords");
         for hash in [0xe1a4_af1d_3785_a7ab, 0xdb96_7f7b_25eb_a39a] {
             assert!(!feed(hash, &mut Feed(blake3::Hasher::new())));
         }
@@ -184,9 +186,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unset_enables_both_fog_changes_and_explicit_modes_override_it() {
+        for (value, expected) in [
+            (None, (true, true)),
+            (Some("1"), (true, true)),
+            (Some("0"), (false, false)),
+            (Some(" history "), (true, false)),
+            (Some("coords"), (false, true)),
+            (Some("invalid"), (false, false)),
+        ] {
+            let mode = parse_options(value);
+            assert_eq!((mode.history, mode.coords), expected, "{value:?}");
+        }
+    }
+
+    #[test]
     fn history_keys_only_four_resolves_and_pairs_all_six_bounds() {
-        let enabled =
-            std::env::var("JAXE_FOG_FIX").is_ok_and(|s| matches!(s.trim(), "1" | "history"));
+        let enabled = options().history;
         let keyed = |len, fnv| feed_code(&mut Feed(blake3::Hasher::new()), len, fnv);
         for ((len, fnv), edits, at, age) in [
             (NO_ALPHA, NO_ALPHA_EDITS, 0x26f0, 26),

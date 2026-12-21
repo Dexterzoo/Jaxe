@@ -11,8 +11,9 @@ fn fog_pipeline_binds_the_same_views_after_a_cache_restart() {
     crate::shader_replace::open().unwrap();
     crate::shader_cache::use_shader_cache(cache);
     let host = crate::host::host().expect("D3D12 host");
-    let mode = env::var("JAXE_FOG_FIX").unwrap_or_default();
-    let coords = host.is_amd() && matches!(mode.as_str(), "1" | "coords");
+    let mode = env::var("JAXE_FOG_FIX");
+    let mode = mode.as_deref().unwrap_or("1").trim();
+    let coords = host.is_amd() && matches!(mode, "1" | "coords");
     eprintln!("{} mode {mode}", host.adapter_name());
     for (id, dword) in [
         ("022eb4531da1421b", Some(24)),

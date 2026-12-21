@@ -9,10 +9,11 @@ use std::{fs, path::PathBuf, process::Command};
 #[ignore = "requires JAXE_TEST_CONTAINERS, DXC, DXIL validator and a D3D12 device"]
 fn fog_changes_only_history_and_the_packed_coordinate_view() {
     let dir = PathBuf::from(std::env::var_os("JAXE_TEST_CONTAINERS").unwrap());
-    let mode = std::env::var("JAXE_FOG_FIX").unwrap_or_default();
+    let mode = std::env::var("JAXE_FOG_FIX");
+    let mode = mode.as_deref().unwrap_or("1").trim();
     let amd = std::env::var("JAXE_TEST_VENDOR").as_deref() == Ok("amd");
-    let history = matches!(mode.as_str(), "history" | "1");
-    let coords = amd && matches!(mode.as_str(), "coords" | "1");
+    let history = matches!(mode, "history" | "1");
+    let coords = amd && matches!(mode, "coords" | "1");
     emit::set_host_amd(amd);
     emit::set_host_rdna(amd);
     emit::set_host_max_wave(if amd { 64 } else { 32 });

@@ -57,14 +57,14 @@ For an isolated hardware check, run `cargo test --locked -p jaxe-gpu --lib folde
 
 The existing tile guard stays on. It rejects the padded row in an 80 × 45 grid before it can consume a slot in either list. This covers the open-sky case in [LARP #5522](https://github.com/leixner/LXlarp/pull/33) without extending every typed buffer view.
 
-Use **System → Diagnostics → Advanced switches** and restart after changing the value. The optional corrections apply to translated shaders. Custom replacements keep their own code and bindings.
+Jaxe applies the fog corrections by default to translated shaders. Custom replacements keep their own code and bindings. To compare modes, use **System → Diagnostics → Advanced switches** and restart after changing the value.
 
 | `JAXE_FOG_FIX` | What changes |
 |---|---|
-| Unset or `0` | Original reconstruction and coordinate formats. |
+| Unset or `1` | Both corrections on AMD. History alone elsewhere. |
+| `0` | Original reconstruction and coordinate formats. The separate tile guard stays on. |
 | `history` | The two classified passes and the High and Low passes clamp old lighting to one standard deviation around the new samples. They halve the history weight only where the current frame has no sample. |
 | `coords` | On AMD, keep the packed tile coordinates as integers in the writer and both readers. Other devices keep their original bindings. |
-| `1` | Both corrections on AMD. History alone elsewhere. |
 
 This adapts [sanleesam's moving-beam work](https://github.com/skuza-oss/vodka/pull/4018) and [whiledos's packed coordinates](https://github.com/skuza-oss/vodka/commit/a0435c2f5880b18d138115a91befd166477cc617) under GPL-3.0-or-later. Only affected translations receive new cache keys. Leave raymarch quality, lighting and full resolution unchanged while comparing.
 
