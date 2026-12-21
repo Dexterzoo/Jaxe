@@ -379,8 +379,39 @@ enum Source<'a> {
     Shared(PathBuf),
 }
 
+// Retry the whole unpublished generation. Reusing an incomplete staged file
+// could publish a short write. The caller still owns the same slot lock.
+fn retry_commit<T>(
+    mut attempt: impl FnMut() -> std::io::Result<T>,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> std::io::Result<T> {
+    for ms in [25, 50, 100, 200] {
+        match attempt() {
+            #[cfg(windows)]
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                sleep(std::time::Duration::from_millis(ms));
+            }
+            result => return result,
+        }
+    }
+    attempt()
+}
+
 /// Writes version `number` of the container in `dir` and commits it.
 fn commit(
+    dir: &Path,
+    number: u64,
+    name: &str,
+    display: &str,
+    blobs: &[(&str, Source<'_>)],
+) -> std::io::Result<()> {
+    retry_commit(
+        || commit_once(dir, number, name, display, blobs),
+        std::thread::sleep,
+    )
+}
+
+fn commit_once(
     dir: &Path,
     number: u64,
     name: &str,
@@ -603,7 +634,7 @@ impl Update {
     /// Applies the update as one new version of the container.
     fn submit(&self) -> HRESULT {
         let _saves = saves_lock();
-        let current = match current(&self.dir) {
+        let current = match retry_commit(|| current(&self.dir), std::thread::sleep) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return io_error(&self.dir, &e),
@@ -1263,6 +1294,28 @@ static VTABLE: Methods<30> = Methods([
 
 #[cfg(test)]
 mod recovery_tests {
+    #[test]
+    #[cfg(windows)]
+    fn persistent_locks_have_bounded_backoff_and_disk_full_fails_immediately() {
+        for code in [5, 32, 33, 112, 183] {
+            let mut attempts = 0;
+            let mut backoff = 0;
+            let err = super::retry_commit(
+                || {
+                    attempts += 1;
+                    Err::<(), _>(std::io::Error::from_raw_os_error(code))
+                },
+                |delay| backoff += delay.as_millis(),
+            )
+            .unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(code));
+            assert_eq!(
+                (attempts, backoff),
+                if code < 100 { (5, 375) } else { (1, 0) }
+            );
+        }
+    }
+
     use super::*;
     use std::fs;
 
@@ -1303,6 +1356,34 @@ mod recovery_tests {
             changes: vec![("extra".into(), Some(b"new".to_vec()))],
         }
         .submit()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn temporary_staging_lock_publishes_one_complete_save_after_release() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        with_slot(|slot| {
+            let stage = slot.dir.join("v7.new");
+            fs::create_dir(&stage).unwrap();
+            let held = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .share_mode(0)
+                .open(stage.join("lock"))
+                .unwrap();
+            let release = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(55));
+                drop(held);
+            });
+            let result = update(slot);
+            release.join().unwrap();
+            assert_eq!(result, S_OK);
+            let data = read(slot, None).unwrap();
+            assert!(data.contains(&("story".into(), b"old".to_vec())));
+            assert!(data.contains(&("extra".into(), b"new".to_vec())));
+            assert!(slot.dir.join("v7/manifest").is_file());
+            assert!(!stage.exists() && !slot.dir.join("v8").exists());
+        });
     }
 
     // A directory junction works without Developer Mode or elevated symlink rights.
