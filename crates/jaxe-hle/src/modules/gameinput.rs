@@ -1284,6 +1284,7 @@ impl Hub {
     /// Reads the host once; device callbacks run on the calling thread.
     fn poll(&self) {
         stats::poll_begins();
+        let poll_start = Instant::now();
         let (pads, keys) = {
             let asked = Instant::now();
             let mut input = lock(&self.source);
@@ -1308,6 +1309,7 @@ impl Hub {
         };
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
+        let sampled = Instant::now();
         let (mut pads, keys) = held_at_menu(menu_input(pads, perf_key(keys)));
         // JAXE_DRIVE_BENCH's presses (off: one load). With no pad plugged in (keyboard players) the bench's presses
         // need a pad of their own from the start: without it the title showed "controller disconnected".
@@ -1335,9 +1337,21 @@ impl Hub {
             overlay.lt_override = None;
             overlay.rt_override = None;
         }
-        let events = self.state().poll(&self.devices, pads, keys, overlay);
+        let acquire = Instant::now();
+        let mut state = self.state();
+        let publish = Instant::now();
+        let events = state.poll(&self.devices, pads, keys, overlay);
+        drop(state);
         stats::polled();
+        let callbacks = Instant::now();
         self.deliver(events);
+        stats::phases([
+            sampled - poll_start,
+            acquire - sampled,
+            publish - acquire,
+            callbacks - publish,
+            callbacks.elapsed(),
+        ]);
     }
 
     /// Runs callbacks, never under our lock: they call back into us. One

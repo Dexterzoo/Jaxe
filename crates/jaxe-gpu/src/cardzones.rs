@@ -1037,6 +1037,15 @@ pub(crate) fn report() {
             continue;
         };
         let ms = |ticks: u64| ticks as f64 * 1e3 / hz as f64;
+        let mut rt: Vec<_> = sums
+            .iter()
+            .filter(|(name, _)| name.starts_with("layer: RT "))
+            .map(|(name, s)| format!("{} {:.3}", name, ms(s.ticks)))
+            .collect();
+        if !rt.is_empty() {
+            rt.sort_unstable();
+            tracing::info!(queue, stages = %rt.join(", "), "RT GPU time in ms across sampled lists");
+        }
         if sampled() && !jaxe_tracy::ON {
             let mut buckets = [0u64; 6];
             for (name, s) in &sums {

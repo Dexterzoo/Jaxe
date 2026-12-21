@@ -3811,6 +3811,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                         .SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
                     l.list.SetComputeRootShaderResourceView(1, source);
                     l.list.SetComputeRootUnorderedAccessView(2, base + at);
+                    crate::cardzones::own(l, "layer: RT vertex unpack");
                     l.list.Dispatch(vertices.div_ceil(64).max(1), 1, 1);
                     job.geometries[g]
                         .Anonymous
@@ -3926,6 +3927,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // The array may be written again in place: after any dispatch on this list that
             // read it.
             l.list.ResourceBarrier(&[uav_barrier()]);
+            crate::cardzones::own(l, "layer: RT instance translation");
             l.list.Dispatch(job.count.div_ceil(64), 1, 1);
         }
         l.keep(&ready.counts);
@@ -4325,7 +4327,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         }
         passes = true;
     }
-    crate::cardzones::own(l, "layer: ray-tracing structure builds");
+    crate::frame_lab::note(crate::frame_lab::Op::RayBuild);
     MOST_BUILDS.fetch_max(descs.len() as u64, Ordering::Relaxed);
     let serial = build_barriers();
     // SAFETY: an open list; the structures, scratch and inputs live while the list holds
@@ -4361,6 +4363,17 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 },
             );
             l.note_gpu_work();
+            let top = desc.Inputs.Type == D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+            let update = desc.Inputs.Flags.0 & 32 != 0;
+            crate::cardzones::own(
+                l,
+                match (top, update) {
+                    (false, false) => "layer: RT BLAS build",
+                    (false, true) => "layer: RT BLAS refit",
+                    (true, false) => "layer: RT TLAS build",
+                    (true, true) => "layer: RT TLAS update",
+                },
+            );
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
         }
         l4.ResourceBarrier(&[uav_barrier()]);

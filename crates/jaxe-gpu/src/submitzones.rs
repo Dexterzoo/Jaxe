@@ -17,14 +17,42 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-/// Always-on lock-free per-stage microsecond accumulators (read and reset
-/// once per second in `Host::frame`).
+/// Cumulative microseconds. The one-second and per-frame readers own independent baselines.
 static PLACE_US: [AtomicU64; 26] = [const { AtomicU64::new(0) }; 26];
 
 thread_local! {
     /// Currently active profiling bucket and its start timestamp on this thread.
     static PROF_ACTIVE: Cell<Option<(usize, Instant)>> = const { Cell::new(None) };
 }
+
+pub(crate) const NAMES: [&str; 26] = [
+    "lock",
+    "plan",
+    "blocked",
+    "sweep",
+    "begin",
+    "ask_once",
+    "steps",
+    "preludes",
+    "flush",
+    "snapshots",
+    "pieces_send",
+    "texture_send",
+    "small_send",
+    "card_before",
+    "execute",
+    "after",
+    "sync",
+    "queue",
+    "join",
+    "most",
+    "land",
+    "release",
+    "present",
+    "signal",
+    "wait",
+    "frame_wait",
+];
 
 pub(crate) fn place_idx(place: Place) -> usize {
     match place {
@@ -58,7 +86,13 @@ pub(crate) fn place_idx(place: Place) -> usize {
 }
 
 pub(crate) fn take_profile() -> [u64; 26] {
-    std::array::from_fn(|i| PLACE_US[i].swap(0, Ordering::Relaxed))
+    static LAST: [AtomicU64; 26] = [const { AtomicU64::new(0) }; 26];
+    let now = totals();
+    std::array::from_fn(|i| now[i].saturating_sub(LAST[i].swap(now[i], Ordering::Relaxed)))
+}
+
+pub(crate) fn totals() -> [u64; 26] {
+    std::array::from_fn(|i| PLACE_US[i].load(Ordering::Relaxed))
 }
 
 /// A place or stage that has a zone.

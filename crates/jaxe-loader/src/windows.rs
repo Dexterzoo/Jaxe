@@ -267,6 +267,7 @@ impl LoadedImage {
                     policy,
                     calls: AtomicU64::new(0),
                 }));
+                crate::thunks::register(site, slot);
                 slots.push((slot, block.emit(site)?));
                 report.missing.push(MissingImport {
                     dll: site.dll.clone(),

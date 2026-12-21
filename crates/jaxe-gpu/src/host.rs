@@ -6,6 +6,8 @@
 //! in the timing run every submission is waited for, so CPU and GPU never
 //! overlap there.
 
+#[cfg(test)]
+mod diagnostic_tests;
 pub(crate) mod hitches;
 
 /// `JAXE_SEND_AS_PREPARED`: a submission's lists go to the queue in groups, each once
@@ -2631,9 +2633,8 @@ pub fn on_report(report: fn()) {
         .push(report);
 }
 
-/// What the runtime prints with each report in every build, release too
-/// (`jaxe-hle` gameinput's line).
-static ON_EVERY_REPORT: OnceLock<fn()> = OnceLock::new();
+/// The controller reporter and optional import ledger both run in release builds.
+static ON_EVERY_REPORT: Mutex<Vec<fn()>> = Mutex::new(Vec::new());
 
 /// Opt-in recording and submission hot-path fast paths (`JAXE_DRAW_FAST=1`,
 /// off by default): calls cached `HostList::list7` directly instead of
@@ -2654,9 +2655,38 @@ pub(crate) fn draw_fast() -> bool {
     })
 }
 
-/// Sets what the runtime prints with each report, in every build.
+/// Adds a periodic reporter in every build, in registration order.
 pub fn on_every_report(report: fn()) {
-    let _ = ON_EVERY_REPORT.set(report);
+    ON_EVERY_REPORT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(report);
+}
+
+fn run_every_report() {
+    // Drop the lock before callbacks, as for diagnostics-only reports.
+    let reports = ON_EVERY_REPORT.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    for report in reports {
+        report();
+    }
+}
+
+#[test]
+fn import_and_input_reporters_both_run_on_each_report() {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static IMPORTS: AtomicU32 = AtomicU32::new(0);
+    static INPUT: AtomicU32 = AtomicU32::new(0);
+    on_every_report(|| {
+        IMPORTS.fetch_add(1, Relaxed);
+    });
+    on_every_report(|| {
+        INPUT.fetch_add(1, Relaxed);
+    });
+    for expected in 1..=2 {
+        run_every_report();
+        assert_eq!(IMPORTS.load(Relaxed), expected);
+        assert_eq!(INPUT.load(Relaxed), expected);
+    }
 }
 
 /// What each of the layer's threads that does a frame's work beside the
@@ -18052,6 +18082,7 @@ impl Meter {
         let now = std::time::Instant::now();
         if let Some(before) = self.presented.replace(now) {
             let us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
+            crate::frame_lab::frame(us);
             self.intervals.push(us);
             hitches::TOTALS.count(us);
             let pipeline = crate::pipeline::take_longest_wait();
@@ -18598,9 +18629,7 @@ impl Meter {
             }
             crate::cardzones::report();
             crate::shadow::memory_line();
-            if let Some(report) = ON_EVERY_REPORT.get() {
-                report();
-            }
+            run_every_report();
             #[cfg(feature = "diagnostics")]
             {
                 crate::copystat::log(std::mem::take(&mut self.copy_stats_frames) as f64);
@@ -19224,6 +19253,15 @@ impl Host {
             } else {
                 false
             };
+            let rolling = if crate::screenshot::rolling_enabled() {
+                if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
+                    to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                }
+                crate::screenshot::record(true, &self.device, list, &back)
+                    .map(|s| s.rolling(frame as u64))
+            } else {
+                None
+            };
             let show_overlay = crate::overlay::shown();
             if show_overlay && state != D3D12_RESOURCE_STATE_COPY_DEST {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -19268,6 +19306,13 @@ impl Host {
                 }
             };
             crate::flash::rows_sent(rows, flown);
+            if let Some(s) = rolling {
+                if flown != 0 {
+                    retire(s.arm())
+                } else {
+                    s.finish()
+                }
+            }
             if let Some(panel) = overlay {
                 // Until the list that copies from it has run.
                 retire(panel);
@@ -19286,6 +19331,7 @@ impl Host {
             {
                 let _zone = jaxe_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
+                crate::frame_lab::note(crate::frame_lab::Op::Present);
                 crate::xefg::before_present();
                 let at = std::time::Instant::now();
                 let result = p.swap_chain.Present(present_interval(), present_flags());

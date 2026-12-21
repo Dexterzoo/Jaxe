@@ -1290,6 +1290,7 @@ extern "system" fn list_type(this: This) -> u32 {
     unsafe { (*this.cast::<List>()).kind }
 }
 extern "system" fn close(this: This) -> HRESULT {
+    crate::frame_lab::note(crate::frame_lab::Op::Close);
     let _zone = jaxe_tracy::zone!("list: close");
     if let Some(host) = host_list(this) {
         host.close_title();
@@ -1297,6 +1298,7 @@ extern "system" fn close(this: This) -> HRESULT {
     S_OK
 }
 extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT {
+    crate::frame_lab::note(crate::frame_lab::Op::Reset);
     if allocator.is_null() {
         return E_INVALIDARG;
     }
@@ -2865,6 +2867,7 @@ mod state {
         first: u32,
         first_instance: u32,
     ) {
+        crate::frame_lab::note(crate::frame_lab::Op::Draw);
         let _zone = jaxe_tracy::zone_fine!("list: draw");
         super::count_draw();
         with_state(this, |list, s| {
@@ -2872,12 +2875,14 @@ mod state {
         });
     }
     pub(super) extern "system" fn dispatch(this: This, x: u32, y: u32, z: u32) {
+        crate::frame_lab::note(crate::frame_lab::Op::Dispatch);
         let _zone = jaxe_tracy::zone_fine!("list: dispatch");
         super::count_dispatch();
         with_state(this, |list, s| s.dispatch(list, x, y, z, false));
     }
     /// `DispatchX`; `threads`: x, y and z count threads.
     pub(super) fn dispatch_x(this: This, x: u32, y: u32, z: u32, threads: bool) {
+        crate::frame_lab::note(crate::frame_lab::Op::Dispatch);
         super::count_dispatch();
         with_state(this, |list, s| s.dispatch(list, x, y, z, threads));
     }
@@ -2897,6 +2902,7 @@ mod state {
     /// `DispatchMesh(x, y, z)` (the PC method of List6); the title's mesh
     /// programs take `x` groups only.
     pub(super) extern "system" fn dispatch_mesh(this: This, x: u32, y: u32, z: u32) {
+        crate::frame_lab::note(crate::frame_lab::Op::Draw);
         let _zone = jaxe_tracy::zone_fine!("list: mesh dispatch");
         super::count_draw();
         if y * z != 1 {
@@ -2943,6 +2949,7 @@ mod state {
         base: i32,
         first_instance: u32,
     ) {
+        crate::frame_lab::note(crate::frame_lab::Op::Draw);
         let _zone = jaxe_tracy::zone_fine!("list: draw");
         super::count_draw();
         with_state(this, |list, s| {
@@ -2978,6 +2985,7 @@ extern "system" fn execute_indirect(
     count: This,
     count_offset: u64,
 ) {
+    crate::frame_lab::note(crate::frame_lab::Op::Indirect);
     let _zone = jaxe_tracy::zone_fine!("list: ExecuteIndirect");
     count_draw();
     let Some((stride, args)) = crate::signature::layout(signature) else {

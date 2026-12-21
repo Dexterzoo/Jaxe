@@ -463,11 +463,33 @@ pub(super) fn presented() {
         .retain(|c| !matches!(c.picked, Some((_, _, n)) if n >= 2));
 }
 
-/// The report's line (`jaxe_gpu::on_every_report`).
+/// Peak durations since the last controller report, in microseconds.
+static PHASES: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+pub(super) fn phases(parts: [Duration; 5]) {
+    for (bucket, d) in PHASES.iter().zip(parts) {
+        bucket.fetch_max(d.as_micros() as u64, Ordering::Relaxed);
+    }
+}
 pub(super) fn report() {
+    let peak = PHASES.each_ref().map(|p| p.swap(0, Ordering::Relaxed));
+    let i = (0..peak.len()).max_by_key(|i| peak[*i]).unwrap();
     let reads = READS.swap(0, Ordering::Relaxed);
     let age_us = PEAK_AGE_US.swap(0, Ordering::Relaxed);
     let gap_us = PEAK_GAP_US.swap(0, Ordering::Relaxed);
+    if gap_us > 16000 || peak[i] >= 4000 {
+        let suspect = if peak[i] < 4000 {
+            "poll scheduling"
+        } else {
+            [
+                "device sampling",
+                "input processing",
+                "publication lock",
+                "publishing",
+                "callbacks",
+            ][i]
+        };
+        tracing::info!(gap_us, suspect, phase_peak_us = ?peak, "input starvation candidates");
+    }
     if reads != 0 || gap_us > 16000 {
         tracing::info!(
             reads,
@@ -735,6 +757,22 @@ mod tests {
                 }),
             }
         }
+    }
+
+    #[test]
+    fn slow_callback_is_reported_once_and_the_peak_is_cleared() {
+        let _serial = serial();
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        tracing::subscriber::with_default(Lines(lines.clone(), tracing::Level::INFO), || {
+            let mut parts = [Duration::ZERO; 5];
+            parts[4] = Duration::from_millis(17);
+            phases(parts);
+            report();
+            report();
+        });
+        let lines = lines.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(lines.iter().filter(|l| *l == "input starvation candidates").count(), 1);
+        assert_eq!(PHASES[4].load(Ordering::Relaxed), 0);
     }
 
     #[test]
