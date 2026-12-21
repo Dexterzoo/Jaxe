@@ -17,7 +17,14 @@ try {
     [IO.File]::WriteAllText("$fixture\jaxe.ini", "SmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nLanguage=English")
     [IO.File]::WriteAllText("$fixture\mods\example.asi", 'mod')
     [IO.File]::WriteAllText("$fixture\bin\scripts\example.luau", 'script')
-    [IO.File]::WriteAllText("$fixture\jaxe\cache\example.bin", 'cache')
+    # A nested shaders folder in an unrelated cache belongs to Other, as do root files.
+    $files = @{ 'example.bin'=5; 'Shaders\one'=7; 'Shaders\sub\two'=11; 'pipelines\p'=13
+                'dstorage\data.bin'=17; 'images\i'=19; 'extra\shaders\other'=23 }
+    foreach ($entry in $files.GetEnumerator()) {
+        $path = Join-Path "$fixture\jaxe\cache" $entry.Key
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+        [IO.File]::WriteAllBytes($path, [byte[]]::new($entry.Value))
+    }
     [IO.File]::WriteAllText("$fixture\RELEASE.md", 'Sample release')
     [IO.File]::WriteAllText("$fixture\logs\run-20260101-120000.log.err", '2026-01-01T12:00:00Z INFO jaxe_gpu::host 72 fps, test, 8000 draws/frame')
     # Trim before Show(), skip desktop integration, and let failures reach the test.
@@ -39,14 +46,19 @@ try {
 
     foreach ($lang in $LangShow.Keys) {
         $s.Language = $lang
-        foreach ($key in 'help.Compile','help.CompileThreads','tooldesc.Compile Shaders','tooldesc.Fix Shaders') {
+        foreach ($key in 'help.Compile','help.CompileThreads','tooldesc.Compile Shaders','tooldesc.Fix Shaders','tooldesc.Shader Cache Folder') {
             Assert-Ui ($script:i18n[$lang][$key] -and (T $key) -eq $script:i18n[$lang][$key]) "Missing $key in $lang"
         }
         if ($lang -eq 'English') { continue } # Dialog defaults are inline.
-        foreach ($key in 'msg.shaderReady','msg.shaderEmpty','msg.shaderOffer','msg.shaderReset') {
+        foreach ($key in 'msg.shaderReady','msg.shaderEmpty','msg.shaderOffer','msg.shaderReset','msg.pickCache','msg.cacheMoved',
+                         'ui.cacheMeasuring','ui.unknown','ui.cacheTotal','ui.cacheShaders','ui.cacheDetails') {
             Assert-Ui (TL $key '') "Missing $key in $lang"
         }
-        Assert-Ui (((TL 'msg.shaderReset' '') -f 'test-folder') -match 'test-folder') "Missing cache path in $lang"
+        foreach ($key in 'msg.shaderReset','msg.pickCache','msg.cacheMoved') {
+            Assert-Ui (((TL $key '') -f 'test-folder') -match 'test-folder') "Missing cache path for $key in $lang"
+        }
+        $details = (TL 'ui.cacheDetails' '') -f '13 B','17 B','47 B'
+        Assert-Ui ($details -match '(?s)13 B.*17 B.*47 B') "Missing cache sizes in $lang"
     }
     $s.Language = 'English'
     Assert-Ui ($choices.Count -gt 100 -and !$boxes.Count) 'All settings must be registered before their controls are built'
@@ -79,7 +91,26 @@ try {
     $xt.Text = 'JAXE_RADEON_LIGHTING=1'
     Assert-Ui ($script:editTimer.IsEnabled -and $s.Extra -eq $xt.Text -and $s.D_exposure -eq $script:uiRows.D_exposure.Steps[8]) 'Continuous edits must update settings immediately'
     Wait-Ui { !$script:editTimer.IsEnabled -and !$script:uiReads.Count }
-    Assert-Ui ($script:uiRows.Extra.Changed -and $script:modFiles.Dll -eq 1 -and $script:modFiles.Luau -eq 1 -and $script:modFiles.Bytes -eq 5) 'Deferred status and counts'
+    Assert-Ui ($script:uiRows.Extra.Changed -and $script:modFiles.Dll -eq 1 -and $script:modFiles.Luau -eq 1) 'Deferred status and counts'
+    Assert-Ui ($uiCacheLbl.Text -match '^Cache total  95 B.+Shaders  18 B' -and $uiCacheLbl.Text -match 'Active mods') "Cache summary was $($uiCacheLbl.Text)"
+    Assert-Ui ($uiCacheLbl.ToolTip -match '(?s)Shaders  18 B.*Pipelines  13 B.*Decoded game data \(dstorage\)  17 B.*Other files  47 B') "Cache details were $($uiCacheLbl.ToolTip)"
+    Update-Status
+    Assert-Ui (!$script:uiReads.ContainsKey('status')) 'Keep the status refresh interval'
+    $savedCache = $Cache
+    Update-Status $true
+    Assert-Ui (!$uiCacheLbl.ToolTip -and $uiCacheLbl.Text -match 'measuring') 'Hide previous sizes during a forced scan'
+    $Cache = "$fixture\elsewhere\jaxe-cache"
+    Update-Status $true
+    Wait-Ui { !$script:uiReads.Count }
+    Assert-Ui ($uiCacheLbl.Text -match '^Cache total  0 B.+Shaders  0 B' -and $uiCacheLbl.ToolTip -notmatch '17 B') 'New cache folder must supersede the old scan'
+    [void][IO.Directory]::CreateDirectory("$Cache\shaders")
+    [IO.File]::WriteAllBytes("$Cache\shaders\only", [byte[]]::new(1MB))
+    Update-Status $true
+    Wait-Ui { !$script:uiReads.Count }
+    Assert-Ui ($uiCacheLbl.Text -match '^Cache total  1 MiB.+Shaders  1 MiB') 'Shaders alone should equal the total in a custom folder'
+    $Cache = $savedCache
+    Update-Status $true
+    Wait-Ui { !$script:uiReads.Count }
     Assert-Ui ($lighting.State.Label.Text -eq 'Applied') 'Deferred fix state'
     $xt.Text = ''
     Wait-Ui { !$script:editTimer.IsEnabled }
@@ -96,6 +127,9 @@ try {
     $s.Language = $LangRu
     $s.AutoHideHelp = 'On'
     Apply-Language
+    $expectedTotal = (TL 'ui.cacheTotal' '') -f '95 B'
+    $expectedShaders = (TL 'ui.cacheShaders' '') -f '18 B'
+    Assert-Ui ($uiCacheLbl.Text.StartsWith($expectedTotal) -and $uiCacheLbl.ToolTip.Contains($expectedShaders)) 'Translate cache usage on language change'
     Start-SettingsWarmup
     Wait-Ui { !$script:rowTimer.IsEnabled -and !$script:uiReads.Count }
     Assert-Ui ($boxes.Count -eq $choices.Count) 'Idle settings preparation'
