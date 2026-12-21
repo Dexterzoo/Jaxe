@@ -64,3 +64,60 @@ fn default_dir(name: &str) -> Result<PathBuf> {
         .context("cannot determine a user directory; set JAXE_CACHE_DIR and JAXE_DATA_DIR")?;
     Ok(base.join("jaxe").join(name))
 }
+
+/// Next-start choice for the title's recording threads. Separate from shader preloading.
+static CHOICE: std::sync::OnceLock<std::sync::atomic::AtomicUsize> = std::sync::OnceLock::new();
+pub fn recording_choice() -> Option<usize> {
+    let value = CHOICE
+        .get_or_init(|| std::sync::atomic::AtomicUsize::new(read_recording_choice().unwrap_or(0)));
+    let n = value.load(std::sync::atomic::Ordering::Relaxed);
+    (n != 0).then_some(n)
+}
+fn read_recording_choice() -> Option<usize> {
+    let s = std::fs::read_to_string(Config::load().ok()?.data_dir.join("recording-workers.txt"))
+        .ok()?;
+    s.trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|n| (5..=8).contains(n))
+}
+
+pub fn next_recording_choice() -> Result<()> {
+    let n = match recording_choice() {
+        Some(n @ 5..=7) => n + 1,
+        Some(_) => 0,
+        None => 5,
+    };
+    let root = Config::load()?.data_dir;
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(root.join("recording-workers.txt"), n.to_string())?;
+    CHOICE
+        .get()
+        .unwrap()
+        .store(n, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+/// Frame scheduling, streaming and inspection are available on a normal launch.
+/// Explicit overrides are local to the individual feature. Unknown values fail closed.
+pub fn frame_feature(key: &str) -> bool {
+    parse_frame_feature(std::env::var_os(key).as_deref())
+}
+
+fn parse_frame_feature(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_none_or(|raw| {
+        let v = raw.to_str().unwrap_or_default().trim();
+        v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on")
+    })
+}
+
+#[test]
+fn frame_features_start_enabled_and_respect_rollback() {
+    assert!(parse_frame_feature(None));
+    for v in ["1", "on ", "True"] {
+        assert!(parse_frame_feature(Some(v.as_ref())));
+    }
+    for v in ["0 ", "OFF", "false", "", "invalid"] {
+        assert!(!parse_frame_feature(Some(v.as_ref())));
+    }
+}

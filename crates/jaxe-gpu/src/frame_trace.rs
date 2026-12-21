@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -60,9 +60,9 @@ pub(crate) fn residency(elapsed: Duration) {
     RESIDENCY_US.fetch_add(elapsed.as_micros() as u64, Relaxed);
 }
 
-pub(crate) fn present(started: Instant, result: i32) {
+pub(crate) fn present(elapsed: Duration, result: i32) {
     if matches!(MODE.get(), Some(Mode::All | Mode::Auto)) {
-        PRESENT_US.fetch_add(started.elapsed().as_micros() as u64, Relaxed);
+        PRESENT_US.fetch_add(elapsed.as_micros() as u64, Relaxed);
         PRESENT_CALLS.fetch_add(1, Relaxed);
         if result != 0 {
             PRESENT_FAILURES.fetch_add(1, Relaxed);
@@ -91,6 +91,7 @@ impl Counter {
 
 #[derive(Default)]
 struct Sample {
+    stages: [u64; 26],
     spike: bool,
     frame: u64,
     mark: u32,
@@ -128,11 +129,34 @@ impl Sample {
     fn log(&self) {
         if self.interval >= 100_000 || self.spike {
             let (signal, strongest_us) = self.attribution();
+            let slowest = self
+                .stages
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, us)| *us)
+                .unwrap()
+                .0;
+            let phase = if self.stages[slowest] == 0 {
+                "none"
+            } else {
+                crate::submitzones::NAMES[slowest]
+            };
             tracing::info!(
                 frame = self.frame,
                 interval_us = self.interval,
                 signal = %signal,
                 strongest_us,
+                phase,
+                phase_us = self.stages[slowest],
+                submission_lock_us = self.stages[0],
+                blocked_us = self.stages[2],
+                texture_submit_us = self.stages[11],
+                sync_us = self.stages[16],
+                queue_wait_us = self.stages[24],
+                frame_wait_us = self.stages[25],
+                residency_us = self.delta[8],
+                upload_pending_bytes = self.upload_pending,
+                gpu_busy_est_us = self.gpu_busy_est_us,
                 "hitch attribution"
             );
         }
@@ -183,6 +207,7 @@ impl Sample {
             window_waits,
             inline_textures,
             skipped = self.skipped,
+            stages_us = ?self.stages,
             "frame trace"
         );
     }
@@ -244,6 +269,7 @@ pub(crate) struct Trace {
     pub(crate) idle_taken: u64,
     last_idle: Option<u64>,
     preparing: Counter,
+    stages: [u64; 26],
     previous: [u64; 17],
     skipped: u64,
 }
@@ -269,6 +295,7 @@ impl Trace {
             writer: Some(_writer),
             tx,
             preparing: Counter::default(),
+            stages: crate::submitzones::totals(),
             previous: [0; 17],
             skipped: 0,
             idle_taken: 0,
@@ -305,6 +332,7 @@ impl Trace {
     }
 
     pub(crate) fn baseline(&mut self, preparing: u64) {
+        self.stages = crate::submitzones::totals();
         self.previous = Self::counters();
         self.preparing.last = preparing;
         self.last_idle = crate::host::trace_idle_us();
@@ -331,7 +359,11 @@ impl Trace {
         let now = Self::counters();
         let delta = std::array::from_fn(|i| now[i].saturating_sub(self.previous[i]));
         self.previous = now;
+        let stages = crate::submitzones::totals();
+        let elapsed = std::array::from_fn(|i| stages[i].saturating_sub(self.stages[i]));
+        self.stages = stages;
         let sample = Sample {
+            stages: elapsed,
             spike,
             frame: crate::frame::current(),
             mark: crate::perflog::marks(),
@@ -433,6 +465,7 @@ mod tests {
     fn full_channel_skips_without_combining_frames_or_losing_reset_carry() {
         let (tx, rx) = sync_channel(1);
         let mut trace = Trace {
+            stages: [0; 26],
             window: None,
             tx,
             writer: None,

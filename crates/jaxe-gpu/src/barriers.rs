@@ -1909,6 +1909,124 @@ fn process_barriers(read: &mut Read, order_fix: bool, tex_dedup: impl FnOnce(&mu
     }
 }
 
+/// Track shader producers between full barriers. Unknown history at the
+/// beginning of a direct list includes earlier lists on that queue.
+#[derive(Default)]
+pub(crate) struct Stages(std::sync::atomic::AtomicU8);
+
+impl Stages {
+    pub(crate) fn reset(&self) {
+        self.0.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub(crate) fn shader(&self, compute: bool) {
+        self.0.fetch_or(
+            if compute { 2 } else { 4 },
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+    fn before(&self, globals: &mut [Global], compute_queue: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let history = self.0.load(Relaxed);
+        let trace = crate::frame_work::enabled();
+        if trace || history == 3 || (compute_queue && history == 2) {
+            for g in globals.iter_mut() {
+                let reason = producer_scope(g, history, compute_queue, trace);
+                if trace {
+                    crate::frame_work::note(reason);
+                }
+            }
+        }
+        if globals.contains(&FULL) {
+            self.0.store(1, Relaxed);
+        }
+    }
+}
+
+// A full ordering point is required before narrowing a direct list.
+// A graphics-only interval includes every graphics stage, including pixel UAV writes.
+fn producer_scope(
+    g: &mut Global,
+    history: u8,
+    compute_queue: bool,
+    graphics: bool,
+) -> crate::frame_work::Event {
+    use crate::frame_work::*;
+    if g.orders_indirect() {
+        return Indirect;
+    }
+    if g.sync[0] != SYNC_ALL_SHADING
+        || g.sync[1] & (SYNC_ALL_SHADING | SYNC_COMPUTE_SHADING) == 0
+        || g.access[0] != ACCESS_UNORDERED_ACCESS
+        || !matches!(
+            g.access[1],
+            ACCESS_UNORDERED_ACCESS | ACCESS_SHADER_RESOURCE
+        )
+    {
+        return Other;
+    }
+    let event = match history {
+        3 => ComputeBarrier,
+        2 if compute_queue => ComputeBarrier,
+        5 if graphics && !compute_queue => DrawBarrier,
+        6 | 7 => return Mixed,
+        _ => return Unknown,
+    };
+    g.sync[0] = if matches!(event, DrawBarrier) {
+        windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_SYNC_DRAW.0 as u32
+    } else {
+        SYNC_COMPUTE_SHADING
+    };
+    crate::work::STAGE_NARROWED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    event
+}
+
+#[test]
+fn draw_barrier_requires_known_graphics_only_producers() {
+    for (bits, on, narrow) in [
+        (0, true, false),
+        (4, true, false),
+        (5, false, false),
+        (5, true, true),
+        (7, true, false),
+    ] {
+        let mut g = Global {
+            sync: [SYNC_ALL_SHADING; 2],
+            access: [ACCESS_UNORDERED_ACCESS; 2],
+        };
+        producer_scope(&mut g, bits, false, on);
+        assert_eq!(g.sync[0] != SYNC_ALL_SHADING, narrow);
+        g.sync = [SYNC_ALL_SHADING, SYNC_EXECUTE_INDIRECT];
+        producer_scope(&mut g, bits, false, on);
+        assert_eq!(g.sync[0], SYNC_ALL_SHADING);
+    }
+}
+
+#[test]
+fn compute_history_preserves_unknown_and_mixed_producers() {
+    let stages = Stages::default();
+    let g = Global {
+        sync: [SYNC_ALL_SHADING; 2],
+        access: [ACCESS_UNORDERED_ACCESS; 2],
+    };
+    let mut group = [g, FULL];
+    stages.shader(true);
+    stages.before(&mut group, false);
+    assert_eq!(group[0].sync[0], SYNC_ALL_SHADING);
+    stages.shader(true);
+    stages.before(&mut group, false);
+    assert_eq!(group[0].sync[0], SYNC_COMPUTE_SHADING);
+    assert_eq!(group[1].sync, FULL.sync);
+    stages.shader(true);
+    stages.shader(false);
+    let mut mixed = [g];
+    stages.before(&mut mixed, false);
+    assert_eq!(mixed[0].sync, g.sync);
+    stages.reset();
+    stages.shader(true);
+    stages.before(&mut mixed, true);
+    assert_eq!(mixed[0].sync[0], SYNC_COMPUTE_SHADING);
+}
+
 /// A title call `(count, groups)` on `list`: read, and recorded as one
 /// `Barrier` call of its buffer entries as global barriers (those
 /// ordering execute-indirect widened for the clamp's read,
@@ -1918,6 +2036,7 @@ fn process_barriers(read: &mut Read, order_fix: bool, tex_dedup: impl FnOnce(&mu
 /// say of each texture (`HostList::stated`). Whether an entry orders
 /// execute-indirect after it.
 pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bool {
+    crate::frame_lab::note(crate::frame_lab::Op::Barrier);
     thread_local! {
         static READ: std::cell::RefCell<Read> = Default::default();
     }
@@ -2017,6 +2136,9 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
                 let both = g.sync[0] | g.sync[1];
                 both & (SYNC_ALL | SYNC_EXECUTE_INDIRECT | SYNC_COPY) != 0 || g.access[1] == ACCESS_COMMON
             });
+        }
+        if crate::perf_flags::stage_barriers() && !read.kept.is_empty() {
+            list.stages.before(&mut read.kept,list.kind==crate::allocators::COMPUTE && crate::queues::hw_compute());
         }
         if !(read.kept.is_empty() && read.textures.is_empty()) {
             #[cfg(feature = "diagnostics")]

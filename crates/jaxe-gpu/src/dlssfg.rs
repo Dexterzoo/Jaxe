@@ -403,6 +403,8 @@ pub struct DriveCamera {
     pub presented: u64,
     pub when: std::time::Instant,
     pub position: [f32; 3],
+    pub forward: [f32; 3],
+    pub fov_degrees: f32,
 }
 
 #[derive(Default)]
@@ -748,6 +750,8 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
                 presented: 0,
                 when: std::time::Instant::now(),
                 position: [x, y, z],
+                forward: [0, 1, 2].map(|i| -camera.matrix[2][i]),
+                fov_degrees: camera.fov_degrees,
             }
         });
         held(viewport).pending = sample;

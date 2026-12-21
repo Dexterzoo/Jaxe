@@ -1,0 +1,168 @@
+//! Native swap chains only. The presenter lock serializes access across resize and present.
+use super::*;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::time::Instant;
+
+struct Job {
+    chain: IDXGISwapChain3,
+    flags: DXGI_PRESENT,
+    done: SyncSender<(windows::core::HRESULT, Instant, Instant)>,
+}
+
+struct Pending {
+    result: Receiver<(windows::core::HRESULT, Instant, Instant)>,
+    flown: u64,
+    air: u64,
+    called: Instant,
+}
+
+pub(super) struct Schedule {
+    fence: Option<(ID3D12Fence, Latency)>,
+    depth: u64,
+    submitted: u64,
+    sender: Option<SyncSender<Job>>,
+    pending: Option<Pending>,
+}
+
+fn target(number: u64, depth: u64) -> u64 {
+    number.saturating_sub(depth - 1)
+}
+
+impl Schedule {
+    pub(super) fn new(host: &Host, native: bool) -> Self {
+        let depth = frames_in_flight(std::env::var("JAXE_FRAMES_IN_FLIGHT").ok().as_deref()) as u64;
+        let fence = (native && jaxe_core::config::frame_feature("JAXE_FRAME_FENCES"))
+            .then(|| {
+                // SAFETY: private auto-reset event, kept for the lifetime of the fence.
+                unsafe {
+                    Some((
+                        host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).ok()?,
+                        Latency(CreateEventW(None, false, false, None).ok()?),
+                    ))
+                }
+            })
+            .flatten();
+        let sender = (native && jaxe_core::config::frame_feature("JAXE_DEFER_PRESENT"))
+            .then(|| {
+                let (tx, rx) = sync_channel::<Job>(1);
+                std::thread::Builder::new()
+                    .name("native-present".into())
+                    .spawn(move || {
+                        while let Ok(job) = rx.recv() {
+                            let at = Instant::now();
+                            // SAFETY: caller waits for this result before it next touches the chain.
+                            let hr = unsafe { job.chain.Present(0, job.flags) };
+                            let _ = job.done.send((hr, at, Instant::now()));
+                        }
+                    })
+                    .ok()?;
+                Some(tx)
+            })
+            .flatten();
+        tracing::info!(
+            depth,
+            fences = fence.is_some(),
+            deferred = sender.is_some(),
+            "native frame scheduling"
+        );
+        Self {
+            depth,
+            fence,
+            submitted: 0,
+            sender,
+            pending: None,
+        }
+    }
+
+    pub(super) fn begin(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            let Ok((hr, at, finished)) = pending.result.recv() else {
+                fail(format_args!("presentation worker stopped"))
+            };
+            completed_present(hr, true, finished.saturating_duration_since(at));
+            present_ahead(
+                pending.flown,
+                pending.air,
+                finished.saturating_duration_since(pending.called),
+            );
+            if hr.0 != 0 {
+                self.sender = None;
+            }
+        }
+        let Some((fence, event)) = &self.fence else {
+            return;
+        };
+        let value = target(self.submitted, self.depth);
+        // SAFETY: only one outstanding wait, and only for an already signalled value.
+        unsafe {
+            if fence.GetCompletedValue() < value
+                && (fence.SetEventOnCompletion(value, event.0).is_err()
+                    || WaitForSingleObject(event.0, 100)
+                        != windows::Win32::Foundation::WAIT_OBJECT_0)
+            {
+                tracing::warn!("frame fence wait unavailable, resuming ordinary scheduling");
+                self.fence = None;
+            }
+        }
+    }
+
+    pub(super) fn signal(&mut self, host: &Host) {
+        if let Some((fence, _)) = &self.fence {
+            self.submitted += 1;
+            // SAFETY: the corresponding present copy has been submitted to this queue.
+            if let Err(e) =
+                unsafe { host.queues[crate::queues::GRAPHICS].Signal(fence, self.submitted) }
+            {
+                tracing::warn!(%e,"disabling frame fence");
+                self.fence = None;
+            } else if self.submitted == 1 {
+                tracing::info!("first native frame fence submitted");
+            }
+        }
+    }
+
+    pub(super) fn defer(&mut self, chain: &IDXGISwapChain3, flown: u64, air: u64) -> bool {
+        let Some(sender) = &self.sender else {
+            return false;
+        };
+        if flown == 0 || present_interval() != 0 {
+            return false;
+        }
+        let (done, result) = sync_channel(1);
+        let called = Instant::now();
+        if sender
+            .send(Job {
+                chain: chain.clone(),
+                flags: present_flags(),
+                done,
+            })
+            .is_err()
+        {
+            self.sender = None;
+            return false;
+        }
+        self.pending = Some(Pending {
+            result,
+            flown,
+            air,
+            called,
+        });
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| tracing::info!("first native present deferred"));
+        true
+    }
+}
+impl Drop for Schedule {
+    fn drop(&mut self) {
+        self.begin();
+    }
+}
+
+#[test]
+fn pacing_waits_only_for_oldest_in_flight_frame() {
+    assert_eq!(target(0, 3), 0);
+    assert_eq!(target(1, 2), 0);
+    assert_eq!(target(2, 2), 1);
+    assert_eq!(target(8, 3), 6);
+    assert_eq!(target(8, 1), 8);
+}

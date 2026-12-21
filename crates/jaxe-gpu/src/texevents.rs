@@ -363,11 +363,12 @@ fn hash_runs(bytes: &[u8], runs: &[(u64, u64)]) -> blake3::Hash {
     h.finalize()
 }
 
+static UNALIGNED_BLOCKS: OnceLock<bool> = OnceLock::new();
+
 /// Whether the host takes block-compressed textures whose top level is no
 /// multiple of the block.
 fn unaligned_blocks() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
+    *UNALIGNED_BLOCKS.get_or_init(|| {
         let Some(host) = crate::host::host() else { return false };
         let mut o = D3D12_FEATURE_DATA_D3D12_OPTIONS8::default();
         // SAFETY: a plain query into a struct of its size.
@@ -459,6 +460,14 @@ const AGAIN: usize = 3;
 /// [`Hosted`]'s counts (no event's kind is [`AGAIN`]).
 const MIP_HANDLE: usize = 3;
 
+/// Publish the resource and its backing together. The resource must be
+/// released before the tile lease can return to the pool at retirement.
+struct HostTexture {
+    resource: ID3D12Resource,
+    bytes: u64,
+    tiles: Option<Box<crate::host::mip_tiles::Tiles>>,
+}
+
 /// A host texture of the registry.
 ///
 /// The event that makes it only describes it. The texture itself is made
@@ -477,7 +486,9 @@ pub(crate) struct Hosted {
     title: [u32; 14],
     /// The texture and its bytes on the card, once made; `None` inside:
     /// the host had no memory for it.
-    made: OnceLock<Option<(ID3D12Resource, u64)>>,
+    made: OnceLock<Option<HostTexture>>,
+    first_tiled: u32,
+    pub(crate) bound_at: AtomicU64,
     /// The kind of event that made it (not [`AGAIN`]), or [`MIP_HANDLE`].
     kind: usize,
     /// It has had a drain: it is in the shader-read state.
@@ -570,6 +581,8 @@ impl Hosted {
             desc,
             title: shape.desc,
             made: OnceLock::new(),
+            first_tiled: 0,
+            bound_at: AtomicU64::new(0),
             kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -585,7 +598,9 @@ impl Hosted {
     /// For the levels of a mip handle's `shape` (`crate::mips`): described,
     /// not made yet. `None`: the description is no texture's.
     pub(crate) fn for_handle(shape: &Shape) -> Option<Arc<Hosted>> {
-        Hosted::make(shape, MIP_HANDLE).map(Arc::new)
+        let mut hosted = Hosted::make(shape, MIP_HANDLE)?;
+        hosted.first_tiled = crate::host::mip_tiles::candidate(&hosted.desc, shape.levels());
+        Some(Arc::new(hosted))
     }
 
     /// A texture of the same description, not made yet: where a texture's
@@ -596,6 +611,8 @@ impl Hosted {
             desc: self.desc,
             title: self.title,
             made: OnceLock::new(),
+            first_tiled: 0,
+            bound_at: AtomicU64::new(0),
             kind: self.kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -649,6 +666,10 @@ impl Hosted {
         self.present.store(present, Relaxed);
     }
 
+    pub(crate) fn copy_queue(&self) -> bool {
+        self.kind != MIP_HANDLE && !self.ready() && crate::host::stream_copy::enabled()
+    }
+
     /// The texture, made now if none needed it before (`by`: who asks; one
     /// that asks while another makes it waits for that one's). `None`:
     /// the host had no memory for it, and has none at any later ask.
@@ -657,14 +678,27 @@ impl Hosted {
             .get_or_init(|| {
                 let _zone = jaxe_tracy::zone!("texture events: a host texture for the placement");
                 let host = crate::host::host()?;
-                let Some(texture) = crate::resource::placed_host_texture(&self.title) else {
+                let reserved = if self.first_tiled != 0 {
+                    crate::host::mip_tiles::reserve(host, self.desc, self.first_tiled)
+                } else {
+                    None
+                };
+                let (texture, tiles) = if let Some((texture, tiles)) = reserved {
+                    (texture, Some(tiles))
+                } else if let Some(texture) = crate::resource::placed_host_texture(&self.title, self.copy_queue()) {
+                    (texture, None)
+                } else {
                     NOT_MADE.fetch_add(1, Relaxed);
                     return None;
                 };
                 // SAFETY: plain queries on a live resource and device.
                 let (made, bytes) = unsafe {
                     let made = texture.GetDesc();
-                    (made, host.device.GetResourceAllocationInfo(0, &[made]).SizeInBytes)
+                    let bytes = tiles.as_ref().map_or_else(
+                        || host.device.GetResourceAllocationInfo(0, &[made]).SizeInBytes,
+                        |tiles| tiles.bytes(),
+                    );
+                    (made, bytes)
                 };
                 // What the footprints go by ([`footprints`]).
                 let d = &self.desc;
@@ -686,20 +720,42 @@ impl Hosted {
                 sized[1].fetch_add(bytes, Relaxed);
                 MADE[self.kind].fetch_add(1, Relaxed);
                 MADE_BY[by as usize].fetch_add(1, Relaxed);
-                Some((texture, bytes))
+                Some(HostTexture { resource: texture, bytes, tiles })
             })
             .as_ref()
-            .map(|(texture, _)| texture)
+            .map(|t| &t.resource)
     }
 
     /// The texture if it was made.
     pub(crate) fn made(&self) -> Option<&ID3D12Resource> {
-        self.made.get()?.as_ref().map(|(texture, _)| texture)
+        self.made.get()?.as_ref().map(|t| &t.resource)
     }
 
     /// Its bytes on the card, if it was made.
     pub(crate) fn bytes(&self) -> Option<u64> {
-        self.made.get()?.as_ref().map(|(_, bytes)| *bytes)
+        self.made.get()?.as_ref().map(|t| t.bytes)
+    }
+
+    /// Overrides and backups operate on this same immutable mip suffix.
+    pub(crate) fn first_backed(&self) -> u32 {
+        self.made
+            .get()
+            .and_then(Option::as_ref)
+            .and_then(|t| t.tiles.as_ref())
+            .map_or(0, |tiles| tiles.first())
+    }
+
+    pub(crate) fn activate_tiles(
+        &self,
+        host: &crate::host::Host,
+        list: &ID3D12GraphicsCommandList,
+    ) {
+        if self.first_tiled != 0
+            && let Some(Some(t)) = self.made.get()
+            && let Some(tiles) = &t.tiles
+        {
+            tiles.activate(host, &t.resource, list);
+        }
     }
 
     /// The host had no memory for it (it never will).
@@ -746,9 +802,10 @@ impl Hosted {
 impl Drop for Hosted {
     fn drop(&mut self) {
         // (One that left before any needed it was never made.)
-        let Some(Some((texture, bytes))) = self.made.take() else {
+        let Some(Some(texture)) = self.made.take() else {
             return;
         };
+        let bytes = texture.bytes;
         ALIVE[0].fetch_sub(1, Relaxed);
         ALIVE[1].fetch_sub(bytes, Relaxed);
         let by = &ALIVE_BY[size_class(bytes)];
@@ -756,7 +813,11 @@ impl Drop for Hosted {
         by[1].fetch_sub(bytes, Relaxed);
         RETIRED[self.kind].fetch_add(1, Relaxed);
         // A running submission may still read it.
-        crate::host::retire(texture);
+        if texture.tiles.is_some() {
+            crate::host::retire(texture);
+        } else {
+            crate::host::retire(texture.resource);
+        }
     }
 }
 
@@ -1298,46 +1359,142 @@ fn ready_rows(
     at: *mut u8,
     hash: &mut Option<blake3::Hash>,
 ) -> bool {
-    static CACHE: OnceLock<Mutex<ReadyRows>> = OnceLock::new();
     static ENABLE: OnceLock<bool> = OnceLock::new();
-    if !(65536..=4194304).contains(&f.total)
-        || !f
-            .parts
-            .first()
-            .is_some_and(|p| matches!(p.footprint.Footprint.Format.0, 97..=99))
-        || !*ENABLE.get_or_init(|| std::env::var("JAXE_BC7_ROWS").as_deref() != Ok("0"))
+    let rejected = if !f
+        .parts
+        .first()
+        .is_some_and(|p| matches!(p.footprint.Footprint.Format.0, 97..=99))
     {
+        Some(&crate::work::ROW_FORMAT)
+    } else if !(65536..=4194304).contains(&f.total) {
+        Some(&crate::work::ROW_SIZE)
+    } else if !*ENABLE.get_or_init(|| std::env::var("JAXE_BC7_ROWS").as_deref() != Ok("0")) {
+        Some(&crate::work::ROW_OFF)
+    } else {
+        None
+    };
+    if let Some(reason) = rejected {
+        reason.fetch_add(1, Relaxed);
         return crate::texture::detile_into(&shape.layout, tiled, at, &f.parts);
     }
-    let key = ReadyKey {
-        digest: *hash.get_or_insert_with(|| hash_runs(tiled, &shape.runs)),
-        desc: shape.desc,
-        layout: shape.layout.desc,
-        base: shape.base,
-        held: shape.held,
-        levels: shape.levels,
-        runs: shape.runs.clone(),
-        parts: f
-            .parts
-            .iter()
-            .map(|p| {
-                let d = p.footprint.Footprint;
-                (
-                    p.footprint.Offset,
-                    [
-                        p.mip,
-                        p.slice,
-                        p.rows,
-                        d.Format.0 as u32,
-                        d.Width,
-                        d.Height,
-                        d.Depth,
-                        d.RowPitch,
-                    ],
-                )
-            })
-            .collect(),
-    };
+    cached_rows(
+        ReadyKey::new(
+            *hash.get_or_insert_with(|| hash_runs(tiled, &shape.runs)),
+            &shape.layout,
+            shape.desc,
+            shape.base,
+            shape.held,
+            shape.levels,
+            shape.runs.clone(),
+            &f.parts,
+        ),
+        &shape.layout,
+        &f.parts,
+        tiled,
+        at,
+        f.total,
+        false,
+    )
+}
+
+// Only a single slice owns the entire allocation. A multi-slice upload has
+// interleaved destination ranges and must never overwrite a neighbouring slice.
+pub(crate) fn streamed_rows(
+    layout: &jaxe_formats::texture::Layout,
+    parts: &[crate::texture::Part],
+    tiled: &[u8],
+    at: *mut u8,
+    total: u64,
+    exclusive: bool,
+) -> bool {
+    static ENABLE: OnceLock<bool> = OnceLock::new();
+    if !exclusive
+        || !crate::frame_work::enabled()
+        || !(65536..=4194304).contains(&total)
+        || tiled.len() > 4194304
+        || parts.is_empty()
+        || !*ENABLE.get_or_init(|| std::env::var("JAXE_BC7_ROWS").as_deref() != Ok("0"))
+        || !parts.iter().all(|p| {
+            let f = p.footprint.Footprint;
+            matches!(f.Format.0, 97..=99)
+                && f.Depth == 1
+                && p.footprint
+                    .Offset
+                    .saturating_add(u64::from(f.RowPitch) * u64::from(p.rows))
+                    <= total
+        })
+    {
+        return crate::texture::detile_into(layout, tiled, at, parts);
+    }
+    // A partial mip read relocates offsets, even for the same texture descriptor.
+    let runs = parts
+        .iter()
+        .map(|p| (layout.mips[p.mip as usize].offset, layout.slice_size))
+        .collect();
+    let key = ReadyKey::new(
+        blake3::hash(tiled),
+        layout,
+        [0; 14],
+        u32::MAX,
+        0,
+        0,
+        runs,
+        parts,
+    );
+    cached_rows(key, layout, parts, tiled, at, total, true)
+}
+
+impl ReadyKey {
+    fn new(
+        digest: blake3::Hash,
+        layout: &jaxe_formats::texture::Layout,
+        desc: [u32; 14],
+        base: u32,
+        held: u32,
+        levels: u32,
+        runs: Vec<(u64, u64)>,
+        parts: &[crate::texture::Part],
+    ) -> Self {
+        Self {
+            digest,
+            desc,
+            layout: layout.desc,
+            base,
+            held,
+            levels,
+            runs,
+            parts: parts
+                .iter()
+                .map(|p| {
+                    let d = p.footprint.Footprint;
+                    (
+                        p.footprint.Offset,
+                        [
+                            p.mip,
+                            p.slice,
+                            p.rows,
+                            d.Format.0 as u32,
+                            d.Width,
+                            d.Height,
+                            d.Depth,
+                            d.RowPitch,
+                        ],
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+fn cached_rows(
+    key: ReadyKey,
+    layout: &jaxe_formats::texture::Layout,
+    parts: &[crate::texture::Part],
+    tiled: &[u8],
+    at: *mut u8,
+    total: u64,
+    mip: bool,
+) -> bool {
+    static CACHE: OnceLock<Mutex<ReadyRows>> = OnceLock::new();
     let lock = || {
         CACHE
             .get_or_init(Default::default)
@@ -1347,22 +1504,28 @@ fn ready_rows(
     let hit = lock()
         .entries
         .iter()
-        .find(|(k, b)| *k == key && b.len() == f.total as usize)
+        .find(|(k, b)| *k == key && b.len() == total as usize)
         .map(|(_, b)| Arc::clone(b));
     let bytes = if let Some(b) = hit {
+        if mip {
+            crate::frame_work::note(crate::frame_work::RowsHit);
+        }
         crate::work::ROW_HITS.fetch_add(1, Relaxed);
         b
     } else {
+        if mip {
+            crate::frame_work::note(crate::frame_work::RowsMiss);
+        }
         crate::work::ROW_MISSES.fetch_add(1, Relaxed);
-        let mut b = vec![0; f.total as usize];
-        if !crate::texture::detile_into(&shape.layout, tiled, b.as_mut_ptr(), &f.parts) {
+        let mut b = vec![0; total as usize];
+        if !crate::texture::detile_into(layout, tiled, b.as_mut_ptr(), parts) {
             return false;
         }
         let b = Arc::new(b);
         lock().insert(key, b.clone());
         b
     };
-    // SAFETY: upload_then reserved f.total bytes exclusively for this read.
+    // SAFETY: upload_then reserved total bytes exclusively for this read.
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at, bytes.len()) };
     true
 }
@@ -2723,6 +2886,12 @@ pub(crate) fn hold(handle: u64, key: u64, view: &View, for_draw: bool) -> Hold {
         && !h.due
     {
         if for_draw {
+            if crate::frame_work::feedback() && h.hosted.kind == MIP_HANDLE {
+                let frame = crate::frame::current();
+                if h.hosted.bound_at.swap(frame, Relaxed) != frame {
+                    crate::frame_work::note(crate::frame_work::Feedback);
+                }
+            }
             add(HELD_BINDS, 1);
         }
         return Hold::Keep;
@@ -2759,6 +2928,12 @@ pub(crate) fn hold(handle: u64, key: u64, view: &View, for_draw: bool) -> Hold {
             }
             return (texture, Err(released));
         };
+        if for_draw && new.kind == MIP_HANDLE && crate::frame_work::feedback() {
+            let frame = crate::frame::current();
+            if new.bound_at.swap(frame, Relaxed) != frame {
+                crate::frame_work::note(crate::frame_work::Feedback);
+            }
+        }
         let own = r.written.get(&handle) == Some(&key);
         // The record names the mip handle the slot shows: the same texture
         // by its name, the slot's own record or not.
@@ -4648,6 +4823,51 @@ pub(crate) struct Drained {
     pub(crate) mirrors: Vec<u64>,
 }
 
+// Only publish an already detiled prefix of first-use textures. Keep event
+// order and defer mirrors and unbinds until the normal drain. Never wait here.
+pub(crate) fn ready_prefix() -> Option<Drained> {
+    let (pending, bytes) = with_queue(|q| {
+        if q.uploads.len() < 2 {
+            return None;
+        }
+        let mut bytes = 0;
+        let mut count = 0;
+        for p in q.uploads.iter().take(8) {
+            if p.late.hosted.ready() || p.late.hosted.queued.load(Relaxed) != 1 {
+                break;
+            }
+            let state = p.late.state.try_lock().ok()?;
+            let Bytes::Read(Some(_), n) = &*state else {
+                break;
+            };
+            if *n == 0 || bytes + *n > 8 << 20 {
+                break;
+            }
+            bytes += *n;
+            count += 1;
+        }
+        // Extra submission is useful only if we can overlap outstanding CPU reads.
+        if count == 0
+            || !q.uploads.iter().skip(count).take(16).any(|p| {
+                p.late
+                    .state
+                    .try_lock()
+                    .is_ok_and(|s| matches!(*s, Bytes::Waiting | Bytes::Reading(_)))
+            })
+        {
+            return None;
+        }
+        q.bytes = q.bytes.saturating_sub(bytes);
+        Some((q.uploads.drain(..count).collect::<Vec<_>>(), bytes))
+    })?;
+    crate::work::AHEAD_BYTES.fetch_add(bytes, Relaxed);
+    Some(Drained {
+        uploads: consume(pending),
+        mirrors: Vec::new(),
+        unbind: Vec::new(),
+    })
+}
+
 /// What waits for the submission about to start (`Host::texture_send`):
 /// the uploads in event order, those that waited without bytes read and
 /// detiled now. None if nothing waits.
@@ -4728,6 +4948,17 @@ pub(crate) fn take() -> Option<Drained> {
         }
     };
     add(DRAINS, 1);
+    let uploads = consume(pending);
+    #[cfg(feature = "diagnostics")]
+    add(DRAIN_US, began.elapsed().as_micros() as u64);
+    Some(Drained {
+        unbind,
+        uploads,
+        mirrors,
+    })
+}
+
+fn consume(pending: Vec<Pending>) -> Vec<Upload> {
     let mut uploads = Vec::with_capacity(pending.len());
     #[cfg(feature = "diagnostics")]
     let now = crate::frame::current();
@@ -4750,13 +4981,7 @@ pub(crate) fn take() -> Option<Drained> {
             from,
         });
     }
-    #[cfg(feature = "diagnostics")]
-    add(DRAIN_US, began.elapsed().as_micros() as u64);
-    Some(Drained {
-        unbind,
-        uploads,
-        mirrors,
-    })
+    uploads
 }
 
 /// The host state of the registry's textures after a drain.
@@ -6139,6 +6364,18 @@ mod tests {
                 &mut None
             ));
             assert!(out.iter().all(|v| *v == value));
+            for exclusive in [true, false] {
+                out.fill(0);
+                assert!(streamed_rows(
+                    &shape.layout,
+                    &f.parts,
+                    &vec![value; shape.size],
+                    out.as_mut_ptr(),
+                    f.total,
+                    exclusive
+                ));
+                assert!(out.iter().all(|v| *v == value));
+            }
         }
         assert!(crate::work::ROW_HITS.load(Relaxed) > hits);
     }
@@ -6203,6 +6440,88 @@ mod tests {
     }
 }
 
+// In an isolated process, so the first handle and its retirement own the device.
+#[cfg(test)]
+pub(crate) fn legacy_bc7_tail() -> Arc<Shape> {
+    // Isolated test process. Simulate only the adapter capability, then
+    // use the ordinary handle layout and resource creation path.
+    UNALIGNED_BLOCKS.set(false).unwrap();
+    let key = bc7_handle_shape(0, 0).desc;
+    let aligned = handle_shape(&key, 9).unwrap();
+    assert_eq!(aligned.levels(), (9, 9));
+    let compact = Hosted::for_handle(&aligned).unwrap();
+    compact.texture(Maker::Thread).unwrap();
+    assert!(!compact.test_tiled());
+    let tail = handle_shape(&key, 10).unwrap();
+    assert_eq!(tail.levels(), (0, 10));
+    tail
+}
+
+#[cfg(test)]
+pub(crate) fn bc7_handle_shape(base: u32, held: u32) -> Shape {
+    // 2048 square, 12 levels. Force the full-sized host fallback even on
+    // drivers supporting non-block-aligned top levels.
+    let key = [3, 0, 0, 0, 2048, 0, 2048, 1 | (12 << 16), 98, 1, 0, 0, 0, 0];
+    let mut shape = make_shape(&key, held, true).unwrap();
+    shape.base = base;
+    shape.levels = 12 - base;
+    shape.desc = crate::resource::placed_desc_from(&key, base, 12);
+    shape
+}
+
+#[test]
+#[ignore = "isolated D3D12 host with JAXE_MIP_TILES=1"]
+fn complete_and_compact_handles_keep_placed_storage() {
+    assert!(crate::host::mip_tiles::enabled());
+    for (base, held) in [(0, 0), (1, 1)] {
+        let shape = bc7_handle_shape(base, held);
+        let t = Hosted::for_handle(&shape).unwrap();
+        let res = t.texture(Maker::Thread).unwrap();
+        // SAFETY: the handle keeps the host texture alive.
+        let desc = unsafe { res.GetDesc() };
+        assert_eq!(desc.Width, 2048 >> base);
+        assert!(!t.test_tiled(), "unexpected tiling for {base}/{held}");
+        assert_eq!(desc.Layout, D3D12_TEXTURE_LAYOUT_UNKNOWN);
+    }
+}
+
+#[cfg(test)]
+impl Hosted {
+    pub(crate) fn test_tiled(&self) -> bool {
+        self.made
+            .get()
+            .and_then(Option::as_ref)
+            .is_some_and(|t| t.tiles.is_some())
+    }
+}
+
+#[test]
+#[ignore = "isolated D3D12 host with JAXE_MIP_TILES=1"]
+fn native_shape_selects_tiles_only_for_a_missing_host_prefix() {
+    assert!(crate::host::mip_tiles::enabled());
+    let key = bc7_handle_shape(0, 0).desc;
+    for held in [0, 1, 6, 9, 10, 11] {
+        let shape = handle_shape(&key, held).unwrap();
+        let texture = Hosted::for_handle(&shape).unwrap();
+        let res = texture.texture(Maker::Slot).unwrap();
+        let (base, first) = shape.levels();
+        // SAFETY: the test holds the live host texture.
+        let width = unsafe { res.GetDesc().Width };
+        eprintln!(
+            "native BC7 requested={held} host_base={base} width={width} pooled={} bytes={}",
+            texture.test_tiled(),
+            texture.bytes().unwrap()
+        );
+        assert_eq!(width, 2048 >> base);
+        assert_eq!(first, held);
+        if base == held {
+            assert!(!texture.test_tiled());
+        } else {
+            assert_eq!(texture.first_backed(), held - base);
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn check_stream_publication(mut submit: impl FnMut(&[(u64, Arc<Hosted>)]) -> Vec<u64>) {
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_BC7_UNORM;
@@ -6220,6 +6539,8 @@ pub(crate) fn check_stream_publication(mut submit: impl FnMut(&[(u64, Arc<Hosted
         desc: Default::default(),
         title: shape.desc,
         made: OnceLock::new(),
+        first_tiled: 0,
+        bound_at: AtomicU64::new(0),
         kind: MIP_HANDLE,
         ready: AtomicBool::new(false),
         sent: AtomicU64::new(0),

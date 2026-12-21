@@ -79,7 +79,7 @@ pub struct Stream {
     status: Box<Status>,
     /// A mono convolution of 1024-frame blocks, computed here ([`conv`]);
     /// `None` for every other stream, whose output is silence.
-    conv: Option<conv::Convolver>,
+    conv: Option<conv::Prepared>,
     /// Commands handed to the DSP thread and not yet computed
     /// (`JAXE_DSP_THREAD`); deactivation waits for them.
     pending: AtomicU32,
@@ -276,9 +276,108 @@ pub mod conv {
         }
     }
 
+    // Only the immutable spectra are shared. Each stream has its own ring and cursor.
+    fn share(ir: &[f32]) -> std::sync::Arc<[f32]> {
+        use std::sync::{Arc, Mutex};
+        static CACHE: OnceLock<Mutex<Vec<Arc<[f32]>>>> = OnceLock::new();
+        let mut cache = CACHE
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.iter().find(|x| {
+            x.len() == ir.len() && x.iter().zip(ir).all(|(a, b)| a.to_bits() == b.to_bits())
+        }) {
+            return hit.clone();
+        }
+        let stored: Arc<[f32]> = Arc::from(ir);
+        if ir.len() <= 1 << 20 {
+            if cache.len() >= 8 {
+                cache.remove(0);
+            }
+            cache.push(stored.clone());
+        }
+        stored
+    }
+
+    pub enum Prepared {
+        Ready(Convolver),
+        Waiting(std::sync::mpsc::Receiver<Convolver>),
+    }
+    impl Prepared {
+        pub fn new(ir: &[f32]) -> Option<Self> {
+            use std::sync::mpsc::{self, Sender, SyncSender};
+            type Work = (Vec<f32>, Sender<Convolver>);
+            static TX: OnceLock<Option<SyncSender<Work>>> = OnceLock::new();
+            if ir.len() < N || (ir.len() / N == 1 && ir[0].to_bits() == MARKER) {
+                return None;
+            }
+            if ir.len() <= 1 << 20 && jaxe_core::config::frame_feature("JAXE_DSP_PREP") {
+                let worker = TX.get_or_init(|| {
+                    let (tx, rx) = mpsc::sync_channel::<Work>(8);
+                    std::thread::Builder::new()
+                        .name("jaxe-dsp-prep".into())
+                        .spawn(move || {
+                            while let Ok((data, reply)) = rx.recv() {
+                                if let Some(filter) = Convolver::new(&data) {
+                                    let _ = reply.send(filter);
+                                }
+                            }
+                        })
+                        .ok()
+                        .map(|_| tx)
+                });
+                let (tx, rx) = mpsc::channel();
+                if let Some(worker) = worker
+                    && worker.try_send((ir.to_vec(), tx)).is_ok()
+                {
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    FIRST.call_once(|| tracing::info!("asynchronous DSP initialization queued"));
+                    return Some(Self::Waiting(rx));
+                }
+            }
+            Convolver::new(ir).map(Self::Ready)
+        }
+        pub fn process(&mut self, input: &[f32; BLOCK], gains: [f32; 2], output: &mut [f32]) {
+            if let Self::Waiting(rx) = self {
+                let Ok(c) = rx.recv() else {
+                    output.fill(0.0);
+                    return;
+                };
+                *self = Self::Ready(c);
+            }
+            if let Self::Ready(c) = self {
+                c.process(input, gains, output);
+            }
+        }
+    }
+
+    #[test]
+    fn identical_spectra_reuse_storage_without_sharing_history() {
+        let a = Convolver::new(&[1.; N]).unwrap();
+        let b = Convolver::new(&[1.; N]).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&a.ir, &b.ir));
+        assert_ne!(a.ring.as_ptr(), b.ring.as_ptr());
+    }
+
+    #[test]
+    fn prepared_filter_preserves_first_block_and_rejects_empty_response() {
+        assert!(Prepared::new(&[]).is_none());
+        let ir = [0.25; N];
+        let mut prepared = Prepared::new(&ir).unwrap();
+        let mut reference = Convolver::new(&ir).unwrap();
+        let mut actual = vec![0.0; BLOCK * 2];
+        let mut expected = actual.clone();
+        let input = [0.125; BLOCK];
+        for _ in 0..3 {
+            prepared.process(&input, [0.2, 1.0], &mut actual);
+            reference.process(&input, [0.2, 1.0], &mut expected);
+            assert_eq!(actual, expected);
+        }
+    }
+
     pub struct Convolver {
         /// The response's partitions, `N` floats each.
-        ir: Vec<f32>,
+        ir: std::sync::Arc<[f32]>,
         /// The last `partitions` input spectra (bins 0..1024, interleaved),
         /// the newest at `pos`.
         ring: Vec<f32>,
@@ -299,7 +398,7 @@ pub mod conv {
                 partitions -= 1;
             }
             (partitions > 0).then(|| Self {
-                ir: ir[..partitions * N].to_vec(),
+                ir: share(&ir[..partitions * N]),
                 ring: vec![0.0; partitions * N],
                 pos: 0,
                 partitions,
@@ -517,7 +616,7 @@ pub extern "system" fn XDspActivate(
         // (copied) here at activation as the hardware takes it.
         let ir = (!ir.is_null() && ir_floats != 0)
             .then(|| unsafe { std::slice::from_raw_parts(ir, ir_floats as usize) });
-        ir.and_then(conv::Convolver::new)
+        ir.and_then(conv::Prepared::new)
     } else {
         None
     };

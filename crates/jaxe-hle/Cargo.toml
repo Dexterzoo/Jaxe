@@ -23,7 +23,9 @@ tracing.workspace = true
 jaxe-tracy.workspace = true
 steamworks = { workspace = true, optional = true }
 # DualSense audio haptics (`gameinput/haptics.rs`, ported from upstream).
+windows-core = "0.62.2"
 windows = { workspace = true, features = [
+    "Win32_System_Threading",
     "Win32_Foundation",
     "Win32_Media_Audio",
     "Win32_System_Com",

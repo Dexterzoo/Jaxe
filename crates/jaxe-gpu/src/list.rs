@@ -373,7 +373,40 @@ fn host_kind(this: This) -> usize {
 /// opens it on the thread that records ([`reset`]). One that has run, or a
 /// new one.
 fn spare_list(kind: usize) -> Option<crate::host::HostList> {
-    idle_list(kind).or_else(|| crate::host::host().and_then(|h| h.new_closed_list_for(kind).ok()))
+    idle_list(kind).or_else(|| {
+        crate::host::refill::lists(kind);
+        crate::host::host().and_then(|h| h.new_closed_list_for(kind).ok())
+    })
+}
+
+pub(crate) fn replenish(host: &crate::host::Host, kind: usize) {
+    for _ in 0..4 {
+        {
+            let pool = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+            if pool.0.len() >= IDLE_MOST.0
+                || pool
+                    .0
+                    .iter()
+                    .filter(|Idle(list, _)| list.kind == kind)
+                    .take(4)
+                    .count()
+                    >= 4
+            {
+                return;
+            }
+        }
+        let Ok(list) = host.new_closed_list_for(kind) else {
+            return;
+        };
+        let mut pool = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.0.len() >= IDLE_MOST.0 {
+            return;
+        }
+        pool.0.push(Idle(list, 0));
+        drop(pool);
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| tracing::info!("command list pool refilled in background"));
+    }
 }
 
 /// The host sides of lists whose submission has run (submissions are
@@ -1290,6 +1323,7 @@ extern "system" fn list_type(this: This) -> u32 {
     unsafe { (*this.cast::<List>()).kind }
 }
 extern "system" fn close(this: This) -> HRESULT {
+    crate::frame_lab::note(crate::frame_lab::Op::Close);
     let _zone = jaxe_tracy::zone!("list: close");
     if let Some(host) = host_list(this) {
         host.close_title();
@@ -1297,6 +1331,7 @@ extern "system" fn close(this: This) -> HRESULT {
     S_OK
 }
 extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT {
+    crate::frame_lab::note(crate::frame_lab::Op::Reset);
     if allocator.is_null() {
         return E_INVALIDARG;
     }
@@ -2865,6 +2900,7 @@ mod state {
         first: u32,
         first_instance: u32,
     ) {
+        crate::frame_lab::note(crate::frame_lab::Op::Draw);
         let _zone = jaxe_tracy::zone_fine!("list: draw");
         super::count_draw();
         with_state(this, |list, s| {
@@ -2872,12 +2908,14 @@ mod state {
         });
     }
     pub(super) extern "system" fn dispatch(this: This, x: u32, y: u32, z: u32) {
+        crate::frame_lab::note(crate::frame_lab::Op::Dispatch);
         let _zone = jaxe_tracy::zone_fine!("list: dispatch");
         super::count_dispatch();
         with_state(this, |list, s| s.dispatch(list, x, y, z, false));
     }
     /// `DispatchX`; `threads`: x, y and z count threads.
     pub(super) fn dispatch_x(this: This, x: u32, y: u32, z: u32, threads: bool) {
+        crate::frame_lab::note(crate::frame_lab::Op::Dispatch);
         super::count_dispatch();
         with_state(this, |list, s| s.dispatch(list, x, y, z, threads));
     }
@@ -2897,6 +2935,7 @@ mod state {
     /// `DispatchMesh(x, y, z)` (the PC method of List6); the title's mesh
     /// programs take `x` groups only.
     pub(super) extern "system" fn dispatch_mesh(this: This, x: u32, y: u32, z: u32) {
+        crate::frame_lab::note(crate::frame_lab::Op::Draw);
         let _zone = jaxe_tracy::zone_fine!("list: mesh dispatch");
         super::count_draw();
         if y * z != 1 {
@@ -2943,6 +2982,7 @@ mod state {
         base: i32,
         first_instance: u32,
     ) {
+        crate::frame_lab::note(crate::frame_lab::Op::Draw);
         let _zone = jaxe_tracy::zone_fine!("list: draw");
         super::count_draw();
         with_state(this, |list, s| {
@@ -2978,6 +3018,7 @@ extern "system" fn execute_indirect(
     count: This,
     count_offset: u64,
 ) {
+    crate::frame_lab::note(crate::frame_lab::Op::Indirect);
     let _zone = jaxe_tracy::zone_fine!("list: ExecuteIndirect");
     count_draw();
     let Some((stride, args)) = crate::signature::layout(signature) else {

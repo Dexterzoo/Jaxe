@@ -744,7 +744,10 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
 /// native 5 threads so hardware async compute remains enabled and recording
 /// does not oversubscribe cores.
 fn asked(most: usize) -> Option<usize> {
-    let Ok(text) = std::env::var("JAXE_SUBRENDER_WORKERS") else {
+    let setting = jaxe_core::config::recording_choice()
+        .map(|n| n.to_string())
+        .or_else(|| std::env::var("JAXE_SUBRENDER_WORKERS").ok());
+    let Some(text) = setting else {
         let logical = std::thread::available_parallelism().map_or(8, |n| n.get());
         if logical <= 12 {
             return None;

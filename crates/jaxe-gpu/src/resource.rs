@@ -3299,14 +3299,22 @@ pub(crate) fn placed_host_desc(
 }
 
 /// A host texture for a texture the title placed in memory, with the
-/// resource description `desc` (words), made in the copy destination state.
+/// resource description `desc` (words). COPY queue destinations start in COMMON.
 pub(crate) fn placed_host_texture(
     desc: &[u32; 14],
+    common: bool,
 ) -> Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource> {
     const COPY_DEST: u32 = 0x400;
     // SAFETY: 56 bytes in the description's layout.
     let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
-    host_texture(&d, COPY_DEST, std::ptr::null(), None, 0).map(|(t, _, _)| t)
+    host_texture(
+        &d,
+        if common { 0 } else { COPY_DEST },
+        std::ptr::null(),
+        None,
+        0,
+    )
+    .map(|(t, _, _)| t)
 }
 
 /// Textures the title placed in its own memory and views without a

@@ -72,6 +72,7 @@ pub(crate) fn take() -> Option<bool> {
 /// finish before conversion and clipboard copy. Dropping without arming or
 /// finishing discards the readback without touching the clipboard.
 pub(crate) struct Screenshot {
+    rolling: Option<u64>,
     file: bool,
     buffer: ID3D12Resource,
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
@@ -90,7 +91,55 @@ impl Drop for Armed {
     }
 }
 
+static TRIGGER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn rolling_dir() -> Option<&'static std::path::PathBuf> {
+    static PATH: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    PATH.get_or_init(|| {
+        std::env::var_os("JAXE_FLICKER_DIR")
+            .filter(|p| !p.is_empty())
+            .map(Into::into)
+    })
+    .as_ref()
+}
+pub(crate) fn rolling_enabled() -> bool {
+    rolling_dir().is_some()
+}
+pub(crate) fn flash_at(frame: u64) {
+    if rolling_enabled() {
+        let _ = TRIGGER.compare_exchange(0, frame, Ordering::Relaxed, Ordering::Relaxed);
+    }
+}
+fn save_recent(frame: u64, w: usize, h: usize, pixels: Vec<u8>) {
+    use std::collections::VecDeque;
+    type Picture = (u64, usize, usize, Vec<u8>);
+    static RECENT: Mutex<VecDeque<Picture>> = Mutex::new(VecDeque::new());
+    let Some(root) = rolling_dir() else { return };
+    let mut q = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+    q.push_back((frame, w, h, pixels));
+    while q.len() > 12 || q.iter().map(|p| p.3.len()).sum::<usize>() > 192 << 20 {
+        q.pop_front();
+    }
+    let trigger = TRIGGER.load(Ordering::Relaxed);
+    if trigger == 0 || frame < trigger + 2 {
+        return;
+    }
+    let dir = root.join(format!("event-{}-{trigger}", std::process::id()));
+    if std::fs::create_dir_all(&dir).is_ok() {
+        for (id, w, h, pixels) in q.drain(..) {
+            if let Ok(p) = save_png(&dir, w, h, &pixels) {
+                let _ = std::fs::rename(p, dir.join(format!("frame-{id:09}.png")));
+            }
+        }
+        tracing::info!(trigger, "saved rolling flicker recording");
+    }
+    TRIGGER.store(0, Ordering::Relaxed);
+}
+
 impl Screenshot {
+    pub(crate) fn rolling(mut self, frame: u64) -> Self {
+        self.rolling = Some(frame);
+        self
+    }
     /// Arms this screenshot for `crate::host::retire`: when the submission
     /// finishes and the host drops the guard, a background thread reads back
     /// the pixels and places the image on the clipboard.
@@ -134,6 +183,7 @@ pub(crate) fn record(
         return None;
     };
     Some(Screenshot {
+        rolling: None,
         file,
         buffer,
         footprint,
@@ -158,6 +208,24 @@ fn texel_for(format: DXGI_FORMAT, hdr_active: bool) -> Option<Texel> {
 }
 
 fn spawn_worker(shot: Screenshot, wait: Option<(ID3D12Fence, u64)>) {
+    if shot.rolling.is_some() {
+        static TX: OnceLock<Option<std::sync::mpsc::SyncSender<Screenshot>>> = OnceLock::new();
+        if let Some(tx) = TX.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel(3);
+            std::thread::Builder::new()
+                .name("jaxe-filmstrip".into())
+                .spawn(move || {
+                    for shot in rx {
+                        run_worker(shot, None);
+                    }
+                })
+                .ok()
+                .map(|_| tx)
+        }) {
+            let _ = tx.try_send(shot);
+        }
+        return;
+    }
     if let Err(e) = std::thread::Builder::new()
         .name("jaxe-screenshot".into())
         .spawn(move || run_worker(shot, wait))
@@ -279,6 +347,11 @@ fn run_worker(shot: Screenshot, wait: Option<(ID3D12Fence, u64)>) {
             let written = D3D12_RANGE { Begin: 0, End: 0 };
             // SAFETY: this branch owns the mapping and returns immediately.
             unsafe { shot.buffer.Unmap(0, Some(&written)) };
+            if let Some(frame) = shot.rolling {
+                drop(shot);
+                save_recent(frame, width, height, pixels);
+                return;
+            }
             drop(shot);
             let dir = std::env::var_os("JAXE_SCREENSHOTS")
                 .map(std::path::PathBuf::from)

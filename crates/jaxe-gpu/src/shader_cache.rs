@@ -22,14 +22,54 @@ use jaxe_shader::emit::{HostShader, StaticSampler, UserData};
 use jaxe_shader::resource::RootIndexedView;
 use jaxe_shader::{HwStage, RootType};
 
+mod packed;
+pub use packed::pack_shaders;
+
+/// Use the same switch for runtime mapping and automatic offline compaction.
+pub fn packing_enabled() -> bool {
+    crate::perf_flags::packed_shaders()
+}
+
+static PACK: OnceLock<Option<packed::Pack>> = OnceLock::new();
+static AUDITED: AtomicU64 = AtomicU64::new(0);
+static MISMATCH: AtomicU64 = AtomicU64::new(0);
+
+fn audit() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_SHADER_AUDIT").as_deref() == Ok("1"))
+}
+
+pub fn audit_result() -> anyhow::Result<()> {
+    if audit() {
+        let n = AUDITED.load(Ordering::Relaxed);
+        let bad = MISMATCH.load(Ordering::Relaxed);
+        println!("Compared {n} cached translations, {bad} mismatches");
+        anyhow::ensure!(
+            n > 0 && bad == 0,
+            "translation audit failed or no cache hits"
+        );
+    }
+    Ok(())
+}
+
 static CACHE: OnceLock<Cache> = OnceLock::new();
 static HITS: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
 
 /// Keeps translated shaders in `dir` from now on.
 pub fn use_shader_cache(dir: PathBuf) {
-    match Cache::open(dir) {
+    match Cache::open(dir.clone()) {
         Ok(cache) => {
+            PACK.get_or_init(|| {
+                if !packing_enabled() {
+                    return None;
+                }
+                let pack = packed::Pack::open(&dir);
+                if pack.is_none() {
+                    packed::start(&dir);
+                }
+                pack
+            });
             let _ = CACHE.set(cache);
         }
         Err(e) => {
@@ -43,15 +83,50 @@ pub(crate) fn counts() -> (u64, u64) {
     (HITS.load(Ordering::Relaxed), MISSES.load(Ordering::Relaxed))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Identity {
+    Current,
+    Unsealed,
+    BeforeRoadTest,
+}
+
+// The only lib.rs delta between #466 and d04b252 was one entry in
+// switches_tests::KEYED_PER_PROGRAM. Check the exact file before undoing
+// that test edit for the old lookup. The live road and probe rules still
+// participate in each program's key. Never substitute other source edits.
+fn before_road_test(source: &str) -> Option<String> {
+    if source != include_str!("../../jaxe-shader/src/lib.rs") {
+        return None;
+    }
+    let fnv = source.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    (fnv == 0x17bb_52da_77ec_63de)
+        .then(|| source.replacen("        \"JAXE_ROAD_GRADIENTS\",\n", "", 1))
+}
+
+#[test]
+fn legacy_identity_only_removes_the_verified_test_entry() {
+    let source = include_str!("../../jaxe-shader/src/lib.rs");
+    let old = before_road_test(source).unwrap();
+    let (production, tests) = source
+        .split_once("#[cfg(test)]\nmod switches_tests")
+        .unwrap();
+    assert!(old.starts_with(production));
+    assert!(tests.contains("\"JAXE_ROAD_GRADIENTS\""));
+    assert!(!old.contains("\"JAXE_ROAD_GRADIENTS\""));
+    assert!(before_road_test(&format!("{source} ")).is_none());
+}
+
 /// What identifies this translator: the BLAKE3 of its sources
 /// (`jaxe_shader::sources`: the rules by hash are not among them, each
-/// program's key takes its own, [`cached`]), of this file (the entries' encoding), of
-/// the package version, and of the translation settings it runs with (the loop limit, the view heap's null slot and the
+/// program's key takes its own, [`cached`]), of the explicit encoding version, of
+/// the translation settings it runs with (the loop limit, the view heap's null slot and the
 /// end of the title's slots there, the clean-up passes, and every
 /// `JAXE_` switch a translation reads, `jaxe_shader::SWITCHES`).
-fn build() -> &'static [u8; 32] {
-    static BUILD: OnceLock<[u8; 32]> = OnceLock::new();
-    BUILD.get_or_init(|| {
+fn build(identity: Identity) -> &'static [u8; 32] {
+    static BUILD: [OnceLock<[u8; 32]>; 3] = [const { OnceLock::new() }; 3];
+    BUILD[identity as usize].get_or_init(|| {
         let limit = jaxe_shader::emit::loop_limit();
         if limit != jaxe_shader::emit::DEFAULT_LOOP_LIMIT {
             tracing::info!(
@@ -60,15 +135,27 @@ fn build() -> &'static [u8; 32] {
             );
         }
         let mut hash = blake3::Hasher::new();
-        for source in jaxe_shader::sources()
-            .iter()
-            .copied()
-            .chain([include_str!("shader_cache.rs")])
-        {
+        for source in jaxe_shader::sources().iter().copied() {
+            let prior = (identity == Identity::BeforeRoadTest)
+                .then(|| before_road_test(source))
+                .flatten();
+            let source = prior.as_deref().unwrap_or(source);
             hash.update(&(source.len() as u64).to_le_bytes());
             hash.update(source.as_bytes());
         }
-        hash.update(env!("CARGO_PKG_VERSION").as_bytes());
+        // Compatibility follows the emitted program, its host and our wire
+        // format. Package bumps and changes to cache I/O alone are harmless.
+        // Unknown translator edits still invalidate via sources() above.
+        if identity != Identity::Current {
+            // Frozen identity of the last compatible unsealed format (#466).
+            // Preserve all of the current translator, host and per-program checks.
+            let source = include_bytes!("../../jaxe-shader/key-sources/37b9d61/shader_cache.rs");
+            hash.update(&(source.len() as u64).to_le_bytes());
+            hash.update(source);
+            hash.update(b"0.1.0");
+        } else {
+            hash.update(b"jaxe-host-shader-v1");
+        }
         hash.update(&limit.to_le_bytes());
         // So are the view heap's null slot (it differs by host GPU) and the
         // null slot that ends the title's slots there (it follows from the
@@ -150,7 +237,7 @@ fn translation(
         Some(cache) => cached(
             cache,
             id,
-            build(),
+            build(Identity::Current),
             jaxe_shader::emit::host_uses_wave32(),
             jaxe_shader::emit::differs_by_diagnostics(container),
             &jaxe_shader::emit::rules_for(container),
@@ -180,10 +267,38 @@ impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Tra
         2
     }
     fn convert(&self, input: &[u8]) -> anyhow::Result<Vec<u8>> {
+        static MIGRATE: OnceLock<bool> = OnceLock::new();
+        if let Some(cache) = CACHE.get()
+            && crate::perf_flags::env_bool(&MIGRATE, "JAXE_SHADER_MIGRATE", "shader migration")
+            && &input[..32] == build(Identity::Current)
+        {
+            let mut legacy = input.to_vec();
+            let previous = build(Identity::Unsealed);
+            for identity in [Identity::Unsealed, Identity::BeforeRoadTest] {
+                let key = build(identity);
+                if identity == Identity::BeforeRoadTest && key == previous {
+                    continue;
+                }
+                legacy[..32].copy_from_slice(key);
+                let path = cache.path_for(&jaxe_pipeline::CacheKey::new(self, &legacy));
+                if let Ok(bytes) = std::fs::read(path)
+                    && decode(&bytes).is_some_and(|s| encode(&s) == bytes)
+                {
+                    crate::work::MIGRATED.fetch_add(1, Ordering::Relaxed);
+                    return Ok(seal(
+                        jaxe_pipeline::CacheKey::new(self, input).bytes(),
+                        &bytes,
+                    ));
+                }
+            }
+        }
         self.ran.store(true, Ordering::Relaxed);
         let shader = (self.translate)(&input[KEYED..]).map_err(anyhow::Error::msg)?;
         let _zone = jaxe_tracy::zone!("shader cache: encode");
-        Ok(encode(&shader))
+        Ok(seal(
+            jaxe_pipeline::CacheKey::new(self, input).bytes(),
+            &encode(&shader),
+        ))
     }
 }
 
@@ -221,13 +336,41 @@ fn cached(
         translate,
         ran: AtomicBool::new(false),
     };
+    let key = jaxe_pipeline::CacheKey::new(&converter, &input);
+    let load = |entry: &[u8]| -> Option<HostShader> {
+        let body = checked(key.bytes(), entry)?;
+        let shader = decode(body)?;
+        if audit() && !converter.ran.load(Ordering::Relaxed) {
+            AUDITED.fetch_add(1, Ordering::Relaxed);
+            if !(converter.translate)(container).is_ok_and(|s| encode(&s) == body) {
+                MISMATCH.fetch_add(1, Ordering::Relaxed);
+                tracing::error!(key=%key.to_hex(), "shader translation audit mismatch");
+                return None;
+            }
+        }
+        Some(shader)
+    };
+    if let Some(shader) = PACK
+        .get()
+        .and_then(Option::as_ref)
+        .and_then(|p| p.get(key.bytes()))
+        .and_then(load)
+    {
+        HITS.fetch_add(1, Ordering::Relaxed);
+        crate::work::PACKED_HITS.fetch_add(1, Ordering::Relaxed);
+        return Ok(shader);
+    }
     for _ in 0..2 {
         let path = cache
             .get_or_convert(&converter, &input)
             .map_err(|e| format!("{e:#}"))?;
         let read = {
             let _zone = jaxe_tracy::zone!("shader cache: read");
-            std::fs::read(&path).ok().and_then(|b| decode(&b))
+            std::fs::read(&path).ok().and_then(|b| {
+                let shader = load(&b)?;
+                packed::remember(key.bytes(), &b);
+                Some(shader)
+            })
         };
         if let Some(shader) = read {
             let (counter, what) = if converter.ran.load(Ordering::Relaxed) {
@@ -244,6 +387,16 @@ fn cached(
     }
     MISSES.fetch_add(1, Ordering::Relaxed);
     (converter.translate)(container)
+}
+
+fn seal(key: &[u8; 32], bytes: &[u8]) -> Vec<u8> {
+    let digest = blake3::keyed_hash(key, bytes);
+    [&digest.as_bytes()[..], bytes].concat()
+}
+
+fn checked<'a>(key: &[u8; 32], entry: &'a [u8]) -> Option<&'a [u8]> {
+    let (digest, bytes) = entry.split_at_checked(32)?;
+    (blake3::keyed_hash(key, bytes).as_bytes() == digest).then_some(bytes)
 }
 
 const MAGIC: &[u8; 4] = b"VSH1";

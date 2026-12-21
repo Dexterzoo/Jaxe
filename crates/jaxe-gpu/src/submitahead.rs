@@ -55,11 +55,14 @@ fn opted_value(v: &str) -> bool {
     v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true")
 }
 
-/// Whether `JAXE_SUBMIT_AHEAD=1` is active (opt-in, default off).
+/// Unset follows parallel submission. An explicit setting wins.
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        if !std::env::var("JAXE_SUBMIT_AHEAD").is_ok_and(|v| opted_value(&v)) {
+        if !std::env::var("JAXE_SUBMIT_AHEAD").map_or_else(
+            |_| jaxe_core::config::frame_feature("JAXE_PARALLEL_SUBMIT"),
+            |v| opted_value(&v),
+        ) {
             return false;
         }
         if !crate::host::late() {
@@ -153,7 +156,7 @@ fn add(i: usize, n: u64) {
 }
 
 /// Spawns `jaxe-submit-ahead` once; returns false if spawning failed (calls run inline).
-fn started() -> bool {
+pub(crate) fn started() -> bool {
     static STARTED: OnceLock<bool> = OnceLock::new();
     *STARTED.get_or_init(|| match std::thread::Builder::new().name("jaxe-submit-ahead".into()).spawn(worker) {
         Ok(_) => true,
@@ -210,6 +213,7 @@ pub(crate) fn drain(why: Drain) {
     wait_all(why);
 }
 
+static BLOCKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 fn wait_all(why: Drain) {
     let began = Instant::now();
     let mut line = lock();
@@ -217,9 +221,11 @@ fn wait_all(why: Drain) {
     if line.done >= target {
         return;
     }
+    BLOCKED.fetch_add(1, Relaxed);
     while line.done < target {
         line = RAN.wait(line).unwrap_or_else(|e| e.into_inner());
     }
+    BLOCKED.fetch_sub(1, Relaxed);
     drop(line);
     add(DRAINS + 2 * why as usize, 1);
     add(
@@ -259,12 +265,41 @@ fn worker() {
             add(LATE, 1);
         }
         let began = Instant::now();
+        // A caller draining command lists should not queue behind unrelated
+        // normal-priority tasks. Keep FIFO order and restore the worker priority.
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY,
+            THREAD_PRIORITY_ABOVE_NORMAL,
+        };
+        let boosted = if crate::frame_work::enabled() && BLOCKED.load(Relaxed) != 0 {
+            // SAFETY: this is the current submission thread, never a borrowed handle.
+            unsafe {
+                let t = GetCurrentThread();
+                let priority = GetThreadPriority(t);
+                if priority < THREAD_PRIORITY_ABOVE_NORMAL.0
+                    && SetThreadPriority(t, THREAD_PRIORITY_ABOVE_NORMAL).is_ok()
+                {
+                    crate::frame_work::note(crate::frame_work::Urgent);
+                    Some(priority)
+                } else {
+                    None
+                }
+            }
+        } else {
+            None
+        };
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(work))).is_err() {
             // Mirror the title-thread FFI boundary where unwinding is impossible.
             tracing::error!(
                 "submit ahead (JAXE_SUBMIT_AHEAD): a queued title call panicked on jaxe-submit-ahead; aborting"
             );
             std::process::abort();
+        }
+        if let Some(old) = boosted {
+            // SAFETY: restore the priority read on this thread before the job.
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(old));
+            }
         }
         add(RUN_US, began.elapsed().as_micros() as u64);
         {

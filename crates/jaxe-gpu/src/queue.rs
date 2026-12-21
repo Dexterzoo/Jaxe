@@ -436,6 +436,7 @@ pub(crate) struct Ahead {
     to: usize,
     head: Vec<(Vec<crate::list::Detached>, Vec<usize>)>,
     tail: crate::list::Parts,
+    remaining: Option<std::sync::mpsc::Receiver<Ahead>>,
     lists: usize,
 }
 
@@ -444,28 +445,75 @@ pub(crate) struct Ahead {
 unsafe impl Send for Ahead {}
 
 impl Ahead {
-    fn take(this: This, lists: &[This]) -> Ahead {
+    fn push(this: This, lists: &[This], began: std::time::Instant) {
         let cut = lists
             .iter()
             .position(|&l| crate::list::cut_list(l))
             .unwrap_or(lists.len());
-        let head = if cut > 0 {
-            crate::host::sendprep::detach_groups(&lists[..cut])
-        } else {
-            Vec::new()
-        };
+        let to = crate::queues::for_kind(queue(this).kind);
+        let mut head = Vec::new();
+        if cut > 0 {
+            let bounds = crate::host::sendprep::split_points(&lists[..cut]);
+            let mut groups = bounds
+                .windows(2)
+                .map(|w| crate::list::detach(&lists[w[0]..w[1]]));
+            static PARALLEL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if cut == lists.len()
+                && bounds.len() > 2
+                && *PARALLEL
+                    .get_or_init(|| jaxe_core::config::frame_feature("JAXE_PARALLEL_SUBMIT"))
+                && crate::submitahead::started()
+            {
+                // A single FIFO entry owns every group. No other queue call or
+                // release_held can overtake its tail while it is being detached.
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                head.push(groups.next().unwrap());
+                crate::dlssfg::submitted(lists);
+                crate::submitahead::push_lists(
+                    Ahead {
+                        queue: this as usize,
+                        to,
+                        head,
+                        tail: Vec::new(),
+                        remaining: Some(rx),
+                        lists: lists.len(),
+                    },
+                    began,
+                );
+                let rest = Ahead {
+                    queue: this as usize,
+                    to,
+                    head: groups.collect(),
+                    tail: Vec::new(),
+                    remaining: None,
+                    lists: 0,
+                };
+                if tx.send(rest).is_err() {
+                    crate::host::fail(format_args!("submission worker stopped before tail"));
+                }
+                static FIRST: std::sync::Once = std::sync::Once::new();
+                FIRST.call_once(|| tracing::info!("parallel preparation of submission tail"));
+                return;
+            }
+            head.extend(groups);
+        }
         let tail = if cut < lists.len() {
             crate::list::detach_parts(&lists[cut..])
         } else {
             Vec::new()
         };
-        Ahead {
-            queue: this as usize,
-            to: crate::queues::for_kind(queue(this).kind),
-            head,
-            tail,
-            lists: lists.len(),
-        }
+        crate::dlssfg::submitted(lists);
+        crate::submitahead::push_lists(
+            Ahead {
+                queue: this as usize,
+                to,
+                head,
+                tail,
+                remaining: None,
+                lists: lists.len(),
+            },
+            began,
+        );
     }
 
     pub(crate) fn lists(&self) -> usize {
@@ -477,13 +525,26 @@ impl Ahead {
         let Some(host) = crate::host::host() else {
             return;
         };
-        let (now, behind) = if lock(&queue(this).held).is_empty() {
+        let immediate = lock(&queue(this).held).is_empty();
+        let (now, mut behind) = if immediate {
             (self.head, Vec::new())
         } else {
             (Vec::new(), self.head)
         };
         for (taken, order) in now {
             host.execute_late(taken, order, self.to, [0; 2]);
+        }
+        if let Some(rx) = self.remaining {
+            let Ok(rest) = rx.recv() else {
+                crate::host::fail(format_args!("submission tail preparation aborted"));
+            };
+            if immediate {
+                for (taken, order) in rest.head {
+                    host.execute_late(taken, order, self.to, [0; 2]);
+                }
+            } else {
+                behind.extend(rest.head);
+            }
         }
         let mut pushed = false;
         {
@@ -524,9 +585,7 @@ fn submit_cut(this: This, lists: &[This]) {
     // synchronous path's pending merge so it cannot delay an earlier list.
     if crate::submitahead::on() {
         let began = std::time::Instant::now();
-        let ahead = Ahead::take(this, lists);
-        crate::dlssfg::submitted(lists);
-        crate::submitahead::push_lists(ahead, began);
+        Ahead::push(this, lists, began);
         return;
     }
 

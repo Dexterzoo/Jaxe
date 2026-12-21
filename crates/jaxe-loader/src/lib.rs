@@ -36,6 +36,7 @@ pub mod resolve;
 mod stacks;
 mod threads;
 mod thunks;
+pub use thunks::report_missing;
 mod tls;
 #[cfg(feature = "diagnostics")]
 mod tls_watch;
@@ -44,7 +45,8 @@ mod windows;
 
 pub use after::call_after;
 pub use crash::{
-    locate, log_crash, log_crashes_to, note_title_output, report_crashes, report_unhandled,
+    locate, hang_dump, log_crash, log_crashes_to, note_title_output, report_crashes,
+    report_unhandled,
 };
 pub use detour::{DetourError, call_site, call_stub, detour, near_data, patch, replace};
 pub use hooks::watchdog_heartbeat;

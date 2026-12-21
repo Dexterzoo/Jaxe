@@ -662,6 +662,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             let sharpness = crate::sharpen::strength();
             d.sharpen = u8::from(sharpness > 0.0);
             d.sharpness = sharpness;
+            crate::frame_lab::fsr(d.render[0], d.upscale[0]);
             crate::lighting_probe::fsr(list, &host, d.pre_exposure, d.reset != 0, d.render, d.vectors_scale);
             d.pre_exposure = ffx::pre_exposure(d.pre_exposure, "FSR");
             if let Some(frame) = crate::lighting::trace_frame() {

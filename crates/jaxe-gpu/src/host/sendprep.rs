@@ -1,6 +1,6 @@
 //! (Ported from a community build, GPL-3.0-or-later.)
 //!
-//! `JAXE_SEND_AS_PREPARED` (off by default): a title submission's lists go
+//! `JAXE_SEND_AS_PREPARED` (on with parallel submission): a title submission's lists go
 //! to the host queue in groups, each as soon as it is prepared, instead of
 //! all of them once the last is prepared.
 //!
@@ -42,7 +42,7 @@
 //! preparation (card time per list about 0.16 ms against about 0.06 ms of
 //! preparation, `RESEARCH-CARD-BUDGET-6DEC.md`).
 //!
-//! - off (unset, `0`): one relaxed read in each hook, nothing else.
+//! - off (`0`): one relaxed read in each hook, nothing else.
 //! - `report`: behaviour unchanged. The cuts are planned and, in the one
 //!   submission that runs, the time from each planned group's last list
 //!   prepared to the send is summed (an upper bound of the gain: the extra
@@ -79,7 +79,13 @@ const MAX_TRIES: usize = 4;
 fn mode() -> u8 {
     static MODE: OnceLock<u8> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let v = std::env::var("JAXE_SEND_AS_PREPARED").unwrap_or_default();
+        let v = std::env::var("JAXE_SEND_AS_PREPARED").unwrap_or_else(|_| {
+            if jaxe_core::config::frame_feature("JAXE_PARALLEL_SUBMIT") {
+                "1".into()
+            } else {
+                "0".into()
+            }
+        });
         let m = match v.trim() {
             "" | "0" => OFF,
             "report" => REPORT,
@@ -744,16 +750,13 @@ fn protect_readback(lists: &[This]) -> bool {
 
 // Plan while the original pointers are valid. The worker receives only owned lists.
 // Preserve the same dependency-checked cuts as synchronous send-as-prepared.
-pub(crate) fn detach_groups(lists: &[This]) -> Vec<(Vec<crate::list::Detached>, Vec<usize>)> {
+pub(crate) fn split_points(lists: &[This]) -> Vec<usize> {
     if mode() != LIVE || lists.len() < 2 {
-        return vec![crate::list::detach(lists)];
+        return vec![0, lists.len()];
     }
     let p = plan(lists);
     if p.bounds.len() > 2 && protect_readback(lists) {
-        return vec![crate::list::detach(lists)];
+        return vec![0, lists.len()];
     }
     p.bounds
-        .windows(2)
-        .map(|w| crate::list::detach(&lists[w[0]..w[1]]))
-        .collect()
 }

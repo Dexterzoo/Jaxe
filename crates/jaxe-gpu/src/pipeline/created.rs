@@ -943,6 +943,29 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires JAXE_DRIVE_BENCH=1 and a populated JAXE_LIST_BENCH_DIR"]
+    fn detached_lens_keeps_the_original_container_for_future_play() {
+        let dir = std::env::var_os("JAXE_LIST_BENCH_DIR").unwrap();
+        let data = std::fs::read(Path::new(&dir).join(SHADERS_FILE)).unwrap();
+        let mut stored = ListedShaders::new(&data);
+        let mut adjusted = 0;
+        visit_shaders(&data, |full, original| {
+            let hash = &full.to_hex()[..16];
+            let input = crate::nodof::container(original, hash);
+            if input.as_ref() == original {
+                return;
+            }
+            adjusted += 1;
+            let shader = stored.resolve("compute", hash).unwrap();
+            assert_eq!(crate::nodof::container(&shader.container, hash), input);
+            // The recorder writes shader.container, keyed by the original short hash.
+            assert_eq!(blake3::hash(&shader.container), full);
+        });
+        assert!(adjusted > 0);
+        println!("detached lens adjusted {adjusted} shaders without changing saved inputs");
+    }
+
+    #[test]
     fn usage_key_files_append_in_first_use_order() {
         let dir = std::env::temp_dir().join(format!("jaxe-usage-files-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

@@ -4054,6 +4054,9 @@ impl State {
 
     /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
     fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> Result<(), Miss> {
+        if crate::perf_flags::stage_barriers() {
+            list.stages.shader(false);
+        }
         self.reflection = None;
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return Err(Miss::Skipped);
@@ -4348,24 +4351,30 @@ impl State {
         }
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
-        let changed_pipeline = self.host_pipeline != p.pso.as_raw() as usize;
+        let active = if let Some(wire) = p.wire.as_ref().filter(|_| crate::frame_work::wire()) {
+            crate::frame_work::note(crate::frame_work::Wire);
+            wire
+        } else {
+            &p.pso
+        };
+        let changed_pipeline = self.host_pipeline != active.as_raw() as usize;
         if changed_pipeline {
             // SAFETY: an open list and a live pipeline.
-            unsafe { l.SetPipelineState(&p.pso) };
-            self.host_pipeline = p.pso.as_raw() as usize;
+            unsafe { l.SetPipelineState(active) };
+            self.host_pipeline = active.as_raw() as usize;
             // The title may release the pipeline before it submits the list.
             if self.kept_list != list.id() {
                 self.kept_list = list.id();
                 self.kept_ptrs.clear();
             }
-            let new_pso = self.kept_ptrs.insert(p.pso.as_raw() as usize);
+            let new_pso = self.kept_ptrs.insert(active.as_raw() as usize);
             let new_root = self.kept_ptrs.insert(root);
             if crate::host::draw_fast() && new_pso && new_root {
-                list.keep_pair(&p.pso, &p.root);
+                list.keep_pair(active, &p.root);
                 list.used_pipeline(&p.name);
             } else {
                 if new_pso {
-                    list.keep(&p.pso);
+                    list.keep(active);
                     list.used_pipeline(&p.name);
                 }
                 if new_root {
@@ -4399,7 +4408,10 @@ impl State {
             }
             // Structures it picks from the view heap: kept for the list, or the dispatch is
             // dropped before the host side is ready.
-            if stage.heap_structures && !crate::rt::heap_structures(list, &stage.shader.hash) {
+            if stage.heap_structures
+                && (crate::frame_work::PAUSE_RAYS.load(std::sync::atomic::Ordering::Relaxed)
+                    || !crate::rt::heap_structures(list, &stage.shader.hash))
+            {
                 return false;
             }
             // A program that reads title memory by address and traces no host structure walks
@@ -5626,6 +5638,9 @@ impl State {
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, threads: bool) {
+        if crate::perf_flags::stage_barriers() {
+            list.stages.shader(true);
+        }
         let prior = self.reflection.take();
         if crate::pipeline::is_skipped(self.pipeline as This) {
             crate::pipeline::chain_drop(self.pipeline as This, "skipped");
@@ -5669,6 +5684,23 @@ impl State {
         if !p.compute {
             crate::pipeline::attribute(self.pipeline as This, Miss::Kind);
             once!("dispatch: dropped, with a graphics pipeline");
+            return;
+        }
+        if crate::frame_work::enabled()
+            && !crate::rt::rays_found()
+            && (x == 0
+                || y == 0
+                || z == 0
+                || p.stages
+                    .iter()
+                    .any(|s| (s.heap_structures || s.plan.structures) && !crate::rt::armed()))
+        {
+            // Zero-sized dispatches do no work. An unarmed ray query would
+            // otherwise fail at structure binding after resolving the pipeline.
+            crate::frame_work::note(crate::frame_work::Empty);
+            if x != 0 && y != 0 && z != 0 {
+                lost_draw(self.pipeline, Miss::Bind);
+            }
             return;
         }
         let bound = self.bind(list, p, true);
@@ -9105,6 +9137,9 @@ impl State {
         arguments: u64,
         count: Option<u64>,
     ) -> Result<(), &'static str> {
+        if crate::perf_flags::stage_barriers() {
+            list.stages.shader(kind == 2);
+        }
         let prior = self.reflection.take();
         // Skip before the argument clamp can mutate the indirect buffer.
         if crate::pipeline::is_skipped(self.pipeline as This) {

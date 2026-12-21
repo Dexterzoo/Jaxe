@@ -19,6 +19,10 @@ impl CacheKey {
         CacheKey(h.finalize())
     }
 
+    pub fn bytes(&self) -> &[u8; 32] {
+        self.0.as_bytes()
+    }
+
     pub fn to_hex(&self) -> String {
         self.0.to_hex().to_string()
     }
