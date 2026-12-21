@@ -16,6 +16,7 @@
   <a href="#controls">Controls</a> ·
   <a href="#launcher-settings">Settings</a> ·
   <a href="#neural-rendering">Neural</a> ·
+  <a href="#benchmark-a-favorite-spot">Benchmarks</a> ·
   <a href="#shaders">Shaders</a> ·
   <a href="#mods-and-multiplayer">Mods</a> ·
   <a href="#performance-and-stutters">Performance</a> ·
@@ -24,12 +25,27 @@
   <a href="#troubleshooting">Help</a>
 </p>
 
+Jaxe detects your hardware and recommends a starting profile. Tune the picture from the couch, take a second playthrough in a different direction, or turn the busiest street in your game into a repeatable benchmark.
+
+## What you can do with Jaxe
+
+| Try this | Where to start |
+| --- | --- |
+| **Tune the game for your PC** | Start with a Series X, Series S or PS5 Pro graphics preset. Adjust [field of view, ultrawide output, HDR and ray-traced shadows](#launcher-settings). |
+| **Choose how frames are rendered** | Use FSR or XeSS upscaling, combine frame generation with frame warp or try [neural rendering](#neural-rendering) on supported hardware. |
+| **Switch from driving to screenshots** | Name up to three [picture presets](#in-game-settings), load one with your controller and press **Ctrl+Shift+2** for a full-resolution PNG. |
+| **Benchmark a road you know** | [Bookmark a scene](#benchmark-a-favorite-spot) and send the next automated run through that area. Keep a local history of routes, results, playtime and unlocks. |
+| **Start another playthrough** | [Create an empty save profile or copy your progress](#saves-and-backups) before a big decision. Each profile has its own backups. |
+| **Bring your setup to another PC** | [Transfer your presets, HUD layout, controls and mod order](#move-to-another-pc). Export story progress separately. |
+| **Play with mods or friends** | Set [mod load order and dependencies](#mods-and-multiplayer), add a custom radio station or join a FasterMP server. |
+| **Track down a hitch** | Arrange the [performance overlay](#performance-and-stutters), watch VRAM and streaming history, and mark the moment a hitch happens for the log. |
+
 ## Quick start
 
 Jaxe includes the launcher and engine. **You’ll need your own copy of a compatible game.**
 
 1. Open the [latest release](https://github.com/JaxeMaster/Jaxe/releases/latest). Under **Assets**, download the `jaxe-v*.zip` package. Skip the **Source code** archives.
-2. Extract the entire ZIP into a new folder. Keep `bin\` beside `jaxe.ps1` and run **`jaxe Launcher.cmd`**.
+2. Extract the entire ZIP into a new, writable folder. Keep `bin\` beside `jaxe.ps1` and run **`jaxe Launcher.cmd`**.
 3. Use **Choose game folder** to select the folder with `MicrosoftGame.Config` and the game’s `.exe`.
 4. Start with the profile marked **Your card**. Check **Launch with** at the bottom, then press **Play**.
 
@@ -44,18 +60,25 @@ Allow extra time on first launch and after driver updates. [Compiling shaders in
 
 ## Controls
 
-**DualSense** adaptive triggers are enabled automatically with the native PlayStation
-controller path. Connect the controller before starting the game so the launcher
-can select that path. Set `JAXE_DS_TRIGGER_STRENGTH` to `strong`, `medium`, `weak`
-or `off` to adjust the resistance. Use USB for the controller's audio haptics.
+### In-game settings
+
+Press **F10** on the keyboard or press **View + Menu** on a controller. Use **Tab** or the bumpers to change pages, the arrows or D-pad to move, **Enter** or **A** to confirm and **Esc** or **B** to go back.
+
+**LB + RB + View** opens **Quick** directly. Load a saved picture preset, [bookmark a scene](#benchmark-a-favorite-spot) or check your session and lifetime playtime. Quick also shows the achievement IDs the game has reported locally. These records stay on this PC.
+
+- **Save a look.** Set up the **Picture** page, then open **Controls → Graphics profiles** and save to one of three slots. Highlight a saved slot, press **F2** to name it and **Enter** to confirm. Try a preset for driving and another for screenshots. Saving over a slot keeps its name.
+- **Arrange the overlay.** Under **HUD**, select a readout. Use **Ctrl+arrows** to move it in 5% steps, **Ctrl+plus/minus** to resize it from 50% to 200% and **Ctrl+Home** to dock it. The full and compact panels remember the layout in `hud.ini`. The strip and FPS-only modes have fixed layouts.
+- **Find a setting.** Press **Ctrl+F**, type a word or setting key and press **F3** for the next match. **Enter** ends the search on that row. **Ctrl+Backspace** asks to reset the current page. **Esc** cancels. Searches and preset names accept up to 16 Latin letters, digits, spaces or underscores.
+
+### Keyboard shortcuts
 
 In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F5</kbd> starts the game.
 
 | Default key | In the game |
 | --- | --- |
+| <kbd>F10</kbd> | Open the in-game settings, including Quick, Picture, HUD and Controls. |
 | <kbd>F1</kbd> | Cycle through full stats, compact stats, the one-line strip, transparent FPS and hidden. |
 | <kbd>Ctrl</kbd> + <kbd>F1</kbd> | Mark a problem in the run log, even with the performance panel hidden. |
-| <kbd>F10</kbd> | Change picture settings, rebind controls, customize the HUD or adjust the gamepad. |
 | <kbd>Shift</kbd> + <kbd>2</kbd> | Copy the current frame to the clipboard, including visible panels. |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> | Save a full output-resolution PNG to `screenshots` in the launcher directory. Set `JAXE_SCREENSHOTS` to choose another folder. |
 | <kbd>V</kbd> | Cycle through near, far and first-person cameras. |
@@ -68,24 +91,12 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 | <kbd>F12</kbd> | Open Kerosene when enabled. |
 | <kbd>Home</kbd> | Open the AMD-NR or OptiScaler menu when active. |
 
-**F10 shortcuts**
+### Controllers and key bindings
 
-- Press **Ctrl+F**, type a word or setting key, and press **F3** for the next match. **Enter** ends the search on that row. **Ctrl+Backspace** asks to reset the current page. **Esc** cancels. Search and preset naming use Latin letters, digits, spaces and underscores, up to 16 characters.
-- Under **Controls → Graphics profiles**, save your picture settings in one of three slots. With a saved slot selected, press **F2** to name it. Press **Enter** to save the name. Overwriting that slot keeps its name.
-- Under **HUD**, highlight a part and use **Ctrl+arrows** to move it in 5% steps. Use **Ctrl+plus/minus** to resize it from 50% to 200% and **Ctrl+Home** to dock it. The full and compact F1 panels remember positions in `hud.ini`. The strip and FPS-only modes keep their fixed designs.
-- Under **Controls → Portable save**, choose **Export ZIP** or **Restore ZIP**. Jaxe closes the game before opening the file picker, so finish saving first. Choose a new filename to export. Restore asks for confirmation, validates the save and backs up the active profile before replacing it. The launcher restarts the game even if you cancel.
-
-**Diagnostics**
-
-Jaxe tracks live texture allocations by shape and format, and reports skipped draws and dispatches by reason. Look for `texture allocations`, `dropped work totals` and `optimization work` in the engine log. These counters include startup. To check a benchmark folder for actual work, run `python -B .agents/skills/jaxe-performance/scripts/compare.py --activity <folder>`. Add `--require strip_bytes` to fail when multi-row detiling did no work. A zero can be normal, for example when all shaders were cached.
-
-Adaptive background texture decoding, idle pipeline preparation and validated warm ordering are enabled automatically. Set `JAXE_ADAPTIVE_DECODE=0`, `JAXE_IDLE_PREWARM=0` or `JAXE_WARM_MANIFEST=0` to isolate a problem. The warm list contains ordering hints. Jaxe still checks the driver cache separately.
-
-**Launcher tools**
-
-- **Cache Storage** measures translated shaders, driver pipeline blobs, image files and DirectStorage separately. Close the game and select a group to move it to the Recycle Bin. Pipeline lists stay in place. Unknown files or links can disable cleanup.
-- **Mod Order** lists DLLs and ASIs loaded directly by Jaxe. Check the ones to enable, move them with the arrows and enter prerequisite filenames separated by commas. The launcher writes `mods/order.ini`. For example, `map.asi=on,base.dll` requires `base.dll` to load first. Missing, disabled, failed and circular dependencies block their dependents. ViceHook still manages its own plugins.
-- Pause and loading limits each start at **60 FPS**. Choose **Off** to inherit normal pacing. Loading covers preload and waiting for the local player on supported builds. The stricter background limit still applies.
+**DualSense** adaptive triggers are enabled automatically with the native PlayStation
+controller path. Connect the controller before starting the game so the launcher
+can select that path. Set `JAXE_DS_TRIGGER_STRENGTH` to `strong`, `medium`, `weak`
+or `off` to adjust the resistance. Use USB for the controller's audio haptics.
 
 Under **Controls**, choose **Auto** to mix mouse, keyboard and controller, or select **Steam Controller Support**. Set **Button icons** to Keyboard, PlayStation or Xbox. Adjust layout, vibration and dead zones in **F10 → Pad**.
 
@@ -97,32 +108,50 @@ Jaxe keeps up to eight short keyboard presses for 100 ms so a tap between input 
 
 In **F10 → Controls**, highlight an action to see which other actions share its keys. The hints skip intentional default overlaps and separate driving and aircraft contexts. Press **Home** before entering rebind mode to restore just the highlighted action.
 
-Use **Tools → Export Bindings** to create a portable `.ini` file. With the game closed, **Import Bindings** checks the file and backs up the active controls beside the original before replacing them. The same operations are available from the launcher folder with `bin\jaxe.exe bindings controls.ini` and `bin\jaxe.exe bindings --import controls.ini`. The active file follows `JAXE_MNK_BINDINGS`, then an existing `bindings.ini` beside the engine, then `%LOCALAPPDATA%\jaxe\bindings.ini`.
+Use **Tools → Export Bindings** to create a portable `.ini` file. With the game closed, **Import Bindings** checks the file and backs up the active controls beside the original before replacing them. The same operations are available from the launcher folder with `.\bin\jaxe.exe bindings controls.ini` and `.\bin\jaxe.exe bindings --import controls.ini`. The active file follows `JAXE_MNK_BINDINGS`, then an existing `bindings.ini` beside the engine, then `%LOCALAPPDATA%\jaxe\bindings.ini`.
 
 ## Launcher settings
-
-- **Tools → Preview Launch** shows the resolved command, game hash, save profile, settings and engine switches. Review which advanced values were applied or overridden. Setup, including package checks, happens before this preview. Cancel to leave the game settings file unchanged and skip launch. For an estimate before device and package checks, run `.\jaxe.ps1 -NoGui -PreviewLaunch`.
-- **Tools → Resume Previous Launch** previews the last regular Play choices for one run with a separate in-game settings file. It keeps your current choices and checks the game, engine, GPU, cache, save profile and advanced overrides. If those changed, use Play again. This restores settings only. Your progress comes from the active save.
 
 | Page | What you can change |
 | --- | --- |
 | **Play** | Select a hardware profile, compare runs and save up to five setups. |
-| **Graphics** | Choose Series X, Series S or PS5 Pro, resolution, ultrawide, HDR, V-Sync, frame caps, FSR, XeSS, native TAA and memory settings. |
+| **Graphics** | Choose a Series X, Series S or PS5 Pro profile. Set resolution, camera FOV, ultrawide output, HDR, V-Sync, frame caps, upscaling, native TAA and memory options. |
 | **Detail** | Adjust traffic, crowds, draw distance, textures, ray-traced shadows, weather and [lens effects](docs/lighting/lens-effects.md). |
 | **Frame generation** | FSR 2×, XeSS 2×–4×, ANR via OptiScaler and AMD-NR up to 6×, depending on hardware. Adjust pacing, target FPS and AMD Anti-Lag 2. |
-| **Neural Rendering** | Set up [AMD-NR](#neural-rendering), choose a preset and manage its optional components. |
+| **Neural Rendering** | Choose [Native Mochi or AMD-NR](#neural-rendering) and manage optional components. |
 | **Frame warp** | Update camera turns just before display while keeping the HUD still. Enable **With frame generation** to combine the two. |
+| **Controls** | Mix keyboard, mouse and controller input, switch button icons or enable Steam Controller Support. |
+| **Mods** | Configure VISE, Kerosene, the mods folder and [FasterMP](#mods-and-multiplayer). |
 | **System** | Change language, theme, UI scale, window mode, startup screens, F1 startup and position, shader workers and diagnostics. |
+| **Tools** | [Move your setup](#move-to-another-pc), manage saves and shaders, collect logs or switch versions. |
+| **Fixes** | Try [Radeon flicker protection](#testing-radeon-lighting-and-shadow-flicker) for one game before saving a change. |
+| **Changelog** | Read about launcher changes. |
+
+**Play → Quick setup** can detect a profile, tune settings toward a target frame rate or run a [benchmark](#benchmark-a-favorite-spot). **Detect now** asks before resetting overrides. Save your current setup first if you want to compare.
+
+**Play → Saved setups** stores up to five launcher configurations. Use them to switch several options together before launch. The three **F10** presets cover the **Picture** page and can be loaded while playing.
+
+To name a saved setup, double-click its label under **Play → Saved setups** or tab to the label and press **F2**. Press **Enter** to save or **Esc** to cancel. Saving new settings to that slot keeps the name. Clear the name to bring back the numbered label.
+
+### Display and lighting
 
 Under **System → Window**, **Fullscreen** and **Borderless** both cover the monitor without changing its display mode. Choose **Windowed** for a framed window. Press **Alt+Enter** to switch back and forth.
 
 **Graphics → Resolution** sets the game's output size. The game can still supply a 4K interface layer. Jaxe normally limits the combined picture to the monitor size and scales it to the window. A 4K buffer in a log alone doesn't tell you the resolution of the 3D scene.
 
-**Upgrading?** Your current setup keeps the **Classic** rules, even for choices marked **Profile** or **Monitor**. To try the new rules, choose **Graphics → Automatic profiles → Updated**. Switch back to **Classic** at any time. Either choice keeps your manual settings. New setups also start on **Classic**.
+Under **Graphics → Frame rate**, set separate caps for gameplay, pause menus, loading screens and background play. Pause and loading each default to **60 FPS**. Choose **Off** to follow the gameplay cap. Loading covers preload and the wait for the local player on supported builds. A stricter background limit still applies.
+
+On game build **1.0.2.1**, open **Detail → Lighting and shadows**. Set **Shadow distance** to **Low** to shorten distant shadows, or limit **Sun cascades** to **1**, **2** or **3**. Each setting defaults to **Auto**, which keeps the game’s value. Restart to apply changes.
+
+### Launch profiles and recovery
+
+**Graphics → Automatic profiles** starts on **Classic**. Existing setups keep their saved choice. Choose **Updated** to try hardware-based resolution, detail and frame cap rules. You can switch back at any time. Both modes keep manual settings.
 
 Saved setups and exported settings remember this choice. Older saved setups and complete exports load with **Classic**. Picking a card under **Play** resets settings that offer **Profile**. Hardware fixes still follow the detected GPU. Keep a copy under **Play → Saved setups** or use **Tools → Export Settings** and **Import Settings**.
 
-To name a saved setup, double-click its label under **Play → Saved setups** or tab to the label and press **F2**. Press **Enter** to save or **Esc** to cancel. Saving new settings to that slot keeps the name. Clear the name to bring back the numbered label.
+- **Tools → Preview Launch** shows the resolved command, game hash, save profile, settings and engine switches. Review which advanced values were applied or overridden. Setup, including package checks, happens before this preview. Cancel to leave the game settings file unchanged and skip launch. For an estimate before device and package checks, run `.\jaxe.ps1 -NoGui -PreviewLaunch`.
+- **Tools → Resume Previous Launch** previews the last regular Play choices for one run with a separate in-game settings file. It keeps your current choices and checks the game, engine, GPU, cache, save profile and advanced overrides. If those changed, use Play again. This restores settings only. Your progress comes from the active save.
+- **Recover after a failed launch.** Leave the launcher open during Play. If a new setup fails before reaching gameplay, Jaxe can offer the last working graphics settings for one launch. Your normal choices stay saved. [How recovery works](#launch-recovery)
 
 **System → Startup screens** keeps your existing **Intro videos** choice. Choose **Skip** to bypass the movies and, on a fresh profile, the setup menu, photosensitivity warning, privacy notices and terms. You still select your account. Choose **Play** for the game's normal startup.
 
@@ -135,17 +164,13 @@ With the current engine, **Skip** reads missing `Player` and `SettingsProfileSet
 | --- | --- |
 | **Detect now** | Asks for confirmation before applying **Updated** and resetting graphics and detail overrides, including the frame cap, TAA, upscaling and frame generation. Cancel to leave your setup alone. |
 | **Run tune** | Loads your save at 1080p with FSR and frame generation off. Tune starts at your selected render scale and compares median gameplay FPS with the target. It skips duplicate settings and keeps the first result that reaches the target, or the fastest one if none do. Your frame generation choice is restored. Leave the controls alone until the result appears. If a step has too few gameplay readings, Tune stops and keeps your launcher settings. Load your save once in normal Play before retrying. The result names the report in `logs/tune-*.txt` and the game log for each step. |
-| **Run benchmark** | Runs one automated lap with fixed settings and an isolated copy of the bundled SARC0015 save, closes the game and writes `logs\bench-<timestamp>\result.txt`. Your normal settings stay in place. |
+| **Run benchmark** | Runs one lap along the standard route or through a [bookmarked scene](#benchmark-a-favorite-spot) with fixed settings, closes the game and writes `logs\bench-<timestamp>\result.txt`. Your normal settings stay in place. |
 
 **How does Updated choose?** It uses lighter detail below 10 GB of video memory or 15 GB of system RAM, on selected mobile GPUs, and when memory is unknown. Output is normally 1080p. It drops to 936p or 720p on smaller screens and goes up to 1440p with at least 16 GB of VRAM on the higher detail tier. The frame cap is 40 FPS below 12 logical processors and 60 otherwise.
 
 At 1080p on a 1080p desktop, an 8 GB RX 7600 and a 12 GB RX 7700 XT both use FSR Quality. A wider desktop can lower the scale on the lighter tier. Choose a specific **Resolution** or **Upscale quality** under **Graphics** to override it. New automatic selections follow the hardware on restart. Manual settings and changes made in F10 stay in place. If an earlier launcher saved a fixed resolution, set **Resolution → Profile** to let the launcher choose that value again.
 
-If the benchmark cannot prepare SARC0015, extract the complete ZIP including `bench\save` to a writable folder and check your game folder. The benchmark stops before starting the game. Each run uses a fresh folder under `bench-data`. You can remove those copies with Jaxe closed.
-
-After a normal run, **Play → Last session** shows frame rate and the number of frame intervals **≥100 ms / ≥500 ms**. Both totals cover the whole session, including menus and loading. A 600 ms interval adds one to each total. Older engines show the previous estimate of freezes from five-second windows.
-
-On Ryzen PCs with 8–16 logical processors, the current engine starts with CPU balancing enabled. To compare it with the original settings, leave **Shader build threads** on **Auto**, clear **Advanced switches** and run the benchmark twice under the same conditions. The launcher [compares both laps](docs/cpu.md) and remembers the result.
+On Ryzen PCs with 8–16 logical processors, the current engine starts with CPU balancing enabled. To compare it with the original settings, leave **Shader build threads** on **Auto**, clear **Advanced switches** and run the standard benchmark twice under the same conditions. The launcher [compares both laps](docs/cpu.md) and remembers the result.
 
 </details>
 
@@ -173,13 +198,35 @@ Read the [memory guide](release/MemoryManagement.md), [RX 6000 notes](release/RX
 
 </details>
 
-### Neural rendering
+## Benchmark a favorite spot
 
-Turn on **Neural Rendering → Quick setup → Neural rendering**. Start with **Balanced**, or choose **Quality**, **Low latency** or **Custom**. Follow the download prompts for your preset.
+If the game slows down at the same intersection every time, send the benchmark there.
 
-- **Mochi** needs a runtime and model. Play can build the model from your own `nvngx_dlssnr.dll`. For **lmxxf** or **Daniel NeuralHub**, use the AMD-NR Launcher.
-- Use **Tools → Mods and add-ons** for manual downloads. [Approved updates](#updates) download in the background.
-- To disable neural rendering, set both **Neural rendering** and **Neural runtime** to **Off**. Frame generation has its own switch.
+1. Open **F10 → Quick** or press **LB + RB + View**. Choose **Bookmark this scene**. Jaxe saves your position and marks the run log.
+2. Select the location under **Replay on next bench**. You can keep up to 16 bookmarks. Selecting another location replaces the choice for the next run.
+3. Exit the game and choose **Play → Quick setup → Run benchmark**. Once the world loads, Jaxe uses the selection for one short loop through the area. Select the bookmark again to repeat it.
+4. Check `logs\bench-<timestamp>\result.txt` or reopen **Quick** in the game. A star marks a custom route. History keeps the last 32 runs that finished without a death.
+
+With no location selected, the benchmark runs the standard lap. Both routes use the newest engine, the launcher’s benchmark preset (Series X, 1080p, frame generation off) and a fresh copy of the bundled **SARC0015** save. Your Play settings and story saves stay separate. A bookmark stores coordinates. Traffic, missions and lighting can differ between runs.
+
+For a useful comparison, keep the same route, driver, worker count and cache conditions. Check [frame times and lows](#performance-and-stutters) alongside average FPS. The [scene guide](docs/scene-diagnostics.md) explains what Jaxe records.
+
+If the benchmark cannot prepare SARC0015, extract the complete ZIP including `bench\save` to a writable folder and check your game folder. The benchmark stops before starting the game. Each run uses a fresh folder under `bench-data`. You can remove those copies with Jaxe closed.
+
+## Neural rendering
+
+Open **Neural Rendering → Quick setup** and choose a renderer and preset. **Off** is the default. Frame generation has its own setting.
+
+- **Native Mochi (experimental)** runs directly in Jaxe on RX 7000 and RX 9000 with the newest engine and FSR or XeSS. **Balanced** processes the render image before upscaling. **Quality** processes the full output after upscaling. **Low latency** processes every frame at 75% of render resolution. To reuse the result for one more frame, choose **Custom** and turn on **Model Interleave**. Reuse can increase memory use and leave trails in motion.
+- **AMD-NR** keeps the existing OptiScaler integration, presets and advanced controls. For **lmxxf** or **Daniel NeuralHub**, use the AMD-NR Launcher. Existing AMD-NR profiles still work. To update an older installation, use **Reinstall AMD-NR Suite** and **Reinstall Mochi Runtime** on this page.
+
+Press **Play** to finish setup. Native Mochi downloads its runtime (119 MB) on request and reuses a compatible local Mochi model. If needed, choose your own `nvngx_dlssnr.dll` (310.9.16 or 310.8.0) so Jaxe can prepare the model locally. Jaxe supplies no model. Skipping setup keeps ordinary upscaling. A manual OptiScaler configuration takes priority.
+
+Use **Tools → Mods and add-ons** for manual downloads. [Approved updates](#updates) download in the background.
+
+The detailed **F1** panel shows the native renderer's status, average network GPU time and allocated memory. The time excludes Jaxe's input copy. Neural rendering costs GPU time and can reduce FPS. Select **Off** to disable it on the next launch. If an older profile already says **Off** and still uses the advanced **Neural runtime**, set that to **Off** too.
+
+Native Mochi uses the [vodka-rdna D3D12 wrapper](https://github.com/VGLALALA/vodka-rdna/tree/v1.4.2/native/nr) by VGLALALA and [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD) by mochizuki0323. This community implementation of neural rendering on Radeon works alongside the selected upscaler.
 
 ## Shaders
 
@@ -195,6 +242,25 @@ Both use **System → [Shader build threads](docs/shader-workers.md)**. Leave it
 
 To free up space on the current drive, close the game and use **Tools → Shader Cache Folder** to move the whole cache to another drive without recompiling. **Fix Shaders** keeps a backup of the entire cache, so rebuilding can use more space.
 
+### Manage or repair the cache
+
+Close the game and the shader compiler first.
+
+| Under Tools | When to use it |
+| --- | --- |
+| **Shader Archive** | Export translated shaders to a `.jaxeshaders` file. Import your own backup for the same game, engine binary, GPU and driver. Jaxe fills in missing entries and leaves existing files and driver pipelines alone. |
+| **Repair Pipelines** | Check driver cache files and set aside damaged entries for rebuilding. Translated shaders and pipeline lists stay in place. |
+| **Cache Storage** | Check the size of each group and move one group to the Recycle Bin. Pipeline lists stay in place. Unknown files or links can disable cleanup. |
+
+Under **System → Shaders → Shader optimizer**, **Auto** applies two experimental passes to the screen probe shader on the current engine. Choose **Original** to skip both on the next launch. See [shader optimizer choices](docs/probe-optimizer.md) for details.
+
+<details>
+<summary><strong>Check driver files from the command line</strong></summary>
+
+Close the game and compiler. **Tools → Repair Pipelines** checks the lengths and checksums of cached driver blobs. Damaged entries move to adjacent `.damaged` files for rebuilding on demand. Existing backups and unreadable entries are skipped. To preview, run `.\bin\jaxe.exe repair-pipelines` from the launcher folder with the same `JAXE_CACHE_DIR` as Play. Add `--apply` to perform the repair. A driver can still reject an intact blob on load.
+
+</details>
+
 ## Mods and multiplayer
 
 - **[VISE](https://github.com/letilav0/VISE)** is on by default for single-player and downloads on demand. New profiles and the exact old launcher default move to <kbd>Insert</kbd>. Jaxe keeps customized profiles. Check **Mods → Mod menu** for your key.
@@ -204,15 +270,20 @@ To free up space on the current drive, close the game and use **Tools → Shader
 - Presses during loading, pauses, cutscenes and transitions are discarded. After returning to gameplay or switching back to the game, release both keys for one second and press again.
 - **Tools → Open VISE Scripts Folder** opens `bin\scripts\` for Luau scripts. **Get Custom Radio** adds a station for your own music and requires VISE.
 - **Mods → Mods (mods folder)** loads `.dll` and `.asi` files from `mods\` at startup. Only install mods you trust.
+- **Tools → Mod Order** lists DLLs and ASIs loaded directly by Jaxe. Check the ones to enable, move them with the arrows and enter prerequisite filenames separated by commas. The launcher writes `mods/order.ini`. For example, `map.asi=on,base.dll` requires `base.dll` to load first. Missing, disabled, failed and circular dependencies block their dependents. ViceHook still manages its own plugins.
 - **Kerosene** and **FasterMP** require **Mods (mods folder)**. Multiplayer disables both VISE and Kerosene unless the patched VISE core is installed.
 
 To join a server, enable both **Mods → Mods (mods folder)** and **Mods → Multiplayer**, enter free roam and press <kbd>F7</kbd>. Press <kbd>R</kbd> to refresh and <kbd>Enter</kbd> to join.
 
 ## Performance and stutters
 
-The current engine applies [Radeon streaming, frame pacing and CPU compatibility changes](docs/radeon-streaming.md) automatically. The standard drive ignores Play mods and checks that the viewport follows the route before using its result for CPU tuning.
+**During play**, press **F1** for the full panel. Enable **F10 → HUD → VRAM and streaming history** to see a minute of memory use and pending storage work. Press **Ctrl+F1** at the moment you notice a hitch, even with the panel hidden. After playing, open **Tools → Save Logs** and find the mark in the timeline.
 
-F1 leaves F9 and F3 free for mods. To change the panel key, enter `JAXE_PERF_KEY=F9` (or another key name) under **System > Diagnostics > Advanced switches** and restart the game. Hold Ctrl with the selected key to mark a problem. The labels show the default key.
+After a normal run, **Play → Last session** shows frame rate and the number of frame intervals **≥100 ms / ≥500 ms**. Both totals cover the whole session, including menus and loading. A 600 ms interval adds one to each total. Older engines show the previous estimate of freezes from five-second windows.
+
+### Read the performance overlay
+
+To change the panel key, enter `JAXE_PERF_KEY=F9` (or another key name) under **System → Diagnostics → Advanced switches** and restart the game. Hold Ctrl with the selected key to mark a problem. The labels show the default key.
 
 Starting with the overlay hidden, press **F1** once for the full panel, twice for the compact panel, three times for a single line and four times for just FPS on a transparent background. A fifth press hides the overlay.
 
@@ -235,8 +306,14 @@ The strip shows readings such as `60 FPS  16.7 ms  CPU  32%  GPU  97%`. **CPU** 
 
 Jaxe never starts or installs a monitor. If none reports a valid CPU temperature, Jaxe leaves it out. A zero in Adrenalin counts as unavailable. A stopped log's last reading expires within 15 seconds of the last observed update.
 
+### Texture streaming and shader preparation
+
+Jaxe can read textures from different addresses in parallel and prioritize small uploads within a frame while keeping older requests ahead. It can reuse up to 64 MiB of prepared BC7 texture data. Compatible CPUs can decode BC6 and BC7 data with AVX-512, and the GPU can help unpack eligible BC1 textures.
+
+When a shader pipeline makes a frame wait, Jaxe can give it priority on the next launch. It also prepares pipelines in idle moments. Capped Radeon play can adapt to alternating short and long frames. These paths depend on the workload and hardware. See [Radeon streaming and pacing](docs/radeon-streaming.md) and [automatic GPU and CPU settings](docs/scene-diagnostics.md#automatic-paths) for conditions and overrides.
+
 <details>
-<summary><strong>Mark a problem and find it in the logs, even with F1 hidden</strong></summary>
+<summary><strong>Read frame traces and hitch reports</strong></summary>
 
 Press **Ctrl + F1** when you see or hear a problem. After playing, choose **Tools → Save Logs** and open `timeline-<date>-<time>.txt` in the ZIP. Tell the developer what happened at each mark, for example “mark #2, the road disappeared.” Normal info logging is enough.
 
@@ -264,11 +341,14 @@ To disable per-frame collection, set `JAXE_FRAME_TRACE=0` in **System → Diagno
 - `gpu_busy_est_us` estimates activity from the existing card clock when available. A missing value means no estimate. It is not a GPU timestamp measurement.
 - `pipeline_max_us`, `compiled`, `pending` and `shader_misses` show compilation pressure. `storage_us` and `storage_bytes` describe completed storage work. `residency_us` records texture residency waits. Worker time can overlap and span several frames. Compare these signals together without adding them.
 
-**Recovery**
+</details>
 
-- Keep the launcher open during Play. Three distinct log samples with at least 1,500 draws per frame qualify a local graphics snapshot, even if the game crashes later. This is a rendering heuristic. A failed launch with boot records and no qualifying sample can offer those choices once on the next Play. The launcher checks the engine, title, save profile, GPU and Advanced switches. Tune, benchmarks and multiplayer are excluded. Only the startup and trailing log samples are checked. Recovery uses `settings-recovery.ini` for F10 and the same saves. The next normal Play uses your own settings.
-- Windows save updates retry access and sharing errors up to four times per operation, with 25, 50, 100 and 200 ms delays. Disk-full errors still return immediately.
-- Close the game and compiler. **Tools → Repair Pipelines** checks the lengths and checksums of cached driver blobs. Damaged entries move to adjacent `.damaged` files for rebuilding on demand. Existing backups and unreadable entries are skipped. To preview, run `jaxe repair-pipelines` with the same `JAXE_CACHE_DIR` as Play. Add `--apply` to perform the repair. A driver can still reject an intact blob on load.
+<details>
+<summary><strong>Check scheduling, texture and pipeline activity</strong></summary>
+
+Jaxe tracks live texture allocations by shape and format, and reports skipped draws and dispatches by reason. Look for `texture allocations`, `dropped work totals` and `optimization work` in the engine log. These counters include startup. To check a benchmark folder for actual work, run `python -B .agents/skills/jaxe-performance/scripts/compare.py --activity <folder>`. Add `--require strip_bytes` to fail when multi-row detiling did no work. A zero can be normal, for example when all shaders were cached.
+
+Adaptive background texture decoding, idle pipeline preparation and validated warm ordering are enabled automatically. Set `JAXE_ADAPTIVE_DECODE=0`, `JAXE_IDLE_PREWARM=0` or `JAXE_WARM_MANIFEST=0` to isolate a problem. The warm list contains ordering hints. Jaxe still checks the driver cache separately.
 
 **Scheduling experiments**
 
@@ -282,11 +362,27 @@ All three run automatically. To disable one, add its switch below in **System �
 
 </details>
 
+### Launch recovery
+
+Keep the launcher open during Play. Three distinct log samples with at least 1,500 draws per frame qualify a local graphics snapshot, even if the game crashes later. This is a rendering heuristic. A failed launch with boot records and no qualifying sample can offer those choices once on the next Play. The launcher checks the engine, title, save profile, GPU and Advanced switches. Tune, benchmarks and multiplayer are excluded. Only the startup and trailing log samples are checked. Recovery uses `settings-recovery.ini` for F10 and the same saves. The next normal Play uses your own settings.
+
 ## Saves and backups
 
 Use **Tools → Save Profiles** with the game closed. **New** starts empty. **Copy active** copies the current title's saves into a separate profile. **Rename** changes a custom profile's display name. **Select** changes the active profile. Each profile has its own game data and backups. The default profile keeps the original folders.
 
 Save first, then use **F10 → Controls → Save profile** to switch by restarting the game. The choice persists across launches. A named profile uses `%LOCALAPPDATA%\jaxe\save-identities` and requires the launcher to manage `JAXE_DATA_DIR`. If a selected folder goes missing, run `.\jaxe.ps1 -SaveIdentity default` with the game closed to return to the original saves.
+
+### Move to another PC
+
+Select the same game on both PCs. Keep a copy of the originals until you’ve checked the new installation.
+
+| What to move | How to move it |
+| --- | --- |
+| **Settings and controls** | Close the game and compiler. In **Tools → Portable Profile**, choose **Export**, then **Import** the `.jaxeprofile` on the other PC. It carries supported launcher choices, saved setups, F10 settings, picture presets, HUD layout, bindings from the default files and mod order. Jaxe backs up files it replaces. |
+| **Story progress** | Save first. Use **F10 → Controls → Portable save → Export ZIP** and pick a new filename. On the other PC, select the intended save profile before using **Restore ZIP**. Jaxe closes the game for the file picker and restarts it even if you cancel. Restore asks for confirmation, validates the save and backs up the active profile before replacing it. |
+| **Mods and custom files** | Install your [mods](#mods-and-multiplayer) separately. Copy any custom binding files selected with overrides. Game paths, Advanced switches and local history stay on the original PC. |
+
+### Import and restore saves
 
 Jaxe installations under the same Windows account share saves and in-game settings. On first use, Jaxe copies local progress and keeps the originals. If shared saves already exist, choose the source manually.
 
@@ -298,6 +394,10 @@ Jaxe installations under the same Windows account share saves and in-game settin
 - If a newer copy of a slot has an incomplete manifest or missing files, Jaxe can use the newest complete version of that slot. The import dialog identifies the recovered slot and version. Keep the original folder and check your progress in **Load Game** before saving again. Older builds sharing the same saves may discard earlier versions.
 - **Restore Save Backup** lists snapshots made before imports and restores, plus the three most recent launch backups.
 
+Windows save updates retry access and sharing errors up to four times per operation, with 25, 50, 100 and 200 ms delays. Disk-full errors still return immediately.
+
+### Files and folders
+
 | Location | Contents |
 | --- | --- |
 | `%LOCALAPPDATA%\jaxe\data\<title ID>\` | Shared saves, storage and in-game settings |
@@ -307,34 +407,6 @@ Jaxe installations under the same Windows account share saves and in-game settin
 | `logs\` | Session logs and benchmark results in each installation |
 
 If you edit `Extra=` in `jaxe.ini` while the launcher is open, the next save or **Play** picks up the change and updates **Advanced switches**. If you also changed that field in the launcher since the last save, the launcher value wins. Use an empty `Extra=` line to clear the switches. Close the launcher before editing other settings in the file.
-
-## Testing RX 7900 XT crashes during the dive
-
-For repeated GPU hangs in Island Dreams or while driving, try `JAXE_AMD_LOD_FIX=1` in **System → Diagnostics → Advanced switches** on the **Newest** engine. Remove any manual `JAXE_LEAVE_OUT` entry for `9bfc2a16c35cb95b` first so the mesh draws. Restart and replay the same section. No shader cache reset is needed.
-
-This Windows AMD experiment keeps the draws and disables the dithered transition between detail levels in three pixel shaders. Distant objects may change detail abruptly or overlap briefly. Check the log for `LOD dither disabled` with `6590393ed93ff071` for the dive shader. If it hangs again, capture **Crash data** and note whether it happened near the jellyfish, in the trench or at the surface. Remove the switch and restart to restore normal fading.
-
-## Testing a missing red dot on AMD
-
-On Windows, the RX 9000 reticle relay is on by default. Setting `JAXE_ASTRA_RETICLE_RELAY=1` selects that same mode. If the dot already appears, leave both reticle switches unset.
-
-If the dot is missing on an RX 6000, 7000 or 9000, you can test additional reticle variants with the **Newest** engine and Wave64. Reset any reticle overrides in **Fixes**, leave `JAXE_AMD_LEAVE_OUT` unset and enter `JAXE_ASTRA_RETICLE_RELAY=extended` in **System → Diagnostics → Advanced switches**. This experiment keeps the AMD crash workarounds enabled.
-
-Compare the same weapon and sight in the same scene before and after restarting with the switch. Check the dot while aiming and moving. In the log, look for `RET-B: bounded alternative reticle draw` with `recorded=true` for both Color and Mask on the same mesh. Remove the switch and restart to return to the default.
-
-## Neural rendering
-
-Open **Neural Rendering** and choose a renderer. **Off** is the default. Frame generation has its own setting.
-
-- **Native Mochi (experimental)** runs directly in Jaxe on RX 7000 and RX 9000 with the newest engine and FSR or XeSS. **Balanced** processes the render image before upscaling. **Quality** processes the full output after upscaling. **Low latency** processes every frame at 75% of render resolution. To reuse the result for one more frame, choose **Custom** and turn on **Model Interleave**. Reuse can increase memory use and leave trails in motion.
-- **AMD-NR** keeps the existing OptiScaler integration, presets and advanced controls. For **lmxxf** or **Daniel NeuralHub**, use the AMD-NR Launcher. Existing AMD-NR profiles still work. To update an older installation, use **Reinstall AMD-NR Suite** and **Reinstall Mochi Runtime** on this page.
-
-Press **Play** to finish setup. Native Mochi downloads its runtime (119 MB) on request and reuses a compatible local Mochi model. If needed, choose your own `nvngx_dlssnr.dll` (310.9.16 or 310.8.0) so Jaxe can prepare the model locally. Jaxe supplies no model. Skipping setup keeps ordinary upscaling. A manual OptiScaler configuration takes priority.
-
-The detailed **F1** panel shows the native renderer's status, average network GPU time and allocated memory. The time excludes Jaxe's input copy. Neural rendering costs GPU time and can reduce FPS. Select **Off** to disable it on the next launch. If an older profile already says **Off** and still uses the advanced **Neural runtime**, set that to **Off** too.
-
-Native Mochi uses the [vodka-rdna D3D12 wrapper](https://github.com/VGLALALA/vodka-rdna/tree/v1.4.2/native/nr) by VGLALALA and [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD) by mochizuki0323. This community implementation of neural rendering on Radeon works alongside the selected upscaler.
-
 
 ## Updates
 
@@ -389,6 +461,20 @@ Choose **Try next game** and keep the launcher open. After restarting the game, 
 
 **Off** suspends tests and saved changes. **Aggressive** tries the suggested change on every eligible launch, including Medium global illumination when you selected Low. Resetting manual RT sun shadows still requires an explicit test. Use the current engine with bundled shaders. The separate Radeon lighting workaround stays opt-in and disables these tests when active.
 
+### Testing RX 7900 XT crashes during the dive
+
+For repeated GPU hangs in Island Dreams or while driving, try `JAXE_AMD_LOD_FIX=1` in **System → Diagnostics → Advanced switches** on the **Newest** engine. Remove any manual `JAXE_LEAVE_OUT` entry for `9bfc2a16c35cb95b` first so the mesh draws. Restart and replay the same section. No shader cache reset is needed.
+
+This Windows AMD experiment keeps the draws and disables the dithered transition between detail levels in three pixel shaders. Distant objects may change detail abruptly or overlap briefly. Check the log for `LOD dither disabled` with `6590393ed93ff071` for the dive shader. If it hangs again, capture **Crash data** and note whether it happened near the jellyfish, in the trench or at the surface. Remove the switch and restart to restore normal fading.
+
+### Testing a missing red dot on AMD
+
+On Windows, the RX 9000 reticle relay is on by default. Setting `JAXE_ASTRA_RETICLE_RELAY=1` selects that same mode. If the dot already appears, leave both reticle switches unset.
+
+If the dot is missing on an RX 6000, 7000 or 9000, you can test additional reticle variants with the **Newest** engine and Wave64. Reset any reticle overrides in **Fixes**, leave `JAXE_AMD_LEAVE_OUT` unset and enter `JAXE_ASTRA_RETICLE_RELAY=extended` in **System → Diagnostics → Advanced switches**. This experiment keeps the AMD crash workarounds enabled.
+
+Compare the same weapon and sight in the same scene before and after restarting with the switch. Check the dot while aiming and moving. In the log, look for `RET-B: bounded alternative reticle draw` with `recorded=true` for both Color and Mask on the same mesh. Remove the switch and restart to return to the default.
+
 ### Report a bug
 
 1. [Check existing issues](https://github.com/JaxeMaster/Jaxe/issues) or [choose a bug report or feature request](https://github.com/JaxeMaster/Jaxe/issues/new/choose). For a bug, include your Jaxe version, CPU, RAM, GPU, VRAM, driver and steps to reproduce.
@@ -417,7 +503,7 @@ The game log records the processor, memory speeds reported by firmware, and the 
 
 Missing readings are unknown. Look for `cpu_c=` in **hardware sample** lines even when F1 is hidden. `hwinfo_thermal_limit` summarizes recognized thermal flags across sensors, which can include other adapters. These samples alone cannot confirm undervolting, cooling problems, or a particular app's memory use.
 
-The additional diagnostics omit app lists, drive serial numbers and paths. The compact sharing ZIP keeps up to four recognized hardware lines from the start of a long log. Review the rest of the logs before sharing. To disable the additional lines, set `JAXE_HARDWARE_LOG=0` in the launcher's Advanced variables and restart. Remove it to restore logging.
+The additional diagnostics omit app lists, drive serial numbers and paths. The compact sharing ZIP keeps up to four recognized hardware lines from the start of a long log. Review the rest of the logs before sharing. To disable the additional lines, set `JAXE_HARDWARE_LOG=0` in the launcher's Advanced switches and restart. Remove it to restore logging.
 
 ## Building from source
 

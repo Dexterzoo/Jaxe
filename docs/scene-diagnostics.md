@@ -6,7 +6,7 @@ The renderer samples automatically. There is no new gameplay overlay. To inspect
 
 1. While playing, select **Bookmark this scene**. This records the current world position locally and sends a performance marker. An unreadable player position leaves the previous list intact.
 2. Select a saved position on the same page. This selects the area for the next launcher benchmark. Choosing another position replaces the selection.
-3. Exit the game and start the launcher benchmark. It uses a separate copy of the active save. Once the benchmark reaches the world, it consumes the selected position and flies a short fixed loop through the area. Subsequent runs use the normal route.
+3. Exit the game and start the launcher benchmark. Both standard and bookmarked routes use a fresh copy of the bundled SARC0015 save. Once the benchmark reaches the world, it consumes the selected position and flies a short fixed loop through the area. Subsequent runs use the normal route.
 4. Reopen Quick to see results. A star indicates a custom route. Compare runs with the same route, settings, driver, worker count and cache state. A bookmark does not capture missions, traffic, camera input or RNG state.
 
 Quick also loads the three named picture presets. Its history keeps up to 16 positions and 32 completed, death-free benchmark results. FPS here is the number of frame intervals between the first and last route callbacks divided by elapsed route time. Use the frame log for tails and stalls. Setting `JAXE_DRIVE_SETTLE=0` skips the pre-lap settle, including its input tap.
