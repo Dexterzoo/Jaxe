@@ -2282,6 +2282,9 @@ mod host {
                 .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
                 .collect();
             down.extend(held);
+            super::mnk::take_taps(&mut down);
+        } else {
+            super::mnk::forget_taps();
         }
         down.into_iter()
             .map(|vk| KeyState {

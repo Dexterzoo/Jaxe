@@ -19,6 +19,17 @@ static PRESENT_CALLS: AtomicU64 = AtomicU64::new(0);
 static PRESENT_FAILURES: AtomicU64 = AtomicU64::new(0);
 static STORAGE_US: AtomicU64 = AtomicU64::new(0);
 static STORAGE_BYTES: AtomicU64 = AtomicU64::new(0);
+// The HUD reads a consistent pair of wrapping counts at its usual refresh.
+static DEMAND: AtomicU64 = AtomicU64::new(0);
+
+pub fn storage_demand(pending: bool) {
+    DEMAND.fetch_add(1 + (u64::from(pending) << 32), Relaxed);
+}
+
+pub(crate) fn demand() -> (u32, u32) {
+    let value = DEMAND.load(Relaxed);
+    (value as u32, (value >> 32) as u32)
+}
 static RESIDENCY_US: AtomicU64 = AtomicU64::new(0);
 
 /// Read once at each storage worker's start and on meter creation.

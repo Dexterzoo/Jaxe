@@ -23,6 +23,12 @@ try {
     # Trim before Show(), skip desktop integration, and let failures reach the test.
     $source = [IO.File]::ReadAllText("$PSScriptRoot\..\release\jaxe.ps1")
     $source = $source.Substring(0, $source.IndexOf('$script:uiWin.Show()'))
+    # Keep both modal dialogs off screen but build the controls and run the actual handlers.
+    $source = $source.Replace('$dlg.Win.ShowDialog() -eq $true', '$script:previewDialog = $dlg; $false')
+    $start = $source.IndexOf('function Show-IdentityPicker')
+    $end = $source.IndexOf('function Start-ReviewedPlay', $start)
+    $picker = $source.Substring($start, $end - $start).Replace('[void]$dlg.Win.ShowDialog()', '$script:pickerDialog = $dlg')
+    $source = $source.Substring(0, $start) + $picker + $source.Substring($end)
     $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
     $source = $source.Remove($handler, $source.IndexOf('$script:ready = $true', $handler) - $handler)
     $source = $source -replace '(?m)^if \(-not \$NoGui\) \{ \[void\]\[jaxeLauncher.Con\]::ShowWindow.*', ''
@@ -43,12 +49,30 @@ try {
             Assert-Ui ($script:i18n[$lang][$key] -and (T $key) -eq $script:i18n[$lang][$key]) "Missing $key in $lang"
         }
         if ($lang -eq 'English') { continue } # Dialog defaults are inline.
+        foreach ($caption in 'Preview Launch','Save Profiles','Resume Previous Launch','Export Bindings','Import Bindings') {
+            Assert-Ui ((TL "tool.$caption" '') -and (TL "tooldesc.$caption" '')) "Missing $caption in $lang"
+        }
         foreach ($key in 'msg.shaderReady','msg.shaderEmpty','msg.shaderOffer','msg.shaderReset') {
             Assert-Ui (TL $key '') "Missing $key in $lang"
         }
         Assert-Ui (((TL 'msg.shaderReset' '') -f 'test-folder') -match 'test-folder') "Missing cache path in $lang"
     }
     $s.Language = 'English'
+    Assert-Ui (!(Confirm-LaunchPreview @('command line','test switches'))) 'Preview unexpectedly launched'
+    Assert-Ui ($previewDialog.Body.Children[0].Text -match 'test switches' -and $previewDialog.Foot.Children.Count -eq 2) 'Incomplete preview dialog'
+    $previewDialog.Win.Close()
+    & {
+        function Get-Process {}
+        Show-IdentityPicker
+        Assert-Ui ($pickerDialog.Win.Tag.List.SelectedValue -eq 'default') 'Initial profile'
+        $pickerDialog.Win.Tag.Name.Text = 'Player two'
+        $pickerDialog.Foot.Children[0].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+        Assert-Ui ($script:ActiveIdentity -ne 'default' -and $uiCacheLbl.Text -match 'Player two') "New profile button failed $($pickerDialog.Win.Tag.Msg.Text)"
+        Show-IdentityPicker
+        $pickerDialog.Win.Tag.List.SelectedValue = 'default'
+        $pickerDialog.Foot.Children[3].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+        Assert-Ui ((Get-ActiveIdentity) -eq 'default' -and $DataRoot -eq $DefaultData -and $uiCacheLbl.Text -notmatch 'Player two') 'Select profile button failed'
+    }
     Assert-Ui ($choices.Count -gt 100 -and !$boxes.Count) 'All settings must be registered before their controls are built'
     Assert-Ui ($s.StreamBudget -eq '4321 MB') 'Custom memory budget was lost'
     $s.D_exposure = '0.0'

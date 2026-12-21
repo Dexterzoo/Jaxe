@@ -28,7 +28,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::ops::{Deref, DerefMut};
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -184,7 +184,7 @@ extern "system" fn create_status_array(
         iid = iid_text(iid),
         "dstorage: status array"
     );
-    let entries = (0..capacity).map(|_| AtomicI32::new(S_OK)).collect();
+    let entries = (0..capacity).map(|_| StatusEntry::new()).collect();
     let array = Instance::create(
         Object::new("dstorage status array", &STATUS_VTABLE),
         StatusArray { entries },
@@ -230,11 +230,15 @@ extern "system" fn create_queue(
     let id = lanes.next_id;
     lanes.next_id += 1;
     let lane = Lane::new(desc.priority, desc.capacity);
+    let class = lane.class;
     lanes.lanes.insert(id, lane);
     drop(lanes);
     put(
         out,
-        Instance::create(Object::new("dstorage queue", &QUEUE_VTABLE), Queue { id }),
+        Instance::create(
+            Object::new("dstorage queue", &QUEUE_VTABLE),
+            Queue { id, class },
+        ),
     )
 }
 
@@ -368,7 +372,69 @@ static FILE_VTABLE: Methods<8> = Methods([
 // Status arrays.
 
 struct StatusArray {
-    entries: Box<[AtomicI32]>,
+    entries: Box<[StatusEntry]>,
+}
+
+struct StatusEntry {
+    result: AtomicI32,
+    // Nonzero until the first title query. Low two bits encode class + 1,
+    // bit 2 marks a batch with BCpack texture decoding.
+    demand: AtomicU64,
+}
+
+impl StatusEntry {
+    fn new() -> Self {
+        Self {
+            result: AtomicI32::new(S_OK),
+            demand: AtomicU64::new(0),
+        }
+    }
+
+    fn now_us() -> u64 {
+        static EPOCH: OnceLock<Stamp> = OnceLock::new();
+        EPOCH.get_or_init(Stamp::now).elapsed().as_micros() as u64
+    }
+
+    fn enqueue(&self, class: usize) {
+        self.result.store(E_PENDING, Ordering::Release);
+        self.demand.store(
+            (Self::now_us() << 3) | (class as u64 + 1),
+            Ordering::Release,
+        );
+    }
+
+    fn mark_texture(&self) {
+        let _ = self
+            .demand
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |token| {
+                (token != 0).then_some(token | 4)
+            });
+    }
+
+    fn poll(&self) -> HRESULT {
+        let mut token = self.demand.load(Ordering::Acquire);
+        let result = self.result.load(Ordering::Acquire);
+        while token != 0 {
+            match self
+                .demand
+                .compare_exchange(token, 0, Ordering::AcqRel, Ordering::Relaxed)
+            {
+                Ok(_) => {
+                    let age = Self::now_us().saturating_sub(token >> 3);
+                    stats::first_poll(
+                        (token as usize & 3) - 1,
+                        age,
+                        result == E_PENDING,
+                        token & 4 != 0,
+                    );
+                    break;
+                }
+                Err(updated) if updated == token | 4 => token = updated,
+                Err(_) => break,
+            }
+        }
+        result
+    }
 }
 
 type Array = *mut Instance<StatusArray>;
@@ -380,7 +446,7 @@ extern "system" fn status_result(this: Array, index: u32) -> HRESULT {
     let entries = &unsafe { &*this }.state.entries;
     entries
         .get(index as usize)
-        .map_or(E_INVALIDARG, |e| e.load(Ordering::Acquire))
+        .map_or(E_INVALIDARG, StatusEntry::poll)
 }
 
 /// The title polls this (entry 0, a `Sleep(1)` loop) and never
@@ -402,6 +468,7 @@ static STATUS_VTABLE: Methods<5> = Methods([
 /// A queue object: its lane in the scheduler.
 struct Queue {
     id: u64,
+    class: usize,
 }
 
 impl Drop for Queue {
@@ -456,6 +523,8 @@ struct Lanes {
 /// A queue's requests in the scheduler.
 struct Lane {
     class: usize,
+    // A batch can span multiple submits. Only a status ends it.
+    texture_batch: bool,
     capacity: usize,
     /// Bytes started, for round robin among the lanes of a class.
     clock: u64,
@@ -548,9 +617,10 @@ impl Scheduler {
 
     // Publish exactly the newly available reads under the same lock as
     // worker registration. A status may complete here without any read.
-    fn publish(&self, lanes: &mut Lanes, id: u64) {
+    fn publish(&self, mut lanes: MutexGuard<'_, Lanes>, id: u64, timing: Option<(Stamp, Stamp)>) {
         let reads = lanes.submit(id);
         let wake = reads.min(lanes.sleepers);
+        let all = wake == lanes.sleepers;
         #[cfg(feature = "bench")]
         {
             lanes.wake_counts[0] += 1;
@@ -558,15 +628,33 @@ impl Scheduler {
             lanes.wake_counts[2] += lanes.sleepers as u64;
             lanes.wake_counts[3] += wake as u64;
         }
-        if wake == 0 {
-            return;
+        #[cfg(feature = "bench")]
+        let counts = (lanes.wake_counts[0] >= 1024).then(|| std::mem::take(&mut lanes.wake_counts));
+        // A waiter checks the predicate and registers under the same lock.
+        // No thread needs to wake up just to block on our logging or tracing.
+        drop(lanes);
+        if let Some((started, acquired)) = timing {
+            stats::submit_timing(acquired - started, acquired.elapsed());
         }
-        if wake == lanes.sleepers {
+        if wake != 0 && all {
             self.work.notify_all();
         } else {
             for _ in 0..wake {
                 self.work.notify_one();
             }
+        }
+        if stats::report_due() {
+            stats::report_waits();
+        }
+        #[cfg(feature = "bench")]
+        if let Some([submits, reads, sleepers, requested]) = counts {
+            tracing::info!(
+                submits,
+                reads,
+                sleepers,
+                requested,
+                "dstorage: worker wake requests"
+            );
         }
     }
 
@@ -830,11 +918,20 @@ fn work(scheduler: &'static Scheduler, reader: usize) {
         job.request.release_file();
         lanes = scheduler.lock();
         lanes.finish(&job, result.map(drop));
-        if std::mem::take(&mut lanes.starved) {
-            scheduler.work.notify_all();
-        }
-        if lanes.completion_waiters != 0 {
-            scheduler.finished.notify_all();
+        let starved = std::mem::take(&mut lanes.starved);
+        let completion = lanes.completion_waiters != 0;
+        if starved || completion || stats::report_due() {
+            drop(lanes);
+            if starved {
+                scheduler.work.notify_all();
+            }
+            if completion {
+                scheduler.finished.notify_all();
+            }
+            if stats::report_due() {
+                stats::report_waits();
+            }
+            lanes = scheduler.lock();
         }
     }
 }
@@ -963,6 +1060,7 @@ impl Lane {
     fn new(priority: i8, capacity: u16) -> Lane {
         Lane {
             class: priority.clamp(-1, 1).wrapping_add(1) as usize,
+            texture_batch: false,
             capacity: usize::from(capacity),
             clock: 0,
             unsubmitted: Vec::new(),
@@ -999,6 +1097,7 @@ impl Lane {
                 .next();
             status
                 .entry()
+                .result
                 .store(first.unwrap_or(S_OK), Ordering::Release);
             stats::status_written(status.submitted);
         }
@@ -1184,7 +1283,7 @@ impl Drop for Status {
 }
 
 impl Status {
-    fn entry(&self) -> &AtomicI32 {
+    fn entry(&self) -> &StatusEntry {
         // SAFETY: we hold a reference; the index was checked when enqueued.
         &unsafe { &*self.array }.state.entries[self.index as usize]
     }
@@ -1210,7 +1309,8 @@ extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
         tracing::warn!(index, "dstorage: status entry out of range");
         return;
     };
-    entry.store(E_PENDING, Ordering::Release);
+    // SAFETY: the title holds the queue while calling EnqueueStatus.
+    entry.enqueue(unsafe { &*this }.state.class);
     add_ref_instance(array);
     queue(
         this,
@@ -1264,7 +1364,8 @@ fn queue(this: QueueRef, command: Command) {
         // Full with commands the title has not submitted: nothing would
         // ever make room. They go now.
         if !lane.unsubmitted.is_empty() {
-            scheduler.publish(&mut lanes, id);
+            scheduler.publish(lanes, id, None);
+            lanes = scheduler.lock();
             continue;
         }
         lanes = scheduler.wait_completion(lanes);
@@ -1279,6 +1380,11 @@ fn queue(this: QueueRef, command: Command) {
     };
     if let Command::Read(r, _) = &command {
         destinations.add(r.address_destination());
+        lane.texture_batch |= r.options & BCPACK != 0;
+    } else if let Command::Status(status) = &command
+        && std::mem::take(&mut lane.texture_batch)
+    {
+        status.entry().mark_texture();
     }
     lane.unsubmitted.push(command);
 }
@@ -1290,22 +1396,12 @@ extern "system" fn submit(this: QueueRef) {
     let Some(scheduler) = scheduler() else {
         return;
     };
-    let mut lanes = scheduler.lock();
+    let started = Stamp::now();
+    let lanes = scheduler.lock();
+    let acquired = Stamp::now();
     let pending = lanes.lanes.get(&id).map_or(0, |l| l.unsubmitted.len());
+    scheduler.publish(lanes, id, Some((started, acquired)));
     tracing::trace!(commands = pending, "dstorage: submit");
-    scheduler.publish(&mut lanes, id);
-    #[cfg(feature = "bench")]
-    if lanes.wake_counts[0] >= 1024 {
-        let [submits, reads, sleepers, requested] = std::mem::take(&mut lanes.wake_counts);
-        drop(lanes);
-        tracing::info!(
-            submits,
-            reads,
-            sleepers,
-            requested,
-            "dstorage: worker wake requests"
-        );
-    }
 }
 
 /// Ends the queue whatever its reference count: what was not started never
@@ -1891,6 +1987,27 @@ mod queue_tests {
         assert_eq!(workers_from(Some("99"), 16, 4), 64);
         assert_eq!(workers_from(Some("auto"), 12, 8), 3);
         assert_eq!(workers_from(Some("auto"), 32, 16), 8);
+    }
+
+    #[test]
+    fn first_poll_records_demand_once_and_a_reused_slot_rearms() {
+        let e = StatusEntry::new();
+        assert_eq!(e.poll(), S_OK);
+        e.enqueue(2);
+        e.mark_texture();
+        assert_eq!(e.demand.load(Ordering::Acquire) & 7, 7);
+        assert_eq!(e.demand.load(Ordering::Acquire) & 3, 3);
+        assert_eq!(e.poll(), E_PENDING);
+        assert_eq!(e.demand.load(Ordering::Acquire), 0);
+        e.mark_texture();
+        assert_eq!(e.demand.load(Ordering::Acquire), 0);
+        assert_eq!(e.poll(), E_PENDING);
+        e.result.store(S_OK, Ordering::Release);
+        e.enqueue(0);
+        assert_ne!(e.demand.load(Ordering::Acquire), 0);
+        e.result.store(E_INVALIDARG, Ordering::Release);
+        assert_eq!(e.poll(), E_INVALIDARG);
+        assert_eq!(e.demand.load(Ordering::Acquire), 0);
     }
 
     #[test]

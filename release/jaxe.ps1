@@ -1,7 +1,8 @@
 ﻿# jaxe launcher: picks a profile (High end or Low end), writes the game's settings, runs the game.
 # Settings live in jaxe.ini beside this file; every run writes logs\run-<time>.log and logs\settings-<time>.txt.
 param([switch]$NoGui, [int]$Tune = 0, [switch]$Benchmark, [switch]$IrradianceLimit,
-      [switch]$MeshGuardTest, [switch]$MeshLaneTest, [switch]$Rx6700Test)
+      [switch]$MeshGuardTest, [switch]$MeshLaneTest, [switch]$Rx6700Test,
+      [string]$SaveIdentity, [switch]$PreviewLaunch)
 $ErrorActionPreference = 'Stop'
 # TLS 1.2 for every request from the start: the update check ran before any download set it, and on PCs where
 # Windows PowerShell still offers only old TLS the server dropped it ("The underlying connection was closed").
@@ -130,6 +131,9 @@ function Read-TitleInfo($dir) {
 $GameExeName = ''
 $DataRoot = Join-Path $env:LOCALAPPDATA 'jaxe\data'
 $BackupRoot = Join-Path $env:LOCALAPPDATA 'jaxe\backups'
+$script:DefaultData = $DataRoot
+$script:DefaultBackups = $BackupRoot
+$script:IdentityHome = Join-Path $env:LOCALAPPDATA 'jaxe\save-identities'
 
 # Enumerate save directories manually so Windows PowerShell 5.1 also follows junctions
 # and directory symlinks. Bound traversal depth and deduplicate normalized paths so
@@ -167,6 +171,7 @@ function Test-HasSaves($saves) {
 # Stage the replacement before changing the active path. Never overwrite another install's progress.
 function Initialize-TitleData($id) {
     if (-not $id) { return }
+    if ($script:ActiveIdentity -and $script:ActiveIdentity -ne 'default') { return }
     $target = Join-Path $DataRoot $id
     $legacy = Join-Path $Root "data\$id"
     if ($target -eq $legacy -or (Test-HasSaves "$target\saves")) { return }
@@ -2185,7 +2190,7 @@ function Sync-FromGameNow {
 # menu, and F10's value is kept and taken into the launcher's Detail choice (it used to be written over at every Play).
 # Shared with headless launches so a live F10 adjustment survives the next start.
 $FlareChoices = @('Profile', '0.0', '0.05', '0.1', '0.15', '0.2', '0.25', '0.3', '0.35', '0.4', '0.45', '0.5', '0.55', '0.6', '0.65', '0.7', '0.75', '0.8', '0.85', '0.9', '0.95', '1.0')
-function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot, [switch]$Recovery) {
+function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot, [switch]$Recovery, [switch]$PreviewOnly) {
     if ($null -eq $choices) {
         $choices = @{ D_lens_flare_intensity = $FlareChoices; D_reflection_quality = @('low','medium','high','ultra')
             D_texture_detail = @('full','1 level down','2 levels down')
@@ -2195,8 +2200,20 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot, [
     $dir = Join-Path $SettingsRoot "$TitleId"
     $file = Join-Path $dir 'settings.ini'
     $wroteFile = Join-Path $dir 'launcher-wrote.ini'
-    New-Item -ItemType Directory -Force $dir | Out-Null
+    if ($PreviewOnly) {
+        # Resolve F10 edits with the same rules as Play, without touching the form or files.
+        $copy = [ordered]@{}
+        foreach ($k in $s.Keys) { $copy[$k] = $s[$k] }
+        $s = $copy
+        $boxes = @{}
+    } else {
+        New-Item -ItemType Directory -Force $dir | Out-Null
+    }
     if ($Recovery) {
+        if ($PreviewOnly) {
+            foreach ($k in @($game.Keys)) { $game[$k] = Remove-Star $game[$k] }
+            return
+        }
         # A fresh file every time. The engine's F10 writes stay here too.
         $lines = @('[untested]') + @($game.Keys | ForEach-Object { "$_ = $(Remove-Star $game[$_])" })
         [IO.File]::WriteAllLines((Join-Path $dir 'settings-recovery.ini'), [string[]]$lines)
@@ -2276,6 +2293,7 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot, [
         if ($write[$k]) { $text = [regex]::Replace($text, "(?m)^[ \t]*$k[ \t]*=[^\r\n]*", "$k = $($game[$k])") }
         else { $text = $text.TrimEnd() + "`r`n$k = $($game[$k])`r`n" }
     }
+    if ($PreviewOnly) { return }
     if ($taken) { Save-Settings $s }
     # A moment's lock by another program (an antivirus scan, an editor) is waited out rather than ending Play.
     for ($try = 1; $try -le 5; $try++) {
@@ -4556,10 +4574,140 @@ function Write-PlayHistory([string]$Log, [string]$State, $Launch, $ExitCode, $Re
     finally { if ([IO.File]::Exists($temp)) { Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue } }
 }
 
-function Start-Game($s, $hw, [string]$TuneInput) {
+function Get-RecipeId($settings, $hw, $engineHash) {
+    $game = [IO.FileInfo]::new([IO.Path]::Combine($settings.GameDir,$GameExeName))
+    if (!$game.Exists -or $engineHash -notmatch '^[a-f0-9]{64}$') { return }
+    # Never replay an arbitrary path, DLL choice or Advanced variable. Bind
+    # to the same session inputs without copying private values into JSON.
+    $inputs = @('launch-v1',$TitleId,$game.FullName,$game.Length,$game.LastWriteTimeUtc.Ticks,
+        $DataRoot,$Cache,$hw.Gpu,$engineHash,$settings.Extra,$settings.Mods,$settings.Multiplayer,
+        $settings.ModMenu,$settings.Kerosene,$settings.Engine) -join [char]0
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($inputs))).Replace('-','') }
+    finally { $sha.Dispose() }
+}
+
+function Get-RecipeKeys($settings) {
+    foreach ($k in $choices.Keys) {
+        if ($k -match '^(?:D_\w+|Console|Resolution|Upscaler|UpscaleQuality|Taa|FrameRate|FrameGen|AntiLag|Profile|ProfileRules|Window|CameraFov|DrawDistance|CrowdDensity|Anisotropy|Hdr|HdrPaperWhite|VSync|Ultrawide|FsrVersion|RayTracing|StreamBudget|Compile|CompileThreads|MemoryManagement|ShaderOptimizer|WaveWidth|Intro|FsrFgPacing|Vignette|DepthOfField|HeatHaze|LensEffects|WeatherFix|RainFix|Ultimate|TrafficDensity|BackgroundFps|Controls|CrashFix|DirectObjects|FirstPerson|Fw\w+|MeshGuard|Overlay|OverlayCorner|Prompts|SmoothOnce|UploadMode)$' -and
+            $settings.Contains($k) -and $settings[$k] -in $choices[$k]) { $k }
+    }
+}
+
+function Save-PlayRecipe($settings, $hw, $engineHash) {
+    $identity = Get-RecipeId $settings $hw $engineHash
+    if (!$identity -or !$choices) { return }
+    $values = [ordered]@{}
+    foreach ($k in Get-RecipeKeys $settings) { $values[$k] = [string]$settings[$k] }
+    if (!$values.Count) { return }
+    $record = @{Version=1; Identity=$identity; Values=$values}
+    Write-ProfileRecord "$Root\logs\launcher\last-play.json" ($record | ConvertTo-Json -Compress)
+}
+
+function Restore-PlayRecipe($settings, $hw) {
+    $path = "$Root\logs\launcher\last-play.json"
+    if (![IO.File]::Exists($path) -or [IO.FileInfo]::new($path).Length -gt 65536) { throw 'No previous Play configuration is available.' }
+    $record = [IO.File]::ReadAllText($path) | ConvertFrom-Json -ErrorAction Stop
+    $hash = (Get-FileHash -LiteralPath $ExeMain -Algorithm SHA256 -ErrorAction Stop).Hash
+    $identity = Get-RecipeId $settings $hw $hash
+    if ($record.Version -ne 1 -or !$identity -or $record.Identity -cne $identity -or
+        ![IO.Directory]::Exists($DataRoot) -or ![IO.Directory]::Exists($Cache)) {
+        throw 'The build, GPU, save profile, cache or overrides changed. Use normal Play.'
+    }
+    $copy = [ordered]@{}
+    foreach ($k in $settings.Keys) { $copy[$k] = $settings[$k] }
+    $allowed = @(Get-RecipeKeys $settings)
+    $count = 0
+    foreach ($entry in $record.Values.PSObject.Properties) {
+        $key = $entry.Name
+        if ($key -notin $allowed -or $entry.Value -isnot [string] -or $entry.Value -notin $choices[$key]) {
+            throw 'The previous configuration contains an unsupported setting.'
+        }
+        $copy[$key] = $entry.Value
+        $count++
+    }
+    if (!$count -or (Select-PlayEngine $hw $copy) -ne $ExeMain) { throw 'This configuration needs a different engine.' }
+    $copy
+}
+
+function Get-LaunchPreview($settings, $hw, $launch, $engine, $arguments, [switch]$Resolved) {
+    if (!$engine) { $engine = Select-PlayEngine $hw $settings }
+    if (!$launch) { $launch = Get-Launch $hw $settings -ForGame }
+    $game = [IO.Path]::Combine($settings.GameDir,$GameExeName)
+    $hash = if ([IO.File]::Exists($game)) {
+        try { (Get-FileHash -LiteralPath $game -Algorithm SHA256 -ErrorAction Stop).Hash } catch { 'unreadable' }
+    } else { 'missing' }
+    $extra = @{}
+    foreach ($kv in ($settings.Extra -split ';')) {
+        if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') {
+            $key = $Matches[1].ToUpperInvariant()
+            if (!$key.StartsWith('JAXE_')) { $key = 'JAXE_' + $key }
+            $extra[$key] = $Matches[2].Trim()
+        }
+    }
+    $values = @{}
+    if ($Resolved) {
+        foreach ($item in Get-ChildItem Env:JAXE_*) { $values[$item.Name] = $item.Value }
+    } else {
+        $values.JAXE_DATA_DIR = $DataRoot
+        $values.JAXE_CACHE_DIR = $Cache
+        $values.JAXE_GAME_DIR = $settings.GameDir
+        $values.JAXE_LAUNCHER_DIR = $Root
+        if ($settings.Intro -eq 'Skip') { $values.JAXE_STARTUP_PROFILE = Join-Path $Root 'bench\save' }
+        foreach ($key in $launch.Env.Keys) { $values[$key] = $launch.Env[$key] }
+        $arguments = @('run', ('"' + $game + '"'), '--execute') + $launch.Cmd + @('--')
+        if ($settings.Intro -eq 'Skip') { $arguments += '-skipToIIS' }
+        'Dry run. Package fallbacks and connected devices are resolved during Play.'
+    }
+    "Save profile  $script:IdentityName"
+    "Engine  $engine"
+    "Game SHA-256  $hash"
+    "Command  $($arguments -join ' ')"
+    $launch.Summary
+    ''
+    'Game settings'
+    foreach ($key in ($launch.Game.Keys | Sort-Object)) { "$key = $($launch.Game[$key])" }
+    ''
+    'Engine switches'
+    foreach ($key in (@($values.Keys) + @($extra.Keys) | Sort-Object -Unique)) {
+        if ($key -eq 'JAXE_SAVE_IDENTITIES') { continue }
+        $origin = if (!$extra.ContainsKey($key)) { 'launcher' }
+            elseif (!$values.ContainsKey($key)) { 'ignored' }
+            elseif ($extra[$key] -ceq [string]$values[$key]) { 'advanced' }
+            else { 'overridden' }
+        $line = Protect-ReportSecrets "$key=$($values[$key])"
+        "[$origin] $line"
+    }
+}
+
+function Confirm-LaunchPreview([string[]]$lines) {
+    $dlg = New-UiDialog (TL 'tool.Preview Launch' 'Preview Launch') 790 610 -Resizable
+    $tb = New-Object Windows.Controls.TextBox
+    $tb.IsReadOnly = $true
+    $tb.FontFamily = Sty 'Mono'
+    $tb.VerticalScrollBarVisibility = 'Auto'
+    $tb.HorizontalScrollBarVisibility = 'Auto'
+    $tb.Text = $lines -join [Environment]::NewLine
+    [void]$dlg.Body.Children.Add($tb)
+    [void](Add-DialogButton $dlg (TL 'tk.cancel' 'Cancel') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+    [void](Add-DialogButton $dlg (TL 'preview.play' 'Start game') 'BtnAccent' { [Windows.Window]::GetWindow($this).DialogResult = $true })
+    $dlg.Win.ShowDialog() -eq $true
+}
+
+function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Replay) {
     # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
     if ($script:bgBusy) { return }
     $savedSettings = $s
+    if ($script:IdentityHome -and !$s.Contains('_Bench') -and !$TuneInput) {
+        Set-SaveIdentity (Get-ActiveIdentity)
+        if ($script:ActiveIdentity -ne 'default' -and $s.Extra -match '(?:^|;)\s*JAXE_DATA_DIR=') {
+            throw 'Remove JAXE_DATA_DIR before using a named save profile.'
+        }
+    }
+    if ($Replay) {
+        if ($NoGui -or $TuneInput -or $s.Contains('_Bench') -or [IO.File]::Exists("$ExeMain.new")) { throw 'Use ordinary Play first.' }
+        $s = Restore-PlayRecipe $s $hw
+    }
     if ($script:Rx6700Test -and !$s.Contains('_Bench')) {
         # These choices only affect this launch. Keep the saved settings intact.
         $oneRun = @{}
@@ -4610,10 +4758,10 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with. The game may not start. Check your connection and folder permissions, then retry Tools > Update DirectX." 'OK' 'Warning' | Out-Null }
     if (-not $TuneInput) { Initialize-Cache }
     # Sync-FromGame reads the window, which would replace the current Tune step with the player's picks.
-    if (-not $TuneInput) { [void](Sync-FromGame) }
+    if (!$TuneInput -and !$Replay) { [void](Sync-FromGame) }
     $engineHash = try { (Get-FileHash -LiteralPath $Exe -Algorithm SHA256 -ErrorAction Stop).Hash } catch { 'unknown' }
     $plan = $null
-    if (!$TuneInput -and !$s.Contains('_Bench') -and !$NoGui -and $Exe -eq $ExeMain -and
+    if (!$Replay -and !$TuneInput -and !$s.Contains('_Bench') -and !$NoGui -and $Exe -eq $ExeMain -and
         !$script:Rx6700Test -and !$script:MeshLaneTest -and !$script:MeshGuardTest) {
         $plan = Get-PlayRecovery $s $hw $engineHash
         if ($plan.Retry) { $s = $plan.Retry }
@@ -4622,6 +4770,10 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     # this launch. Otherwise Set-StreamPolicy sees stale values as overrides.
     Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $l = Get-Launch $hw $s -ForGame:(!$TuneInput -and !$s.Contains('_Bench'))
+    $l.Env.Remove('JAXE_SAVE_IDENTITIES')
+    if ($script:IdentityHome -and !$TuneInput -and !$s.Contains('_Bench') -and !$l.Env.JAXE_DATA_DIR) {
+        $l.Env.JAXE_SAVE_IDENTITIES = Get-IdentityList
+    }
     # The drive benchmark has its own complete profile. Normal launches can
     # read just the two setup containers when the player has none.
     $skipStartup = $s.Intro -eq 'Skip'
@@ -4757,12 +4909,8 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     $hasFlare = Test-FlareEngine $Exe
     if (!$hasFlare) { $l.Game.Remove('lens_flare_intensity') }
     $settingsRoot = if ($s.Contains('_Bench')) { $l.Env.JAXE_DATA_DIR } else { $DataRoot }
-    if ($plan.Retry) { $l.Env.JAXE_RECOVERY_SESSION = '1' }
+    if ($plan.Retry -or $Replay) { $l.Env.JAXE_RECOVERY_SESSION = '1' }
     else { $l.Env.Remove('JAXE_RECOVERY_SESSION') }
-    Set-GameSettings $l.Game -TuneStep:([bool]$TuneInput) -SettingsRoot $settingsRoot -Recovery:([bool]$plan.Retry)
-    if (!$s.Contains('_Bench') -and $l.Env.JAXE_DATA_DIR -and $TitleId) {
-        Copy-Item -LiteralPath (Join-Path $DataRoot "$TitleId\settings.ini") -Destination (Join-Path $l.Env.JAXE_DATA_DIR "$TitleId\settings.ini") -Force -ErrorAction SilentlyContinue
-    }
     $env:JAXE_GAME_DIR = $s.GameDir
     $env:JAXE_LAUNCHER_DIR = $Root
     $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = $DataRoot
@@ -4781,6 +4929,19 @@ function Start-Game($s, $hw, [string]$TuneInput) {
         if (!$env:JAXE_CULL_TRACE) { $env:JAXE_CULL_TRACE = "$Root\logs\cull-$stamp.bin" }
         if (!$env:JAXE_UPLOAD_JOURNAL) { $env:JAXE_UPLOAD_JOURNAL = "$Root\logs\journal-$stamp.bin" }
     }
+    $a = @('run', "`"$([IO.Path]::Combine($s.GameDir, $GameExeName))`"", '--execute') + $l.Cmd + @('--')
+    if ($skipStartup) { $a += '-skipToIIS' }
+    if ($Review -or $Replay) {
+        $preview = @{Summary=$l.Summary; Game=[ordered]@{}}
+        foreach ($key in $l.Game.Keys) { $preview.Game[$key] = $l.Game[$key] }
+        Set-GameSettings $preview.Game -SettingsRoot $settingsRoot -Recovery:($Replay -or [bool]$plan.Retry) -PreviewOnly
+        $lines = @(Get-LaunchPreview $s $hw $preview $Exe $a -Resolved)
+        if (!(Confirm-LaunchPreview $lines)) { return }
+    }
+    Set-GameSettings $l.Game -TuneStep:([bool]$TuneInput) -SettingsRoot $settingsRoot -Recovery:($Replay -or [bool]$plan.Retry)
+    if (!$s.Contains('_Bench') -and $l.Env.JAXE_DATA_DIR -and $TitleId) {
+        Copy-Item -LiteralPath (Join-Path $DataRoot "$TitleId\settings.ini") -Destination (Join-Path $l.Env.JAXE_DATA_DIR "$TitleId\settings.ini") -Force -ErrorAction SilentlyContinue
+    }
     $shaderPath = if ($s.Extra -match '(?:^|;)\s*JAXE_SHADER_REPLACE=') { '<custom>' }
         elseif ($env:JAXE_SHADER_REPLACE) { $env:JAXE_SHADER_REPLACE } else { Join-Path $Bin 'shader-replace' }
     $rxStamp = if ($Exe -like '*jaxe-rx6000*') { Get-Content -LiteralPath $Rx6000Stamp -ErrorAction SilentlyContinue }
@@ -4788,7 +4949,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
         "cpuPolicy=$($l.CpuPolicy) vendor=$($hw.CpuVendor) cores=$($hw.CpuLayout.Cores) fastest=$($hw.CpuLayout.Fast) fastThreads=$($hw.CpuLayout.FastThreads) classes=$($hw.CpuLayout.Classes)",
         "engine=$Exe sha256=$engineHash rxStamp=$rxStamp flareControl=$hasFlare", "shaderDirectory=$shaderPath", "command: $($l.Cmd -join ' ')") +
         ($l.Game.GetEnumerator() | Sort-Object Name | ForEach-Object { "game: $($_.Name) = $($_.Value)" }) +
-        (Get-ChildItem env: | Where-Object Name -match '^JAXE_' | Sort-Object Name | ForEach-Object {
+        (Get-ChildItem env: | Where-Object { $_.Name -match '^JAXE_' -and $_.Name -ne 'JAXE_SAVE_IDENTITIES' } | Sort-Object Name | ForEach-Object {
             # Keep the actual launch environment intact. Only log diagnostic values.
             if ($_.Value -match '[\r\n]') { "$($_.Name)=<redacted>" }
             elseif ($TuneInput -and $_.Name -eq 'JAXE_INPUT_SCRIPT') { "JAXE_INPUT_SCRIPT=$TuneInput" }
@@ -4803,8 +4964,6 @@ function Start-Game($s, $hw, [string]$TuneInput) {
             Write-LauncherSettings $s "$Root\logs\launcher\launcher-$stamp.jaxe.ini"
         } catch { Write-Warning "Could not save launcher settings: $_" }
     }
-    $a = @('run', "`"$([IO.Path]::Combine($s.GameDir, $GameExeName))`"", '--execute') + $l.Cmd + @('--')
-    if ($skipStartup) { $a += '-skipToIIS' }
     if (!$l.Env.JAXE_DATA_DIR) {
         try { Backup-LaunchSave } catch { Write-Warning "Save backup failed: $_" }
     }
@@ -4825,6 +4984,10 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     $gameProcess | Add-Member -NotePropertyName JaxeRunLog -NotePropertyValue "$log.err"
     if ($plan) { $gameProcess | Add-Member -NotePropertyName JaxeRecovery -NotePropertyValue $plan }
     if ($record) { Write-PlayHistory "$log.err" 'started' $l }
+    if ($record -and $script:IdentityHome -and !$Replay -and !$plan.Retry -and !$NoGui -and
+        $Exe -eq $ExeMain -and !$l.Env.JAXE_DATA_DIR -and !$script:Rx6700Test -and !$script:MeshGuardTest -and !$script:MeshLaneTest) {
+        try { Save-PlayRecipe $s $hw $engineHash } catch { Write-Verbose $_ }
+    }
     # Keep tracking the child even if writing a marker or updating the UI fails.
     if ($l.FirstDred -and $env:JAXE_D3D12_DRED) {
         try { [IO.File]::WriteAllText((Join-Path $Root 'logs\dred-once'), $stamp) }
@@ -4936,6 +5099,99 @@ function Backup-LaunchSave {
 }
 
 # The launcher only auto-detects the title and account used by this build.
+# Save identities live outside the title's account tree. Only the opaque ID
+# is used in paths. A rename cannot move a save, backup or recovery snapshot.
+function Write-ProfileRecord([string]$path, [string]$text) {
+    $parent = [IO.Path]::GetDirectoryName($path)
+    [void][IO.Directory]::CreateDirectory($parent)
+    $tmp = Join-Path $parent ([guid]::NewGuid().ToString('N') + '.new')
+    try {
+        [IO.File]::WriteAllText($tmp,$text)
+        if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp,$path,[NullString]::Value) }
+        else { [IO.File]::Move($tmp,$path) }
+    } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
+}
+
+function Get-ActiveIdentity {
+    $file = Join-Path $script:IdentityHome 'active.txt'
+    if ([IO.File]::Exists($file)) { return [IO.File]::ReadAllText($file).Trim() }
+    'default'
+}
+
+function Get-SaveIdentities {
+    [pscustomobject]@{ Id='default'; Name='Default'; Data=$script:DefaultData; Backups=$script:DefaultBackups }
+    if (![IO.Directory]::Exists($script:IdentityHome)) { return }
+    foreach ($dir in Get-ChildItem -LiteralPath $script:IdentityHome -Directory | Sort-Object Name) {
+        if ($dir.Name -cnotmatch '^[a-f0-9]{32}$' -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        $file = Join-Path $dir.FullName 'name.txt'
+        if (![IO.File]::Exists($file)) { continue }
+        $name = [IO.File]::ReadAllText($file).Trim()
+        if ($name -notmatch '^[\p{L}\p{N} _.-]{1,24}$') { continue }
+        $data = Join-Path $dir.FullName 'data'
+        $backups = Join-Path $dir.FullName 'backups'
+        if (![IO.Directory]::Exists($data)) { continue }
+        if ([IO.File]::GetAttributes($data) -band [IO.FileAttributes]::ReparsePoint) { continue }
+        if ([IO.Directory]::Exists($backups) -and ([IO.File]::GetAttributes($backups) -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        [pscustomobject]@{ Id=$dir.Name; Name=$name; Data=$data; Backups=$backups }
+    }
+}
+
+function Set-SaveIdentity([string]$id, [switch]$Persist) {
+    $profile = Get-SaveIdentities | Where-Object Id -CEQ $id | Select-Object -First 1
+    if (!$profile) { throw 'Save profile unavailable. Select an existing profile before playing.' }
+    if ($Persist) {
+        if (Get-Process jaxe,jaxe-rx6000 -ErrorAction SilentlyContinue) { throw 'Close the game before switching save profiles.' }
+        Write-ProfileRecord (Join-Path $script:IdentityHome 'active.txt') $profile.Id
+    }
+    $script:ActiveIdentity = $profile.Id
+    $script:IdentityName = $profile.Name
+    $script:DataRoot = $profile.Data
+    $script:BackupRoot = $profile.Backups
+}
+
+function Copy-IdentityFolder([string]$from, [string]$to) {
+    if (![IO.Directory]::Exists($from)) { return }
+    if ([IO.File]::GetAttributes($from) -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked save folders cannot be copied.' }
+    [void][IO.Directory]::CreateDirectory($to)
+    foreach ($entry in Get-ChildItem -LiteralPath $from -Force) {
+        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked saves cannot be copied.' }
+        $target = Join-Path $to $entry.Name
+        if ($entry.PSIsContainer) { Copy-IdentityFolder $entry.FullName $target }
+        else { [IO.File]::Copy($entry.FullName,$target,$false) }
+    }
+}
+
+function New-SaveIdentity([string]$name, [switch]$CopyCurrent, [string]$RenameId) {
+    if (Get-Process jaxe,jaxe-rx6000 -ErrorAction SilentlyContinue) { throw 'Close the game before changing profiles.' }
+    $name = $name.Trim()
+    if ($name -notmatch '^[\p{L}\p{N} _.-]{1,24}$') { throw 'Use 1 to 24 letters, numbers, spaces, dots, underscores or dashes.' }
+    $existing = @(Get-SaveIdentities)
+    if ($existing | Where-Object { $_.Id -ne $RenameId -and $_.Name -eq $name }) { throw 'That profile name is in use.' }
+    if ($RenameId) {
+        if ($RenameId -eq 'default' -or $RenameId -cnotin $existing.Id) { throw 'Choose a custom profile to rename.' }
+        Write-ProfileRecord (Join-Path $script:IdentityHome "$RenameId\name.txt") $name
+        if ($script:ActiveIdentity -eq $RenameId) { $script:IdentityName = $name }
+        return $RenameId
+    }
+    if ($CopyCurrent -and (!$TitleId -or ![IO.Directory]::Exists("$DataRoot\$TitleId\saves"))) { throw 'No active saves to copy.' }
+    $id = [guid]::NewGuid().ToString('N')
+    $dir = Join-Path $script:IdentityHome $id
+    [void][IO.Directory]::CreateDirectory("$dir\data")
+    if ($CopyCurrent) {
+        Copy-IdentityFolder "$DataRoot\$TitleId\saves" "$dir\data\$TitleId\saves"
+    }
+    # Publish only after every file was copied.
+    Write-ProfileRecord "$dir\name.txt" $name
+    $id
+}
+
+function Get-IdentityList {
+    $profiles = @(Get-SaveIdentities)
+    $active = $profiles | Where-Object Id -CEQ $script:ActiveIdentity
+    if (!$active) { throw 'Save profile unavailable.' }
+    @(@($active) + @($profiles | Where-Object Id -CNE $script:ActiveIdentity) | ForEach-Object { "$($_.Id)=$($_.Name)" }) -join '|'
+}
+
 function Get-SaveAccount {
     "0009000000000001\00000000-0000-0000-0000-0000$($TitleId.ToLowerInvariant())"
 }
@@ -6597,6 +6853,8 @@ if ($Rx6700Test) {
     $hw.VramGB = 12
 }
 $firstEver = -not (Test-Path -LiteralPath $Ini)
+if ($SaveIdentity) { Set-SaveIdentity $SaveIdentity -Persist }
+else { Set-SaveIdentity (Get-ActiveIdentity) }
 $s = Load-Settings
 Initialize-ProfileHardware
 # Run detection once. Ordinary restarts retain explicit settings and F10 changes.
@@ -6620,7 +6878,11 @@ if ($Tune) {
     exit
 }
 if ($IrradianceLimit) { $s.Engine = 'Newest' }
-if ($NoGui) { if ($Benchmark) { Start-Benchmark $s $hw | Out-Null } else { Start-Game $s $hw | Out-Null }; exit }
+if ($NoGui) {
+    if ($PreviewLaunch) { Get-LaunchPreview $s $hw; exit }
+    if ($Benchmark) { Start-Benchmark $s $hw | Out-Null } else { Start-Game $s $hw | Out-Null }
+    exit
+}
 
 Add-Type -Namespace jaxeLauncher -Name Ux -MemberDefinition '[DllImport("uxtheme.dll", EntryPoint="#135")] public static extern int SetPreferredAppMode(int mode); [DllImport("uxtheme.dll", EntryPoint="#136")] public static extern void FlushMenuThemes(); [DllImport("uxtheme.dll", CharSet=CharSet.Unicode)] public static extern int SetWindowTheme(System.IntPtr h, string a, string b); [DllImport("user32.dll")] public static extern bool GetScrollInfo(System.IntPtr h, int bar, int[] si);'
 # Dark process mode (2 = ForceDark) so native scrollbars/menus use dark styling where Windows supports it.
@@ -6870,6 +7132,25 @@ tool.Save Logs|Guardar registros
 tooldesc.Save Logs|Re\u00fane los registros m\u00e1s recientes y los ajustes en un zip en tu escritorio, para un informe de error.
 tool.Reset Game Settings|Reiniciar ajustes del juego
 tooldesc.Reset Game Settings|Devuelve los ajustes del juego (F10) a sus valores predeterminados. Las opciones del launcher se mantienen.
+tool.Save Profiles|Perfiles de guardado
+tooldesc.Save Profiles|Crea, copia, renombra o elige partidas y copias de seguridad independientes. Cambia con F10 y reinicia.
+tool.Preview Launch|Vista previa del inicio
+tooldesc.Preview Launch|Revisa el comando, el perfil, los ajustes y los cambios antes de iniciar.
+tool.Resume Previous Launch|Repetir \u00faltimo inicio
+tooldesc.Resume Previous Launch|Usa la \u00faltima configuraci\u00f3n una vez sin cambiar los ajustes guardados.
+tool.Export Bindings|Exportar controles
+tooldesc.Export Bindings|Guarda una copia port\u00e1til de los controles de rat\u00f3n y teclado.
+tool.Import Bindings|Importar controles
+tooldesc.Import Bindings|Valida el perfil y guarda una copia de los controles antes de sustituirlos.
+save.choose|Elige un perfil para jugar y hacer copias de seguridad.
+save.name|Nombre del perfil nuevo, la copia o el perfil que vas a renombrar
+save.New|Nuevo
+save.Copy active|Copiar activo
+save.Rename|Renombrar
+save.Select|Elegir
+bindings.exists|Elige un nombre de archivo nuevo para exportar.
+bindings.done|Controles guardados.
+preview.play|Iniciar juego
 tool.Fix Shaders|Reparar shaders
 tool.Repair Pipelines|Reparar pipelines
 tooldesc.Repair Pipelines|A\u00edsla solo archivos da\u00f1ados de la cach\u00e9 del controlador. Conserva shaders traducidos y listas.
@@ -7241,6 +7522,25 @@ tool.Save Logs|Enregistrer les journaux
 tooldesc.Save Logs|R\u00e9unit les journaux et r\u00e9glages les plus r\u00e9cents dans un zip sur votre bureau, pour un rapport de bug.
 tool.Reset Game Settings|R\u00e9initialiser le jeu
 tooldesc.Reset Game Settings|Remet les r\u00e9glages du jeu (F10) par d\u00e9faut. Les choix du launcher sont conserv\u00e9s.
+tool.Save Profiles|Profils de sauvegarde
+tooldesc.Save Profiles|Cr\u00e9ez, copiez, renommez ou choisissez des sauvegardes s\u00e9par\u00e9es. F10 permet de changer de profil au red\u00e9marrage.
+tool.Preview Launch|Aper\u00e7u du lancement
+tooldesc.Preview Launch|V\u00e9rifiez la commande, le profil et les param\u00e8tres appliqu\u00e9s avant de lancer le jeu.
+tool.Resume Previous Launch|Reprendre le dernier lancement
+tooldesc.Resume Previous Launch|R\u00e9utilisez une fois les derniers r\u00e9glages sans modifier vos choix enregistr\u00e9s.
+tool.Export Bindings|Exporter les commandes
+tooldesc.Export Bindings|Enregistrez une copie portable des commandes clavier et souris.
+tool.Import Bindings|Importer les commandes
+tooldesc.Import Bindings|V\u00e9rifiez le profil et sauvegardez vos commandes avant de les remplacer.
+save.choose|Choisissez un profil pour jouer et sauvegarder vos parties.
+save.name|Nom du nouveau profil, de la copie ou du profil \u00e0 renommer
+save.New|Nouveau
+save.Copy active|Copier le profil actif
+save.Rename|Renommer
+save.Select|Choisir
+bindings.exists|Choisissez un nouveau nom de fichier pour l\u2019export.
+bindings.done|Commandes enregistr\u00e9es.
+preview.play|Lancer le jeu
 tool.Fix Shaders|R\u00e9parer les shaders
 tool.Repair Pipelines|R\u00e9parer les pipelines
 tooldesc.Repair Pipelines|Isole les fichiers endommag\u00e9s du cache du pilote et conserve les shaders traduits et les listes.
@@ -7611,6 +7911,25 @@ tool.Save Logs|Salvar logs
 tooldesc.Save Logs|Re\u00fane os logs e ajustes mais recentes num zip na sua \u00e1rea de trabalho, para um relat\u00f3rio de bug.
 tool.Reset Game Settings|Redefinir ajustes do jogo
 tooldesc.Reset Game Settings|Volta os ajustes do jogo (F10) ao padr\u00e3o. As escolhas do launcher continuam.
+tool.Save Profiles|Perfis de salvamento
+tooldesc.Save Profiles|Crie, copie, renomeie ou selecione perfis independentes com seus backups. Troque com F10 e reinicie.
+tool.Preview Launch|Pr\u00e9via da inicializa\u00e7\u00e3o
+tooldesc.Preview Launch|Confira o comando, o perfil, os ajustes e as substitui\u00e7\u00f5es antes de iniciar.
+tool.Resume Previous Launch|Repetir \u00faltima inicializa\u00e7\u00e3o
+tooldesc.Resume Previous Launch|Use as \u00faltimas op\u00e7\u00f5es uma vez sem alterar suas configura\u00e7\u00f5es salvas.
+tool.Export Bindings|Exportar controles
+tooldesc.Export Bindings|Salve uma c\u00f3pia port\u00e1til dos controles do teclado e mouse.
+tool.Import Bindings|Importar controles
+tooldesc.Import Bindings|Valide o perfil e fa\u00e7a backup dos controles antes de substitu\u00ed-los.
+save.choose|Escolha um perfil para jogar e fazer backups.
+save.name|Nome do perfil novo, da c\u00f3pia ou do perfil a renomear
+save.New|Novo
+save.Copy active|Copiar ativo
+save.Rename|Renomear
+save.Select|Selecionar
+bindings.exists|Escolha um novo nome de arquivo para exportar.
+bindings.done|Controles salvos.
+preview.play|Iniciar jogo
 tool.Fix Shaders|Corrigir shaders
 tool.Repair Pipelines|Reparar pipelines
 tooldesc.Repair Pipelines|Isola s\u00f3 arquivos danificados do cache do driver. Preserva shaders traduzidos e listas.
@@ -8000,6 +8319,25 @@ tool.Save Logs|\u4fdd\u5b58\u65e5\u5fd7
 tooldesc.Save Logs|\u628a\u6700\u65b0\u7684\u65e5\u5fd7\u548c\u8bbe\u7f6e\u6253\u5305\u6210\u4e00\u4e2a zip \u653e\u5230\u684c\u9762\uff0c\u7528\u4e8e\u63d0\u4ea4 bug \u62a5\u544a\u3002
 tool.Reset Game Settings|\u91cd\u7f6e\u6e38\u620f\u8bbe\u7f6e
 tooldesc.Reset Game Settings|\u628a\u6e38\u620f\u5185 (F10) \u8bbe\u7f6e\u6062\u590d\u4e3a\u9ed8\u8ba4\u503c\u3002\u542f\u52a8\u5668\u7684\u9009\u62e9\u4fdd\u6301\u4e0d\u53d8\u3002
+tool.Save Profiles|\u5b58\u6863\u914d\u7f6e
+tooldesc.Save Profiles|\u521b\u5efa\u3001\u590d\u5236\u3001\u91cd\u547d\u540d\u6216\u9009\u62e9\u72ec\u7acb\u7684\u5b58\u6863\u548c\u5907\u4efd\u3002\u6309 F10 \u5207\u6362\u5e76\u91cd\u542f\u3002
+tool.Preview Launch|\u542f\u52a8\u9884\u89c8
+tooldesc.Preview Launch|\u542f\u52a8\u524d\u786e\u8ba4\u547d\u4ee4\u3001\u5b58\u6863\u914d\u7f6e\u3001\u8bbe\u7f6e\u548c\u8986\u76d6\u9879\u3002
+tool.Resume Previous Launch|\u6cbf\u7528\u4e0a\u6b21\u542f\u52a8\u914d\u7f6e
+tooldesc.Resume Previous Launch|\u4ec5\u672c\u6b21\u4f7f\u7528\u4e0a\u6b21\u7684\u542f\u52a8\u8bbe\u7f6e\uff0c\u4fdd\u7559\u5df2\u4fdd\u5b58\u7684\u9009\u62e9\u3002
+tool.Export Bindings|\u5bfc\u51fa\u6309\u952e
+tooldesc.Export Bindings|\u4fdd\u5b58\u5f53\u524d\u952e\u9f20\u914d\u7f6e\u7684\u53ef\u79fb\u690d\u526f\u672c\u3002
+tool.Import Bindings|\u5bfc\u5165\u6309\u952e
+tooldesc.Import Bindings|\u9a8c\u8bc1\u914d\u7f6e\u5e76\u5907\u4efd\u5f53\u524d\u6309\u952e\u540e\u518d\u66ff\u6362\u3002
+save.choose|\u4e3a\u6e38\u620f\u548c\u5907\u4efd\u9009\u62e9\u5b58\u6863\u914d\u7f6e\u3002
+save.name|\u65b0\u5efa\u3001\u590d\u5236\u6216\u91cd\u547d\u540d\u7684\u914d\u7f6e\u540d\u79f0
+save.New|\u65b0\u5efa
+save.Copy active|\u590d\u5236\u5f53\u524d\u914d\u7f6e
+save.Rename|\u91cd\u547d\u540d
+save.Select|\u9009\u62e9
+bindings.exists|\u8bf7\u9009\u62e9\u65b0\u7684\u5bfc\u51fa\u6587\u4ef6\u540d\u3002
+bindings.done|\u6309\u952e\u5df2\u4fdd\u5b58\u3002
+preview.play|\u542f\u52a8\u6e38\u620f
 tool.Fix Shaders|\u4fee\u590d\u7740\u8272\u5668
 tool.Repair Pipelines|\u4fee\u590d\u7ba1\u7ebf
 tooldesc.Repair Pipelines|\u4ec5\u9694\u79bb\u9a71\u52a8\u7f13\u5b58\u4e2d\u635f\u574f\u7684\u6587\u4ef6\u3002\u4fdd\u7559\u5df2\u8f6c\u6362\u7684\u7740\u8272\u5668\u548c\u7ba1\u7ebf\u5217\u8868\u3002
@@ -8373,6 +8711,25 @@ tool.Save Logs|\u5132\u5b58\u8a18\u9304\u6a94
 tooldesc.Save Logs|\u628a\u6700\u65b0\u7684\u8a18\u9304\u6a94\u548c\u8a2d\u5b9a\u6253\u5305\u6210\u4e00\u500b zip \u653e\u5230\u684c\u9762\uff0c\u7528\u65bc\u56de\u5831 bug\u3002
 tool.Reset Game Settings|\u91cd\u8a2d\u904a\u6232\u8a2d\u5b9a
 tooldesc.Reset Game Settings|\u628a\u904a\u6232\u5167 (F10) \u8a2d\u5b9a\u6062\u5fa9\u70ba\u9810\u8a2d\u503c\u3002\u555f\u52d5\u5668\u7684\u9078\u64c7\u4fdd\u6301\u4e0d\u8b8a\u3002
+tool.Save Profiles|\u5b58\u6a94\u8a2d\u5b9a\u6a94
+tooldesc.Save Profiles|\u5efa\u7acb\u3001\u8907\u88fd\u3001\u91cd\u65b0\u547d\u540d\u6216\u9078\u64c7\u7368\u7acb\u7684\u5b58\u6a94\u548c\u5099\u4efd\u3002\u6309 F10 \u5207\u63db\u4e26\u91cd\u65b0\u555f\u52d5\u3002
+tool.Preview Launch|\u555f\u52d5\u9810\u89bd
+tooldesc.Preview Launch|\u555f\u52d5\u524d\u78ba\u8a8d\u6307\u4ee4\u3001\u5b58\u6a94\u8a2d\u5b9a\u6a94\u3001\u8a2d\u5b9a\u548c\u8986\u5beb\u9805\u76ee\u3002
+tool.Resume Previous Launch|\u6cbf\u7528\u4e0a\u6b21\u555f\u52d5\u8a2d\u5b9a
+tooldesc.Resume Previous Launch|\u50c5\u672c\u6b21\u4f7f\u7528\u4e0a\u6b21\u7684\u555f\u52d5\u8a2d\u5b9a\uff0c\u4fdd\u7559\u5df2\u5132\u5b58\u7684\u9078\u64c7\u3002
+tool.Export Bindings|\u532f\u51fa\u6309\u9375
+tooldesc.Export Bindings|\u5132\u5b58\u76ee\u524d\u9375\u76e4\u548c\u6ed1\u9f20\u8a2d\u5b9a\u7684\u53ef\u651c\u5f0f\u526f\u672c\u3002
+tool.Import Bindings|\u532f\u5165\u6309\u9375
+tooldesc.Import Bindings|\u9a57\u8b49\u8a2d\u5b9a\u6a94\u4e26\u5099\u4efd\u76ee\u524d\u6309\u9375\u5f8c\u518d\u53d6\u4ee3\u3002
+save.choose|\u70ba\u904a\u6232\u548c\u5099\u4efd\u9078\u64c7\u5b58\u6a94\u8a2d\u5b9a\u6a94\u3002
+save.name|\u5efa\u7acb\u3001\u8907\u88fd\u6216\u91cd\u65b0\u547d\u540d\u7684\u8a2d\u5b9a\u6a94\u540d\u7a31
+save.New|\u65b0\u589e
+save.Copy active|\u8907\u88fd\u76ee\u524d\u8a2d\u5b9a
+save.Rename|\u91cd\u65b0\u547d\u540d
+save.Select|\u9078\u64c7
+bindings.exists|\u8acb\u9078\u64c7\u65b0\u7684\u532f\u51fa\u6a94\u540d\u3002
+bindings.done|\u6309\u9375\u5df2\u5132\u5b58\u3002
+preview.play|\u555f\u52d5\u904a\u6232
 tool.Fix Shaders|\u4fee\u5fa9\u8457\u8272\u5668
 tool.Repair Pipelines|\u4fee\u5fa9\u7ba1\u7dda
 tooldesc.Repair Pipelines|\u50c5\u9694\u96e2\u9a45\u52d5\u7a0b\u5f0f\u5feb\u53d6\u4e2d\u640d\u58de\u7684\u6a94\u6848\u3002\u4fdd\u7559\u5df2\u8f49\u63db\u7684\u8457\u8272\u5668\u548c\u7ba1\u7dda\u6e05\u55ae\u3002
@@ -8747,6 +9104,25 @@ tool.Save Logs|\ub85c\uadf8 \uc800\uc7a5
 tooldesc.Save Logs|\ucd5c\uc2e0 \ub85c\uadf8\uc640 \uc124\uc815\uc744 \ubc14\ud0d5\ud654\uba74\uc758 zip \ud30c\uc77c \ud558\ub098\ub85c \ubb36\uc2b5\ub2c8\ub2e4. \ubc84\uadf8 \uc81c\ubcf4\uc6a9\uc785\ub2c8\ub2e4.
 tool.Reset Game Settings|\uac8c\uc784 \uc124\uc815 \ucd08\uae30\ud654
 tooldesc.Reset Game Settings|\uac8c\uc784 \ub0b4(F10) \uc124\uc815\uc744 \uae30\ubcf8\uac12\uc73c\ub85c \ub418\ub3cc\ub9bd\ub2c8\ub2e4. \ub7f0\ucc98\uc5d0\uc11c \uace0\ub978 \uc124\uc815\uc740 \uc720\uc9c0\ub429\ub2c8\ub2e4.
+tool.Save Profiles|\uc800\uc7a5 \ud504\ub85c\ud544
+tooldesc.Save Profiles|\ub3c5\ub9bd\ub41c \uc800\uc7a5 \ub370\uc774\ud130\uc640 \ubc31\uc5c5\uc744 \ub9cc\ub4e4\uace0 \ubcf5\uc0ac\ud558\uac70\ub098 \uc774\ub984\uc744 \ubc14\uafb8\uace0 \uc120\ud0dd\ud569\ub2c8\ub2e4. F10\uc5d0\uc11c \ubcc0\uacbd \ud6c4 \uc7ac\uc2dc\uc791\ud569\ub2c8\ub2e4.
+tool.Preview Launch|\uc2e4\ud589 \ubbf8\ub9ac \ubcf4\uae30
+tooldesc.Preview Launch|\uc2dc\uc791 \uc804\uc5d0 \uc2e4\ud589 \uba85\ub839, \ud504\ub85c\ud544, \uc124\uc815 \ubc0f \uc7ac\uc815\uc758 \ud56d\ubaa9\uc744 \ud655\uc778\ud569\ub2c8\ub2e4.
+tool.Resume Previous Launch|\uc774\uc804 \uc2e4\ud589 \uc124\uc815 \uc0ac\uc6a9
+tooldesc.Resume Previous Launch|\uc800\uc7a5\ub41c \uc124\uc815\uc744 \ubc14\uafb8\uc9c0 \uc54a\uace0 \ub9c8\uc9c0\ub9c9 \uc2e4\ud589 \uc124\uc815\uc744 \ud55c \ubc88 \uc0ac\uc6a9\ud569\ub2c8\ub2e4.
+tool.Export Bindings|\ud0a4 \uc124\uc815 \ub0b4\ubcf4\ub0b4\uae30
+tooldesc.Export Bindings|\ud604\uc7ac \ud0a4\ubcf4\ub4dc \ubc0f \ub9c8\uc6b0\uc2a4 \uc124\uc815\uc744 \ud30c\uc77c\ub85c \uc800\uc7a5\ud569\ub2c8\ub2e4.
+tool.Import Bindings|\ud0a4 \uc124\uc815 \uac00\uc838\uc624\uae30
+tooldesc.Import Bindings|\ud504\ub85c\ud544\uc744 \ud655\uc778\ud558\uace0 \uae30\uc874 \ud0a4 \uc124\uc815\uc744 \ubc31\uc5c5\ud55c \ud6c4 \uad50\uccb4\ud569\ub2c8\ub2e4.
+save.choose|\ud50c\ub808\uc774\uc640 \ubc31\uc5c5\uc5d0 \uc0ac\uc6a9\ud560 \ud504\ub85c\ud544\uc744 \uc120\ud0dd\ud558\uc138\uc694.
+save.name|\uc0c8 \ud504\ub85c\ud544, \ubcf5\uc0ac\ubcf8 \ub610\ub294 \ubcc0\uacbd\ud560 \uc774\ub984
+save.New|\uc0c8\ub85c \ub9cc\ub4e4\uae30
+save.Copy active|\ud604\uc7ac \ud504\ub85c\ud544 \ubcf5\uc0ac
+save.Rename|\uc774\ub984 \ubcc0\uacbd
+save.Select|\uc120\ud0dd
+bindings.exists|\ub0b4\ubcf4\ub0bc \ud30c\uc77c\uc758 \uc0c8 \uc774\ub984\uc744 \uc120\ud0dd\ud558\uc138\uc694.
+bindings.done|\ud0a4 \uc124\uc815\uc744 \uc800\uc7a5\ud588\uc2b5\ub2c8\ub2e4.
+preview.play|\uac8c\uc784 \uc2dc\uc791
 tool.Fix Shaders|\uc170\uc774\ub354 \ubcf5\uad6c
 tool.Repair Pipelines|\ud30c\uc774\ud504\ub77c\uc778 \ubcf5\uad6c
 tooldesc.Repair Pipelines|\ub4dc\ub77c\uc774\ubc84 \uce90\uc2dc\uc5d0\uc11c \uc190\uc0c1\ub41c \ud30c\uc77c\ub9cc \ubd84\ub9ac\ud569\ub2c8\ub2e4. \ubcc0\ud658\ub41c \uc170\uc774\ub354\uc640 \ubaa9\ub85d\uc740 \uc720\uc9c0\ud569\ub2c8\ub2e4.
@@ -9120,6 +9496,25 @@ tool.Save Logs|\u30ed\u30b0\u3092\u4fdd\u5b58
 tooldesc.Save Logs|\u6700\u65b0\u306e\u30ed\u30b0\u3068\u8a2d\u5b9a\u30921\u3064\u306e zip \u306b\u307e\u3068\u3081\u3066\u30c7\u30b9\u30af\u30c8\u30c3\u30d7\u306b\u7f6e\u304d\u307e\u3059\u3002\u30d0\u30b0\u5831\u544a\u7528\u3067\u3059\u3002
 tool.Reset Game Settings|\u30b2\u30fc\u30e0\u8a2d\u5b9a\u3092\u30ea\u30bb\u30c3\u30c8
 tooldesc.Reset Game Settings|\u30b2\u30fc\u30e0\u5185\uff08F10\uff09\u306e\u8a2d\u5b9a\u3092\u521d\u671f\u5024\u306b\u623b\u3057\u307e\u3059\u3002\u30e9\u30f3\u30c1\u30e3\u30fc\u3067\u306e\u9078\u629e\u306f\u305d\u306e\u307e\u307e\u6b8b\u308a\u307e\u3059\u3002
+tool.Save Profiles|\u30bb\u30fc\u30d6\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb
+tooldesc.Save Profiles|\u72ec\u7acb\u3057\u305f\u30bb\u30fc\u30d6\u3068\u30d0\u30c3\u30af\u30a2\u30c3\u30d7\u3092\u4f5c\u6210\u3001\u8907\u88fd\u3001\u6539\u540d\u3001\u9078\u629e\u3057\u307e\u3059\u3002F10 \u3067\u5207\u308a\u66ff\u3048\u3066\u518d\u8d77\u52d5\u3057\u307e\u3059\u3002
+tool.Preview Launch|\u8d77\u52d5\u5185\u5bb9\u306e\u78ba\u8a8d
+tooldesc.Preview Launch|\u8d77\u52d5\u524d\u306b\u30b3\u30de\u30f3\u30c9\u3001\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u3001\u8a2d\u5b9a\u3068\u4e0a\u66f8\u304d\u9805\u76ee\u3092\u78ba\u8a8d\u3057\u307e\u3059\u3002
+tool.Resume Previous Launch|\u524d\u56de\u306e\u8d77\u52d5\u8a2d\u5b9a\u3092\u4f7f\u7528
+tooldesc.Resume Previous Launch|\u4fdd\u5b58\u6e08\u307f\u306e\u8a2d\u5b9a\u3092\u5909\u3048\u305a\u306b\u524d\u56de\u306e\u8a2d\u5b9a\u3092\u4e00\u5ea6\u3060\u3051\u4f7f\u3044\u307e\u3059\u3002
+tool.Export Bindings|\u30ad\u30fc\u8a2d\u5b9a\u306e\u66f8\u304d\u51fa\u3057
+tooldesc.Export Bindings|\u73fe\u5728\u306e\u30ad\u30fc\u30dc\u30fc\u30c9\u3068\u30de\u30a6\u30b9\u306e\u8a2d\u5b9a\u3092\u30d5\u30a1\u30a4\u30eb\u306b\u4fdd\u5b58\u3057\u307e\u3059\u3002
+tool.Import Bindings|\u30ad\u30fc\u8a2d\u5b9a\u306e\u8aad\u307f\u8fbc\u307f
+tooldesc.Import Bindings|\u5185\u5bb9\u3092\u78ba\u8a8d\u3057\u3001\u73fe\u5728\u306e\u8a2d\u5b9a\u3092\u30d0\u30c3\u30af\u30a2\u30c3\u30d7\u3057\u3066\u304b\u3089\u7f6e\u304d\u63db\u3048\u307e\u3059\u3002
+save.choose|\u30d7\u30ec\u30a4\u3068\u30d0\u30c3\u30af\u30a2\u30c3\u30d7\u306b\u4f7f\u3046\u30d7\u30ed\u30d5\u30a1\u30a4\u30eb\u3092\u9078\u3073\u307e\u3059\u3002
+save.name|\u65b0\u898f\u4f5c\u6210\u3001\u8907\u88fd\u307e\u305f\u306f\u5909\u66f4\u5f8c\u306e\u540d\u524d
+save.New|\u65b0\u898f
+save.Copy active|\u4f7f\u7528\u4e2d\u306e\u8a2d\u5b9a\u3092\u8907\u88fd
+save.Rename|\u540d\u524d\u5909\u66f4
+save.Select|\u9078\u629e
+bindings.exists|\u66f8\u304d\u51fa\u3059\u30d5\u30a1\u30a4\u30eb\u306b\u65b0\u3057\u3044\u540d\u524d\u3092\u6307\u5b9a\u3057\u3066\u304f\u3060\u3055\u3044\u3002
+bindings.done|\u30ad\u30fc\u8a2d\u5b9a\u3092\u4fdd\u5b58\u3057\u307e\u3057\u305f\u3002
+preview.play|\u30b2\u30fc\u30e0\u3092\u8d77\u52d5
 tool.Fix Shaders|\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u4fee\u5fa9
 tool.Repair Pipelines|\u30d1\u30a4\u30d7\u30e9\u30a4\u30f3\u3092\u4fee\u5fa9
 tooldesc.Repair Pipelines|\u30c9\u30e9\u30a4\u30d0\u30fc\u30ad\u30e3\u30c3\u30b7\u30e5\u5185\u306e\u7834\u640d\u30d5\u30a1\u30a4\u30eb\u306e\u307f\u9694\u96e2\u3057\u3001\u5909\u63db\u6e08\u307f\u30b7\u30a7\u30fc\u30c0\u30fc\u3068\u4e00\u89a7\u3092\u4fdd\u6301\u3057\u307e\u3059\u3002
@@ -9494,6 +9889,25 @@ tool.Save Logs|\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u043b\u04
 tooldesc.Save Logs|\u0421\u043a\u043b\u0430\u0434\u044b\u0432\u0430\u0435\u0442 \u0441\u0432\u0435\u0436\u0438\u0435 \u043b\u043e\u0433\u0438 \u0438 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0432 \u043e\u0434\u0438\u043d zip \u043d\u0430 \u0440\u0430\u0431\u043e\u0447\u0435\u043c \u0441\u0442\u043e\u043b\u0435 \u2014 \u0434\u043b\u044f \u0431\u0430\u0433-\u0440\u0435\u043f\u043e\u0440\u0442\u0430.
 tool.Reset Game Settings|\u0421\u0431\u0440\u043e\u0441 \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043a \u0438\u0433\u0440\u044b
 tooldesc.Reset Game Settings|\u0412\u043e\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442 \u0432\u043d\u0443\u0442\u0440\u0438\u0438\u0433\u0440\u043e\u0432\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 (F10) \u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e. \u0412\u044b\u0431\u043e\u0440 \u0432 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0435 \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u0442\u0441\u044f.
+tool.Save Profiles|\u041f\u0440\u043e\u0444\u0438\u043b\u0438 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0439
+tooldesc.Save Profiles|\u0421\u043e\u0437\u0434\u0430\u0432\u0430\u0439\u0442\u0435, \u043a\u043e\u043f\u0438\u0440\u0443\u0439\u0442\u0435, \u043f\u0435\u0440\u0435\u0438\u043c\u0435\u043d\u043e\u0432\u044b\u0432\u0430\u0439\u0442\u0435 \u0438 \u0432\u044b\u0431\u0438\u0440\u0430\u0439\u0442\u0435 \u043f\u0440\u043e\u0444\u0438\u043b\u0438 \u0441 \u043e\u0442\u0434\u0435\u043b\u044c\u043d\u044b\u043c\u0438 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u044f\u043c\u0438 \u0438 \u0440\u0435\u0437\u0435\u0440\u0432\u043d\u044b\u043c\u0438 \u043a\u043e\u043f\u0438\u044f\u043c\u0438. \u0421\u043c\u0435\u043d\u0430 \u0447\u0435\u0440\u0435\u0437 F10 \u0442\u0440\u0435\u0431\u0443\u0435\u0442 \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a\u0430.
+tool.Preview Launch|\u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u044b \u0437\u0430\u043f\u0443\u0441\u043a\u0430
+tooldesc.Preview Launch|\u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u043a\u043e\u043c\u0430\u043d\u0434\u0443, \u043f\u0440\u043e\u0444\u0438\u043b\u044c, \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0438 \u043f\u0435\u0440\u0435\u043e\u043f\u0440\u0435\u0434\u0435\u043b\u0435\u043d\u0438\u044f \u043f\u0435\u0440\u0435\u0434 \u0437\u0430\u043f\u0443\u0441\u043a\u043e\u043c.
+tool.Resume Previous Launch|\u041f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u044c \u043f\u0440\u043e\u0448\u043b\u044b\u0439 \u0437\u0430\u043f\u0443\u0441\u043a
+tooldesc.Resume Previous Launch|\u041f\u0440\u0438\u043c\u0435\u043d\u0438\u0442\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u043f\u0440\u043e\u0448\u043b\u043e\u0433\u043e \u0437\u0430\u043f\u0443\u0441\u043a\u0430 \u043e\u0434\u0438\u043d \u0440\u0430\u0437, \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0432 \u0442\u0435\u043a\u0443\u0449\u0438\u0435 \u043f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u044b.
+tool.Export Bindings|\u042d\u043a\u0441\u043f\u043e\u0440\u0442 \u043a\u043b\u0430\u0432\u0438\u0448
+tooldesc.Export Bindings|\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u044b \u0438 \u043c\u044b\u0448\u0438 \u0432 \u043e\u0442\u0434\u0435\u043b\u044c\u043d\u044b\u0439 \u0444\u0430\u0439\u043b.
+tool.Import Bindings|\u0418\u043c\u043f\u043e\u0440\u0442 \u043a\u043b\u0430\u0432\u0438\u0448
+tooldesc.Import Bindings|\u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u043f\u0440\u043e\u0444\u0438\u043b\u044c \u0438 \u0441\u043e\u0437\u0434\u0430\u0439\u0442\u0435 \u0440\u0435\u0437\u0435\u0440\u0432\u043d\u0443\u044e \u043a\u043e\u043f\u0438\u044e \u043f\u0435\u0440\u0435\u0434 \u0437\u0430\u043c\u0435\u043d\u043e\u0439 \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043a \u0443\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u044f.
+save.choose|\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043f\u0440\u043e\u0444\u0438\u043b\u044c \u0434\u043b\u044f \u0438\u0433\u0440\u044b \u0438 \u0440\u0435\u0437\u0435\u0440\u0432\u043d\u044b\u0445 \u043a\u043e\u043f\u0438\u0439.
+save.name|\u0418\u043c\u044f \u043d\u043e\u0432\u043e\u0433\u043e \u043f\u0440\u043e\u0444\u0438\u043b\u044f, \u043a\u043e\u043f\u0438\u0438 \u0438\u043b\u0438 \u043d\u043e\u0432\u043e\u0435 \u0438\u043c\u044f \u0432\u044b\u0431\u0440\u0430\u043d\u043d\u043e\u0433\u043e \u043f\u0440\u043e\u0444\u0438\u043b\u044f
+save.New|\u0421\u043e\u0437\u0434\u0430\u0442\u044c
+save.Copy active|\u041a\u043e\u043f\u0438\u044f \u0430\u043a\u0442\u0438\u0432\u043d\u043e\u0433\u043e
+save.Rename|\u041f\u0435\u0440\u0435\u0438\u043c\u0435\u043d\u043e\u0432\u0430\u0442\u044c
+save.Select|\u0412\u044b\u0431\u0440\u0430\u0442\u044c
+bindings.exists|\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043d\u043e\u0432\u043e\u0435 \u0438\u043c\u044f \u0444\u0430\u0439\u043b\u0430 \u0434\u043b\u044f \u044d\u043a\u0441\u043f\u043e\u0440\u0442\u0430.
+bindings.done|\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0443\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u044f \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u044b.
+preview.play|\u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u044c \u0438\u0433\u0440\u0443
 tool.Fix Shaders|\u0418\u0441\u043f\u0440\u0430\u0432\u0438\u0442\u044c \u0448\u0435\u0439\u0434\u0435\u0440\u044b
 tool.Repair Pipelines|\u0412\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c \u043a\u043e\u043d\u0432\u0435\u0439\u0435\u0440\u044b
 tooldesc.Repair Pipelines|\u0418\u0437\u043e\u043b\u0438\u0440\u0443\u0435\u0442 \u0442\u043e\u043b\u044c\u043a\u043e \u043f\u043e\u0432\u0440\u0435\u0436\u0434\u0451\u043d\u043d\u044b\u0435 \u0444\u0430\u0439\u043b\u044b \u043a\u044d\u0448\u0430 \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u0430. \u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442 \u043f\u0435\u0440\u0435\u0432\u0435\u0434\u0451\u043d\u043d\u044b\u0435 \u0448\u0435\u0439\u0434\u0435\u0440\u044b \u0438 \u0441\u043f\u0438\u0441\u043a\u0438 \u043a\u043e\u043d\u0432\u0435\u0439\u0435\u0440\u043e\u0432.
@@ -9867,6 +10281,25 @@ tool.Save Logs|Logs speichern
 tooldesc.Save Logs|Packt die neuesten Logs und Einstellungen in eine zip auf deinem Desktop, f\u00fcr einen Bugreport.
 tool.Reset Game Settings|Spiel zur\u00fccksetzen
 tooldesc.Reset Game Settings|Setzt die Einstellungen im Spiel (F10) auf Standard zur\u00fcck. Die Auswahl im Launcher bleibt.
+tool.Save Profiles|Spielstandprofile
+tooldesc.Save Profiles|Unabh\u00e4ngige Spielst\u00e4nde und Sicherungen erstellen, kopieren, umbenennen oder w\u00e4hlen. Wechsel per F10 mit Neustart.
+tool.Preview Launch|Startvorschau
+tooldesc.Preview Launch|Befehl, Profil, Einstellungen und \u00dcberschreibungen vor dem Start pr\u00fcfen.
+tool.Resume Previous Launch|Letzten Start wiederholen
+tooldesc.Resume Previous Launch|Die letzten Startoptionen einmalig verwenden. Gespeicherte Einstellungen bleiben erhalten.
+tool.Export Bindings|Tasten exportieren
+tooldesc.Export Bindings|Aktuelle Maus- und Tastaturbelegung in einer Datei speichern.
+tool.Import Bindings|Tasten importieren
+tooldesc.Import Bindings|Profil pr\u00fcfen und die bisherige Belegung vor dem Ersetzen sichern.
+save.choose|Profil f\u00fcr Spiel und Sicherungen ausw\u00e4hlen.
+save.name|Name f\u00fcr ein neues Profil, eine Kopie oder zum Umbenennen
+save.New|Neu
+save.Copy active|Aktives kopieren
+save.Rename|Umbenennen
+save.Select|W\u00e4hlen
+bindings.exists|Neuen Dateinamen f\u00fcr den Export w\u00e4hlen.
+bindings.done|Belegung gespeichert.
+preview.play|Spiel starten
 tool.Fix Shaders|Shader reparieren
 tool.Repair Pipelines|Pipelines reparieren
 tooldesc.Repair Pipelines|Isoliert nur defekte Dateien im Treibercache. \u00dcbersetzte Shader und Listen bleiben erhalten.
@@ -10225,6 +10658,25 @@ tool.Save Logs|G\u00fcnl\u00fckleri Kaydet
 tooldesc.Save Logs|En yeni g\u00fcnl\u00fckleri ve ayarlar\u0131, hata bildirimi i\u00e7in masa\u00fcst\u00fcnde tek bir zip'e koyar.
 tool.Reset Game Settings|Oyun Ayar\u0131n\u0131 S\u0131f\u0131rla
 tooldesc.Reset Game Settings|Oyun i\u00e7i (F10) ayarlar\u0131 varsay\u0131lana d\u00f6nd\u00fcr\u00fcr. Ba\u015flat\u0131c\u0131 se\u00e7imlerin kal\u0131r.
+tool.Save Profiles|Kay\u0131t Profilleri
+tooldesc.Save Profiles|Ayr\u0131 kay\u0131t ve yedek profilleri olu\u015fturun, kopyalay\u0131n, yeniden adland\u0131r\u0131n veya se\u00e7in. F10 ile de\u011fi\u015ftirip yeniden ba\u015flat\u0131n.
+tool.Preview Launch|Ba\u015flatma \u00d6nizlemesi
+tooldesc.Preview Launch|Ba\u015flatmadan \u00f6nce komutu, profili, ayarlar\u0131 ve ge\u00e7ersiz k\u0131lmalar\u0131 inceleyin.
+tool.Resume Previous Launch|\u00d6nceki Ba\u015flatmay\u0131 Yinele
+tooldesc.Resume Previous Launch|Kay\u0131tl\u0131 ayarlar\u0131 de\u011fi\u015ftirmeden son ba\u015flatma ayarlar\u0131n\u0131 bir kez kullan\u0131n.
+tool.Export Bindings|Tu\u015flar\u0131 D\u0131\u015fa Aktar
+tooldesc.Export Bindings|Fare ve klavye ayarlar\u0131n\u0131n ta\u015f\u0131nabilir bir kopyas\u0131n\u0131 kaydedin.
+tool.Import Bindings|Tu\u015flar\u0131 \u0130\u00e7e Aktar
+tooldesc.Import Bindings|Profili do\u011frulay\u0131n ve de\u011fi\u015ftirmeden \u00f6nce tu\u015f ayarlar\u0131n\u0131z\u0131 yedekleyin.
+save.choose|Oyun ve yedekler i\u00e7in bir kay\u0131t profili se\u00e7in.
+save.name|Yeni profil, kopya veya yeniden adland\u0131rma i\u00e7in ad
+save.New|Yeni
+save.Copy active|Etkin olan\u0131 kopyala
+save.Rename|Ad\u0131 de\u011fi\u015ftir
+save.Select|Se\u00e7
+bindings.exists|D\u0131\u015fa aktarmak i\u00e7in yeni bir dosya ad\u0131 se\u00e7in.
+bindings.done|Tu\u015f ayarlar\u0131 kaydedildi.
+preview.play|Oyunu ba\u015flat
 tool.Fix Shaders|Shader'lar\u0131 Onar
 tool.Repair Pipelines|\u0130\u015flem hatlar\u0131n\u0131 onar
 tooldesc.Repair Pipelines|S\u00fcr\u00fcc\u00fc \u00f6nbelle\u011findeki bozuk dosyalar\u0131 ay\u0131r\u0131r. \u00c7evrilen g\u00f6lgelendiriciler ve listeler korunur.
@@ -14434,6 +14886,9 @@ function Set-StatusLine {
     $tail = if ($off.Count) { '  (' + ($off -join ', ') + ')' } else { '' }
     $ct = if ($script:cacheText -eq 'measuring...') { TL 'ui.cacheMeasuring' 'measuring...' } elseif ($script:cacheText -eq 'unknown') { TL 'ui.unknown' 'unknown' } else { $script:cacheText }
     $uiCacheLbl.Text = (TL 'ui.statusLine' "Shader cache  {0}`nActive mods  {1}  ({2} in mods\, {3} scripts){4}") -f $ct, ($dll + $lua), $dll, $lua, $tail
+    if ($script:ActiveIdentity -and $script:ActiveIdentity -ne 'default') {
+        $uiCacheLbl.Text += "`n" + (TL 'tool.Save Profiles' 'Save Profiles') + "  $script:IdentityName"
+    }
 }
 # Count both kinds of mods once per scan. Apply the current toggles when displaying the counts.
 function Update-Status($force) {
@@ -15509,6 +15964,102 @@ function Get-ToolGroup([string]$name) {
     $script:uiToolGroups[$name] = $grid
     $grid
 }
+function Show-IdentityPicker {
+    if (Get-Process jaxe,jaxe-rx6000 -ErrorAction SilentlyContinue) {
+        Show-Msg (TL 'msg.repairBusy' 'Close the game and shader compiler first.') | Out-Null
+        return
+    }
+    Set-SaveIdentity (Get-ActiveIdentity)
+    $dlg = New-UiDialog (TL 'tool.Save Profiles' 'Save Profiles') 730
+    $stack = New-Stack
+    $list = New-Object Windows.Controls.ComboBox
+    $list.DisplayMemberPath = 'Name'
+    $list.ItemsSource = @(Get-SaveIdentities)
+    $list.SelectedValuePath = 'Id'
+    $list.SelectedValue = Get-ActiveIdentity
+    $list.Margin = '0,8,0,14'
+    $name = New-Object Windows.Controls.TextBox
+    $name.MaxLength = 24
+    $name.Margin = '0,8,0,12'
+    $msg = New-Tb '' 12.5 'BadBrush' -Wrap
+    [void](Add-Kids $stack @(
+        (New-Tb (TL 'save.choose' 'Choose a profile for Play and save backups.') 13 'TextBrush' -Wrap),
+        $list,
+        (New-Tb (TL 'save.name' 'Name for a new profile, a copy of the active saves, or a rename') 13 'TextBrush' -Wrap),
+        $name, $msg))
+    [void]$dlg.Body.Children.Add($stack)
+    $dlg.Win.Tag = @{List=$list; Name=$name; Msg=$msg}
+    foreach ($action in 'New','Copy active','Rename','Select') {
+        $style = if ($action -eq 'Select') { 'BtnAccent' } else { 'Btn' }
+        $button = Add-DialogButton $dlg (TL "save.$action" $action) $style {
+            $w = [Windows.Window]::GetWindow($this)
+            $parts = $w.Tag
+            $id = $parts.List.SelectedValue
+            try {
+                switch ($this.Tag) {
+                    'New' { $id = New-SaveIdentity $parts.Name.Text }
+                    'Copy active' { $id = New-SaveIdentity $parts.Name.Text -CopyCurrent }
+                    'Rename' { $id = New-SaveIdentity $parts.Name.Text -RenameId $id }
+                }
+                Set-SaveIdentity $id -Persist
+                $w.Close()
+                Set-StatusLine
+            } catch { $parts.Msg.Text = $_.Exception.Message }
+        }
+        $button.Tag = $action
+    }
+    [void]$dlg.Win.ShowDialog()
+}
+
+function Start-ReviewedPlay([switch]$Replay) {
+    if ($script:gameRunning -or $script:bgBusy) { return }
+    Read-Form
+    try {
+        $started = Start-Game $s $hw -Review -Replay:$Replay | Where-Object { $_ -is [Diagnostics.Process] } | Select-Object -Last 1
+        if ($started) {
+            $script:playProcess = $started
+            $script:restartPids = @()
+            Update-GameRunning
+        }
+    } catch { Show-Msg $_.Exception.Message 'OK' 'Warning' | Out-Null }
+}
+
+function Invoke-BindingTransfer([switch]$Import) {
+    if (Get-Process jaxe,jaxe-rx6000 -ErrorAction SilentlyContinue) {
+        Show-Msg (TL 'msg.repairBusy' 'Close the game and shader compiler first.') | Out-Null
+        return
+    }
+    Read-Form
+    if ($Import) { $picker = New-Object Microsoft.Win32.OpenFileDialog }
+    else { $picker = New-Object Microsoft.Win32.SaveFileDialog }
+    $picker.Filter = 'Bindings (*.ini)|*.ini'
+    if (!$picker.ShowDialog()) { return }
+    if (!$Import -and [IO.File]::Exists($picker.FileName)) {
+        Show-Msg (TL 'bindings.exists' 'Choose a new file name for the export.') | Out-Null
+        return
+    }
+    try {
+        $mode = if ($Import) { '--import ' } else { '' }
+        $info = [Diagnostics.ProcessStartInfo]::new($ExeMain, ('bindings ' + $mode + '"' + $picker.FileName + '"'))
+        $info.WorkingDirectory = $Root
+        $info.UseShellExecute = $false
+        $info.CreateNoWindow = $true
+        $info.RedirectStandardError = $true
+        $info.RedirectStandardOutput = $true
+        $info.EnvironmentVariables.Remove('JAXE_MNK_BINDINGS')
+        $custom = (Get-Launch $hw $s).Env.JAXE_MNK_BINDINGS
+        if ($custom) { $info.EnvironmentVariables['JAXE_MNK_BINDINGS'] = $custom }
+        $process = [Diagnostics.Process]::Start($info)
+        try {
+            $errors = $process.StandardError.ReadToEndAsync()
+            $output = $process.StandardOutput.ReadToEnd()
+            $process.WaitForExit()
+            if ($process.ExitCode) { throw $errors.Result }
+            Show-Msg ((TL 'bindings.done' 'Bindings saved.') + [Environment]::NewLine + $output) | Out-Null
+        } finally { $process.Dispose() }
+    } catch { Show-Msg $_.Exception.Message 'OK' 'Warning' | Out-Null }
+}
+
 function Add-Tool([string]$group, [string]$glyph, [string]$caption, [string]$desc, [scriptblock]$action) {
     $grid = Get-ToolGroup $group
     $b = New-Object Windows.Controls.Button; $b.Style = Sty 'TCard'; $b.Margin = '7'; $b.Tag = $action
@@ -15525,6 +16076,12 @@ function Add-Tool([string]$group, [string]$glyph, [string]$caption, [string]$des
     $b.Add_Click({ & $this.Tag })
     [void]$grid.Children.Add($b)
 }
+Add-Tool 'Saves' 'E77B' 'Save Profiles' 'Create, copy, rename or select independent saves and backups. Switch from F10 with a restart.' { Show-IdentityPicker }
+Add-Tool 'Settings' 'E890' 'Preview Launch' 'Review the exact game command, save profile, settings and overrides after setup. Confirm to start.' { Start-ReviewedPlay }
+Add-Tool 'Settings' 'E777' 'Resume Previous Launch' 'Review and reuse the last Play configuration once. Your saved choices stay unchanged.' { Start-ReviewedPlay -Replay }
+Add-Tool 'Settings' 'E898' 'Export Bindings' 'Save a portable copy of the active mouse and keyboard controls.' { Invoke-BindingTransfer }
+Add-Tool 'Settings' 'E8B5' 'Import Bindings' 'Validate the profile and back up your controls before replacing them.' { Invoke-BindingTransfer -Import }
+
 Add-Tool 'Shaders' 'E945' 'Compile Shaders' "Prepare known shaders before playing to reduce stutter. The game still loads the cache at startup and may compile new shaders during play." { Read-Form; Save-Settings $s; Start-Compile; Update-Status $true }
 Add-Tool 'Shaders' 'E73E' 'Repair Pipelines' "Check driver cache entries and set aside only damaged files. Keep translated shaders and pipeline lists." { Repair-Pipelines }
 Add-Tool 'Shaders' 'E90F' 'Fix Shaders' "Move the shader cache aside if graphics look wrong or the game crashes on load. The game rebuilds the cache as needed." { Reset-Shaders; Update-Status $true }
@@ -16272,6 +16829,10 @@ function Update-GameRunning {
     $on = [bool]$p
     $changed = ($on -ne $script:gameRunning)
     $script:gameRunning = $on
+    if ($changed -and $script:IdentityHome) {
+        # A separate -NoGui restart from F10 may have switched profiles.
+        try { Set-SaveIdentity (Get-ActiveIdentity); Set-StatusLine } catch { Write-Warning $_ }
+    }
     # An immediate replay must neither drop an unfinished check nor give
     # that check a new game's crash record. Keep the oldest check first.
     if ($ended -or (!$on -and $changed)) {

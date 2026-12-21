@@ -163,6 +163,13 @@ enum Command {
     /// Prepare the disk cache for known shader pipelines without starting the game.
     /// The game loads cached pipelines and can compile new ones during play.
     Precompile,
+    /// Save a portable controls profile or import one with a backup. Close the game first.
+    Bindings {
+        /// Read this file into the active bindings instead of exporting.
+        #[arg(long)]
+        import: bool,
+        file: PathBuf,
+    },
     /// Check cached driver pipelines offline. Close the game first.
     RepairPipelines {
         /// Rename damaged entries to .damaged for rebuilding on next use.
@@ -299,6 +306,14 @@ fn main() -> Result<()> {
         }
         Command::Config => show_config(),
         Command::ZipLogs => ziplogs::run(),
+        Command::Bindings { import, file } => {
+            let backup = jaxe_hle::modules::gameinput::mnk::transfer_profile(&file, import)
+                .map_err(anyhow::Error::msg)?;
+            if let Some(path) = backup {
+                println!("Previous bindings saved to {}", path.display());
+            }
+            Ok(())
+        }
         Command::RepairPipelines { apply } => {
             let dir = jaxe_core::Config::load()?.cache_subdir("pipelines")?;
             let report = jaxe_gpu::pipeline::repair_pipelines(&dir, apply)?;

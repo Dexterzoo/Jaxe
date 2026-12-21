@@ -120,7 +120,8 @@ pub const VRAM_BAR: u32 = 1 << 16;
 pub const PAD: u32 = 1 << 17;
 pub const CPU_TEMP: u32 = 1 << 18;
 pub const CLOCKS: u32 = 1 << 19;
-pub const ALL_ITEMS: u32 = (1 << 20) - 1;
+pub const PRESSURE_HISTORY: u32 = 1 << 20;
+pub const ALL_ITEMS: u32 = (1 << 21) - 1;
 
 /// Each part: its key (in hud.ini and the translations' `menu.hud.item.<key>`), its bit, and whether only the
 /// full panel has it. In the HUD tab's order.
@@ -137,6 +138,7 @@ pub const ITEMS: &[(&str, u32, bool)] = &[
     ("ram", RAM, false),
     ("vram", VRAM, false),
     ("vram_bar", VRAM_BAR, false),
+    ("pressure_history", PRESSURE_HISTORY, true),
     ("pools", POOLS, true),
     ("errors", ERRORS, false),
     ("pad", PAD, false),
@@ -284,6 +286,7 @@ mod sampler {
         refreshed: Option<Instant>,
         /// The presents' count at the last refreshes, oldest first.
         presents: VecDeque<(Instant, u64)>,
+        pressure: Pressure,
     }
 
     static SAMPLER: Mutex<Option<Sampler>> = Mutex::new(None);
@@ -313,6 +316,7 @@ mod sampler {
                 minute_ms: 0.0,
                 refreshed: None,
                 presents: VecDeque::with_capacity(PRESENT_SAMPLES + 1),
+                pressure: Pressure::default(),
             });
         }
         let s = held.as_mut().expect("made above");
@@ -968,6 +972,72 @@ mod sampler {
         }
     }
 
+    #[derive(Default)]
+    struct Pressure {
+        previous: Option<(u32, u32)>,
+        samples: VecDeque<(u8, u8)>,
+    }
+
+    impl Pressure {
+        // One sample per full-panel refresh (500 ms), no per-frame queries.
+        fn record(&mut self, used: u64, budget: u64, demand: (u32, u32)) -> (u32, u32) {
+            let previous = self.previous.replace(demand).unwrap_or(demand);
+            let total = demand.0.wrapping_sub(previous.0);
+            let pending = demand.1.wrapping_sub(previous.1).min(total);
+            let height = |n: u64, d: u64| (n.saturating_mul(255) / d.max(1)).min(255) as u8;
+            if self.samples.len() == 120 {
+                self.samples.pop_front();
+            }
+            self.samples
+                .push_back((height(used, budget), height(pending.into(), total.into())));
+            (pending, total)
+        }
+
+        fn rows(&mut self, rows: &mut Vec<Row>, used: u64, budget: u64) {
+            let (pending, total) = self.record(used, budget, crate::frame_trace::demand());
+            for (vram, label, value) in [
+                (
+                    true,
+                    "VRAM / budget",
+                    format!("{:.1}/{:.1} GB", gb(used), gb(budget)),
+                ),
+                (false, "I/O pending at poll", format!("{pending}/{total}")),
+            ] {
+                rows.push(line(label, value, Tone::Value));
+                let bars = self
+                    .samples
+                    .iter()
+                    .map(|&(mem, io)| {
+                        let h = if vram { mem } else { io };
+                        let high = if vram { h >= 230 } else { h > 0 };
+                        (h, Tone::Rgb(if high { PINK } else { WHITE }))
+                    })
+                    .collect();
+                rows.push(Row {
+                    band: Band::Bars(bars),
+                    spans: Vec::new(),
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn pressure_history_caps_at_one_minute_and_plots_interval_deltas() {
+        let mut history = Pressure::default();
+        assert_eq!(history.record(4, 8, (100, 10)), (0, 0));
+        assert_eq!(history.record(9, 8, (104, 11)), (1, 4));
+        assert_eq!(history.samples.back(), Some(&(255, 63)));
+        for _ in 0..125 {
+            history.record(4, 8, (104, 11));
+        }
+        assert_eq!(history.samples.len(), 120);
+        assert_eq!(history.samples.front(), Some(&(127, 0)));
+        let mut rows = Vec::new();
+        history.rows(&mut rows, 4, 8);
+        assert_eq!(rows.len(), 4);
+        assert!(matches!(&rows[1].band,Band::Bars(data) if data.len()==120));
+    }
+
     impl Sampler {
         /// The last minute's stutters: frames longer than twice the minute's median frame and at least 4 ms over
         /// it (a hitch a player sees, not the spread of a steady rate); their count and their share of the
@@ -1096,7 +1166,7 @@ mod sampler {
             })
         }
 
-        fn panel(&self) -> Panel {
+        fn panel(&mut self) -> Panel {
             // The title's frames: the last second's rate, large, and its
             // frame time; after the rate, in brackets, what the swap chain
             // was given while frame generation runs.
@@ -1357,6 +1427,11 @@ mod sampler {
                 }
                 if on(VRAM) && let Some(status) = crate::cardmem::auto::status() {
                     rows.push(line("Memory auto", status, Tone::Value));
+                }
+                if on(super::PRESSURE_HISTORY) {
+                    self.pressure.rows(&mut rows, g[0][1], g[0][0]);
+                } else {
+                    self.pressure = Pressure::default();
                 }
                 if on(VRAM_BAR) || on(POOLS) {
                     memory(&mut rows, g[0][0], g[0][1], on(VRAM_BAR), on(POOLS));
