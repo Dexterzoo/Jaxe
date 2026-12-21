@@ -2421,8 +2421,9 @@ $script:viseNote = ''
 # painting (the Play button is off meanwhile, so the click cannot come twice). $null when it failed or ran out of time.
 function Invoke-Background([scriptblock]$work, [object[]]$workArgs, [int]$limitS, [switch]$DelayBusy, [string[]]$Functions) {
     $ps = $null
-    # Nothing is started from a window that is closing (a second wait of one Play, after the first was given up).
-    if ($script:closing) { return $null }
+    # Nothing is started from a window that is closing (a second wait of one Play, after the first was given up),
+    # or while shaders compile (its end would also turn Play back on).
+    if ($script:closing -or $script:compiling) { return $null }
     $busy = ($script:play -and $script:play.Enabled)
     $alreadyWaiting = $script:f -and $script:f.UseWaitCursor
     $script:bgBusy = $true
@@ -6942,6 +6943,53 @@ function Get-LaunchDiagnosis([string]$tail, [string]$commitPrefix = '') {
 }
 
 # Prepare known pipelines on disk using the same settings and cache as Play.
+# Tools that only read or open something, and so can be used while shaders compile.
+$CompileSafeTools = 'Export Bindings', 'Export Settings', 'Create Desktop Shortcut', 'Copy Launch Info', 'Open Mods Folder', 'Open VISE Scripts Folder', 'Open AMD-NR Folder', 'AMD Fluid Motion Frames', 'Open Logs', 'Send Feedback'
+$script:compileTools = New-Object Collections.ArrayList   # The other tools' buttons.
+function Set-CompileBar([bool]$on) {
+    $script:compiling = $on
+    if ($on) {
+        $uiCompileSub.Text = '...'
+        $uiCompileDone.Width = New-Object Windows.GridLength 0, 'Star'; $uiCompileLeft.Width = New-Object Windows.GridLength 1, 'Star'
+        $script:compileOff = @(@($uiVersionsBtn, $uiUpdBtn, $uiPlayBtn, $uiHeroGo, $gb, $autoBtn, $tuneBtn, $pageBtn, $benchBtn, $nrPopupBtn,
+            $script:nrDlSuiteBtn, $script:nrDlMochiBtn, $script:nrDlXessBtn, $script:nrDlLchBtn) +
+            @($script:compileTools) | Where-Object { $_ -and $_.IsEnabled })
+        foreach ($c in $script:compileOff) { $c.IsEnabled = $false }
+        $uiCompileBar.Visibility = 'Visible'
+    } else {
+        foreach ($c in $script:compileOff) { $c.IsEnabled = $true }
+        $script:compileOff = @()
+        $uiCompileBar.Visibility = 'Collapsed'
+    }
+}
+# Runs the window normally until the compiler ends or the launcher closes.
+function Wait-CompileInline($process, [string]$log) {
+    $script:compileWait = @{ Process = $process; Log = $log; Frame = (New-Object Windows.Threading.DispatcherFrame) }
+    $timer = New-Object Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(250)
+    $timer.Add_Tick({
+        $w = $script:compileWait
+        if ($script:closing -or $w.Process.HasExited) { $w.Frame.Continue = $false; return }
+        $line = Get-Content -LiteralPath $w.Log -Tail 1 -ErrorAction SilentlyContinue
+        if ($line -notmatch '^precompile: (.+)$') { return }
+        $uiCompileSub.Text = $Matches[1]
+        if ($line -match '(\d+) / (\d+)' -and [double]$Matches[2] -gt 0) {
+            $part = [math]::Min([double]1, [double]$Matches[1] / [double]$Matches[2])
+            $uiCompileDone.Width = New-Object Windows.GridLength $part, 'Star'
+            $uiCompileLeft.Width = New-Object Windows.GridLength (1 - $part), 'Star'
+        }
+    })
+    try {
+        Set-CompileBar $true
+        $timer.Start()
+        [Windows.Threading.Dispatcher]::PushFrame($script:compileWait.Frame)
+    } finally {
+        $timer.Stop()
+        Set-CompileBar $false
+        $script:compileWait = $null
+    }
+}
+
 function Start-Compile {
     # The launcher's own GPU check uses jaxe.exe too.
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue |
@@ -6999,14 +7047,18 @@ function Start-Compile {
     # (The compile is a jaxe.exe too: the window's 'game running' look leaves this one out.)
     $script:compilePid = $p.Id
     $progress = $redirect.Count -and $script:uiBusy
+    # The compiler took its switches when it started. Later edits cannot reach it, so the settings stay usable: a bar
+    # above Play shows the progress, and only what needs the engine, its files or the cache is off meanwhile.
+    $inline = $progress -and $script:uiCompileBar
     try {
         [void]$p.Handle
-        if ($progress) {
+        if ($inline) { Wait-CompileInline $p "$prefix.log" }
+        elseif ($progress) {
             Set-UiBusy $true (TL 'tool.Compile Shaders' 'Compile Shaders') '...'
             $next = [DateTime]::MinValue
         }
         if ($busy) { $script:play.Enabled = $false }
-        if ($script:f) { $script:f.UseWaitCursor = $true }
+        if ($script:f -and !$inline) { $script:f.UseWaitCursor = $true }
         while (-not $p.HasExited) {
             if ($script:closing) { return }
             if ($progress -and [DateTime]::UtcNow -ge $next) {
@@ -7031,8 +7083,8 @@ function Start-Compile {
     } finally {
         $p.Dispose()
         $script:compilePid = $null
-        if ($progress) { Set-UiBusy $false }
-        if ($script:f) { $script:f.UseWaitCursor = $false }
+        if ($progress -and !$inline) { Set-UiBusy $false }
+        if ($script:f -and !$inline) { $script:f.UseWaitCursor = $false }
         if ($busy) { $script:play.Enabled = $true }
         $script:bgBusy = $false
         $script:compilePid = $null
@@ -12257,6 +12309,9 @@ lbl.DirectPieces|Do\u011frudan geometri aktar\u0131m\u0131
 help.DirectPieces|Deneyseldir. M\u00fcmk\u00fcn oldu\u011funda geometri verilerini do\u011frudan video belle\u011fine yazar. VRAM kullan\u0131m\u0131n\u0131 art\u0131rabilir.
 lbl.DiscordPresence|Discord etkinlik durumu
 help.DiscordPresence|Ba\u015flat\u0131c\u0131da oldu\u011funu veya ne kadar s\u00fcredir oynad\u0131\u011f\u0131n\u0131 Discord'da g\u00f6sterir. Bu bilgisayarda Discord a\u00e7\u0131k olmal\u0131d\u0131r. Kapal\u0131yken ba\u015flat\u0131c\u0131 Discord'a ba\u011flanmaz.
+ui.compileTitle|G\u00f6lgelendiriciler derleniyor
+ui.compileNote|\u015eimdi de\u011fi\u015ftirdi\u011finiz ayarlar bir sonraki ba\u015flatmada uygulan\u0131r.
+ui.compileLater|Bir sonraki ba\u015flatma i\u00e7in kaydedildi. \u0130ndirme, g\u00f6lgelendiriciler bitince ba\u015flayabilir.
 lbl.GhostStrength|Mercek yans\u0131mas\u0131 \u015fiddeti
 help.GhostStrength|Mercekteki soluk yans\u0131malar\u0131 ayarlar. %0 yans\u0131malar\u0131 kald\u0131r\u0131r, %100 \u00f6zg\u00fcn g\u00f6r\u00fcn\u00fcm\u00fc korur.
 lbl.HeatHaze|S\u0131cak hava dalgalanmas\u0131
@@ -14888,6 +14943,19 @@ $uiWinXaml = @'
     <Border x:Name="Dock" Grid.Column="1" Grid.Row="2" Margin="26,16,26,22" CornerRadius="20" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="18,12,12,12">
       <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Grid x:Name="CompileBar" Grid.Row="1" Grid.ColumnSpan="4" Margin="2,14,0,4" Visibility="Collapsed">
+          <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <TextBlock x:Name="CompileTitle" Text="Compiling shaders" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"/>
+          <TextBlock x:Name="CompileSub" Grid.Column="1" Margin="12,0,20,0" FontSize="13" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedBrush}"/>
+          <TextBlock x:Name="CompileNote" Grid.Column="2" FontSize="13" Foreground="{DynamicResource MutedBrush}"/>
+          <Grid Grid.Row="1" Grid.ColumnSpan="3" Height="5" Margin="0,9,0,0">
+            <Grid.ColumnDefinitions><ColumnDefinition x:Name="CompileDone" Width="0*"/><ColumnDefinition x:Name="CompileLeft" Width="*"/></Grid.ColumnDefinitions>
+            <Border Grid.ColumnSpan="2" CornerRadius="2.5" Background="{DynamicResource Surface3Brush}"/>
+            <Border CornerRadius="2.5" Background="{DynamicResource AccentBrush}"/>
+          </Grid>
+        </Grid>
         <Border x:Name="DockIcon" Width="46" Height="46" CornerRadius="8" VerticalAlignment="Center" Background="{DynamicResource GoodSoftBrush}" Cursor="Hand">
           <TextBlock x:Name="DockGlyph" Text="&#xE73E;" FontFamily="{StaticResource Icons}" FontSize="18" Foreground="{DynamicResource GoodBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
@@ -14922,7 +14990,8 @@ $uiWinXaml = @'
 $script:uiWin = [Windows.Markup.XamlReader]::Parse($uiWinXaml)
 foreach ($nm in 'Frame', 'Root', 'NavHost', 'VerLabel', 'VerText', 'VersionsBtn', 'UpdBtn', 'SearchBox', 'SearchPh', 'SearchText', 'SearchKey', 'SearchClear', 'BtnMin', 'BtnMax', 'BtnClose',
     'Body', 'InspCol', 'Scroll', 'PagesHost', 'Insp', 'InspBody', 'Toast', 'ToastGlyph', 'ToastText', 'Busy', 'SpinRot', 'BusyTitle', 'BusySub',
-    'Dock', 'DockIcon', 'DockGlyph', 'DockEyebrow', 'TweakChip', 'TweakText', 'DockSummary', 'CheckOnPlay', 'CheckOnPlayLabel', 'PlayBtn', 'PlayGlyph', 'PlayText', 'PlayKey') {
+    'Dock', 'DockIcon', 'DockGlyph', 'DockEyebrow', 'TweakChip', 'TweakText', 'DockSummary', 'CheckOnPlay', 'CheckOnPlayLabel', 'PlayBtn', 'PlayGlyph', 'PlayText', 'PlayKey',
+    'CompileBar', 'CompileTitle', 'CompileSub', 'CompileNote', 'CompileDone', 'CompileLeft') {
     Set-Variable -Name ('ui' + $nm) -Scope Script -Value $script:uiWin.FindName($nm)
 }
 $f = $script:uiWin
@@ -14980,6 +15049,8 @@ $uiCheckOnPlay.Add_Click({
 })
 Reg-T $uiPlayText 'btn.play' $null '' 'Text' { param($v) ($v -replace ('\s*[-' + [char]0x2013 + ']\s*F5\s*$'), '').Trim().ToUpper() }
 Reg-T $uiDockEyebrow 'footer.launchWith'
+Reg-T $uiCompileTitle 'ui.compileTitle' 'Compiling shaders'
+Reg-T $uiCompileNote 'ui.compileNote' 'Settings you change now apply to the next launch.'
 Reg-T $uiSearchPh 'search.placeholder'
 
 # Window buttons; when maximized the frame stays inside the screen.
@@ -15163,7 +15234,7 @@ function Select-Page($i) {
     if ($pg.Key -eq 'Fixes') { Update-FixRows }
     if ($pg.Key -eq 'Neural') {
         Update-AmdNrStatusCard
-        if ($s.AmdNrQuickNr -eq 'On' -and -not $script:nrAutoPrompted -and -not (Test-AmdNr)) {
+        if ($s.AmdNrQuickNr -eq 'On' -and !$script:compiling -and -not $script:nrAutoPrompted -and -not (Test-AmdNr)) {
             $script:nrAutoPrompted = $true
             Show-AmdNrDownloadDialog 'AMD-NR Suite is not installed yet. Download the components you want below to enable frame generation (2x to 6x), Ray Regeneration and Neural Rendering.'
         }
@@ -15253,7 +15324,7 @@ $script:rowTimer = [Windows.Threading.DispatcherTimer]::new([Windows.Threading.D
 $script:rowTimer.Interval = [TimeSpan]::FromMilliseconds(12)
 $script:rowTimer.Add_Tick({
     if ($script:gameRunning -or $script:closing -or $script:searchActive) { $script:rowTimer.Stop(); return }
-    if ($script:bgBusy -or $script:editTimer.IsEnabled) { return }
+    if (($script:bgBusy -and !$script:compiling) -or $script:editTimer.IsEnabled) { return }
     $slice = [Diagnostics.Stopwatch]::StartNew()
     while ($script:pendingRows.Count -and $slice.ElapsedMilliseconds -lt 4) {
         $rec = $script:pendingRows.Dequeue()
@@ -15595,7 +15666,7 @@ function Invoke-RowChanged([string]$key) {
         Update-LensEffectsView
         Update-GlobalSearch $uiSearchText.Text
     }
-    if ($key -eq 'AmdNrOtterRR' -and $s.AmdNrOtterRR -eq 'On') {
+    if ($key -eq 'AmdNrOtterRR' -and $s.AmdNrOtterRR -eq 'On' -and !$script:compiling) {
         if (-not (Test-OtterRR)) {
             Show-Toast 'Downloading OtterRR (30 MB)... please wait.' 'E896'
             if (Get-OtterRR $true) { Show-Toast 'OtterRR installed.' 'E73E' }
@@ -16672,6 +16743,7 @@ function Update-AmdNrDialogRows($rows) {
     Update-AmdNrStatusCard
 }
 function Show-AmdNrDownloadDialog([string]$reason = '') {
+    if ($script:compiling) { Show-Toast (TL 'ui.compileLater' 'Saved for the next launch. Its download can start when the shaders are done.') 'E946'; return }
     $dlg = New-UiDialog (TL 'nr.dlgTitle' 'AMD-NR Downloads') 640
     $sp = New-Stack
     $msg = if ($reason) { $reason } else { TL 'nr.dlgNote' 'Download the AMD-NR packages you need. Every archive is SHA-256 verified from 3zwr1/AMD-NR---OptiScaler and Intel XeSS GitHub releases.' }
@@ -17447,6 +17519,7 @@ function Add-Tool([string]$group, [string]$glyph, [string]$caption, [string]$des
     $b.Content = $g
     $b.Add_Click({ & $this.Tag })
     [void]$grid.Children.Add($b)
+    if ($caption -notin $CompileSafeTools) { [void]$script:compileTools.Add($b) }
 }
 Add-Tool 'Saves' 'E77B' 'Save Profiles' 'Create, copy, rename or select independent saves and backups. Switch from F10 with a restart.' { Show-IdentityPicker }
 Add-Tool 'Settings' 'E890' 'Preview Launch' 'Review the exact game command, save profile, settings and overrides after setup. Confirm to start.' { Start-ReviewedPlay }
@@ -18544,7 +18617,7 @@ $uiPlayBtn.Add_Click({
 # =============================== keyboard ===============================
 $script:uiWin.Add_PreviewKeyDown({
     param($snd, $ev)
-    if ($script:bgBusy -and $ev.SystemKey -ne 'F4') { $ev.Handled = $true; return }
+    if ($script:bgBusy -and !$script:compiling -and $ev.SystemKey -ne 'F4') { $ev.Handled = $true; return }
     $key = $(if ($ev.Key -eq 'System') { $ev.SystemKey } else { $ev.Key })
     $mods = [Windows.Input.Keyboard]::Modifiers
     $ctrl = ($mods -band [Windows.Input.ModifierKeys]::Control) -ne 0
