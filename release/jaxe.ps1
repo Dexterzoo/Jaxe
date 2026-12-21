@@ -2185,7 +2185,7 @@ function Sync-FromGameNow {
 # menu, and F10's value is kept and taken into the launcher's Detail choice (it used to be written over at every Play).
 # Shared with headless launches so a live F10 adjustment survives the next start.
 $FlareChoices = @('Profile', '0.0', '0.05', '0.1', '0.15', '0.2', '0.25', '0.3', '0.35', '0.4', '0.45', '0.5', '0.55', '0.6', '0.65', '0.7', '0.75', '0.8', '0.85', '0.9', '0.95', '1.0')
-function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
+function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot, [switch]$Recovery) {
     if ($null -eq $choices) {
         $choices = @{ D_lens_flare_intensity = $FlareChoices; D_reflection_quality = @('low','medium','high','ultra')
             D_texture_detail = @('full','1 level down','2 levels down')
@@ -2196,6 +2196,12 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
     $file = Join-Path $dir 'settings.ini'
     $wroteFile = Join-Path $dir 'launcher-wrote.ini'
     New-Item -ItemType Directory -Force $dir | Out-Null
+    if ($Recovery) {
+        # A fresh file every time. The engine's F10 writes stay here too.
+        $lines = @('[untested]') + @($game.Keys | ForEach-Object { "$_ = $(Remove-Star $game[$_])" })
+        [IO.File]::WriteAllLines((Join-Path $dir 'settings-recovery.ini'), [string[]]$lines)
+        return
+    }
     $text = if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllText($file) } else { "[untested]`r`n" }
     $wrote = @{}
     if (Test-Path -LiteralPath $wroteFile) { foreach ($l in [IO.File]::ReadAllLines($wroteFile)) { if ($l -match '^(\w+)=(.*)$') { $wrote[$Matches[1]] = $Matches[2] } } }
@@ -4401,7 +4407,90 @@ function Test-DualSense {
 }
 # Local, bounded Play history. Index by the unique run log, even if a different
 # game starts before the launcher observes the exit. Never store Extra or paths.
-function Write-PlayHistory([string]$Log, [string]$State, $Launch, $ExitCode) {
+# Only ordinary Play on a matching engine, game, GPU and save profile.
+# Keep paths, user switches and personal information out of the snapshot.
+function Get-PlayRecovery($settings, $hw, $engineHash) {
+    if (!$choices -or !$TitleId -or $engineHash -notmatch '^[a-f0-9]{64}$' -or
+        $settings.Extra -match '(?i)JAXE_(DATA_DIR|RECOVERY_SESSION)\s*=' -or $settings.Multiplayer -eq 'On') { return }
+    try {
+        $game = [IO.FileInfo]::new([IO.Path]::Combine($settings.GameDir, $GameExeName))
+        if (!$game.Exists) { return }
+        $identity = @('v1', $Exe, $engineHash, $game.FullName, $game.Length, $game.LastWriteTimeUtc.Ticks,
+            $DataRoot, $TitleId, (Get-SaveAccount), $hw.Gpu, $settings.Extra) -join [char]0
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $key = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($identity))).Replace('-','') }
+        finally { $sha.Dispose() }
+        $path = Join-Path $Root "logs\launcher\play-$key.json"
+        $picks = [ordered]@{}
+        foreach ($k in 'Resolution','Upscaler','UpscaleQuality','Taa','FrameRate','FrameGen','AntiLag',
+            'Window','Hdr','Ultrawide','FsrVersion','RayTracing','VSync','StreamBudget','Compile',
+            'MemoryManagement','D_texture_detail','D_texture_streaming_quality','D_lod_scale',
+            'D_reflection_quality','D_full_size_glass','D_full_size_water','D_global_illumination_quality') {
+            if ($choices.Contains($k) -and $settings[$k] -in $choices[$k]) { $picks[$k] = [string]$settings[$k] }
+        }
+        if (!$picks.Count) { return }
+        $plan = @{ Path=$path; Picks=$picks; Retry=$null; Good=$null }
+        if (![IO.File]::Exists($path) -or [IO.FileInfo]::new($path).Length -gt 16384) { return $plan }
+        $prior = [IO.File]::ReadAllText($path) | ConvertFrom-Json -ErrorAction Stop
+        $good = [ordered]@{}
+        $changed = $false
+        $sameFailure = $true
+        foreach ($k in $picks.Keys) {
+            if ($prior.Good.$k -isnot [string] -or $prior.Good.$k -notin $choices[$k]) { return $plan }
+            $good[$k] = $prior.Good.$k
+            if ($picks[$k] -ne $good[$k]) { $changed = $true }
+            if ($picks[$k] -ne $prior.Failed.$k) { $sameFailure = $false }
+        }
+        $plan.Good = $good
+        if ($prior.Failed) {
+            # Consume before offering the retry. A second failure cannot loop.
+            Save-PlayRecovery $plan $null
+            if ($changed -and $sameFailure) {
+                $message = TL 'msg.playRecovery' 'The last start failed. Use the last working graphics settings for this game only? Your saved settings stay unchanged.'
+                if ((Show-Msg $message 'YesNo' 'Question') -eq 'Yes') {
+                    $copy = @{}
+                    foreach ($k in $settings.Keys) { $copy[$k] = $settings[$k] }
+                    foreach ($k in $good.Keys) { $copy[$k] = $good[$k] }
+                    $plan.Retry = $copy
+                }
+            }
+        }
+        return $plan
+    } catch { Write-Verbose $_; return $plan }
+}
+
+function Save-PlayRecovery($plan, $failed) {
+    $path = $plan.Path
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+    $tmp = "$path.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        $text = @{Good=$plan.Good; Failed=$failed} | ConvertTo-Json -Depth 3 -Compress
+        [IO.File]::WriteAllText($tmp,$text)
+        if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp,$path,[NullString]::Value) }
+        else { [IO.File]::Move($tmp,$path) }
+    } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
+}
+
+function Complete-PlayRecovery($plan, [string]$text, $code) {
+    if (!$plan -or $plan.Retry -or $null -eq $code) { return }
+    # Use the same rendering threshold as Tune. First Present and a single
+    # loading frame are insufficient. Count each timestamp only once.
+    $frames = [regex]::Matches($text, '(?m)^([0-9T:.-]+Z) +INFO jaxe_gpu::host: [0-9.]+ fps, [^\r\n]{1,768}?, ([0-9]{1,10}) draws/frame')
+    $seen = @{}
+    foreach ($row in $frames) {
+        if ([long]$row.Groups[2].Value -ge 1500) { $seen[$row.Groups[1].Value] = 1 }
+        if ($seen.Count -ge 3) {
+            $plan.Good = $plan.Picks
+            Save-PlayRecovery $plan $null
+            return
+        }
+    }
+    if ($plan.Good -and $code -ne 0 -and !$seen.Count -and $text.Contains('jaxe_gpu::session: boot stage=')) {
+        Save-PlayRecovery $plan $plan.Picks
+    }
+}
+
+function Write-PlayHistory([string]$Log, [string]$State, $Launch, $ExitCode, $Recovery) {
     if (!$Log -or [IO.Path]::GetFileName($Log) -notmatch '^run-([0-9]{8}-[0-9]{6})\.log\.err$') { return }
     $stamp = $Matches[1]
     $dir = Join-Path $Root 'logs\launcher'
@@ -4452,6 +4541,9 @@ function Write-PlayHistory([string]$Log, [string]$State, $Launch, $ExitCode) {
                     if ($totals.Success) { $row.Ge100ms = $totals.Groups[1].Value; $row.Ge500ms = $totals.Groups[2].Value }
                     $fps = [regex]::Match($text,'jaxe_gpu::host: ([0-9]+\.[0-9]+) fps,',$last)
                     if ($fps.Success) { $row.LastFps = $fps.Groups[1].Value }
+                    if ($Recovery) {
+                        try { Complete-PlayRecovery $Recovery $text $ExitCode } catch { Write-Verbose $_ }
+                    }
                 } finally { $reader.Dispose() }
             }
         }
@@ -4519,6 +4611,13 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     if (-not $TuneInput) { Initialize-Cache }
     # Sync-FromGame reads the window, which would replace the current Tune step with the player's picks.
     if (-not $TuneInput) { [void](Sync-FromGame) }
+    $engineHash = try { (Get-FileHash -LiteralPath $Exe -Algorithm SHA256 -ErrorAction Stop).Hash } catch { 'unknown' }
+    $plan = $null
+    if (!$TuneInput -and !$s.Contains('_Bench') -and !$NoGui -and $Exe -eq $ExeMain -and
+        !$script:Rx6700Test -and !$script:MeshLaneTest -and !$script:MeshGuardTest) {
+        $plan = Get-PlayRecovery $s $hw $engineHash
+        if ($plan.Retry) { $s = $plan.Retry }
+    }
     # As in Start-Compile, clear the previous child's switches before resolving
     # this launch. Otherwise Set-StreamPolicy sees stale values as overrides.
     Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
@@ -4658,7 +4757,9 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     $hasFlare = Test-FlareEngine $Exe
     if (!$hasFlare) { $l.Game.Remove('lens_flare_intensity') }
     $settingsRoot = if ($s.Contains('_Bench')) { $l.Env.JAXE_DATA_DIR } else { $DataRoot }
-    Set-GameSettings $l.Game -TuneStep:([bool]$TuneInput) -SettingsRoot $settingsRoot
+    if ($plan.Retry) { $l.Env.JAXE_RECOVERY_SESSION = '1' }
+    else { $l.Env.Remove('JAXE_RECOVERY_SESSION') }
+    Set-GameSettings $l.Game -TuneStep:([bool]$TuneInput) -SettingsRoot $settingsRoot -Recovery:([bool]$plan.Retry)
     if (!$s.Contains('_Bench') -and $l.Env.JAXE_DATA_DIR -and $TitleId) {
         Copy-Item -LiteralPath (Join-Path $DataRoot "$TitleId\settings.ini") -Destination (Join-Path $l.Env.JAXE_DATA_DIR "$TitleId\settings.ini") -Force -ErrorAction SilentlyContinue
     }
@@ -4680,7 +4781,6 @@ function Start-Game($s, $hw, [string]$TuneInput) {
         if (!$env:JAXE_CULL_TRACE) { $env:JAXE_CULL_TRACE = "$Root\logs\cull-$stamp.bin" }
         if (!$env:JAXE_UPLOAD_JOURNAL) { $env:JAXE_UPLOAD_JOURNAL = "$Root\logs\journal-$stamp.bin" }
     }
-    $engineHash = try { (Get-FileHash -LiteralPath $Exe -Algorithm SHA256 -ErrorAction Stop).Hash } catch { 'unknown' }
     $shaderPath = if ($s.Extra -match '(?:^|;)\s*JAXE_SHADER_REPLACE=') { '<custom>' }
         elseif ($env:JAXE_SHADER_REPLACE) { $env:JAXE_SHADER_REPLACE } else { Join-Path $Bin 'shader-replace' }
     $rxStamp = if ($Exe -like '*jaxe-rx6000*') { Get-Content -LiteralPath $Rx6000Stamp -ErrorAction SilentlyContinue }
@@ -4723,6 +4823,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     # Windows PowerShell 5.1 can lose ExitCode if the handle is first requested after exit.
     try { [void]$gameProcess.Handle } catch { Write-Verbose $_ }
     $gameProcess | Add-Member -NotePropertyName JaxeRunLog -NotePropertyValue "$log.err"
+    if ($plan) { $gameProcess | Add-Member -NotePropertyName JaxeRecovery -NotePropertyValue $plan }
     if ($record) { Write-PlayHistory "$log.err" 'started' $l }
     # Keep tracking the child even if writing a marker or updating the UI fails.
     if ($l.FirstDred -and $env:JAXE_D3D12_DRED) {
@@ -6775,6 +6876,7 @@ tooldesc.Repair Pipelines|A\u00edsla solo archivos da\u00f1ados de la cach\u00e9
 msg.repairBusy|Cierra el juego y el compilador de shaders.
 msg.repairError|No se pudo revisar la cach\u00e9. Comprueba los archivos del juego y la carpeta de cach\u00e9.
 msg.repairDone|Se revisaron {0} pipelines. Se aislaron {1} para reconstruirlos. Se omitieron {2}.
+msg.playRecovery|Fall\u00f3 el \u00faltimo inicio. \u00bfUsar los \u00faltimos ajustes gr\u00e1ficos que funcionaron solo esta vez? Se conservar\u00e1n tus ajustes.
 tooldesc.Fix Shaders|Aparta la cach\u00e9 de shaders si hay fallos gr\u00e1ficos o el juego se cierra al cargar. El juego la reconstruye seg\u00fan sea necesario.
 msg.shaderReady|Cach\u00e9 de shaders preparada. El juego carga los pipelines guardados al arrancar y puede compilar otros nuevos mientras juegas.
 msg.shaderEmpty|A\u00fan no hay nada que preparar. Juega para registrar los shaders que usa el juego.
@@ -7145,6 +7247,7 @@ tooldesc.Repair Pipelines|Isole les fichiers endommag\u00e9s du cache du pilote 
 msg.repairBusy|Fermez le jeu et le compilateur de shaders.
 msg.repairError|V\u00e9rification impossible. V\u00e9rifiez les fichiers du jeu et le dossier du cache.
 msg.repairDone|{0} pipelines v\u00e9rifi\u00e9s. {1} entr\u00e9es isol\u00e9es pour reconstruction. {2} ignor\u00e9es.
+msg.playRecovery|Le dernier d\u00e9marrage a \u00e9chou\u00e9. Utiliser les derniers r\u00e9glages graphiques fonctionnels pour cette session seulement ? Vos r\u00e9glages seront conserv\u00e9s.
 tooldesc.Fix Shaders|Met le cache de shaders de c\u00f4t\u00e9 en cas de probl\u00e8me graphique ou de plantage au chargement. Le jeu le reconstruit au besoin.
 msg.shaderReady|Cache de shaders pr\u00eat. Le jeu charge les pipelines en cache au d\u00e9marrage et peut en compiler de nouveaux en cours de partie.
 msg.shaderEmpty|Rien \u00e0 pr\u00e9parer pour le moment. Jouez pour enregistrer les shaders utilis\u00e9s par le jeu.
@@ -7514,6 +7617,7 @@ tooldesc.Repair Pipelines|Isola s\u00f3 arquivos danificados do cache do driver.
 msg.repairBusy|Feche o jogo e o compilador de shaders.
 msg.repairError|N\u00e3o foi poss\u00edvel verificar o cache. Confira os arquivos do jogo e a pasta do cache.
 msg.repairDone|{0} pipelines verificados. {1} itens isolados para reconstru\u00e7\u00e3o. {2} ignorados.
+msg.playRecovery|A \u00faltima inicializa\u00e7\u00e3o falhou. Usar as \u00faltimas configura\u00e7\u00f5es gr\u00e1ficas funcionais s\u00f3 desta vez? As configura\u00e7\u00f5es salvas ser\u00e3o mantidas.
 tooldesc.Fix Shaders|Move o cache de shaders se houver falhas gr\u00e1ficas ou o jogo fechar ao carregar. O jogo recria o cache conforme necess\u00e1rio.
 msg.shaderReady|Cache de shaders pronto. O jogo carrega os pipelines em cache ao iniciar e pode compilar novos durante a partida.
 msg.shaderEmpty|Ainda n\u00e3o h\u00e1 nada para preparar. Jogue para registrar os shaders usados pelo jogo.
@@ -7902,6 +8006,7 @@ tooldesc.Repair Pipelines|\u4ec5\u9694\u79bb\u9a71\u52a8\u7f13\u5b58\u4e2d\u635f
 msg.repairBusy|\u8bf7\u5148\u5173\u95ed\u6e38\u620f\u548c\u7740\u8272\u5668\u7f16\u8bd1\u5668\u3002
 msg.repairError|\u65e0\u6cd5\u68c0\u67e5\u7ba1\u7ebf\u7f13\u5b58\u3002\u8bf7\u68c0\u67e5\u6e38\u620f\u6587\u4ef6\u548c\u7f13\u5b58\u6587\u4ef6\u5939\u3002
 msg.repairDone|\u5df2\u68c0\u67e5 {0} \u6761\u7ba1\u7ebf\uff0c\u9694\u79bb\u4e86 {1} \u4e2a\u635f\u574f\u9879\u4ee5\u4fbf\u91cd\u5efa\uff0c\u8df3\u8fc7\u4e86 {2} \u4e2a\u3002
+msg.playRecovery|\u4e0a\u6b21\u542f\u52a8\u5931\u8d25\u3002\u4ec5\u672c\u6b21\u4f7f\u7528\u4e0a\u6b21\u6b63\u5e38\u8fd0\u884c\u7684\u56fe\u5f62\u8bbe\u7f6e\u5417\uff1f\u5df2\u4fdd\u5b58\u7684\u8bbe\u7f6e\u4e0d\u4f1a\u66f4\u6539\u3002
 tooldesc.Fix Shaders|\u5982\u679c\u753b\u9762\u5f02\u5e38\u6216\u6e38\u620f\u5728\u52a0\u8f7d\u65f6\u5d29\u6e83\uff0c\u53ef\u79fb\u8d70\u7740\u8272\u5668\u7f13\u5b58\u3002\u6e38\u620f\u4f1a\u6309\u9700\u91cd\u5efa\u7f13\u5b58\u3002
 msg.shaderReady|\u7740\u8272\u5668\u7f13\u5b58\u5df2\u51c6\u5907\u597d\u3002\u6e38\u620f\u542f\u52a8\u65f6\u4ecd\u4f1a\u52a0\u8f7d\u7f13\u5b58\u4e2d\u7684\u7ba1\u7ebf\uff0c\u6e38\u73a9\u65f6\u4e5f\u53ef\u80fd\u7f16\u8bd1\u65b0\u7684\u7ba1\u7ebf\u3002
 msg.shaderEmpty|\u6682\u65f6\u6ca1\u6709\u9700\u8981\u51c6\u5907\u7684\u5185\u5bb9\u3002\u8bf7\u5148\u8fd0\u884c\u6e38\u620f\uff0c\u8bb0\u5f55\u4f7f\u7528\u7684\u7740\u8272\u5668\u3002
@@ -8274,6 +8379,7 @@ tooldesc.Repair Pipelines|\u50c5\u9694\u96e2\u9a45\u52d5\u7a0b\u5f0f\u5feb\u53d6
 msg.repairBusy|\u8acb\u5148\u95dc\u9589\u904a\u6232\u548c\u8457\u8272\u5668\u7de8\u8b6f\u5668\u3002
 msg.repairError|\u7121\u6cd5\u6aa2\u67e5\u7ba1\u7dda\u5feb\u53d6\u3002\u8acb\u6aa2\u67e5\u904a\u6232\u6a94\u6848\u548c\u5feb\u53d6\u8cc7\u6599\u593e\u3002
 msg.repairDone|\u5df2\u6aa2\u67e5 {0} \u689d\u7ba1\u7dda\uff0c\u9694\u96e2\u4e86 {1} \u500b\u640d\u58de\u9805\u76ee\u4ee5\u4fbf\u91cd\u5efa\uff0c\u7565\u904e\u4e86 {2} \u500b\u3002
+msg.playRecovery|\u4e0a\u6b21\u555f\u52d5\u5931\u6557\u3002\u50c5\u672c\u6b21\u4f7f\u7528\u4e0a\u6b21\u6b63\u5e38\u904b\u4f5c\u7684\u5716\u5f62\u8a2d\u5b9a\u55ce\uff1f\u5df2\u5132\u5b58\u7684\u8a2d\u5b9a\u4e0d\u6703\u8b8a\u66f4\u3002
 tooldesc.Fix Shaders|\u82e5\u756b\u9762\u7570\u5e38\u6216\u904a\u6232\u5728\u8f09\u5165\u6642\u7576\u6a5f\uff0c\u53ef\u79fb\u8d70\u8457\u8272\u5668\u5feb\u53d6\u3002\u904a\u6232\u6703\u8996\u9700\u8981\u91cd\u5efa\u5feb\u53d6\u3002
 msg.shaderReady|\u8457\u8272\u5668\u5feb\u53d6\u5df2\u6e96\u5099\u597d\u3002\u904a\u6232\u555f\u52d5\u6642\u4ecd\u6703\u8f09\u5165\u5feb\u53d6\u4e2d\u7684\u7ba1\u7dda\uff0c\u904a\u73a9\u6642\u4e5f\u53ef\u80fd\u7de8\u8b6f\u65b0\u7684\u7ba1\u7dda\u3002
 msg.shaderEmpty|\u76ee\u524d\u6c92\u6709\u9700\u8981\u6e96\u5099\u7684\u5167\u5bb9\u3002\u8acb\u5148\u57f7\u884c\u904a\u6232\uff0c\u8a18\u9304\u4f7f\u7528\u7684\u8457\u8272\u5668\u3002
@@ -8647,6 +8753,7 @@ tooldesc.Repair Pipelines|\ub4dc\ub77c\uc774\ubc84 \uce90\uc2dc\uc5d0\uc11c \uc1
 msg.repairBusy|\uba3c\uc800 \uac8c\uc784\uacfc \uc170\uc774\ub354 \ucef4\ud30c\uc77c\ub7ec\ub97c \uc885\ub8cc\ud558\uc138\uc694.
 msg.repairError|\uce90\uc2dc\ub97c \uac80\uc0ac\ud560 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4. \uac8c\uc784 \ud30c\uc77c\uacfc \uce90\uc2dc \ud3f4\ub354\ub97c \ud655\uc778\ud558\uc138\uc694.
 msg.repairDone|\ud30c\uc774\ud504\ub77c\uc778 {0}\uac1c \uac80\uc0ac \uc644\ub8cc. \uc7ac\uc0dd\uc131\uc744 \uc704\ud574 {1}\uac1c\ub97c \ubd84\ub9ac\ud558\uace0 {2}\uac1c\ub97c \uac74\ub108\ub6f0\uc5c8\uc2b5\ub2c8\ub2e4.
+msg.playRecovery|\uc9c0\ub09c \uc2e4\ud589\uc5d0 \uc2e4\ud328\ud588\uc2b5\ub2c8\ub2e4. \uc774\ubc88\uc5d0\ub9cc \ub9c8\uc9c0\ub9c9\uc73c\ub85c \uc815\uc0c1 \uc791\ub3d9\ud55c \uadf8\ub798\ud53d \uc124\uc815\uc744 \uc0ac\uc6a9\ud560\uae4c\uc694? \uc800\uc7a5\ub41c \uc124\uc815\uc740 \uadf8\ub300\ub85c \uc720\uc9c0\ub429\ub2c8\ub2e4.
 tooldesc.Fix Shaders|\ud654\uba74\uc5d0 \ubb38\uc81c\uac00 \uc788\uac70\ub098 \ub85c\ub529 \uc911 \uac8c\uc784\uc774 \uc885\ub8cc\ub418\uba74 \uc170\uc774\ub354 \uce90\uc2dc\ub97c \uc62e\uae41\ub2c8\ub2e4. \uac8c\uc784\uc774 \ud544\uc694\ud560 \ub54c \uce90\uc2dc\ub97c \ub2e4\uc2dc \ub9cc\ub4ed\ub2c8\ub2e4.
 msg.shaderReady|\uc170\uc774\ub354 \uce90\uc2dc\uac00 \uc900\ube44\ub418\uc5c8\uc2b5\ub2c8\ub2e4. \uac8c\uc784 \uc2dc\uc791 \uc2dc \uce90\uc2dc\ub41c \ud30c\uc774\ud504\ub77c\uc778\uc744 \ubd88\ub7ec\uc624\uba70 \ud50c\ub808\uc774 \uc911 \uc0c8 \ud30c\uc774\ud504\ub77c\uc778\uc744 \ucef4\ud30c\uc77c\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 msg.shaderEmpty|\uc544\uc9c1 \uc900\ube44\ud560 \ud56d\ubaa9\uc774 \uc5c6\uc2b5\ub2c8\ub2e4. \uac8c\uc784\uc744 \ud50c\ub808\uc774\ud558\uba74 \uc0ac\uc6a9\ud55c \uc170\uc774\ub354\uac00 \uae30\ub85d\ub429\ub2c8\ub2e4.
@@ -9019,6 +9126,7 @@ tooldesc.Repair Pipelines|\u30c9\u30e9\u30a4\u30d0\u30fc\u30ad\u30e3\u30c3\u30b7
 msg.repairBusy|\u30b2\u30fc\u30e0\u3068\u30b7\u30a7\u30fc\u30c0\u30fc\u30b3\u30f3\u30d1\u30a4\u30e9\u30fc\u3092\u7d42\u4e86\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 msg.repairError|\u78ba\u8a8d\u3067\u304d\u307e\u305b\u3093\u3067\u3057\u305f\u3002\u30b2\u30fc\u30e0\u30d5\u30a1\u30a4\u30eb\u3068\u30ad\u30e3\u30c3\u30b7\u30e5\u30d5\u30a9\u30eb\u30c0\u30fc\u3092\u78ba\u8a8d\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 msg.repairDone|{0} \u4ef6\u3092\u78ba\u8a8d\u3057\u307e\u3057\u305f\u3002\u518d\u69cb\u7bc9\u306e\u305f\u3081 {1} \u4ef6\u3092\u9694\u96e2\u3057\u3001{2} \u4ef6\u3092\u30b9\u30ad\u30c3\u30d7\u3057\u307e\u3057\u305f\u3002
+msg.playRecovery|\u524d\u56de\u306e\u8d77\u52d5\u306b\u5931\u6557\u3057\u307e\u3057\u305f\u3002\u4eca\u56de\u3060\u3051\u524d\u306b\u52d5\u4f5c\u3057\u305f\u30b0\u30e9\u30d5\u30a3\u30c3\u30af\u8a2d\u5b9a\u3092\u4f7f\u3044\u307e\u3059\u304b\uff1f\u4fdd\u5b58\u3057\u305f\u8a2d\u5b9a\u306f\u5909\u66f4\u3055\u308c\u307e\u305b\u3093\u3002
 tooldesc.Fix Shaders|\u8868\u793a\u304c\u4e71\u308c\u305f\u308a\u30ed\u30fc\u30c9\u4e2d\u306b\u30af\u30e9\u30c3\u30b7\u30e5\u3057\u305f\u308a\u3059\u308b\u5834\u5408\u306b\u30b7\u30a7\u30fc\u30c0\u30fc\u30ad\u30e3\u30c3\u30b7\u30e5\u3092\u9000\u907f\u3057\u307e\u3059\u3002\u30b2\u30fc\u30e0\u306f\u5fc5\u8981\u306b\u5fdc\u3058\u3066\u30ad\u30e3\u30c3\u30b7\u30e5\u3092\u518d\u69cb\u7bc9\u3057\u307e\u3059\u3002
 msg.shaderReady|\u30b7\u30a7\u30fc\u30c0\u30fc\u30ad\u30e3\u30c3\u30b7\u30e5\u306e\u6e96\u5099\u304c\u3067\u304d\u307e\u3057\u305f\u3002\u8d77\u52d5\u6642\u306b\u30ad\u30e3\u30c3\u30b7\u30e5\u6e08\u307f\u306e\u30d1\u30a4\u30d7\u30e9\u30a4\u30f3\u3092\u8aad\u307f\u8fbc\u307f\u3001\u30d7\u30ec\u30a4\u4e2d\u306b\u65b0\u3057\u3044\u30d1\u30a4\u30d7\u30e9\u30a4\u30f3\u3092\u30b3\u30f3\u30d1\u30a4\u30eb\u3059\u308b\u5834\u5408\u304c\u3042\u308a\u307e\u3059\u3002
 msg.shaderEmpty|\u307e\u3060\u6e96\u5099\u3067\u304d\u308b\u9805\u76ee\u304c\u3042\u308a\u307e\u305b\u3093\u3002\u30b2\u30fc\u30e0\u3092\u30d7\u30ec\u30a4\u3059\u308b\u3068\u4f7f\u7528\u3057\u305f\u30b7\u30a7\u30fc\u30c0\u30fc\u304c\u8a18\u9332\u3055\u308c\u307e\u3059\u3002
@@ -9392,6 +9500,7 @@ tooldesc.Repair Pipelines|\u0418\u0437\u043e\u043b\u0438\u0440\u0443\u0435\u0442
 msg.repairBusy|\u0421\u043d\u0430\u0447\u0430\u043b\u0430 \u0437\u0430\u043a\u0440\u043e\u0439\u0442\u0435 \u0438\u0433\u0440\u0443 \u0438 \u043a\u043e\u043c\u043f\u0438\u043b\u044f\u0442\u043e\u0440 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432.
 msg.repairError|\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u043a\u044d\u0448. \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0444\u0430\u0439\u043b\u044b \u0438\u0433\u0440\u044b \u0438 \u043f\u0430\u043f\u043a\u0443 \u043a\u044d\u0448\u0430.
 msg.repairDone|\u041f\u0440\u043e\u0432\u0435\u0440\u0435\u043d\u043e \u043a\u043e\u043d\u0432\u0435\u0439\u0435\u0440\u043e\u0432 {0}. \u0418\u0437\u043e\u043b\u0438\u0440\u043e\u0432\u0430\u043d\u043e \u0434\u043b\u044f \u043f\u0435\u0440\u0435\u0441\u0431\u043e\u0440\u043a\u0438 {1}. \u041f\u0440\u043e\u043f\u0443\u0449\u0435\u043d\u043e {2}.
+msg.playRecovery|\u041f\u043e\u0441\u043b\u0435\u0434\u043d\u0438\u0439 \u0437\u0430\u043f\u0443\u0441\u043a \u043d\u0435 \u0443\u0434\u0430\u043b\u0441\u044f. \u0418\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u044c \u043f\u0440\u0435\u0436\u043d\u0438\u0435 \u0440\u0430\u0431\u043e\u0447\u0438\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0433\u0440\u0430\u0444\u0438\u043a\u0438 \u0442\u043e\u043b\u044c\u043a\u043e \u043d\u0430 \u044d\u0442\u043e\u0442 \u0440\u0430\u0437? \u0421\u043e\u0445\u0440\u0430\u043d\u0451\u043d\u043d\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u043d\u0435 \u0438\u0437\u043c\u0435\u043d\u044f\u0442\u0441\u044f.
 tooldesc.Fix Shaders|\u041f\u0435\u0440\u0435\u043c\u0435\u0441\u0442\u0438\u0442\u044c \u043a\u044d\u0448 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432, \u0435\u0441\u043b\u0438 \u0438\u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u0438\u0435 \u0438\u0441\u043a\u0430\u0436\u0435\u043d\u043e \u0438\u043b\u0438 \u0438\u0433\u0440\u0430 \u0432\u044b\u043b\u0435\u0442\u0430\u0435\u0442 \u043f\u0440\u0438 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0435. \u0418\u0433\u0440\u0430 \u0437\u0430\u043d\u043e\u0432\u043e \u0441\u043e\u0437\u0434\u0430\u0441\u0442 \u043a\u044d\u0448 \u043f\u043e \u043c\u0435\u0440\u0435 \u043d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c\u043e\u0441\u0442\u0438.
 msg.shaderReady|\u041a\u044d\u0448 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 \u043f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u043b\u0435\u043d. \u041f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435 \u0438\u0433\u0440\u0430 \u0437\u0430\u0433\u0440\u0443\u0436\u0430\u0435\u0442 \u043a\u043e\u043d\u0432\u0435\u0439\u0435\u0440\u044b \u0438\u0437 \u043a\u044d\u0448\u0430, \u0430 \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u0438\u0433\u0440\u044b \u043c\u043e\u0436\u0435\u0442 \u043a\u043e\u043c\u043f\u0438\u043b\u0438\u0440\u043e\u0432\u0430\u0442\u044c \u043d\u043e\u0432\u044b\u0435.
 msg.shaderEmpty|\u041f\u043e\u043a\u0430 \u043d\u0435\u0447\u0435\u0433\u043e \u043f\u043e\u0434\u0433\u043e\u0442\u0430\u0432\u043b\u0438\u0432\u0430\u0442\u044c. \u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0438\u0433\u0440\u0443, \u0447\u0442\u043e\u0431\u044b \u043e\u043d\u0430 \u0437\u0430\u043f\u0438\u0441\u0430\u043b\u0430 \u0441\u043f\u0438\u0441\u043e\u043a \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u043c\u044b\u0445 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432.
@@ -9764,6 +9873,7 @@ tooldesc.Repair Pipelines|Isoliert nur defekte Dateien im Treibercache. \u00dcbe
 msg.repairBusy|Bitte zuerst Spiel und Shader-Compiler schlie\u00dfen.
 msg.repairError|Pr\u00fcfung fehlgeschlagen. Spieldateien und Cache-Ordner pr\u00fcfen.
 msg.repairDone|{0} Pipelines gepr\u00fcft. {1} Eintr\u00e4ge zum Neuaufbau isoliert. {2} \u00fcbersprungen.
+msg.playRecovery|Der letzte Start ist fehlgeschlagen. Nur diesmal die letzten funktionierenden Grafikeinstellungen verwenden? Die gespeicherten Einstellungen bleiben erhalten.
 tooldesc.Fix Shaders|Verschiebt den Shader-Cache bei Grafikfehlern oder Abst\u00fcrzen beim Laden. Das Spiel baut den Cache bei Bedarf neu auf.
 msg.shaderReady|Shader-Cache vorbereitet. Das Spiel l\u00e4dt beim Start gespeicherte Pipelines und kann beim Spielen neue kompilieren.
 msg.shaderEmpty|Noch nichts vorzubereiten. Beim Spielen werden die verwendeten Shader erfasst.
@@ -10121,6 +10231,7 @@ tooldesc.Repair Pipelines|S\u00fcr\u00fcc\u00fc \u00f6nbelle\u011findeki bozuk d
 msg.repairBusy|\u00d6nce oyunu ve g\u00f6lgelendirici derleyicisini kapat\u0131n.
 msg.repairError|\u00d6nbellek denetlenemedi. Oyun dosyalar\u0131n\u0131 ve \u00f6nbellek klas\u00f6r\u00fcn\u00fc kontrol edin.
 msg.repairDone|{0} i\u015flem hatt\u0131 denetlendi. Yeniden olu\u015fturmak i\u00e7in {1} \u00f6\u011fe ayr\u0131ld\u0131. {2} \u00f6\u011fe atland\u0131.
+msg.playRecovery|Son ba\u015flatma ba\u015far\u0131s\u0131z oldu. Son \u00e7al\u0131\u015fan grafik ayarlar\u0131 yaln\u0131zca bu kez kullan\u0131ls\u0131n m\u0131? Kay\u0131tl\u0131 ayarlar de\u011fi\u015fmez.
 tooldesc.Fix Shaders|G\u00f6r\u00fcnt\u00fc bozulursa veya oyun y\u00fckleme s\u0131ras\u0131nda \u00e7\u00f6kerse shader \u00f6nbelle\u011fini ta\u015f\u0131r. Oyun gerekti\u011finde \u00f6nbelle\u011fi yeniden olu\u015fturur.
 msg.shaderReady|Shader \u00f6nbelle\u011fi haz\u0131r. Oyun a\u00e7\u0131l\u0131\u015fta \u00f6nbelle\u011fe al\u0131nm\u0131\u015f i\u015flem hatlar\u0131n\u0131 y\u00fckler ve oynarken yenilerini derleyebilir.
 msg.shaderEmpty|Hen\u00fcz haz\u0131rlanacak bir \u015fey yok. Kullan\u0131lan shader\u2019lar\u0131n kaydedilmesi i\u00e7in oyunu oynay\u0131n.
@@ -16173,7 +16284,10 @@ function Update-GameRunning {
             }
         }
         $code = try { $ended.ExitCode } catch { $null }
-        if ($ended.JaxeRunLog) { Write-PlayHistory $ended.JaxeRunLog 'exited' $null $code }
+        if ($ended.JaxeRunLog) {
+            $recovery = if ($script:restartPids -notcontains $ended.Id) { $ended.JaxeRecovery }
+            Write-PlayHistory $ended.JaxeRunLog 'exited' $null $code $recovery
+        }
         if ($ended -and $script:restartPids -contains $ended.Id) {
             Write-CrashDecision 'skip: launcher restart'
         } else {
