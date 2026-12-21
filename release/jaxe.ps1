@@ -6990,7 +6990,7 @@ function Wait-CompileInline($process, [string]$log) {
         if ($script:closing -or $w.Process.HasExited) { $w.Frame.Continue = $false; return }
         if (!$w.Log) { return }  # Progress is in the console when the log directory is unavailable.
         $line = Get-Content -LiteralPath $w.Log -Tail 1 -ErrorAction SilentlyContinue
-        if ($line -notmatch '^precompile: (.+)$') { return }
+        if (!$line -or $line -notmatch '^precompile: (.+)$') { return }
         $uiCompileSub.Text = $Matches[1]
         if ($line -match '(\d+) / (\d+)' -and [double]$Matches[2] -gt 0) {
             $part = [math]::Min([double]1, [double]$Matches[1] / [double]$Matches[2])

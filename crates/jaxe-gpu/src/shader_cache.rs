@@ -25,7 +25,7 @@ use jaxe_shader::{HwStage, RootType};
 mod packed;
 pub use packed::pack_shaders;
 
-/// Use the same switch for runtime mapping and automatic offline compaction.
+/// Enable snapshot reads and first-run writes for play and offline preparation.
 pub fn packing_enabled() -> bool {
     crate::perf_flags::packed_shaders()
 }
