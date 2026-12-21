@@ -392,6 +392,7 @@ pub(crate) fn start() {
                         watching_gameplay,
                     ) {
                         say(&format!("no successful Present for {s} s (frame {now})"));
+                        stacks("presentation stalled");
                     }
                     if now != frame {
                         (frame, since, said) = (now, std::time::Instant::now(), 0);

@@ -163,26 +163,34 @@ impl Engine {
 
 pub fn bc1(source: &[u8], out: &mut [u8], tables: &jaxe_formats::bcpack::Tables) -> bool {
     static ENGINE: OnceLock<Option<Mutex<Engine>>> = OnceLock::new();
-    if !(256 * 1024..=MAX * 8).contains(&out.len())
-        || !out.len().is_multiple_of(8)
-        || std::env::var("JAXE_GPU_BCPACK").as_deref() == Ok("0")
+    if !(256 * 1024..=MAX * 8).contains(&out.len()) || !out.len().is_multiple_of(8) {
+        crate::work::BC1_SIZE.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    if std::env::var("JAXE_GPU_BCPACK").as_deref() == Ok("0")
         || std::env::var("JAXE_BCPACK_SCALAR").as_deref() == Ok("1")
     {
+        crate::work::BC1_OFF.fetch_add(1, Ordering::Relaxed);
         return false;
     }
     let Some(engine) = ENGINE.get_or_init(|| Engine::new(host::host()?).map(Mutex::new)) else {
+        crate::work::BC1_DEVICE.fetch_add(1, Ordering::Relaxed);
         return false;
     };
     let Ok(mut e) = engine.try_lock() else {
+        crate::work::BC1_BUSY.fetch_add(1, Ordering::Relaxed);
         return false;
     };
     if e.disabled {
+        crate::work::BC1_DEVICE.fetch_add(1, Ordering::Relaxed);
         return false;
     }
     let Some(input) = jaxe_formats::bcpack::bc1_residuals(source, out.len() / 8, tables) else {
+        crate::work::BC1_INPUT.fetch_add(1, Ordering::Relaxed);
         return false;
     };
     if e.execute(&input, out).is_none() {
+        crate::work::BC1_ERROR.fetch_add(1, Ordering::Relaxed);
         tracing::warn!("GPU texture decode failed, returning to CPU");
         return false;
     }

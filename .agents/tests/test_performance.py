@@ -85,6 +85,21 @@ def fixture(root, mode="flat", *, cli=False, switch=False, runs=8):
 
 
 class ActivationTests(unittest.TestCase):
+    def test_cache_activity_reports_rejections_without_counting_them_as_success(self):
+        old = "optimization work " + " ".join(f"{k}=1" for k in gate.COUNTERS)
+        old += "\nruntime activity " + " ".join(f"{k}=0" for k in gate.RUNTIME_COUNTERS)
+        self.assertNotIn("packed_hits", gate.activation(old)["totals"])
+        extra = " ".join(f"{k}=0" for k in gate.CACHE_COUNTERS + gate.REJECTIONS)
+        sample = old + " " + extra.replace("bc1_size=0", "bc1_size=23")
+        activity = gate.activation(sample)
+        self.assertIn("bc1_size=23", activity["reasons"]["gpu_decode"])
+        self.assertNotIn("bc1_size", activity["inactive"])
+        self.assertIn("packed_hits", activity["inactive"])
+        with self.assertRaises(ValueError):
+            gate.activation(old + " packed_hits=1")
+        with self.assertRaises(ValueError):
+            gate.activation(sample + "\n" + old + " " + extra)
+
     def test_inactive_reason_expires_after_real_work(self):
         base = "optimization work " + " ".join(f"{k}=1" for k in gate.COUNTERS)
         def sample(n):

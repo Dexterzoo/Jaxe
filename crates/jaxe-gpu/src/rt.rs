@@ -1189,6 +1189,7 @@ where
 /// beside each entry the pool offset of its copy, what a top level built from the table holds
 /// ([`Holds`]), and the copies' ranges.
 struct Live {
+    uploaded: OnceLock<Option<(ID3D12Resource, u64, u64)>>,
     table: Vec<u64>,
     offsets: Vec<u32>,
     holds: Arc<Holds>,
@@ -1198,6 +1199,28 @@ struct Live {
 unsafe impl Send for Live {}
 // SAFETY: as above.
 unsafe impl Sync for Live {}
+
+impl Live {
+    // Owned by this bottom-level generation and every recording list using it.
+    // Once published, neither the table nor its offsets are modified in place.
+    fn upload(&self) -> Option<(ID3D12Resource, u64, u64)> {
+        let n = std::mem::size_of_val(self.table.as_slice());
+        let m = std::mem::size_of_val(self.offsets.as_slice());
+        let split = n.max(16).next_multiple_of(256);
+        let bytes = (split + m.max(16)).next_multiple_of(256);
+        let (resource, ptr) =
+            host()?.upload_buffer(crate::hostmem::Pool::RayTracing, bytes as u64)?;
+        // SAFETY: the two disjoint regions fit in this fresh mapped allocation.
+        let gpu = unsafe {
+            std::ptr::copy_nonoverlapping(self.table.as_ptr().cast::<u8>(), ptr, n);
+            std::ptr::copy_nonoverlapping(self.offsets.as_ptr().cast::<u8>(), ptr.add(split), m);
+            resource.Unmap(0, None);
+            resource.GetGPUVirtualAddress()
+        };
+        crate::work::TABLE_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+        Some((resource, gpu, gpu + split as u64))
+    }
+}
 
 /// [`Live`]s made, for the report.
 static TABLES: AtomicU64 = AtomicU64::new(0);
@@ -1245,6 +1268,7 @@ fn live() -> Arc<Live> {
     };
     // (in the order of the title addresses: the map's)
     let live = Arc::new(Live {
+        uploaded: OnceLock::new(),
         table,
         offsets,
         ranges: Arc::new(ranges),
@@ -3841,8 +3865,23 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         let live = live();
         let (table, offsets, holds) = (&live.table, &live.offsets, live.holds.clone());
         let ranges = live.ranges.clone();
+        if uploaded
+            .as_ref()
+            .is_none_or(|(prev, _, _)| !Arc::ptr_eq(prev, &live))
+            && live.uploaded.get().is_some_and(Option::is_some)
+        {
+            crate::work::TABLE_REUSE.fetch_add(1, Ordering::Relaxed);
+        }
         let (table_gpu, offsets_gpu) = match &uploaded {
             Some((previous, t, o)) if Arc::ptr_eq(previous, &live) => (*t, *o),
+            _ if crate::perf_flags::persistent_tables()
+                && live.uploaded.get_or_init(|| live.upload()).is_some() =>
+            {
+                let (_, t, o) = live.uploaded.get().and_then(Option::as_ref).unwrap();
+                l.hold(Box::new(live.clone()));
+                uploaded = Some((live.clone(), *t, *o));
+                (*t, *o)
+            }
             _ => {
                 let table_bytes = std::mem::size_of_val(table.as_slice());
                 let offset_bytes = std::mem::size_of_val(offsets.as_slice());

@@ -191,13 +191,36 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
     files().get(&(hash.to_owned(), stage))
 }
 
+mod updates;
+pub use updates::update_pack;
+
 /// Reads the folder, once. Called at the start of `jaxe run` and
 /// `translate`, before any program is translated; each stops on the error,
 /// which names the folders looked for.
 pub fn open() -> Result<(), String> {
     FOLDER
         .get_or_init(|| {
-            let (files, lit_atlas) = read(&folder()?)?;
+            let folder = folder()?;
+            let active = if std::env::var_os("JAXE_SHADER_REPLACE").is_none() {
+                folder.parent().and_then(updates::selected)
+            } else {
+                None
+            };
+            let (files, lit_atlas) = if let Some(dir) = active {
+                let before = REFUSED.load(Relaxed);
+                match read(&dir) {
+                    Ok(pack) if !pack.0.is_empty() && REFUSED.load(Relaxed) == before => {
+                        tracing::info!("using independently installed shader pack");
+                        pack
+                    }
+                    _ => {
+                        tracing::warn!("installed shaders unavailable, using bundled pack");
+                        read(&folder)?
+                    }
+                }
+            } else {
+                read(&folder)?
+            };
             // Both the translated stores and their cache keys must agree with the selected pack.
             jaxe_shader::native::set_lit_shadow_atlas(lit_atlas);
             Ok(files)

@@ -210,15 +210,34 @@ RUNTIME_COUNTERS = ("avx512_strips", "idle", "decode", "manifest", "gpu_samples"
                     "bc7_hits", "upload_schedule", "geometry", "groups", "lighting", "waitable", "gpu_decode")
 
 
+CACHE_COUNTERS = ("rt_table_hits", "rt_table_bytes", "stage_narrowed", "refresh_deferred",
+                  "ahead_upload_bytes", "packed_hits", "shader_migrated")
+GATES = {
+    "bc7_hits": ("bc7_other_format", "bc7_size", "bc7_off", "bc7_misses"),
+    "gpu_decode": ("bc1_size", "bc1_off", "bc1_device", "bc1_busy", "bc1_input", "bc1_error"),
+    "lighting": ("lighting_direct_list", "lighting_queue_off", "lighting_unrecognized"),
+}
+REJECTIONS = tuple(key for keys in GATES.values() for key in keys)
+
+
 def activation(text):
     """Cumulative engine work, including startup. Never infer activity from a requested setting."""
-    latest, runtime, reasons = {}, {}, {}
+    latest, runtime, reasons, decisions = {}, {}, {}, {}
     for line in text.splitlines():
         if "runtime activity" in line:
             plain = re.sub(r"\x1b\[[\d;]*m", "", line)
             fields = dict(re.findall(r"\b(\w+)=(\d+)\b", plain))
             require(all(k in fields for k in RUNTIME_COUNTERS), "incomplete runtime sample")
+            extended = CACHE_COUNTERS + REJECTIONS
             current = {k: int(fields[k]) for k in RUNTIME_COUNTERS}
+            if any(k in fields for k in extended):
+                require(all(k in fields for k in extended), "incomplete cache counters")
+                current.update({k: int(fields[k]) for k in CACHE_COUNTERS})
+                new = {k: int(fields[k]) for k in REJECTIONS}
+                require(all(new[k] >= decisions.get(k, 0) for k in new), "decision counters reset")
+                decisions = new
+            if runtime:
+                require(current.keys() == runtime.keys(), "mixed runtime counter versions")
             require(all(current[k] >= runtime.get(k, 0) for k in current), "runtime counters reset")
             runtime = current
             reasons = {k: v for k, v in re.findall(r"\b(\w+) \(([^()]+)\)", plain)
@@ -234,7 +253,17 @@ def activation(text):
     # Older builds do not emit runtime samples. Missing is distinct from zero.
     if latest and runtime:
         latest.update(runtime)
-    return {"totals": latest, "inactive": [k for k, n in latest.items() if not n], "reasons": reasons}
+    if decisions:
+        for path, keys in GATES.items():
+            if runtime[path] == 0:
+                observed = [f"{k}={decisions[k]}" for k in keys if decisions[k]]
+                reasons[path] = ", ".join(observed) if observed else "no calls reached this check"
+        if not runtime["packed_hits"]:
+            reasons["packed_hits"] = "no matching snapshot hit, check the next launch"
+        if not runtime["ahead_upload_bytes"]:
+            reasons["ahead_upload_bytes"] = "no ready first-use prefix overlapping unread uploads or disabled"
+    return {"totals": latest, "inactive": [k for k, n in latest.items() if not n],
+            "reasons": reasons, "decisions": decisions}
 
 
 def activity_log(folder, hashes):
@@ -413,7 +442,7 @@ def main():
         "--inspect", action="store_true", help="diagnostics for one run, always requires review"
     )
     parser.add_argument("--activity", action="store_true", help="check execution counters in one run folder")
-    parser.add_argument("--require", action="append", choices=COUNTERS + RUNTIME_COUNTERS, default=[])
+    parser.add_argument("--require", action="append", choices=COUNTERS + RUNTIME_COUNTERS + CACHE_COUNTERS, default=[])
     args = parser.parse_args()
     try:
         if args.activity:

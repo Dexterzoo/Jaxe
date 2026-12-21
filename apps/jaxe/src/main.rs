@@ -65,6 +65,12 @@ struct Cli {
 enum Command {
     /// Report CPU-visible VRAM and D3D12 upload support for the selected GPU.
     GpuProbe,
+    /// Snapshot verified translated shaders for memory-mapped cache reads.
+    PackShaders,
+    /// Activate a complete extracted replacement folder for the next launch.
+    InstallShaders { folder: PathBuf },
+    /// Switch back to the previous replacement pack.
+    RollbackShaders,
     /// Summarise one PE image: headers, sections, imports, TLS, build id.
     Inspect {
         file: PathBuf,
@@ -326,12 +332,41 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Command::InstallShaders { folder } => {
+            println!(
+                "Active shader pack {}",
+                jaxe_gpu::shader_replace::update_pack(Some(&folder))?
+            );
+            Ok(())
+        }
+        Command::RollbackShaders => {
+            println!(
+                "Active shader pack {}",
+                jaxe_gpu::shader_replace::update_pack(None)?
+            );
+            Ok(())
+        }
+        Command::PackShaders => {
+            let dir = jaxe_core::Config::load()?.cache_subdir("shaders")?;
+            println!(
+                "Packed {} translations",
+                jaxe_gpu::shader_cache::pack_shaders(&dir)?
+            );
+            Ok(())
+        }
         Command::Precompile => {
             let began = std::time::Instant::now();
             let cfg = jaxe_core::Config::load()?;
             jaxe_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
             jaxe_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
             let n = jaxe_hle::modules::d3d12x::precompile().map_err(anyhow::Error::msg)?;
+            jaxe_gpu::shader_cache::audit_result()?;
+            if n > 0
+                && jaxe_gpu::shader_cache::packing_enabled()
+                && let Err(e) = jaxe_gpu::shader_cache::pack_shaders(&cfg.cache_subdir("shaders")?)
+            {
+                tracing::warn!("shader snapshot skipped: {e}");
+            }
             if n == 0 {
                 println!(
                     "No pipeline jobs were queued. Play to record pipelines for later preparation."
