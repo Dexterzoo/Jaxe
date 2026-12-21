@@ -11,7 +11,8 @@ $functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-
     'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
     'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets','Set-StoryQuicksave','Read-ViseMenuProfile'
-$functions += 'Get-ViseInfo','Get-ViseMenuKey','Get-Sha256'
+$functions += 'Get-ViseInfo','Get-ViseMenuKey','Get-Sha256','Set-Vise','Initialize-ViseMenuKey',
+    'Test-ViseLoader','Remove-ViseLoaders'
 foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true)) {
     . ([scriptblock]::Create($fn.Extent.Text))
 }
@@ -27,7 +28,7 @@ function Get-Process {}
 function Start-Sleep {}
 function Use-Engine {}
 function Remove-OldMods {}
-function Set-Vise($on) { $on -and $script:viseAvailable }
+function Get-Vise { $script:viseAvailable }
 function Set-Sixm {}
 function Set-Kerosene {}
 function Get-Agility { $true }
@@ -70,6 +71,8 @@ $oldTemp = $env:TEMP
 $oldEnv = @(Get-ChildItem Env:JAXE_*)
 $Root = Join-Path $oldTemp ("jaxe [tune] " + [guid]::NewGuid())
 $Bin = Join-Path $Root 'bin'
+$ViseDir = Join-Path $Root 'vise'
+$ViseNeed = @('xinput1_4.dll', 'vise_core.dll', 'plugins\vise-menu.asi')
 $Exe = Join-Path $Bin 'jaxe.exe'
 $Ini = Join-Path $Root 'jaxe.ini'
 $UwDir = Join-Path $Root 'ultrawide'
@@ -348,14 +351,28 @@ try {
     }
     # Inspect the actual settings file at process start, including a failed deployment with a stale profile.
     $mp.Multiplayer = 'Off'
-    $ViseDir = Join-Path $Root 'vise'
-    [void][IO.Directory]::CreateDirectory($ViseDir)
+    foreach ($sub in 'plugins','scripts','profiles','licenses') { [void][IO.Directory]::CreateDirectory("$ViseDir\$sub") }
+    foreach ($file in $ViseNeed) { [IO.File]::WriteAllText("$ViseDir\$file", "vise $file") }
     [void][IO.Directory]::CreateDirectory("$Bin\plugins")
     [IO.File]::WriteAllText("$ViseDir\version.txt", 'v0.9.0')
     $menuFile = "$Bin\plugins\vise-menu-settings.json"
     [IO.File]::WriteAllText($menuFile, '{"ui":{"toggle_vk":117,"theme":1}}')
     $script:viseAvailable = $true
+    $proxy = "$Bin\xinput1_4.dll"
+    [IO.File]::WriteAllText($proxy, 'another mod')
+    $messages = @()
     $p = Start-Game $mp $hw
+    if ([IO.File]::ReadAllText($proxy) -ne 'another mod') { throw 'Play replaced a foreign loader' }
+    if (!$p -or !($messages -match 'xinput1_4') -or !($runs[-1] -match '^vise: .*xinput1_4.*deployment failed')) {
+        throw 'Play must explain the conflict and continue without VISE'
+    }
+    $mp.ModMenu = 'Off'
+    $p = Start-Game $mp $hw
+    if ([IO.File]::ReadAllText($proxy) -ne 'another mod') { throw 'Play removed a foreign loader with VISE off' }
+    [IO.File]::Delete($proxy)
+    $mp.ModMenu = 'On'
+    $p = Start-Game $mp $hw
+    if ($runs[-1] -match '^vise: .*conflict') { throw 'A resolved conflict stayed in the log' }
     if (!($runs[-1] -match '^vise: .*menu key: Insert \(saved F6\)') -or $env:JAXE_QUICKSAVE) { throw 'Wrong VISE fallback or quickload collision' }
     [IO.File]::WriteAllText($menuFile, '{"ui":{"toggle_vk":119}}')
     $p = Start-Game $mp $hw
