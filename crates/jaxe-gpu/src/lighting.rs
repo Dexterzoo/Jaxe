@@ -111,6 +111,16 @@ fn sync_role(role: &str) -> bool {
     !matches!(role, "reflection_history" | "reflection_blur")
 }
 pub(crate) fn after_dispatch(list: &HostList, p: &crate::pipeline::host::HostPipeline) {
+    if list.kind == crate::allocators::COMPUTE
+        && crate::queues::hw_compute()
+        && p.stages.first().is_some_and(|s| {
+            chain_role(&s.shader.hash).is_some()
+                || s.shader.reflection.is_some()
+                || pass(&s.shader.hash).is_some()
+        })
+    {
+        crate::work::LIGHTS.fetch_add(1, Relaxed);
+    }
     if (gather_sync() || reflection_sync() || chain_sync())
         && jaxe_shader::emit::host_is_amd_vendor()
         && p.stages.first().is_some_and(|s| {

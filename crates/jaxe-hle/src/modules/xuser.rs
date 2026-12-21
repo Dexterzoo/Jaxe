@@ -227,10 +227,16 @@ extern "system" fn token_async(
     _body: *const c_void,
     block: *mut AsyncBlock,
 ) -> HRESULT {
-    tracing::debug!(
-        url = text(url).unwrap_or_default(),
-        "token and signature: offline"
-    );
+    // Offline progress only. Never persist request metadata or change the asynchronous result.
+    if !_body.is_null()
+        && (1..=65536).contains(&_body_size)
+        && text(url).is_some_and(|u| crate::settings::activity::endpoint(&u))
+    {
+        // SAFETY: XUser supplies _body_size readable bytes for the duration of this call.
+        let bytes = unsafe { std::slice::from_raw_parts(_body.cast::<u8>(), _body_size) };
+        crate::settings::activity::achievements(bytes);
+    }
+    tracing::debug!("token and signature: offline");
     xasync::finished(block, (&raw const TOKEN).cast(), FAILED_TO_GET_TOKEN)
 }
 extern "system" fn token_size(_: This, block: *mut AsyncBlock, out: *mut usize) -> HRESULT {

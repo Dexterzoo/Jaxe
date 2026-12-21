@@ -355,6 +355,13 @@ function Update-ProfileAdapter($hw, $result) {
     return $true
 }
 
+function Get-RamNotice($modules) {
+    $known = @($modules | Where-Object { $_.Capacity -gt 0 })
+    if ($known.Count -eq 1) { return 'ram.one' }
+    if ($known.Count -lt 2) { return }
+    $speeds = @($known.ConfiguredClockSpeed | Where-Object { $_ -gt 0 } | Sort-Object -Unique)
+    if ($speeds.Count -gt 1 -or @($known.Capacity | Sort-Object -Unique).Count -gt 1) { return 'ram.mixed' }
+}
 function Get-Hardware {
     # A missing WMI class must not prevent manual profile selection.
     function Get-HardwareClass($className) {
@@ -388,6 +395,7 @@ function Get-Hardware {
         # Preserve the old streaming and adapter choices for pre-update setups.
         ClassicVramGB = $classicVram
         RamGB = [math]::Round((Get-HardwareClass Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
+        RamNotice = Get-RamNotice @(Get-HardwareClass Win32_PhysicalMemory)
         Threads = $threads
         Cpu = ([string]$processors[0].Name).Trim()
         CpuVendor = ([string]$processors[0].Manufacturer).Trim()
@@ -402,6 +410,7 @@ $Defaults = [ordered]@{
     UploadMode = 'Auto'; DirectObjects = 'Auto'; DirectPieces = 'Off'; UploadReserve = 'Off'
     LensEffects = 'Native'; StarburstStrength = '100%'; GhostStrength = '100%'
     LensBloom = 'Native'; LensPrecision = 'Default'; LensExposure = 'Default'
+    ShadowDistance = 'Auto'; ShadowCascades = 'Auto'
     GameDir = ''; ProfileRules = 'Classic'; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
     D_full_size_glass = 'Profile'; D_full_size_water = 'Profile'
@@ -1736,8 +1745,9 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # Sharing can tint water and grass. Keep the 16 GB rule independent of the lighting selection.
     if ($hw.VramGB -ge 16) { $e.JAXE_ALIAS_SHARE = 0 }
     elseif ($rdna) { $e.JAXE_ALIAS_SHARE = 1 }
-    # One ordered queue improved the RX 9070 XT benchmark and is required by the irradiance guard.
-    if ($rdna) { $e.JAXE_ASYNC_COMPUTE = 0 }
+    # Allow native compute submissions, including lighting. Preserve the
+    # ordered mode when a guard explicitly depends on it.
+    if ($rdna) { $e.JAXE_ASYNC_COMPUTE = 1 }
     # Prefer wave32 for mesh programs and build acceleration structures for fast tracing.
     if ($rdna) { $e.JAXE_MESH_WAVE32 = 1; $e.JAXE_RT_FAST_TRACE = 1 }
     # RX 6000 / 7000 under 10 GB: the swap chain no bigger than the monitor. The console's interface plane is 4K, so
@@ -1951,7 +1961,16 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
         # logging was explicitly requested. The capture still uses full info.
         if (!$env:RUST_LOG -and !$e.JAXE_LOG) { $e.JAXE_LOG = 'info,jaxe_gpu::lighting_probe::budget=warn' }
     }
+    if ($s.ShadowDistance -eq 'low') { $e.JAXE_SHADOW_DISTANCE = 'low' }
+    if ($s.ShadowCascades -in '1','2','3') { $e.JAXE_SHADOW_CASCADES = $s.ShadowCascades }
     foreach ($k in $extra.Keys) { $e[$k] = $extra[$k] }
+    if ($e.JAXE_IRRADIANCE_GUARD -eq '1') { $e.JAXE_ASYNC_COMPUTE = 0 }
+    # Larger RDNA systems otherwise default to a recording mode that does
+    # not submit the title's compute lists. Leave manual worker policy intact.
+    if ($rdna -and $hw.Threads -gt 16 -and $e.JAXE_ASYNC_COMPUTE -eq '1' -and
+        !$e.Contains('JAXE_SUBRENDER_WORKERS') -and $extra.JAXE_CPU_BALANCED -ne '0') {
+        $e.JAXE_SUBRENDER_WORKERS = 5
+    }
     # Precompile has no title. Give it the same reflection variant that Play selects
     # after the final F10 settings and retail build checks. Leave manual switches intact.
     $e.Remove('JAXE_FULL_SIZE_REFLECTIONS')
@@ -2046,6 +2065,13 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
         # Apply after Extra. A scored lap must never load the player's DLLs.
         if ($s._Bench -eq '1') { $e.JAXE_NO_MODS = '1' }
         $e.JAXE_DRIVE_BENCH = 1; $e.JAXE_DRIVE_LAPS = 1; $e.JAXE_PERF_LOG = 1
+        if ($TitleId -and $DataRoot) {
+            $e.JAXE_HISTORY_DIR = Join-Path $DataRoot "$TitleId\history"
+            if (Test-Path -LiteralPath (Join-Path $e.JAXE_HISTORY_DIR 'next-route.txt')) {
+                $e.JAXE_REPLAY_SCENE = 1
+                $s._Bench = 'custom'
+            }
+        }
         # bench\card-times present: the card's time by program, printed with the frame lines (profiling runs; costs ~5 fps).
         if (Test-Path -LiteralPath (Join-Path $Root 'bench\card-times')) { $e.JAXE_CARD_TIMES = 1 }
         $e.JAXE_DRIVE_DIR = $script:benchDir; $e.JAXE_DRIVE_DONE = Join-Path $script:benchDir 'done.txt'
@@ -7393,6 +7419,19 @@ bindings.exists|Elige un nombre de archivo nuevo para exportar.
 bindings.done|Controles guardados.
 preview.play|Iniciar juego
 tool.Fix Shaders|Reparar shaders
+tool.Portable Profile|Perfil port\u00e1til
+tooldesc.Portable Profile|Transfiere ajustes, controles y orden de mods.
+tool.Shader Archive|Archivo de shaders
+tooldesc.Shader Archive|Guarda shaders compatibles con el mismo juego, motor, GPU y controlador.
+portable.out|Exportar
+portable.in|Importar
+portable.confirm|Importa solo copias propias de confianza. \u00bfContinuar?
+ram.one|Un m\u00f3dulo de RAM
+ram.mixed|RAM de distinto tama\u00f1o o velocidad
+lbl.ShadowDistance|Distancia de sombras
+lbl.ShadowCascades|Cascadas solares
+help.ShadowDistance|Bajo reduce la distancia de sombras. Auto usa el juego.
+help.ShadowCascades|Limita las cascadas del sol. Auto usa el juego.
 tool.Cache Storage|Almacenamiento de cach\u00e9
 tooldesc.Cache Storage|Mide cada cach\u00e9 y env\u00eda un grupo a la papelera.
 tool.Mod Order|Orden de mods
@@ -7818,6 +7857,19 @@ bindings.exists|Choisissez un nouveau nom de fichier pour l\u2019export.
 bindings.done|Commandes enregistr\u00e9es.
 preview.play|Lancer le jeu
 tool.Fix Shaders|R\u00e9parer les shaders
+tool.Portable Profile|Profil portable
+tooldesc.Portable Profile|Transf\u00e9rer r\u00e9glages, commandes et ordre des mods.
+tool.Shader Archive|Archive de shaders
+tooldesc.Shader Archive|Sauvegarder les shaders pour le m\u00eame jeu, moteur, GPU et pilote.
+portable.out|Exporter
+portable.in|Importer
+portable.confirm|Utilisez uniquement vos sauvegardes fiables. Continuer ?
+ram.one|Une barrette de RAM
+ram.mixed|RAM de tailles ou vitesses diff\u00e9rentes
+lbl.ShadowDistance|Distance des ombres
+lbl.ShadowCascades|Cascades du soleil
+help.ShadowDistance|Bas r\u00e9duit la distance. Auto suit le jeu.
+help.ShadowCascades|Limite les cascades. Auto suit le jeu.
 tool.Cache Storage|Stockage du cache
 tooldesc.Cache Storage|Mesurer les caches et mettre un groupe \u00e0 la corbeille.
 tool.Mod Order|Ordre des mods
@@ -8242,6 +8294,19 @@ bindings.exists|Escolha um novo nome de arquivo para exportar.
 bindings.done|Controles salvos.
 preview.play|Iniciar jogo
 tool.Fix Shaders|Corrigir shaders
+tool.Portable Profile|Perfil port\u00e1til
+tooldesc.Portable Profile|Transferir configura\u00e7\u00f5es, controles e ordem de mods.
+tool.Shader Archive|Arquivo de shaders
+tooldesc.Shader Archive|Salvar shaders para o mesmo jogo, motor, GPU e driver.
+portable.out|Exportar
+portable.in|Importar
+portable.confirm|Importe apenas seus backups confi\u00e1veis. Continuar?
+ram.one|Um m\u00f3dulo de RAM
+ram.mixed|RAM de tamanhos ou velocidades diferentes
+lbl.ShadowDistance|Dist\u00e2ncia das sombras
+lbl.ShadowCascades|Cascatas solares
+help.ShadowDistance|Baixo reduz a dist\u00e2ncia. Auto usa o jogo.
+help.ShadowCascades|Limita as cascatas. Auto usa o jogo.
 tool.Cache Storage|Armazenamento de cache
 tooldesc.Cache Storage|Veja os tamanhos e envie um grupo para a lixeira.
 tool.Mod Order|Ordem de mods
@@ -8685,6 +8750,19 @@ bindings.exists|\u8bf7\u9009\u62e9\u65b0\u7684\u5bfc\u51fa\u6587\u4ef6\u540d\u30
 bindings.done|\u6309\u952e\u5df2\u4fdd\u5b58\u3002
 preview.play|\u542f\u52a8\u6e38\u620f
 tool.Fix Shaders|\u4fee\u590d\u7740\u8272\u5668
+tool.Portable Profile|\u4fbf\u643a\u914d\u7f6e
+tooldesc.Portable Profile|\u8fc1\u79fb\u542f\u52a8\u5668\u548c\u6e38\u620f\u8bbe\u7f6e\u3001\u6309\u952e\u4e0e\u6a21\u7ec4\u987a\u5e8f\u3002
+tool.Shader Archive|\u7740\u8272\u5668\u5b58\u6863
+tooldesc.Shader Archive|\u5907\u4efd\u6216\u6062\u590d\u540c\u4e00\u6e38\u620f\u3001\u5f15\u64ce\u3001\u663e\u5361\u548c\u9a71\u52a8\u7684\u7740\u8272\u5668\u3002
+portable.out|\u5bfc\u51fa
+portable.in|\u5bfc\u5165
+portable.confirm|\u53ea\u5bfc\u5165\u53ef\u4fe1\u7684\u4e2a\u4eba\u5907\u4efd\u3002\u7ee7\u7eed\uff1f
+ram.one|\u4ec5\u68c0\u6d4b\u5230\u4e00\u6761\u5185\u5b58
+ram.mixed|\u5185\u5b58\u5bb9\u91cf\u6216\u901f\u5ea6\u4e0d\u540c
+lbl.ShadowDistance|\u9634\u5f71\u8ddd\u79bb
+lbl.ShadowCascades|\u592a\u9633\u9634\u5f71\u7ea7\u8054
+help.ShadowDistance|\u4f4e\u53ef\u7f29\u77ed\u8ddd\u79bb\u3002\u81ea\u52a8\u4f7f\u7528\u6e38\u620f\u8bbe\u7f6e\u3002
+help.ShadowCascades|\u9650\u5236\u7ea7\u8054\u6570\u91cf\u3002\u81ea\u52a8\u4f7f\u7528\u6e38\u620f\u8bbe\u7f6e\u3002
 tool.Cache Storage|\u7f13\u5b58\u7a7a\u95f4
 tooldesc.Cache Storage|\u67e5\u770b\u5404\u7c7b\u7f13\u5b58\u5927\u5c0f\uff0c\u5c06\u9009\u4e2d\u7c7b\u522b\u79fb\u5230\u56de\u6536\u7ad9\u3002
 tool.Mod Order|\u6a21\u7ec4\u987a\u5e8f
@@ -9112,6 +9190,19 @@ bindings.exists|\u8acb\u9078\u64c7\u65b0\u7684\u532f\u51fa\u6a94\u540d\u3002
 bindings.done|\u6309\u9375\u5df2\u5132\u5b58\u3002
 preview.play|\u555f\u52d5\u904a\u6232
 tool.Fix Shaders|\u4fee\u5fa9\u8457\u8272\u5668
+tool.Portable Profile|\u53ef\u651c\u8a2d\u5b9a
+tooldesc.Portable Profile|\u8f49\u79fb\u555f\u52d5\u5668\u53ca\u904a\u6232\u8a2d\u5b9a\u3001\u6309\u9375\u548c\u6a21\u7d44\u9806\u5e8f\u3002
+tool.Shader Archive|\u8457\u8272\u5668\u5c01\u5b58
+tooldesc.Shader Archive|\u5099\u4efd\u6216\u9084\u539f\u76f8\u540c\u904a\u6232\u3001\u5f15\u64ce\u3001\u986f\u793a\u5361\u548c\u9a45\u52d5\u7684\u8457\u8272\u5668\u3002
+portable.out|\u532f\u51fa
+portable.in|\u532f\u5165
+portable.confirm|\u50c5\u532f\u5165\u53ef\u4fe1\u7684\u500b\u4eba\u5099\u4efd\u3002\u7e7c\u7e8c\uff1f
+ram.one|\u5075\u6e2c\u5230\u4e00\u689d\u8a18\u61b6\u9ad4
+ram.mixed|\u8a18\u61b6\u9ad4\u5927\u5c0f\u6216\u901f\u5ea6\u4e0d\u540c
+lbl.ShadowDistance|\u9670\u5f71\u8ddd\u96e2
+lbl.ShadowCascades|\u592a\u967d\u9670\u5f71\u5c64\u7d1a
+help.ShadowDistance|\u4f4e\u6703\u7e2e\u77ed\u8ddd\u96e2\u3002\u81ea\u52d5\u4f7f\u7528\u904a\u6232\u8a2d\u5b9a\u3002
+help.ShadowCascades|\u9650\u5236\u5c64\u7d1a\u3002\u81ea\u52d5\u4f7f\u7528\u904a\u6232\u8a2d\u5b9a\u3002
 tool.Cache Storage|\u5feb\u53d6\u7a7a\u9593
 tooldesc.Cache Storage|\u67e5\u770b\u5404\u985e\u5feb\u53d6\u5927\u5c0f\uff0c\u5c07\u6307\u5b9a\u985e\u5225\u79fb\u81f3\u8cc7\u6e90\u56de\u6536\u7b52\u3002
 tool.Mod Order|\u6a21\u7d44\u9806\u5e8f
@@ -9540,6 +9631,19 @@ bindings.exists|\ub0b4\ubcf4\ub0bc \ud30c\uc77c\uc758 \uc0c8 \uc774\ub984\uc744 
 bindings.done|\ud0a4 \uc124\uc815\uc744 \uc800\uc7a5\ud588\uc2b5\ub2c8\ub2e4.
 preview.play|\uac8c\uc784 \uc2dc\uc791
 tool.Fix Shaders|\uc170\uc774\ub354 \ubcf5\uad6c
+tool.Portable Profile|\ud734\ub300\uc6a9 \uc124\uc815
+tooldesc.Portable Profile|\uac8c\uc784\uacfc \ub7f0\ucc98 \uc124\uc815, \ud0a4 \ubc0f \ubaa8\ub4dc \uc21c\uc11c\ub97c \uc774\uc804\ud569\ub2c8\ub2e4.
+tool.Shader Archive|\uc170\uc774\ub354 \ubcf4\uad00
+tooldesc.Shader Archive|\uac8c\uc784, \uc5d4\uc9c4, GPU \ubc0f \ub4dc\ub77c\uc774\ubc84\uac00 \uac19\uc740 \uc170\uc774\ub354\ub97c \ubc31\uc5c5\ud569\ub2c8\ub2e4.
+portable.out|\ub0b4\ubcf4\ub0b4\uae30
+portable.in|\uac00\uc838\uc624\uae30
+portable.confirm|\uc2e0\ub8b0\ud560 \uc218 \uc788\ub294 \uac1c\uc778 \ubc31\uc5c5\ub9cc \uac00\uc838\uc624\uc138\uc694. \uacc4\uc18d\ud560\uae4c\uc694?
+ram.one|RAM \ubaa8\ub4c8 \ud55c \uac1c
+ram.mixed|RAM \ud06c\uae30\ub098 \uc18d\ub3c4\uac00 \ub2e4\ub984
+lbl.ShadowDistance|\uadf8\ub9bc\uc790 \uac70\ub9ac
+lbl.ShadowCascades|\ud0dc\uc591 \uce90\uc2a4\ucf00\uc774\ub4dc
+help.ShadowDistance|\ub0ae\uc74c\uc740 \uac70\ub9ac\ub97c \uc904\uc785\ub2c8\ub2e4. \uc790\ub3d9\uc740 \uac8c\uc784 \uc124\uc815\uc785\ub2c8\ub2e4.
+help.ShadowCascades|\uce90\uc2a4\ucf00\uc774\ub4dc \uc218\ub97c \uc81c\ud55c\ud569\ub2c8\ub2e4. \uc790\ub3d9\uc740 \uac8c\uc784 \uc124\uc815\uc785\ub2c8\ub2e4.
 tool.Cache Storage|\uce90\uc2dc \uc800\uc7a5 \uacf5\uac04
 tooldesc.Cache Storage|\uac01 \uce90\uc2dc \ud06c\uae30\ub97c \ud655\uc778\ud558\uace0 \ud55c \uadf8\ub8f9\uc744 \ud734\uc9c0\ud1b5\uc73c\ub85c \ubcf4\ub0c5\ub2c8\ub2e4.
 tool.Mod Order|\ubaa8\ub4dc \uc21c\uc11c
@@ -9967,6 +10071,19 @@ bindings.exists|\u66f8\u304d\u51fa\u3059\u30d5\u30a1\u30a4\u30eb\u306b\u65b0\u30
 bindings.done|\u30ad\u30fc\u8a2d\u5b9a\u3092\u4fdd\u5b58\u3057\u307e\u3057\u305f\u3002
 preview.play|\u30b2\u30fc\u30e0\u3092\u8d77\u52d5
 tool.Fix Shaders|\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u4fee\u5fa9
+tool.Portable Profile|\u30dd\u30fc\u30bf\u30d6\u30eb\u8a2d\u5b9a
+tooldesc.Portable Profile|\u30e9\u30f3\u30c1\u30e3\u30fc\u3068\u30b2\u30fc\u30e0\u306e\u8a2d\u5b9a\u3001\u30ad\u30fc\u3001MOD \u9806\u3092\u79fb\u884c\u3057\u307e\u3059\u3002
+tool.Shader Archive|\u30b7\u30a7\u30fc\u30c0\u30fc\u4fdd\u7ba1
+tooldesc.Shader Archive|\u540c\u3058\u30b2\u30fc\u30e0\u3001\u30a8\u30f3\u30b8\u30f3\u3001GPU\u3001\u30c9\u30e9\u30a4\u30d0\u30fc\u7528\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u4fdd\u5b58\u30fb\u5fa9\u5143\u3002
+portable.out|\u66f8\u304d\u51fa\u3057
+portable.in|\u8aad\u307f\u8fbc\u307f
+portable.confirm|\u4fe1\u983c\u3067\u304d\u308b\u81ea\u5206\u306e\u30d0\u30c3\u30af\u30a2\u30c3\u30d7\u306e\u307f\u4f7f\u7528\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u7d9a\u884c\uff1f
+ram.one|RAM 1\u679a\u3092\u691c\u51fa
+ram.mixed|RAM \u5bb9\u91cf\u307e\u305f\u306f\u901f\u5ea6\u304c\u4e0d\u4e00\u81f4
+lbl.ShadowDistance|\u5f71\u306e\u8ddd\u96e2
+lbl.ShadowCascades|\u592a\u967d\u306e\u30ab\u30b9\u30b1\u30fc\u30c9
+help.ShadowDistance|\u4f4e\u3067\u8ddd\u96e2\u3092\u77ed\u7e2e\u3002\u81ea\u52d5\u306f\u30b2\u30fc\u30e0\u8a2d\u5b9a\u3002
+help.ShadowCascades|\u30ab\u30b9\u30b1\u30fc\u30c9\u6570\u3092\u5236\u9650\u3002\u81ea\u52d5\u306f\u30b2\u30fc\u30e0\u8a2d\u5b9a\u3002
 tool.Cache Storage|\u30ad\u30e3\u30c3\u30b7\u30e5\u5bb9\u91cf
 tooldesc.Cache Storage|\u7a2e\u985e\u3054\u3068\u306b\u5bb9\u91cf\u3092\u78ba\u8a8d\u3057\u3001\u9078\u3093\u3060\u9805\u76ee\u3092\u3054\u307f\u7bb1\u306b\u79fb\u3057\u307e\u3059\u3002
 tool.Mod Order|MOD \u306e\u9806\u5e8f
@@ -10395,6 +10512,19 @@ bindings.exists|\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043d\u043e\u0
 bindings.done|\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0443\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u044f \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u044b.
 preview.play|\u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u044c \u0438\u0433\u0440\u0443
 tool.Fix Shaders|\u0418\u0441\u043f\u0440\u0430\u0432\u0438\u0442\u044c \u0448\u0435\u0439\u0434\u0435\u0440\u044b
+tool.Portable Profile|\u041f\u0435\u0440\u0435\u043d\u043e\u0441 \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043a
+tooldesc.Portable Profile|\u041f\u0435\u0440\u0435\u043d\u043e\u0441 \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043a \u0438\u0433\u0440\u044b \u0438 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430, \u0443\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u044f \u0438 \u043f\u043e\u0440\u044f\u0434\u043a\u0430 \u043c\u043e\u0434\u043e\u0432.
+tool.Shader Archive|\u0410\u0440\u0445\u0438\u0432 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432
+tooldesc.Shader Archive|\u041a\u043e\u043f\u0438\u044f \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 \u0434\u043b\u044f \u0442\u043e\u0439 \u0436\u0435 \u0438\u0433\u0440\u044b, \u0432\u0435\u0440\u0441\u0438\u0438 \u0434\u0432\u0438\u0436\u043a\u0430, \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u044b \u0438 \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u0430.
+portable.out|\u042d\u043a\u0441\u043f\u043e\u0440\u0442
+portable.in|\u0418\u043c\u043f\u043e\u0440\u0442
+portable.confirm|\u0418\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0439\u0442\u0435 \u0442\u043e\u043b\u044c\u043a\u043e \u0441\u043e\u0431\u0441\u0442\u0432\u0435\u043d\u043d\u044b\u0435 \u043f\u0440\u043e\u0432\u0435\u0440\u0435\u043d\u043d\u044b\u0435 \u043a\u043e\u043f\u0438\u0438. \u041f\u0440\u043e\u0434\u043e\u043b\u0436\u0438\u0442\u044c?
+ram.one|\u041e\u0434\u043d\u0430 \u043f\u043b\u0430\u043d\u043a\u0430 \u041e\u0417\u0423
+ram.mixed|\u0420\u0430\u0437\u043d\u044b\u0439 \u043e\u0431\u044a\u0451\u043c \u0438\u043b\u0438 \u0441\u043a\u043e\u0440\u043e\u0441\u0442\u044c \u041e\u0417\u0423
+lbl.ShadowDistance|\u0414\u0430\u043b\u044c\u043d\u043e\u0441\u0442\u044c \u0442\u0435\u043d\u0435\u0439
+lbl.ShadowCascades|\u041a\u0430\u0441\u043a\u0430\u0434\u044b \u0442\u0435\u043d\u0435\u0439 \u0441\u043e\u043b\u043d\u0446\u0430
+help.ShadowDistance|\u041d\u0438\u0437\u043a\u0430\u044f \u0441\u043e\u043a\u0440\u0430\u0449\u0430\u0435\u0442 \u0434\u0430\u043b\u044c\u043d\u043e\u0441\u0442\u044c. \u0410\u0432\u0442\u043e \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0438\u0433\u0440\u044b.
+help.ShadowCascades|\u041e\u0433\u0440\u0430\u043d\u0438\u0447\u0438\u0432\u0430\u0435\u0442 \u0447\u0438\u0441\u043b\u043e \u043a\u0430\u0441\u043a\u0430\u0434\u043e\u0432. \u0410\u0432\u0442\u043e \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u0442 \u0432\u044b\u0431\u043e\u0440 \u0438\u0433\u0440\u044b.
 tool.Cache Storage|\u0420\u0430\u0437\u043c\u0435\u0440 \u043a\u044d\u0448\u0430
 tooldesc.Cache Storage|\u041f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0435\u0442 \u043e\u0431\u044a\u0451\u043c \u043a\u0430\u0436\u0434\u043e\u0433\u043e \u043a\u044d\u0448\u0430 \u0438 \u043f\u0435\u0440\u0435\u043c\u0435\u0449\u0430\u0435\u0442 \u0432\u044b\u0431\u0440\u0430\u043d\u043d\u0443\u044e \u0433\u0440\u0443\u043f\u043f\u0443 \u0432 \u043a\u043e\u0440\u0437\u0438\u043d\u0443.
 tool.Mod Order|\u041f\u043e\u0440\u044f\u0434\u043e\u043a \u043c\u043e\u0434\u043e\u0432
@@ -10822,6 +10952,19 @@ bindings.exists|Neuen Dateinamen f\u00fcr den Export w\u00e4hlen.
 bindings.done|Belegung gespeichert.
 preview.play|Spiel starten
 tool.Fix Shaders|Shader reparieren
+tool.Portable Profile|Portables Profil
+tooldesc.Portable Profile|Einstellungen, Steuerung und Mod-Reihenfolge \u00fcbertragen.
+tool.Shader Archive|Shader-Archiv
+tooldesc.Shader Archive|Shader f\u00fcr dasselbe Spiel, Engine, GPU und Treiber sichern.
+portable.out|Exportieren
+portable.in|Importieren
+portable.confirm|Nur eigene vertrauensw\u00fcrdige Sicherungen importieren. Weiter?
+ram.one|Ein RAM-Modul erkannt
+ram.mixed|RAM-Gr\u00f6\u00dfe oder Takt gemischt
+lbl.ShadowDistance|Schattendistanz
+lbl.ShadowCascades|Sonnenkaskaden
+help.ShadowDistance|Niedrig verk\u00fcrzt die Distanz. Auto folgt dem Spiel.
+help.ShadowCascades|Kaskaden begrenzen. Auto folgt dem Spiel.
 tool.Cache Storage|Cache-Speicher
 tooldesc.Cache Storage|Gr\u00f6\u00dfe je Cache ermitteln und eine Gruppe in den Papierkorb verschieben.
 tool.Mod Order|Mod-Reihenfolge
@@ -11234,6 +11377,19 @@ bindings.exists|D\u0131\u015fa aktarmak i\u00e7in yeni bir dosya ad\u0131 se\u00
 bindings.done|Tu\u015f ayarlar\u0131 kaydedildi.
 preview.play|Oyunu ba\u015flat
 tool.Fix Shaders|Shader'lar\u0131 Onar
+tool.Portable Profile|Ta\u015f\u0131nabilir profil
+tooldesc.Portable Profile|Oyun ve ba\u015flat\u0131c\u0131 ayarlar\u0131n\u0131, tu\u015flar\u0131 ve mod s\u0131ras\u0131n\u0131 aktar\u0131n.
+tool.Shader Archive|G\u00f6lgelendirici ar\u015fivi
+tooldesc.Shader Archive|Ayn\u0131 oyun, motor, GPU ve s\u00fcr\u00fcc\u00fc i\u00e7in g\u00f6lgelendiricileri yedekleyin veya geri y\u00fckleyin.
+portable.out|D\u0131\u015fa aktar
+portable.in|\u0130\u00e7e aktar
+portable.confirm|Yaln\u0131z g\u00fcvenilir kendi yede\u011finizi y\u00fckleyin. Devam edilsin mi?
+ram.one|Tek RAM mod\u00fcl\u00fc alg\u0131land\u0131
+ram.mixed|RAM boyutu veya h\u0131z\u0131 farkl\u0131
+lbl.ShadowDistance|G\u00f6lge mesafesi
+lbl.ShadowCascades|G\u00fcne\u015f kademeleri
+help.ShadowDistance|D\u00fc\u015f\u00fck mesafeyi azalt\u0131r. Otomatik oyun ayar\u0131n\u0131 kullan\u0131r.
+help.ShadowCascades|Kademe say\u0131s\u0131n\u0131 s\u0131n\u0131rlar. Otomatik oyun ayar\u0131n\u0131 kullan\u0131r.
 tool.Cache Storage|\u00d6nbellek alan\u0131
 tooldesc.Cache Storage|Her \u00f6nbelle\u011fi \u00f6l\u00e7\u00fcn ve bir grubu geri d\u00f6n\u00fc\u015f\u00fcm kutusuna ta\u015f\u0131y\u0131n.
 tool.Mod Order|Mod s\u0131ras\u0131
@@ -12097,6 +12253,8 @@ $help = @{
     D_grass_lod = "How far grass and plants are drawn. Lower is faster."
     D_small_cull_threshold = "Small far objects skipped sooner with higher numbers (faster, more pop-in). 0: all drawn."
     D_directional_shadow_quality = "Sun shadow detail. Big GPU cost at ultra."
+    ShadowDistance = "Low reduces extended shadow distance. Auto uses the game setting."
+    ShadowCascades = "Limit the number of sun shadow cascades. Auto keeps the original count."
     D_reflection_quality = "Ultra automatically uses High global illumination and full-resolution reflection filters for car paint. Glass and water have separate switches. May lower FPS. Game build 1.0.2.1 only."
     D_full_size_glass = "Requires Ultra reflections and High global illumination. Traces glass at full render size. Reflected shadows are missing and glass can look blocky. May lower FPS. Profile is off. Restart required. Game build 1.0.2.1 only."
     D_full_size_water = "Requires Ultra reflections and High global illumination. Traces water at full render size. May lower FPS. Profile is off. Restart required. Game build 1.0.2.1 only."
@@ -15391,6 +15549,10 @@ $genChip = New-Chip '' 'Surface3Brush' 'TextBrush'
 $vramChip = New-Chip '' 'Surface3Brush' 'TextBrush'
 $hardwareChips = @($genChip, $vramChip)
 if ($hw.RamGB) { $hardwareChips += New-Chip "$($hw.RamGB) GB RAM" 'Surface3Brush' 'TextBrush' }
+if ($hw.RamNotice) {
+    $note = if ($hw.RamNotice -eq 'ram.one') { TL 'ram.one' 'One RAM module detected' } else { TL 'ram.mixed' 'Mixed RAM sizes or speeds' }
+    $hardwareChips += New-Chip $note 'Surface3Brush' 'AccentBrush'
+}
 foreach ($hc in $hardwareChips) {
     $hc.Margin = '0,0,6,6'; $hc.Padding = '8,3'
     [void]$hwChips.Children.Add($hc)
@@ -16143,6 +16305,8 @@ Add-Choice $sec 'Grass detail' 'D_grass_lod' @('Profile', '0.25', '0.5', '1', ($
 Add-Choice $sec 'Small objects' 'D_small_cull_threshold' @('Profile', ($Star + '0'), '1', '2', '4')
 $sec = New-UiSection $pDe 'Lighting and shadows'
 Add-Choice $sec 'Shadows' 'D_directional_shadow_quality' @('Profile', 'low', 'medium', 'high')
+Add-Choice $sec 'Shadow distance' 'ShadowDistance' @('Auto','low')
+Add-Choice $sec 'Sun cascades' 'ShadowCascades' @('Auto','1','2','3')
 Add-Choice $sec 'Reflections' 'D_reflection_quality' @('Profile', 'low', 'medium', 'high', 'ultra')
 Add-Choice $sec 'Global illumination' 'D_global_illumination_quality' @('Profile', 'low', 'medium', ($Star + 'high'))
 Add-Choice $sec 'Full-size glass reflections' 'D_full_size_glass' @('Profile', 'off', 'on')
@@ -16716,6 +16880,254 @@ function Invoke-BindingTransfer([switch]$Import) {
 }
 
 
+# The launcher runs on Windows PowerShell 5 as well as PS7. Avoid a
+# PowerShell pipeline per cache entry and never expand archive paths.
+function Initialize-ShaderTransfer {
+    if ('JaxeShaderTransfer' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+public static class JaxeShaderTransfer {
+    static readonly Regex Key = new Regex(@"\A[0-9a-f]{64}\z");
+    const int MaxBytes = 32 * 1024 * 1024;
+    static void Check(bool valid) {
+        if (!valid) throw new InvalidDataException("Invalid or incompatible shader archive.");
+    }
+    static void Local(string item) {
+        Check((File.GetAttributes(item) & FileAttributes.ReparsePoint) == 0);
+    }
+    static bool Translated(byte[] b) {
+        return b.Length >= 44 && BitConverter.ToUInt32(b,0)==0x31485356 &&
+            BitConverter.ToUInt32(b,8)<=b.Length-12 && BitConverter.ToUInt32(b,12)==0x43425844;
+    }
+    public static Task<int> Run(string dir,string file,string tag,bool restore) {
+        return Task.Run(() => Transfer(dir,file,tag,restore));
+    }
+    public static int Transfer(string dir,string file,string tag,bool restore) {
+        Check(tag.Length>0 && tag.Length<1024);
+        byte[] header=Encoding.UTF8.GetBytes("JaxeShaders1\n"+tag+"\n");
+        Directory.CreateDirectory(dir);
+        Local(dir);
+        int n=0;
+        using (var sha=SHA256.Create()) {
+            if (!restore) {
+                string tmp=file+"."+Guid.NewGuid().ToString("N")+".partial";
+                try {
+                    using(var w=new BinaryWriter(new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))) {
+                        w.Write(header);
+                        for (int i=0;i<256;i++) {
+                            string prefix=i.ToString("x2"), folder=Path.Combine(dir,prefix);
+                            if (!Directory.Exists(folder)) continue;
+                            Local(folder);
+                            foreach(string path in Directory.EnumerateFiles(folder)) {
+                                string key=prefix+Path.GetFileName(path);
+                                if (!Key.IsMatch(key)) continue;
+                                Local(path);
+                                if (new FileInfo(path).Length>MaxBytes) continue;
+                                byte[] payload=File.ReadAllBytes(path);
+                                if (!Translated(payload)) continue;
+                                byte[] id=Encoding.ASCII.GetBytes(key);
+                                w.Write(payload.Length);
+                                w.Write(id);
+                                w.Write(payload);
+                                sha.Initialize();
+                                sha.TransformBlock(id,0,id.Length,id,0);
+                                sha.TransformFinalBlock(payload,0,payload.Length);
+                                w.Write(sha.Hash);
+                                Check(++n<=2000000 && w.BaseStream.Position<64L*1024*1024*1024);
+                            }
+                        }
+                        Check(n>0);
+                        w.Write(0);
+                        w.Write(n);
+                    }
+                    File.Move(tmp,file);
+                } finally { if (File.Exists(tmp)) File.Delete(tmp); }
+                return n;
+            }
+            // Validate the entire stream first. Keep it open exclusively for
+            // both passes. Add missing shards atomically, never replace one.
+            using(var r=new BinaryReader(new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.None))) {
+                Check(r.BaseStream.Length<64L*1024*1024*1024+8);
+                foreach(byte b in header) Check(r.ReadByte()==b);
+                for (int pass=0;pass<2;pass++) {
+                    r.BaseStream.Position=header.Length;
+                    int count=0;
+                    while (true) {
+                        int len=r.ReadInt32();
+                        if (len==0) break;
+                        Check(len>=44 && len<=MaxBytes && ++count<=2000000);
+                        byte[] id=r.ReadBytes(64);
+                        string key=Encoding.ASCII.GetString(id);
+                        Check(Key.IsMatch(key));
+                        byte[] payload=r.ReadBytes(len);
+                        Check(payload.Length==len && Translated(payload));
+                        if (pass==0) {
+                            sha.Initialize();
+                            sha.TransformBlock(id,0,id.Length,id,0);
+                            sha.TransformFinalBlock(payload,0,payload.Length);
+                            foreach(byte b in sha.Hash) Check(r.ReadByte()==b);
+                            continue;
+                        }
+                        r.BaseStream.Position+=32;
+                        string folder=Path.Combine(dir,key.Substring(0,2));
+                        Directory.CreateDirectory(folder);
+                        Local(folder);
+                        string path=Path.Combine(folder,key.Substring(2));
+                        if (File.Exists(path)) continue;
+                        string tmp=path+"."+Guid.NewGuid().ToString("N")+".partial";
+                        try {
+                            using(var output=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
+                                output.Write(payload,0,len);
+                            }
+                            File.Move(tmp,path);
+                            n++;
+                        } finally { if (File.Exists(tmp)) File.Delete(tmp); }
+                    }
+                    Check(count>0 && r.ReadInt32()==count && r.BaseStream.Position==r.BaseStream.Length);
+                }
+            }
+        }
+        return n;
+    }
+}
+'@
+}
+
+function Get-PortablePaths {
+    if (!$TitleId -or $TitleId -notmatch '^[0-9a-f]{1,16}$') { throw 'Select the game first.' }
+    $dir = Join-Path $DataRoot $TitleId
+    $binding = Join-Path $Bin 'bindings.ini'
+    if (![IO.File]::Exists($binding)) { $binding = Join-Path $env:LOCALAPPDATA 'jaxe\bindings.ini' }
+    $paths = [ordered]@{ 'bindings.ini' = $binding; 'order.ini' = "$Root\mods\order.ini" }
+    foreach ($name in 'settings.ini','hud.ini','profiles.ini','pad.ini','launcher-wrote.ini') {
+        $paths[$name] = Join-Path $dir $name
+    }
+    $paths
+}
+function Get-PortableSlots($inputSlots) {
+    $out = [ordered]@{}
+    foreach ($num in 1..5) {
+        $item = $inputSlots."Slot$num"
+        if (!$item.Settings) { continue }
+        $values = [ordered]@{}
+        foreach ($p in $item.Settings.PSObject.Properties) {
+            if ($choices.Contains($p.Name) -and $p.Name -notin 'CrashReports','CrashData' -and [string]$p.Value -in $choices[$p.Name]) {
+                $values[$p.Name] = [string]$p.Value
+            }
+        }
+        $profile = if ($item.Profile -in $SeriesProfiles) { [string]$item.Profile } else { 'Auto' }
+        $out["Slot$num"] = @{Name=([string]$item.Name -replace '[\x00-\x1f]',''); Settings=$values; Profile=$profile; Extra=''}
+    }
+    $out
+}
+function Export-PortableProfile($path,$settings) {
+    $files = [ordered]@{}
+    $paths = Get-PortablePaths
+    foreach ($name in $paths.Keys) {
+        $file = $paths[$name]
+        if (![IO.File]::Exists($file)) { continue }
+        $info = [IO.FileInfo]::new($file)
+        if ($info.Length -gt 1MB -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Invalid $name" }
+        $files[$name] = [IO.File]::ReadAllText($file)
+    }
+    $doc = @{ Version=1; Title=$TitleId; Files=$files; Profile=$settings.Profile
+        Launcher=@(Write-LauncherSettings $settings ''); Slots=(Get-PortableSlots (Get-ProfileSlots)) }
+    Write-ProfileRecord $path (ConvertTo-Json $doc -Depth 9)
+}
+function Import-PortableProfile($path,$settings) {
+    if ([IO.FileInfo]::new($path).Length -gt 16MB) { throw 'Profile too large.' }
+    $doc = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($path))
+    if ($doc.Version -ne 1 -or $doc.Title -cne $TitleId -or !$doc.Launcher) { throw 'Incompatible profile.' }
+    $targets = Get-PortablePaths
+    $pending = [ordered]@{}
+    foreach ($p in $doc.Files.PSObject.Properties) {
+        if (!$targets.Contains($p.Name) -or $p.Value -isnot [string] -or $p.Value.Length -gt 1MB -or $p.Value.Contains([char]0)) { throw 'Invalid configuration record.' }
+        $pending[$targets[$p.Name]] = $p.Value
+    }
+    $next = [ordered]@{}
+    foreach ($k in $settings.Keys) { $next[$k] = $settings[$k] }
+    $tmp = [IO.Path]::GetTempFileName()
+    try {
+        $doc.Launcher | Set-Content -LiteralPath $tmp -Encoding UTF8
+        if (!(Import-LauncherSettings $next $tmp)) { throw 'No compatible settings.' }
+    } finally { [IO.File]::Delete($tmp) }
+    if ($doc.Profile -eq 'Auto' -or $doc.Profile -in $SeriesProfiles) { $next.Profile = [string]$doc.Profile }
+    $slots = Get-PortableSlots $doc.Slots
+    if ($slots.Count) { $pending[$ProfFile] = ConvertTo-Json $slots -Depth 7 }
+    $pending[$script:Ini] = [string][char]0xfeff + (($next.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join [Environment]::NewLine)
+    $backup = Join-Path $Root ("profile-backups\" + [guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($backup)
+    $saved = @{}; $done = @()
+    foreach ($dest in $pending.Keys) {
+        if (![IO.File]::Exists($dest)) { continue }
+        if ([IO.File]::GetAttributes($dest) -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked configuration file.' }
+        $saved[$dest] = Join-Path $backup ([IO.Path]::GetFileName($dest))
+        [IO.File]::Copy($dest,$saved[$dest])
+    }
+    try {
+        foreach ($dest in $pending.Keys) {
+            Write-ProfileRecord $dest $pending[$dest]
+            $done += $dest
+        }
+    } catch {
+        foreach ($dest in $done) {
+            if ($saved[$dest]) { [IO.File]::Copy($saved[$dest],$dest,$true) }
+            else { [IO.File]::Delete($dest) }
+        }
+        throw
+    }
+    foreach ($k in $next.Keys) { $settings[$k] = $next[$k] }
+    $backup
+}
+
+function Invoke-PortableTransfer([switch]$Shaders) {
+    if (Get-Process jaxe,jaxe-rx6000,jaxe-rx6000-auto,jaxe-irradiance-limit -ErrorAction SilentlyContinue) {
+        Show-Msg (TL 'msg.repairBusy' 'Close the game and shader compiler first.') | Out-Null
+        return
+    }
+    Read-Form
+    $ext = if ($Shaders) { 'jaxeshaders' } else { 'jaxeprofile' }
+    $label = if ($Shaders) { TL 'tool.Shader Archive' 'Shader Archive' } else { TL 'tool.Portable Profile' 'Portable Profile' }
+    $mode = Show-Msg $label 'YesNoCancel' 'Question' @{ Yes=(TL 'portable.out' 'Export'); No=(TL 'portable.in' 'Import') }
+    if ($mode -notin 'Yes','No') { return }
+    $restore = $mode -eq 'No'
+    $picker = if ($restore) { New-Object Microsoft.Win32.OpenFileDialog } else { New-Object Microsoft.Win32.SaveFileDialog }
+    $picker.Filter = "$label (*.$ext)|*.$ext"
+    if (!(Show-FileDialog $picker)) { return }
+    $path = $picker.FileName
+    try {
+        if (!$restore -and [IO.File]::Exists($path)) { throw (TL 'bindings.exists' 'Choose a new file name for the export.') }
+        if ($restore -and (Show-Msg (TL 'portable.confirm' 'Only import your own trusted backup. Continue?') 'YesNo' 'Warning') -ne 'Yes') { return }
+        if ($Shaders) {
+            if (!$hw.Gpu -or !$hw.DriverVersion -or !$TitleId) { throw 'Unknown adapter, driver or title.' }
+            Initialize-ShaderTransfer
+            $tag = @($TitleId,$hw.Gpu,$hw.DriverVersion,(Get-FileHash -LiteralPath $ExeMain -Algorithm SHA256).Hash) -join '|'
+            $task = [JaxeShaderTransfer]::Run((Join-Path $Cache 'shaders'),$path,$tag,$restore)
+            $script:uiWin.IsEnabled = $false
+            try {
+                while (!$task.IsCompleted) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 80 }
+                $count = $task.GetAwaiter().GetResult()
+            } finally { $script:uiWin.IsEnabled = $true }
+            Show-Msg "$label ($count)" | Out-Null
+        } elseif ($restore) {
+            $saved = Import-PortableProfile $path $s
+            $script:ready = $false
+            try { foreach ($k in @($choices.Keys)) { Set-Val $k } } finally { $script:ready = $true }
+            if ([string]$s.Theme -ne $script:CurTheme) { Switch-Theme ([string]$s.Theme) }
+            Apply-Language; Update-SlotButtons; Show-Tier
+            Show-Msg "$label - $saved" | Out-Null
+        } else {
+            Export-PortableProfile $path $s
+            Show-Msg "$label - $path" | Out-Null
+        }
+    } catch { Show-Msg $_.Exception.Message 'OK' 'Warning' | Out-Null }
+}
+
 function Get-CacheInventory($dir, $only) {
     $ErrorActionPreference = 'Stop'
     $base = [IO.Path]::GetFullPath($dir).TrimEnd('\')
@@ -16897,6 +17309,8 @@ Add-Tool 'Settings' 'E898' 'Export Bindings' 'Save a portable copy of the active
 Add-Tool 'Settings' 'E8B5' 'Import Bindings' 'Validate the profile and back up your controls before replacing them.' { Invoke-BindingTransfer -Import }
 
 Add-Tool 'Shaders' 'E945' 'Compile Shaders' "Prepare known shaders before playing to reduce stutter. The game still loads the cache at startup and may compile new shaders during play." { Read-Form; Save-Settings $s; Start-Compile; Update-Status $true }
+Add-Tool 'Settings' 'E8B7' 'Portable Profile' 'Transfer launcher choices, saved setups, F10 settings, bindings and mod order. Keeps local paths and overrides.' { Invoke-PortableTransfer }
+Add-Tool 'Shaders' 'E8B7' 'Shader Archive' 'Back up or restore translated shaders for the same title, engine, GPU and driver.' { Invoke-PortableTransfer -Shaders }
 Add-Tool 'Shaders' 'EDA2' 'Cache Storage' 'Measure each cache and recycle one group. Pipeline lists stay intact.' { Show-CacheInventory }
 Add-Tool 'Mods and add-ons' 'E8FD' 'Mod Order' 'Check mods to load. Enter prerequisite filenames separated by commas. Use the arrows to change order.' { Show-ModOrder }
 Add-Tool 'Shaders' 'E73E' 'Repair Pipelines' "Check driver cache entries and set aside only damaged files. Keep translated shaders and pipeline lists." { Repair-Pipelines }

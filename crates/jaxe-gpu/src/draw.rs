@@ -1165,6 +1165,7 @@ struct Scratch {
 #[derive(Default)]
 struct LocalScratch {
     list_id: u64,
+    group: Option<(u64, usize, Vec<u32>, (usize, u64))>,
     buffer: Option<ID3D12Resource>,
     raw: usize,
     base_offset: u64,
@@ -1175,6 +1176,7 @@ struct LocalScratch {
 
 impl LocalScratch {
     fn clear(&mut self) {
+        self.group = None;
         self.list_id = 0;
         self.buffer = None;
         self.raw = 0;
@@ -2598,8 +2600,8 @@ fn meets(joined: &[(u64, u64)], (start, end): (u64, u64)) -> bool {
 }
 use crate::work::Miss;
 static DROPPED: AtomicU64 = AtomicU64::new(0);
-fn lost_draw(why: Miss) {
-    crate::work::miss(why);
+fn lost_draw(pipeline: usize, why: Miss) {
+    crate::pipeline::attribute(pipeline as This, why);
     DROPPED.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -5550,7 +5552,7 @@ impl State {
         let prior = self.reflection.take();
         if crate::pipeline::is_skipped(self.pipeline as This) {
             crate::pipeline::chain_drop(self.pipeline as This, "skipped");
-            lost_draw(Miss::Skipped);
+            lost_draw(self.pipeline, Miss::Skipped);
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
             return;
@@ -5558,7 +5560,7 @@ impl State {
         // The console's structure builder never runs (`crate::bvh`): reached only with its
         // calls not hooked.
         if crate::pipeline::is_builder(self.pipeline as This) {
-            lost_draw(Miss::Builder);
+            lost_draw(self.pipeline, Miss::Builder);
             once!(
                 "ray-tracing structure builder: a stage of the console's is dispatched (its calls are not hooked), not run"
             );
@@ -5576,7 +5578,10 @@ impl State {
                 pipeline = format_args!("{:#x}", self.pipeline),
                 "dispatch: dropped, no host pipeline"
             );
-            lost_draw(crate::pipeline::missing_cause(self.pipeline as This));
+            lost_draw(
+                self.pipeline,
+                crate::pipeline::missing_cause(self.pipeline as This),
+            );
             #[cfg(feature = "diagnostics")]
             {
                 crate::pipeline::note_drop(self.pipeline as This);
@@ -5585,7 +5590,7 @@ impl State {
             return;
         };
         if !p.compute {
-            crate::work::miss(Miss::Kind);
+            crate::pipeline::attribute(self.pipeline as This, Miss::Kind);
             once!("dispatch: dropped, with a graphics pipeline");
             return;
         }
@@ -5594,13 +5599,13 @@ impl State {
             crate::lighting::dispatch(list, &stage.shader, bound);
         }
         if !bound {
-            lost_draw(Miss::Bind);
+            lost_draw(self.pipeline, Miss::Bind);
             return;
         }
         let asked = [x, y, z];
         let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
         if !self.reflection_dispatch(list, p, crate::reflection::Work::Direct([x, y, z]), prior) {
-            lost_draw(Miss::Reflection);
+            lost_draw(self.pipeline, Miss::Reflection);
             return;
         }
         #[cfg(feature = "diagnostics")]
@@ -6704,7 +6709,7 @@ impl State {
         let ran = ran || (ret_b_direct && self.ret_b_missing(list, x));
         self.queried(list, ran);
         if !ran {
-            lost_draw(ready.err().unwrap_or(Miss::Mesh));
+            lost_draw(self.pipeline, ready.err().unwrap_or(Miss::Mesh));
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -7310,7 +7315,31 @@ impl State {
         // The stage's own lists, together.
         if !words.is_empty() {
             let t_put = rec_tsc();
-            let got = self.put(list, heap_key, host, words);
+            // The words already encode the final slots after residency and view
+            // checks. Only share immutable stage lists within this recording.
+            let got = if let Some((id, key, last, place)) = &self.local_scratch.group
+                && *id == list.id()
+                && *key == heap_key
+                && last == words
+            {
+                crate::work::GROUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Some(*place)
+            } else {
+                let put = self.put(list, heap_key, host, words);
+                if let Some(place) = put
+                    && words.len() <= 256
+                {
+                    let group = self
+                        .local_scratch
+                        .group
+                        .get_or_insert_with(Default::default);
+                    group.0 = list.id();
+                    group.1 = heap_key;
+                    group.2.clone_from(words);
+                    group.3 = place;
+                }
+                put
+            };
             let dt = rec_tsc().wrapping_sub(t_put);
             DRAW_PARTS[2].fetch_add(dt, Ordering::Relaxed);
             _misc.sub = _misc.sub.wrapping_add(dt);
@@ -8771,7 +8800,7 @@ impl State {
         }
         self.queried(list, ran);
         if !ran {
-            lost_draw(ready.err().unwrap_or(Miss::Rectangle));
+            lost_draw(self.pipeline, ready.err().unwrap_or(Miss::Rectangle));
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -8978,7 +9007,7 @@ impl State {
         }
         self.queried(list, ran);
         if !ran {
-            lost_draw(ready.unwrap_err());
+            lost_draw(self.pipeline, ready.unwrap_err());
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
@@ -9017,8 +9046,9 @@ impl State {
         if kind != DISPATCH && self.masked_out() {
             return Ok(());
         }
+        let source_pipeline = self.pipeline as This;
         let dropped = |reason: &'static str| {
-            crate::work::miss(Miss::Indirect);
+            crate::pipeline::attribute(source_pipeline, Miss::Indirect);
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_why(format!("indirect kind {kind}: {reason}"));
             Err(reason)
@@ -9027,7 +9057,10 @@ impl State {
             if kind == DISPATCH { crate::pipeline::chain_drop(self.pipeline as This, "no_indirect_pipeline"); }
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
-            crate::work::miss(crate::pipeline::missing_cause(self.pipeline as This));
+            crate::pipeline::attribute(
+                self.pipeline as This,
+                crate::pipeline::missing_cause(self.pipeline as This),
+            );
             return Err("no host pipeline");
         };
         // Indirect rectangles (the title's tiled lighting, 256
@@ -9049,7 +9082,7 @@ impl State {
             once!(
                 "reflections' miss program left out for opaque surfaces: ray tracing off or JAXE_RAYMISS_KEEP=0 (=1 runs it)"
             );
-            crate::work::miss(Miss::Reflection);
+            crate::pipeline::attribute(self.pipeline as This, Miss::Reflection);
             return Err("reflection miss disabled");
         }
         let matches_kind = match kind {
@@ -9066,7 +9099,7 @@ impl State {
                 "indirect kind {kind}: pipeline mismatch (compute {}, mesh {}, topology {})",
                 p.compute, p.mesh, self.topology
             ));
-            crate::work::miss(Miss::Kind);
+            crate::pipeline::attribute(self.pipeline as This, Miss::Kind);
             return Err("pipeline mismatch");
         }
         let len = u64::from(stride) * u64::from(max.max(1));
@@ -9202,7 +9235,7 @@ impl State {
             crate::lighting::dispatch(list, &stage.shader, ran);
         }
         if !ran {
-            crate::work::miss(ready.unwrap_err());
+            crate::pipeline::attribute(self.pipeline as This, ready.unwrap_err());
             return Err(match kind {
                 DISPATCH => "compute bind failed",
                 MESH => "mesh prepare failed",

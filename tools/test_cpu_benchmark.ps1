@@ -82,15 +82,15 @@ try {
     $Defaults.Extra = 'JAXE_CPU_BALANCED=1'
     if ((Get-Launch $hw $Defaults).Env.JAXE_DSTORAGE_WORKERS -ne 5) { throw 'Matching Intel override ignored' }
     $Defaults.Extra = ''
-    # An impossible 12700H layout cannot inherit any profile.
+    # An impossible 12700H layout cannot inherit a CPU profile. The GPU still selects async recording.
     Set-TestCpu GenuineIntel 'Intel(R) Core(TM) i7-12700H' 16 20 4
-    Assert-Workers '' 0 0 0 8
+    Assert-Workers '' 0 0 5 8
     # Same SKU and logical count, but Windows now reports separate LP cores.
     Set-TestCpu GenuineIntel 'Intel(R) Core(TM) Ultra 7 155H' 16 22 6
     Invoke-TestLap $true 50 40
     Invoke-TestLap $false 50 40
     Set-TestCpu GenuineIntel 'Intel(R) Core(TM) Ultra 7 155H' 16 22 6 8
-    Assert-Workers 'Intel hybrid' 0 0 0 5
+    Assert-Workers 'Intel hybrid' 0 0 5 5
     # On a Radeon the title limit is the only change for this laptop.
     # The second lap must restore the standard limit, including after a loss.
     Set-TestCpu GenuineIntel 'Intel(R) Core(TM) i5-13500H' 12 16 4

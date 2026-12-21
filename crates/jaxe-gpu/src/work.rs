@@ -34,6 +34,7 @@ pub(crate) fn report() {
     if N.fetch_add(1, Relaxed) % 5 != 0 {
         return;
     }
+    detail();
     let r = REASONS.each_ref().map(|v| v.load(Relaxed));
     tracing::info!(
         texture_allocations = TEXTURES.load(Relaxed),
@@ -91,4 +92,249 @@ pub(crate) fn refunded(bytes: u64) {
 
 pub(crate) fn drain_read(bytes: u64) {
     DRAIN.fetch_add(bytes, Relaxed);
+}
+
+use std::sync::{Mutex, Arc};
+use std::collections::VecDeque;
+use std::time::Instant;
+
+pub(crate) static RESERVED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static GPU_SAMPLES: AtomicU64 = AtomicU64::new(0);
+pub(crate) static IDLE_STATE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static ROW_HITS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static ROW_MISSES: AtomicU64 = AtomicU64::new(0);
+pub(crate) static UPLOADS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static GEOMETRY: AtomicU64 = AtomicU64::new(0);
+pub(crate) static GROUPS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static LIGHTS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static WAITABLE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static GPU_DECODE: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn idle_state(budget: usize, left: usize, busy: bool) {
+    IDLE_STATE.store(
+        if budget == 0 {
+            1
+        } else if left == 0 {
+            2
+        } else if busy {
+            3
+        } else {
+            4
+        },
+        Relaxed,
+    );
+}
+
+pub(crate) struct Losses {
+    key: String,
+    stages: String,
+    excluded: Option<&'static str>,
+    counts: [AtomicU64; 13],
+}
+impl Losses {
+    pub(crate) fn note(&self, why: Miss) {
+        self.counts[why as usize].fetch_add(1, Relaxed);
+    }
+}
+static INDEX: Mutex<Vec<Arc<Losses>>> = Mutex::new(Vec::new());
+static UNTRACKED: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn register(
+    key: String,
+    stages: String,
+    excluded: Option<&'static str>,
+) -> Option<Arc<Losses>> {
+    let mut list = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    if list.len() >= 4096 {
+        UNTRACKED.fetch_add(1, Relaxed);
+        return None;
+    }
+    let item = Arc::new(Losses {
+        key,
+        stages,
+        excluded,
+        counts: std::array::from_fn(|_| AtomicU64::new(0)),
+    });
+    list.push(item.clone());
+    Some(item)
+}
+
+fn top_losses() {
+    const NAMES: [&str; 13] = [
+        "unset",
+        "skipped",
+        "pending",
+        "translation",
+        "refused",
+        "kind",
+        "bind",
+        "input",
+        "rectangle",
+        "reflection",
+        "builder",
+        "mesh",
+        "indirect",
+    ];
+    let mut rows = Vec::new();
+    let mut excluded = 0;
+    let mut other = 0;
+    for item in INDEX.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        for (i, c) in item.counts.iter().enumerate() {
+            let n = c.swap(0, Relaxed);
+            if n > 0 {
+                if i == Miss::Refused as usize && item.excluded.is_some() {
+                    excluded += n
+                } else {
+                    other += n
+                }
+                rows.push((n, i, item.clone()));
+            }
+        }
+    }
+    rows.sort_unstable_by_key(|r| std::cmp::Reverse(r.0));
+    if !rows.is_empty() {
+        tracing::info!(
+            excluded,
+            other,
+            overflow_keys = UNTRACKED.load(Relaxed),
+            "pipeline skips in interval"
+        );
+    }
+    for (count, i, item) in rows.iter().take(8) {
+        tracing::info!(count,reason=NAMES[*i],pipeline=%item.key,shaders=%item.stages,exclusion=item.excluded.unwrap_or("none"),"top skipped pipeline");
+    }
+}
+
+type Sample = (Instant, [u64; 4]);
+fn trend(samples: &mut VecDeque<Sample>, now: Sample) -> Option<[f64; 4]> {
+    samples.push_back(now);
+    while samples.len() > 61 {
+        samples.pop_front();
+    }
+    let (start, first) = samples[0];
+    let dt = now.0.duration_since(start).as_secs_f64();
+    if dt < 30.0 {
+        return None;
+    }
+    Some(std::array::from_fn(|i| {
+        (now.1[i] as f64 - first[i] as f64) * 60.0 / (dt * 1048576.0)
+    }))
+}
+
+fn detail() {
+    top_losses();
+    static HISTORY: Mutex<VecDeque<Sample>> = Mutex::new(VecDeque::new());
+    if let Some([budget, local, _, shared]) = crate::host::host().and_then(|h| h.video_memory()) {
+        let sample = (
+            Instant::now(),
+            [
+                crate::host::private_resident(),
+                crate::perflog::commit_bytes(),
+                local,
+                shared,
+            ],
+        );
+        if let Some([resident, commit, vram, shared]) = trend(
+            &mut HISTORY.lock().unwrap_or_else(|e| e.into_inner()),
+            sample,
+        ) {
+            tracing::info!(
+                resident,
+                commit,
+                vram,
+                shared,
+                headroom_mib = budget.saturating_sub(local) >> 20,
+                "memory growth MiB/min"
+            );
+        }
+    }
+    let idle = [
+        "startup or disabled",
+        "budget spent",
+        "historical list drained or empty",
+        "busy or low headroom",
+        "waiting for eligible work",
+    ][IDLE_STATE.load(Relaxed) as usize];
+    let mut inactive = Vec::new();
+    let mut counts = String::new();
+    use std::fmt::Write;
+    for (label, counter, why) in [
+        (
+            "avx512_strips",
+            &jaxe_formats::bcpack::WIDE,
+            "no full BC6/7 lane group, unsupported CPU or disabled",
+        ),
+        ("idle", &IDLE, idle),
+        (
+            "decode",
+            &THROTTLED,
+            "no slack background batch at concurrency limit",
+        ),
+        ("manifest", &WARM, "no matching history or disabled"),
+        (
+            "gpu_samples",
+            &GPU_SAMPLES,
+            "timer disabled or no marked list retired",
+        ),
+        (
+            "reserved",
+            &RESERVED,
+            "no contention with a requested compile",
+        ),
+        (
+            "bc7_hits",
+            &ROW_HITS,
+            if ROW_MISSES.load(Relaxed) == 0 {
+                "no eligible rows"
+            } else {
+                "no retained repeat"
+            },
+        ),
+        (
+            "upload_schedule",
+            &UPLOADS,
+            "no same-frame shorter upload to prioritize",
+        ),
+        ("geometry", &GEOMETRY, "no duplicate decode in one rehydrate batch"),
+        ("groups", &GROUPS, "no reusable descriptor group"),
+        ("lighting", &LIGHTS, "no eligible compute lighting"),
+        (
+            "waitable",
+            &WAITABLE,
+            "proxy, unsupported swap chain or disabled",
+        ),
+        ("gpu_decode", &GPU_DECODE, "no supported compressed upload"),
+    ] {
+        let n = counter.load(Relaxed);
+        let _ = write!(counts, " {label}={n}");
+        if n == 0 {
+            inactive.push(format!("{label} ({why})"));
+        }
+    }
+    tracing::info!(%counts,inactive=%inactive.join(", "),"runtime activity");
+}
+
+#[test]
+fn memory_growth_uses_elapsed_time_and_signed_deltas() {
+    let t = Instant::now();
+    let mut samples = VecDeque::new();
+    assert!(trend(&mut samples, (t, [4 << 20; 4])).is_none());
+    assert_eq!(
+        trend(
+            &mut samples,
+            (t + std::time::Duration::from_secs(30), [2 << 20; 4])
+        ),
+        Some([-4.0; 4])
+    );
+}
+
+#[test]
+fn per_key_counts_preserve_reasons_and_compatibility_exclusions() {
+    let a = register("a".into(), "pixel".into(), Some("test")).unwrap();
+    let b = register("b".into(), "compute".into(), None).unwrap();
+    a.note(Miss::Refused);
+    b.note(Miss::Bind);
+    assert_eq!(a.counts[Miss::Bind as usize].load(Relaxed), 0);
+    assert_eq!(b.counts[Miss::Bind as usize].load(Relaxed), 1);
+    assert!(a.excluded.is_some());
 }

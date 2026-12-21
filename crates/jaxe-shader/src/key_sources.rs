@@ -61,12 +61,6 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.20.1/emit/shader.rs.txt"),
         upstream_fnv: 0x5c154e4c44724f17,
     },
-    Kept {
-        path: "lib.rs",
-        ours: 0x1f7401ea9210c6bc,
-        upstream: include_str!("../key-sources/v2026.12.20.1/lib.rs.txt"),
-        upstream_fnv: 0xb675a53ad7d86f0c,
-    },
     // RET-B's compute and vertex shaders are private, memory-only alternatives.
     // Extending their input allowlist does not change ordinary translations.
     // Removing the probe adapter re-export leaves the global key unchanged.
@@ -102,12 +96,7 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
-    Kept {
-        path: "emit/lower.rs",
-        ours: 0x5c911a7b1f4b8b2e,
-        upstream: include_str!("../key-sources/v2026.12.19.2/emit/lower.rs.txt"),
-        upstream_fnv: 0x2dc134d8b861ba06,
-    },
+    // Compute wave selection changes emitted DXIL. Use current lower.rs and lib.rs.
 ];
 
 /// The text the key takes for the file at `path` (under `src`), whose text

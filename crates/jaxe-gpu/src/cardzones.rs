@@ -111,7 +111,9 @@ pub(crate) fn times() -> bool {
 fn capture() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("JAXE_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0")
+        std::env::var("JAXE_CARD_TIMES")
+            .ok()
+            .is_none_or(|value| !value.is_empty() && value != "0")
     })
 }
 
@@ -121,7 +123,7 @@ fn capture() -> bool {
 const SKIPPED: u64 = 2;
 fn sampled() -> bool {
     static SAMPLE: OnceLock<bool> = OnceLock::new();
-    *SAMPLE.get_or_init(|| std::env::var("JAXE_CARD_TIMES").as_deref() == Ok("sample"))
+    *SAMPLE.get_or_init(|| std::env::var("JAXE_CARD_TIMES").map_or(true, |v| v == "sample"))
 }
 
 fn select_frame(frame: u64) -> bool {
@@ -1056,6 +1058,7 @@ pub(crate) fn report() {
             let [draw, barrier, layer, start, title, other] = buckets.map(ms);
             let mut top: Vec<_> = sums.iter().collect();
             top.sort_unstable_by_key(|(_, s)| std::cmp::Reverse(s.ticks));
+            crate::work::GPU_SAMPLES.fetch_add(1, Ordering::Relaxed);
             let names: Vec<_> = top
                 .iter()
                 .take(10)

@@ -1694,7 +1694,13 @@ fn unpack(
     out: &mut [u8],
 ) -> Result<usize, HRESULT> {
     match tables {
-        Some(tables) => stats::timed(Phase::Unpack, || bcpack::decode(bc, source, out, tables))
+        Some(tables) => stats::timed(Phase::Unpack, || {
+            if bc == 1 && jaxe_gpu::gpu_decode::bc1(source, out, tables) {
+                Ok(())
+            } else {
+                bcpack::decode(bc, source, out, tables)
+            }
+        })
             .map(|()| out.len())
             .map_err(|e| fail(request, INVALID_DATA, &e.to_string())),
         None => inflate(source, out).map_err(|hr| fail(request, hr, "zlib")),

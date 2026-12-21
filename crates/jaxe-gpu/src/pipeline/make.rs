@@ -312,6 +312,7 @@ pub(crate) struct Pending {
     pub(crate) graphics: Option<Box<GraphicsState>>,
     queue_state: AtomicU8,
     made: OnceLock<Option<HostPipeline>>,
+    misses: OnceLock<Option<Arc<crate::work::Losses>>>,
     /// What identifies it across runs (shader containers and state).
     key: String,
     /// The frame a draw or dispatch first asked for it in ([`first_ask`]).
@@ -382,6 +383,7 @@ impl Pending {
             graphics,
             queue_state: AtomicU8::new(NOT_QUEUED),
             made: OnceLock::new(),
+            misses: OnceLock::new(),
             key,
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
@@ -416,6 +418,7 @@ impl Pending {
             graphics: None,
             queue_state: AtomicU8::new(NOT_QUEUED),
             made: OnceLock::new(),
+            misses: OnceLock::new(),
             key: quad_key(&base.key),
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
@@ -433,6 +436,20 @@ impl Pending {
     /// What identifies it across runs ([`key_of`]).
     pub(crate) fn key(&self) -> &str {
         &self.key
+    }
+
+    pub(super) fn attribute(&self, why: crate::work::Miss) {
+        if let Some(record) = self.misses.get_or_init(|| {
+            let stages = self
+                .shaders
+                .iter()
+                .map(|s| format!("{:?}/{}", s.stage, s.hash))
+                .collect::<Vec<_>>()
+                .join(",");
+            crate::work::register(self.key.clone(), stages, left_out(&self.shaders))
+        }) {
+            record.note(why);
+        }
     }
 
     pub(super) fn missing_cause(&self) -> crate::work::Miss {
@@ -772,6 +789,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
     }
     if p.made.get().is_none() {
+        let _demand = Demand::begin();
         start(p, REQUESTED);
         // ZonX 1.3.3: skipping even a pixel downsample can leave the next
         // indirect dispatch with stale depth. Wait through a compile budget.
@@ -1693,6 +1711,7 @@ pub(crate) fn idle_tick() {
         || translations_pending()
         || DRAWN_COMMIT_LOW.load(Ordering::Relaxed)
         || crate::cardmem::figures().is_none_or(|f| f.used.saturating_add(256 << 20) > f.target());
+    crate::work::idle_state(idle.remaining, idle.candidates.len(), busy);
     if !can_prepare(&mut idle, busy) {
         return;
     }
@@ -1743,6 +1762,10 @@ fn idle_prewarm_requires_consecutive_quiet_samples_and_stops_at_budget() {
     assert_eq!(idle.quiet, 0);
     assert!(!can_prepare(&mut idle, false));
     assert!(!can_prepare(&mut idle, false)); // no historical work
+    assert!(reserve_worker(24, 18, 1));
+    assert!(!reserve_worker(24, 17, 1));
+    assert!(!reserve_worker(2, 1, 1));
+    assert!(!reserve_worker(24, 23, 0));
     idle.candidates
         .push(Arc::new(Pending::with_key(vec![], None, "test".into())));
     assert!(!can_prepare(&mut idle, true));
@@ -2408,9 +2431,50 @@ fn start(p: &Arc<Pending>, priority: u8) {
     }
 }
 
+static DEMAND: AtomicU64 = AtomicU64::new(0);
+struct Demand;
+impl Demand {
+    fn begin() -> Self {
+        DEMAND.fetch_add(1, Ordering::Relaxed);
+        Self
+    }
+}
+impl Drop for Demand {
+    fn drop(&mut self) {
+        if DEMAND.fetch_sub(1, Ordering::Relaxed) == 1 {
+            AVAILABLE.notify_all();
+        }
+    }
+}
+
+fn reserve_worker(workers: usize, worker: usize, demand: u64) -> bool {
+    workers >= 4 && demand != 0 && worker >= workers - workers.div_ceil(4)
+}
+
 fn next(worker: usize) -> Work {
     let mut queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
     loop {
+        // Leave capacity for the next draw to request work. Never defer a
+        // requested job or park the last worker. Bound a missed wake to 1 ms.
+        if queue.requested.is_empty()
+            && reserve_worker(
+                WORKERS.load(Ordering::Relaxed) as usize,
+                worker,
+                DEMAND.load(Ordering::Relaxed),
+            )
+            && (!queue.queued.is_empty()
+                || !queue.compute_queued.is_empty()
+                || !queue.compute_warm.is_empty()
+                || !queue.pretranslate.is_empty())
+        {
+            queue.done(worker);
+            crate::work::RESERVED.fetch_add(1, Ordering::Relaxed);
+            queue = AVAILABLE
+                .wait_timeout(queue, std::time::Duration::from_millis(1))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+            continue;
+        }
         if let Some(work) = queue.pop(worker) {
             return work;
         }

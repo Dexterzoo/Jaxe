@@ -61,6 +61,13 @@ pub fn run(
     // and their patched copy are not read again, and were held for the
     // whole run (two blocks of 114.7 MB each for the title, in
     // physical memory: one run's memory map).
+    #[cfg(windows)]
+    if jaxe_loader::watchdog_heartbeat(image.base(), &prepared.original_hash).is_some() {
+        // SAFETY: this is the known 1.0.2.1 image, still single threaded.
+        unsafe {
+            shadows::apply(image.base(), image.info().size_of_image as usize);
+        }
+    }
     drop(prepared);
     drop(original);
     jaxe_hle::runtime::set_main_image(image.base());
@@ -797,3 +804,6 @@ fn timers(base: usize, size: usize) {
         }
     });
 }
+
+#[cfg(windows)]
+mod shadows;

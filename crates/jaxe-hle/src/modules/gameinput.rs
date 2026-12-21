@@ -787,6 +787,9 @@ fn menu_input(
             || (pad.buttons & CHORD_BUMPERS_VIEW) == CHORD_BUMPERS_VIEW
         {
             held |= menu::TOGGLE;
+            if pad.buttons & CHORD_BUMPERS_VIEW == CHORD_BUMPERS_VIEW {
+                held |= menu::QUICK;
+            }
         }
         held |= BUTTONS
             .iter()

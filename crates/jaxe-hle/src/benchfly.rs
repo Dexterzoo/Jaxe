@@ -183,6 +183,14 @@ fn number(name: &str, default: f32, lo: f32, hi: f32) -> f32 {
     }
 }
 
+fn settle_ticks(seconds: u64) -> u64 {
+    if seconds == 0 {
+        0
+    } else {
+        (seconds / 5).max(1)
+    }
+}
+
 fn plan() -> Plan {
     let exit_file = var("JAXE_DRIVE_DONE").map(PathBuf::from);
     let dir = var("JAXE_DRIVE_DIR")
@@ -427,19 +435,30 @@ fn wait_world(plan: &Plan, log: &TpLog) -> Result<(), String> {
 fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
     log.say("waiting for shaders before menu input, then for the world");
     wait_world(plan, log)?;
-    let route = Route::new(&ROUTE, true).ok_or("STOP: the route has no length")?;
-    let pts = ROUTE.iter().map(|p| xyz(*p)).collect::<Vec<_>>().join(" ");
+    let custom = var("JAXE_REPLAY_SCENE").as_deref() == Some("1");
+    let points = if custom {
+        let path = PathBuf::from(var("JAXE_HISTORY_DIR").ok_or("no history folder")?)
+            .join("next-route.txt");
+        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let points = scene(&text).ok_or("invalid bookmarked scene")?;
+        std::fs::remove_file(path).map_err(|e| e.to_string())?;
+        points.to_vec()
+    } else {
+        ROUTE.to_vec()
+    };
+    let route = Route::new(&points, true).ok_or("STOP: the route has no length")?;
+    let pts = points.iter().map(|p| xyz(*p)).collect::<Vec<_>>().join(" ");
     let pace = plan
         .step
         .map_or_else(|| format!("speed={}", plan.speed), |s| format!("step={s}"));
     let fly_args = format!("{pts} {pace} up={} laps={} loop", plan.up, plan.laps);
-    let h0 = (-(ROUTE[1][0] - ROUTE[0][0]))
-        .atan2(ROUTE[1][1] - ROUTE[0][1])
+    let h0 = (-(points[1][0] - points[0][0]))
+        .atan2(points[1][1] - points[0][1])
         .to_degrees();
     log.say("hook started (drive bench)");
     log.say(&format!(
         "route: {} points, {:.1} m a lap, {} laps, {pace}, up {} m",
-        ROUTE.len(),
+        points.len(),
         route.length,
         plan.laps,
         plan.up
@@ -465,7 +484,7 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
     match clock(12, 0) {
         Ok(line) | Err(line) => log.say(&format!("clock 12 0 freeze -> {line}")),
     }
-    let start = [ROUTE[0][0], ROUTE[0][1], ROUTE[0][2] + WARP_UP];
+    let start = [points[0][0], points[0][1], points[0][2] + WARP_UP];
     let warped = warp(start, h0);
     match &warped {
         Ok(line) => log.say(&format!("warp {} 111 h={h0:.1} -> {line}", xyz(start))),
@@ -476,7 +495,7 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
     }
     warped.map_err(|_| "STOP: warp to the start failed".to_string())?;
     log.say(&format!("settling at the start for {} s", plan.settle_s));
-    for i in 1..=(plan.settle_s / 5).max(1) {
+    for i in 1..=settle_ticks(plan.settle_s) {
         sleep(Duration::from_secs(5));
         press(
             if i % 2 == 1 { Key::W } else { Key::S },
@@ -559,6 +578,16 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
     match look() {
         Ok(l) => log.say(&format!("player -> {}", l.summary())),
         Err(why) => log.say(&format!("player -> ERROR {why}")),
+    }
+    if shared.state.load(Ordering::Acquire) == FLY_FINISHED
+        && shared.deaths.load(Ordering::Relaxed) == 0
+    {
+        crate::settings::activity::result(
+            shared.frames.load(Ordering::Relaxed).saturating_sub(1),
+            shared.elapsed.get().copied().unwrap_or_default().as_secs_f64(),
+            route.length * f64::from(plan.laps),
+            custom,
+        );
     }
     Ok("drive benchmark done".into())
 }
@@ -1293,6 +1322,7 @@ struct FlyShared {
     stop: AtomicBool,
     state: AtomicU8,
     frames: AtomicU64,
+    elapsed: std::sync::OnceLock<Duration>,
     travelled: AtomicU64,
     lap: AtomicU32,
     at: [AtomicU32; 3],
@@ -1478,6 +1508,7 @@ fn fly_start(
         stop: AtomicBool::new(false),
         state: AtomicU8::new(FLY_RUNNING),
         frames: AtomicU64::new(0),
+        elapsed: std::sync::OnceLock::new(),
         travelled: AtomicU64::new(0f64.to_bits()),
         lap: AtomicU32::new(0),
         at: [0, 1, 2].map(|_| AtomicU32::new(0)),
@@ -1648,6 +1679,8 @@ fn fly_start(
         }
         set_last = Some(p);
         if done {
+            // Use the first and last route callbacks, excluding the monitor's polling delay.
+            let _ = s.elapsed.set(now.duration_since(start));
             s.end(FLY_FINISHED, format!("finished: {laps} lap(s), {total:.1} m in {ticks} frames unix={:.3} frame {frame}", unix_now()));
             return false;
         }
@@ -1850,6 +1883,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zero_settle_skips_the_wait_and_input_before_the_lap() {
+        assert_eq!(settle_ticks(0), 0);
+        assert_eq!(settle_ticks(1), 1);
+        assert_eq!(settle_ticks(5), 1);
+        assert_eq!(settle_ticks(60), 12);
+    }
+
+    #[test]
     fn the_route_is_the_old_loop() {
         let r = Route::new(&ROUTE, true).unwrap();
         assert!((r.length - 4698.6).abs() < 0.5, "{}", r.length);
@@ -1885,4 +1926,29 @@ mod tests {
         assert_eq!(y, 1.0);
         HELD.lock().unwrap().clear();
     }
+}
+
+pub(crate) fn position() -> Option<[f32; 3]> {
+    let (_, t) = look().ok()?.checked().ok()?;
+    let p = world(t.local, t.cell);
+    in_world(p).then_some(p)
+}
+
+fn scene(text: &str) -> Option<[[f32; 3]; 4]> {
+    let mut parts = text.split_ascii_whitespace();
+    let [x, y, z]: [f32; 3] = [
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    ];
+    let route = [[x, y, z], [x + 40., y, z], [x, y + 40., z], [x - 40., y, z]];
+    (parts.next().is_none() && route.iter().all(|p| in_world(*p))).then_some(route)
+}
+#[test]
+fn replay_rejects_nonfinite_or_excess_coordinates() {
+    assert!(scene("NaN 2 3").is_none());
+    assert!(scene("1 2 3 4").is_none());
+    let points = scene("1 2 3").unwrap();
+    assert_eq!(points[0], [1., 2., 3.]);
+    assert!(Route::new(&points, true).is_some());
 }

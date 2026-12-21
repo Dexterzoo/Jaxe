@@ -627,6 +627,15 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
     if dst.is_empty() || !dst.len().is_multiple_of(mode.block_bytes()) {
         return Err(Error("destination is not a whole number of blocks"));
     }
+    // On wide hosts stream BC6/7 strips directly into the destination.
+    #[cfg(target_arch = "x86_64")]
+    if matches!(bc, 6 | 7)
+        && dst.len() >= 256 * 1024
+        && avx2::wide_enabled()
+        && std::env::var("JAXE_BCPACK_FAST").as_deref() != Ok("1")
+    {
+        return decode_reference(bc, src, dst, tables);
+    }
     if fast_enabled() && try_fast(mode, src, dst, tables) {
         return Ok(());
     }
@@ -855,7 +864,11 @@ fn lanes_strip<const LANES: usize, const PER: usize, const STRIDE: usize>(
     let mut slots = 0u32;
     let mut idle = 0;
     #[cfg(target_arch = "x86_64")]
-    let vectorized = avx2::enabled();
+    let wide = LANES == 16 && avx2::wide_enabled();
+    #[cfg(target_arch = "x86_64")]
+    let vectorized = wide || avx2::enabled();
+    #[cfg(target_arch = "x86_64")]
+    let mut counted = false;
     loop {
         // Inside payloads, neither headers nor flush transitions can occur
         // for min(left, remaining) - 1 rounds. Fuse the two phases per lane
@@ -920,6 +933,10 @@ fn lanes_strip<const LANES: usize, const PER: usize, const STRIDE: usize>(
                 // SAFETY: enabled() checks AVX2 support. All active lanes have
                 // a validated slot and room for one more symbol.
                 unsafe { avx2::decode(t, lanes, active) };
+                if wide && !counted && active.count_ones() == 16 {
+                    counted = true;
+                    WIDE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
             }
             *src_pos += taken;
             if slots == (1 << LANES) - 1 {
@@ -2035,5 +2052,97 @@ mod tests {
                 "entry {k}"
             );
         }
+    }
+}
+
+/// Number of strips that actually executed the 16-lane decoder.
+pub static WIDE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// BC1 history residuals for parallel reconstruction. The dictionary
+/// precedes the stream in reverse order so a reference is always a subtraction.
+/// Reject deep chains instead of letting untrusted data set shader loop bounds.
+pub fn bc1_residuals(source: &[u8], blocks: usize, t: &Tables) -> Option<Vec<[u32; 4]>> {
+    if blocks == 0 || blocks > 262144 {
+        return None;
+    }
+    let mut records = Vec::with_capacity(blocks + 256);
+    let pack = |ep: [u8; 6], ix: u32, refs: u32| {
+        [
+            (ep[0] as u32) | ((ep[1] as u32) << 8) | ((ep[2] as u32) << 16),
+            (ep[3] as u32) | ((ep[4] as u32) << 8) | ((ep[5] as u32) << 16),
+            ix,
+            refs,
+        ]
+    };
+    records.push([0; 4]);
+    for b in t.bc1.iter().rev() {
+        records.push(pack(b.ep, b.ix, 0));
+    }
+    let mut depths = [[0u8; 2]; 256];
+    let mut lanes = [Lane::new(blocks); 12];
+    let mut pos = 0;
+    let mut buf = [[0u8; 12]; STRIP];
+    for start in (0..blocks).step_by(STRIP) {
+        let recs = &mut buf[..(blocks - start).min(STRIP)];
+        lanes_strip::<12, 1, 12>(t, &BC1_WIDTHS, &mut lanes, source, &mut pos, recs).ok()?;
+        for s in recs {
+            let i = records.len();
+            let (ep, ix) = references_unpaired(s);
+            let d = std::array::from_fn(|j| {
+                let r = [ep, ix][j];
+                if r == 0 {
+                    0
+                } else {
+                    depths[(i - r) & 255][j] + 1
+                }
+            });
+            if d[0] > 63 || d[1] > 63 {
+                return None;
+            }
+            depths[i & 255] = d;
+            let indices = quads_packed(&t.rank1_quad, s[8], s[9], s[10], s[11]);
+            records.push(pack(
+                std::array::from_fn(|j| zz_u8(s[j + 2])),
+                indices,
+                (ep | (ix << 8)) as u32,
+            ));
+        }
+    }
+    Some(records)
+}
+
+#[test]
+fn bc1_history_records_reconstruct_reference_blocks() {
+    let t = Tables::parse_with(BUILTIN, false).unwrap();
+    let (src, _) =
+        fast_bcpack::encode::synthetic(Mode::Bc1, 1217, 1024, 128, t.fast.as_ref().unwrap());
+    let mut expected = vec![0; 8192];
+    decode_reference(1, &src, &mut expected, &t).unwrap();
+    let recs = bc1_residuals(&src, 1024, &t).unwrap();
+    for (i, out) in expected.chunks_exact(8).enumerate() {
+        let mut ep = [0u8; 6];
+        let mut idx = 0;
+        for kind in 0..2 {
+            let mut k = i + 256;
+            loop {
+                let r = recs[k];
+                if kind == 0 {
+                    for (n, v) in ep.iter_mut().enumerate() {
+                        *v =
+                            v.wrapping_add((r[n / 3] >> (8 * (n % 3))) as u8) & [31, 63, 31][n % 3];
+                    }
+                } else {
+                    idx = swar_add2(idx, r[2]);
+                }
+                let skip = (r[3] >> (kind * 8)) & 255;
+                if skip == 0 {
+                    break;
+                }
+                k -= skip as usize;
+            }
+        }
+        let mut b = [0; 8];
+        write_bc1_color(&ep, idx, &mut b);
+        assert_eq!(&b, out);
     }
 }

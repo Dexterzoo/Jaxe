@@ -18,6 +18,7 @@
 //! boundary before it makes the renderer's resources again
 //! (`jaxe_game::settings::When::Reset`).
 
+pub(crate) mod activity;
 mod file;
 mod menu;
 
@@ -29,8 +30,8 @@ use jaxe_game::hooks::SettingsManager;
 use jaxe_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, ask_quit,
-    input, input_with_keys, is_open, reset_frame, reset_test_thread,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, QUICK, RIGHT, TOGGLE, UP,
+    ask_quit, input, input_with_keys, is_open, reset_frame, reset_test_thread,
 };
 
 /// An option's value: one of its choices, or `None`, the title's own (the
@@ -757,6 +758,7 @@ fn reflection_gi(opts: &mut [Opt], active: bool) {
 }
 
 pub fn load(path: PathBuf) {
+    activity::start(&path);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

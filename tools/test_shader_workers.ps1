@@ -125,7 +125,16 @@ Assert-Workers ''
 Set-TestCpu GenuineIntel 'Intel(R) Core(TM) i5-12600' 6 12
 Assert-Workers 'Intel Core' 4 1
 Set-TestCpu AuthenticAMD 'AMD Ryzen 9 9900X 12-Core Processor' 12 24
+Assert-Workers '' 0 0 5 8
+$Defaults.Extra = 'JAXE_ASYNC_COMPUTE=0'
 Assert-Workers '' 0 0 0 8
+$Defaults.Extra = ''
+$Defaults.ShadowDistance = 'low'
+$Defaults.ShadowCascades = '2'
+$map = (Get-Launch $hw $Defaults).Env
+if ($map.JAXE_SHADOW_DISTANCE -ne 'low' -or $map.JAXE_SHADOW_CASCADES -ne '2' -or $map.JAXE_ASYNC_COMPUTE -ne '1') { throw 'Independent shadow and compute settings' }
+$Defaults.ShadowDistance = 'Auto'
+$Defaults.ShadowCascades = 'Auto'
 Set-TestCpu AuthenticAMD 'AMD Ryzen 9 9900X 12-Core Processor' 12 12
 Assert-Workers ''
 Set-TestCpu AuthenticAMD 'AMD Ryzen 3 2200G' 4 4
@@ -141,13 +150,13 @@ Assert-Workers 'Intel Core' 4 1
 Set-TestCpu GenuineIntel 'Intel(R) Core(TM) i9-9900K' 8 16
 Assert-Workers 'Intel Core' 6
 Set-TestCpu GenuineIntel 'Intel(R) Core(TM) i9-10900K' 10 20
-Assert-Workers '' 0 0 0 8
+Assert-Workers '' 0 0 5 8
 Set-TestCpu GenuineIntel 'Intel(R) Core(TM) i7-1260P' 12 16 4
 Assert-Workers ''
 Set-TestCpu GenuineIntel 'Intel(R) Core(TM) i9-14900K' 24 32 8
-Assert-Workers '' 0 0 0 8
+Assert-Workers '' 0 0 5 8
 Set-TestCpu GenuineIntel 'Intel(R) Core(TM) i7-12700H' 14 20 6
-Assert-Workers 'Intel hybrid' 0 0 0 5
+Assert-Workers 'Intel hybrid' 0 0 5 5
 $hw.Gen = 'Other'
 $hw.Gpu = 'NVIDIA GeForce RTX 4060 Laptop GPU'
 $hw.IsAMD = $false
