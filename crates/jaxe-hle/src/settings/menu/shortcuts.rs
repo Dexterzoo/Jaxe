@@ -219,6 +219,20 @@ pub(super) fn handle(s: &mut State, keys: &[u8]) -> bool {
         s.menu.shortcuts.prompt = Some(Prompt::Rename(slot));
         s.menu.shortcuts.query = name(s, slot).unwrap_or_default();
         s.menu.note = Some(format!("F2  {}  Enter / Esc", s.menu.shortcuts.query));
+    } else if key == 0x2e
+        && !ctrl
+        && s.menu.edit.is_none()
+        && matches!(page, TAB_PICTURE | TAB_UNTESTED)
+    {
+        // Delete: the setting at the cursor back to its default.
+        let list = on_page(s, page);
+        let Some(&o) = list.get(s.menu.cursor[page]) else {
+            return false;
+        };
+        if s.opts[o].env.is_some() || s.opts[o].fixed_by_reflections || s.opts[o].wanted.is_none() {
+            return true;
+        }
+        change(s, o, None);
     } else if !ctrl || s.menu.edit.is_some() {
         return false;
     } else if key == b'F' {

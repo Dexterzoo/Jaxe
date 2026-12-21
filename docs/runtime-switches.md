@@ -354,6 +354,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_OPT_FENCE_WAIT` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_OPT_VIEW_MIRROR` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_OVERBUDGET_RECLAIM` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
+| `JAXE_OVERLAY_GLASS` | [glass.rs](../crates/jaxe-gpu/src/overlay/glass.rs) |
 | `JAXE_OWNED_ADDONS` | [xstore.rs](../crates/jaxe-hle/src/modules/xstore.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_OWNED_SLAB` | [ownedslab.rs](../crates/jaxe-gpu/src/ownedslab.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_OWNERLESS_VIEWS` | [descriptor.rs](../crates/jaxe-gpu/src/descriptor.rs) |

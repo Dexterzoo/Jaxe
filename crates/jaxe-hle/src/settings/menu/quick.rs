@@ -125,7 +125,7 @@ pub(super) fn show(s: &State) {
         Band::Plain,
         vec![span(1, text("menu.hud.hints"), Tone::Dim)],
     ));
-    overlay::show(Panel {
+    super::present(Panel {
         columns: COLUMNS,
         rows,
     });

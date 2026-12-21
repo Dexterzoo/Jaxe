@@ -226,6 +226,22 @@ fn on(bit: u32) -> bool {
     items() & bit != 0
 }
 
+/// The title's frames that reached the host's present so far (the F10 menu's frame rate).
+static TITLE_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+/// What the F10 menu shows of the run: the title's frames so far ([`TITLE_FRAMES`]), the card's memory in use and
+/// its budget in bytes (none before the host is up), and the pipelines queued and not made yet.
+pub fn menu_figures() -> (u64, Option<(u64, u64)>, u64) {
+    let vram = crate::host::host()
+        .and_then(|h| h.video_memory_groups())
+        .map(|g| (g[0][1], g[0][0]));
+    (
+        TITLE_FRAMES.load(Ordering::Relaxed),
+        vram,
+        crate::pipeline::making(),
+    )
+}
+
 /// Swap chain presents so far, on either path (the title's frames, and
 /// frame generation's own with them).
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
@@ -314,6 +330,7 @@ mod sampler {
     /// One of the title's frames reached the host's present (on either
     /// path).
     pub(crate) fn frame() {
+        super::TITLE_FRAMES.fetch_add(1, Ordering::Relaxed);
         if toggles() % STATES == 0 {
             return;
         }
@@ -856,35 +873,6 @@ mod sampler {
         }
     }
 
-    /// Keep the compact memory row within the original 38 columns even
-    /// on machines with triple-digit RAM or VRAM sizes.
-    fn compact_memory(ram: Option<f64>, available: Option<f64>, vram: Option<(f64, f64)>) -> Row {
-        let mut text = String::new();
-        if let Some(used) = ram {
-            text = format!("RAM {used:.1}");
-        }
-        let card = vram.map(|(used, budget)| format!("VRAM {used:.1}/{budget:.0}"));
-        let gap = if ram.is_some() && card.is_some() {
-            "  "
-        } else {
-            ""
-        };
-        let card = card.as_deref().unwrap_or("");
-        if ram.is_some()
-            && let Some(free) = available
-        {
-            let extra = format!("  {free:.1} FREE");
-            if text.len() + extra.len() + gap.len() + card.len() + 3 <= COLUMNS as usize {
-                text.push_str(&extra);
-            }
-        }
-        let text = format!("{text}{gap}{card} GB");
-        Row {
-            band: Band::Plain,
-            spans: vec![span(0, text, Tone::Value)],
-        }
-    }
-
     /// The errors and warnings logged since the start (`jaxe_core::logging::counts`), as a row: pink once there
     /// is an error.
     fn errors_row() -> Row {
@@ -1141,7 +1129,7 @@ mod sampler {
                     after += width + 1;
                 }
                 head.push(span(after, "FPS", fps_mark()));
-                head.push(right(format!("{mean_ms:.1} MS"), Tone::Rgb(WHITE)));
+                head.push(right(format!("{mean_ms:.1} ms"), Tone::Rgb(WHITE)));
             } else {
                 head.push(span(0, "-", Tone::Dim));
                 head.push(span(3, "FPS", fps_mark()));
@@ -1176,41 +1164,137 @@ mod sampler {
                     spans: Vec::new(),
                 });
             }
-            // The lows of the last minute: the slowest hundredth's and thousandth's mean, as frame rates.
+            // The lows of the last minute (the slowest hundredth's and thousandth's mean, as frame rates) and its
+            // stutters, on one line.
             let mut slowest: Vec<f32> = self.minute.iter().copied().collect();
             slowest.sort_by(|a, b| b.total_cmp(a));
-            if on(LOWS) && slowest.len() >= LOWS_LEAST {
-                let low = |share: f32| {
-                    let k = ((slowest.len() as f32 * share).ceil() as usize).max(1);
-                    slowest[..k].iter().sum::<f32>() / k as f32
+            let mut figures = Vec::new();
+            if on(LOWS) {
+                let (one, tenth) = if slowest.len() >= LOWS_LEAST {
+                    let low = |share: f32| {
+                        let k = ((slowest.len() as f32 * share).ceil() as usize).max(1);
+                        1000.0 / (slowest[..k].iter().sum::<f32>() / k as f32).max(0.001)
+                    };
+                    (format!("{:.0}", low(0.01)), format!("{:.0}", low(0.001)))
+                } else {
+                    ("-".to_owned(), "-".to_owned())
                 };
-                let fps = |ms: f32| 1000.0 / ms.max(0.001);
-                rows.push(line(
-                    "LOWS 1% / 0.1%",
-                    format!("{:.0} / {:.0} fps", fps(low(0.01)), fps(low(0.001))),
-                    Tone::Value,
-                ));
-            } else if on(LOWS) {
-                rows.push(line("LOWS 1% / 0.1%", "-", Tone::Dim));
+                figures.push(span(0, "1% low", Tone::Dim));
+                figures.push(span(7, one, Tone::Rgb(WHITE)));
+                figures.push(span(12, "0.1%", Tone::Dim));
+                figures.push(span(17, tenth, Tone::Rgb(WHITE)));
             }
             if on(STUTTER) {
-                rows.push(self.stutter_row());
+                let (text, tone) = match self.stutters() {
+                    Some((_, share)) if share >= 1.0 => (format!("{share:.1}%"), Tone::Rgb(PINK)),
+                    Some((_, share)) => (format!("{share:.1}%"), Tone::Rgb(WHITE)),
+                    None => ("-".to_owned(), Tone::Dim),
+                };
+                let at = if figures.is_empty() { 0 } else { 21 };
+                figures.push(span(at, "stutter", Tone::Dim));
+                figures.push(span(at + 8, text, tone));
             }
+            if !figures.is_empty() {
+                rows.push(Row {
+                    band: Band::Plain,
+                    spans: figures,
+                });
+            }
+            // A bar each for the GPU's and the CPU's load and the memories in use, the figure after it.
+            const BAR: u16 = 18;
+            let bar = |label: &str, share: f32, figure: String, tone: Tone| Row {
+                band: Band::Plain,
+                spans: vec![
+                    span(0, label, Tone::Dim),
+                    span(
+                        6,
+                        " ".repeat(usize::from(BAR)),
+                        Tone::Slider((share.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16),
+                    ),
+                    span(6 + BAR + 2, figure, tone),
+                ],
+            };
             let readings = threads::readings();
-            hardware_rows(&mut rows, true, readings, mask);
-            let groups = readings.vram;
-            let ram = readings.resident.filter(|_| on(RAM)).map(gb);
-            let vram = groups
-                .filter(|_| on(VRAM))
-                .map(|g| (gb(g[0][1]), gb(g[0][0])));
-            if ram.is_some() || vram.is_some() {
-                rows.push(compact_memory(ram, readings.available.map(gb), vram));
+            let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
+            if on(GPU) && busy.is_finite() {
+                rows.push(bar(
+                    "GPU",
+                    busy / 100.0,
+                    format!("{busy:.0}%"),
+                    Tone::Rgb(WHITE),
+                ));
             }
-            // The card's memory as one bar, under the memory row.
+            if on(CPU)
+                && let Some(load) = threads::process_load()
+            {
+                rows.push(bar(
+                    "CPU",
+                    load / 100.0,
+                    format!("{load:.0}%"),
+                    Tone::Rgb(WHITE),
+                ));
+            }
+            if on(VRAM)
+                && let Some(g) = readings.vram
+            {
+                let (budget, used) = (g[0][0], g[0][1]);
+                let tone = if used > budget {
+                    Tone::Rgb(PINK)
+                } else {
+                    Tone::Rgb(WHITE)
+                };
+                rows.push(bar(
+                    "VRAM",
+                    used as f32 / budget.max(1) as f32,
+                    format!("{:.1}/{:.0} GB", gb(used), gb(budget)),
+                    tone,
+                ));
+            }
             if on(VRAM_BAR)
-                && let Some(g) = groups
+                && let Some(g) = readings.vram
             {
                 memory(&mut rows, g[0][0], g[0][1], true, false);
+            }
+            if on(RAM)
+                && let Some(used) = readings.resident
+            {
+                let all = used + readings.available.unwrap_or(0);
+                rows.push(bar(
+                    "RAM",
+                    used as f32 / all.max(1) as f32,
+                    format!("{:.1} GB", gb(used)),
+                    Tone::Rgb(WHITE),
+                ));
+            }
+            // Detached HUD items also arrive here with just their own bit set.
+            let cpu = cpu_text(None, readings, mask | CPU);
+            if !cpu.is_empty() {
+                rows.push(line("CPU", cpu, Tone::Dim));
+            }
+            let mut notes = Vec::new();
+            if on(CLOCKS)
+                && let Some(ghz) = readings.gpu.ghz
+            {
+                notes.push(format!("{ghz:.1} GHz"));
+            }
+            if on(GPU_TEMP)
+                && let Some(t) = readings.gpu.temp
+            {
+                notes.push(format!("{t:.0}°C"));
+                if readings.gpu.rpm > 0 {
+                    notes.push(format!("{} rpm", readings.gpu.rpm));
+                }
+            }
+            if !notes.is_empty() {
+                rows.push(Row {
+                    band: Band::Plain,
+                    spans: vec![span(0, format!("GPU  {}", notes.join(" · ")), Tone::Dim)],
+                });
+            }
+            if on(PAD)
+                && let Some((text, tone)) = pad_line(PAD_STATE.load(Ordering::Relaxed))
+            {
+                rows.push(line("PAD", text, tone));
             }
             if on(ERRORS) {
                 rows.push(errors_row());
@@ -1795,9 +1879,14 @@ mod sampler {
                 let look = Look::performance(scale, &panel);
                 assert!(look.bare);
                 let picture = raster(&panel, look);
-                assert_eq!(picture.pixels[0], [0; 3]);
-                assert!(picture.pixels.contains(&[1; 3]));
-                assert!(picture.pixels.iter().any(|p| p.iter().any(|&v| v > 100)));
+                assert_eq!(picture.pixels[0], [0, 0, 0, 255]);
+                assert!(picture.pixels.contains(&[1, 1, 1, 255]));
+                assert!(
+                    picture
+                        .pixels
+                        .iter()
+                        .any(|p| p[..3].iter().any(|&v| v > 100))
+                );
             }
         }
 
@@ -1836,15 +1925,5 @@ mod sampler {
             assert!(full.chars().count() + 5 <= COLUMNS as usize);
         }
 
-        #[test]
-        fn compact_memory_keeps_one_row_with_either_toggle() {
-            let text = |ram, free, vram| compact_memory(ram, free, vram).spans.remove(0).text;
-            assert_eq!(text(None, Some(4.0), Some((9.2, 12.0))), "VRAM 9.2/12 GB");
-            assert_eq!(text(Some(12.4), None, None), "RAM 12.4 GB");
-            let normal = text(Some(12.4), Some(5.2), Some((9.2, 12.0)));
-            assert_eq!(normal, "RAM 12.4  5.2 FREE  VRAM 9.2/12 GB");
-            let large = text(Some(127.4), Some(1024.0), Some((127.1, 128.0)));
-            assert!(large.len() <= COLUMNS as usize && large.ends_with("VRAM 127.1/128 GB"));
-        }
     }
 }
