@@ -16757,9 +16757,22 @@ $script:uiWin.Add_Closing({
 $script:uiWin.Add_Closed({ try { $script:padTimer.Stop() } catch { }; $script:uiApp.Shutdown() })
 $script:uiWin.Add_Activated({ try { [void](Sync-FromGame) } catch { }; try { Update-Status } catch { }; try { Update-GameRunning } catch { } })
 $script:uiFirstShow = $true
+function Grow-ToFitPage {
+    if ($script:uiWin.WindowState -ne 'Normal') { return }
+    $script:uiWin.UpdateLayout()
+    $over = $uiScroll.ScrollableHeight
+    if ($over -le 0) { return }
+    $work = [Windows.SystemParameters]::WorkArea
+    $h = [math]::Min($work.Height, $script:uiWin.ActualHeight + $over + 8)
+    if ($h -le $script:uiWin.ActualHeight) { return }
+    $script:uiWin.Height = $h
+    $script:uiWin.Top = [math]::Max($work.Y, [math]::Min($script:uiWin.Top, $work.Bottom - $h))
+}
 $script:uiWin.Add_ContentRendered({
     if (-not $script:uiFirstShow) { return }
     $script:uiFirstShow = $false
+    # Grow to fit the whole Play page (down to Last session) when the screen has room.
+    try { Grow-ToFitPage } catch { Write-Verbose $_ }
     Start-SettingsWarmup
     try { Start-RebarProbe } catch { Write-Verbose $_; Set-RebarStatus $null }
     try { Ask-CrashUpload } catch { Write-Verbose $_ }
