@@ -930,8 +930,8 @@ unsafe impl Sync for Late {}
 enum Bytes {
     /// Not read yet.
     Waiting,
-    /// One thread is reading them.
-    Reading,
+    /// Worker reservation while detiling. A drain never reserves bytes.
+    Reading(u64),
     /// In upload memory (the buffer and the offset in it; none: they could
     /// not be detiled, no copy), with the bytes counted against [`BOUND`].
     Read(Option<(ID3D12Resource, u64)>, u64),
@@ -958,17 +958,64 @@ impl Late {
 
 // A worker unwinding while it owns a read must not strand the drain.
 // As in vodka-rdna #213, preserve cancellation and any completed upload.
-fn abandon_read(bytes: &mut Bytes) {
-    if matches!(bytes, Bytes::Reading) {
+fn abandon_read(bytes: &mut Bytes) -> u64 {
+    if let Bytes::Reading(n) = *bytes {
         *bytes = Bytes::Read(None, 0);
+        return n;
     }
+    0
+}
+
+impl Bytes {
+    // All changes to the charge use queue -> state lock order. A dropped
+    // entry owns nothing, even when its old reader outlives the drain.
+    fn reserve(&mut self, budget: &mut u64, size: u64) -> bool {
+        if !matches!(self, Self::Reading(0)) {
+            return false;
+        }
+        *budget += size;
+        *self = Self::Reading(size);
+        true
+    }
+
+    fn cancel(&mut self) -> Option<u64> {
+        match std::mem::replace(self, Self::Dropped) {
+            Self::Dropped => None,
+            Self::Read(_, n) | Self::Reading(n) => Some(n),
+            Self::Waiting => Some(0),
+        }
+    }
+}
+
+fn fits(billed: u64, size: u64) -> bool {
+    billed == 0 || size <= BOUND.saturating_sub(billed)
+}
+
+#[test]
+fn cancelled_read_returns_budget_once_even_after_drain() {
+    let mut budget = 240 << 20;
+    let mut read = Bytes::Reading(0);
+    assert!(read.reserve(&mut budget, 8 << 20));
+    assert!(!fits(budget, 16 << 20));
+    budget -= read.cancel().unwrap();
+    assert!(fits(budget, 16 << 20));
+    assert_eq!(budget, 240 << 20);
+    assert_eq!(read.cancel(), None);
+    let mut next = 16 << 20;
+    assert!(!read.reserve(&mut next, 8 << 20));
+    next -= abandon_read(&mut read);
+    assert_eq!(next, 16 << 20);
+    let mut failed = Bytes::Reading(8 << 20);
+    assert_eq!(abandon_read(&mut failed), 8 << 20);
+    assert_eq!(failed.cancel(), Some(0));
+    assert_eq!(Bytes::Read(None, 37).cancel(), Some(37));
 }
 
 struct ReadGuard<'a>(&'a Late);
 impl Drop for ReadGuard<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            abandon_read(&mut self.0.state());
+            with_queue(|q| q.bytes -= abandon_read(&mut self.0.state()));
             self.0.settled.notify_all();
         }
     }
@@ -976,7 +1023,7 @@ impl Drop for ReadGuard<'_> {
 
 #[test]
 fn abandoned_texture_read_preserves_cancellation_and_results() {
-    let mut reading = Bytes::Reading;
+    let mut reading = Bytes::Reading(0);
     abandon_read(&mut reading);
     assert!(matches!(reading, Bytes::Read(None, 0)));
     let mut cancelled = Bytes::Dropped;
@@ -994,22 +1041,22 @@ fn abandoned_texture_read_preserves_cancellation_and_results() {
 fn read_late(late: &Late, by_drain: bool) {
     {
         let mut state = late.state();
-        if by_drain && matches!(*state, Bytes::Reading) {
+        if by_drain && matches!(*state, Bytes::Reading(_)) {
             let (waiting, timeout) = late.settled.wait_timeout_while(
-                state, std::time::Duration::from_secs(2), |s| matches!(s, Bytes::Reading),
+                state, std::time::Duration::from_secs(2), |s| matches!(s, Bytes::Reading(_)),
             ).unwrap_or_else(|e| e.into_inner());
             state = waiting;
-            if timeout.timed_out() && matches!(*state, Bytes::Reading) {
+            if timeout.timed_out() && matches!(*state, Bytes::Reading(_)) {
                 drop(state);
                 tracing::warn!("texture drain waiting over two seconds for a worker");
-                state = late.settled.wait_while(late.state(), |s| matches!(s, Bytes::Reading))
+                state = late.settled.wait_while(late.state(), |s| matches!(s, Bytes::Reading(_)))
                     .unwrap_or_else(|e| e.into_inner());
             }
         }
         if !matches!(*state, Bytes::Waiting) {
             return;
         }
-        *state = Bytes::Reading;
+        *state = Bytes::Reading(0);
     }
     let _guard = ReadGuard(late);
     let _zone = jaxe_tracy::zone!("texture events: detile");
@@ -1018,7 +1065,7 @@ fn read_late(late: &Late, by_drain: bool) {
     // No lock is held over the read: a release marks the upload and goes on.
     let settle = |to: Bytes| {
         let mut state = late.state();
-        let kept = matches!(*state, Bytes::Reading);
+        let kept = matches!(*state, Bytes::Reading(_));
         if kept {
             *state = to;
         }
@@ -1060,14 +1107,13 @@ fn read_late(late: &Late, by_drain: bool) {
     let memory = footprints.and_then(|f| {
         upload_then(
             f.total,
-            |q| by_drain || q.bytes == 0 || q.bytes + f.total <= BOUND,
+            |q| by_drain || fits(q.bytes, f.total),
             |q, cut| {
-                if !by_drain {
-                    q.bytes += f.total;
-                }
-                cut
+                // Allocation can drop the queue lock. Recheck cancellation
+                // under it before billing this batch.
+                (by_drain || late.state().reserve(&mut q.bytes, f.total)).then_some(cut)
             },
-        )
+        ).flatten()
     });
     let (Some(f), Some((buffer, offset, at))) = (footprints, memory) else {
         // No upload memory: the drain's turn, which goes without the copy.
@@ -1096,6 +1142,12 @@ fn read_late(late: &Late, by_drain: bool) {
             crate::texture::detile_into(&late.shape.layout, tiled, at, &f.parts)
         },
     );
+    if !detiled && !by_drain {
+        with_queue(|q| q.bytes -= abandon_read(&mut late.state()));
+        late.settled.notify_all();
+        add(NOT_DETILED, 1);
+        return;
+    }
     let counted = if by_drain { 0 } else { f.total };
     if !settle(Bytes::Read(detiled.then_some((buffer, offset)), counted)) {
         // Released while it was read: the bytes may be anything.
@@ -1121,6 +1173,7 @@ fn read_late(late: &Late, by_drain: bool) {
     );
     if by_drain {
         add(DEFERRED, 1);
+        crate::work::drain_read(f.total);
     }
     #[cfg(feature = "diagnostics")]
     late.hosted
@@ -1151,17 +1204,80 @@ fn read_late(late: &Late, by_drain: bool) {
     }
 }
 
+// Only the front reader of each address is runnable. Finishing a read
+// puts its successor at the back so one hot address cannot occupy the pool.
+// Submission order remains the order of Queue::uploads.
+struct Ready<T> {
+    runnable: std::collections::VecDeque<(u64, T)>,
+    blocked: BTreeMap<u64, std::collections::VecDeque<T>>,
+}
+
+impl<T> Ready<T> {
+    fn new() -> Self {
+        Self { runnable: Default::default(), blocked: BTreeMap::new() }
+    }
+
+    fn push(&mut self, address: u64, item: T) -> bool {
+        use std::collections::btree_map::Entry;
+        match self.blocked.entry(address) {
+            Entry::Occupied(mut active) => {
+                active.get_mut().push_back(item);
+                false
+            }
+            Entry::Vacant(slot) => {
+                slot.insert(Default::default());
+                self.runnable.push_back((address, item));
+                true
+            }
+        }
+    }
+
+    fn finish(&mut self, address: u64) -> bool {
+        if let Some(item) = self.blocked.get_mut(&address).and_then(|q| q.pop_front()) {
+            self.runnable.push_back((address, item));
+            true
+        } else {
+            self.blocked.remove(&address);
+            false
+        }
+    }
+}
+
+#[test]
+fn busy_address_yields_to_unrelated_uploads_and_keeps_fifo_order() {
+    let mut q = Ready::new();
+    assert!(q.push(5, 1));
+    assert!(!q.push(5, 2));
+    assert!(q.push(6, 3));
+    assert_eq!(q.runnable.pop_front(), Some((5, 1)));
+    assert_eq!(q.runnable.pop_front(), Some((6, 3)));
+    assert!(q.runnable.is_empty());
+    assert!(q.finish(5));
+    assert_eq!(q.runnable.pop_front(), Some((5, 2)));
+    assert!(!q.finish(5));
+    assert!(!q.finish(6));
+    assert!(q.blocked.is_empty());
+}
+
 /// Hands `late` to a small pool of texture worker threads (started on first
 /// use) so streamed textures detile across cores ahead of submissions.
 fn send_late(late: &Arc<Late>) {
     struct Pool {
-        queue: Mutex<std::collections::VecDeque<Arc<Late>>>,
+        queue: Mutex<Ready<Arc<Late>>>,
         more: std::sync::Condvar,
+    }
+    struct Running<'a>(&'a Pool, u64);
+    impl Drop for Running<'_> {
+        fn drop(&mut self) {
+            if self.0.queue.lock().unwrap_or_else(|e| e.into_inner()).finish(self.1) {
+                self.0.more.notify_one();
+            }
+        }
     }
     static POOL: OnceLock<Option<Arc<Pool>>> = OnceLock::new();
     let pool = POOL.get_or_init(|| {
         let pool = Arc::new(Pool {
-            queue: Mutex::new(std::collections::VecDeque::new()),
+            queue: Mutex::new(Ready::new()),
             more: std::sync::Condvar::new(),
         });
         let mut started = 0usize;
@@ -1170,15 +1286,16 @@ fn send_late(late: &Arc<Late>) {
             let work = move || {
                 crate::host::frame_thread();
                 loop {
-                    let next = {
+                    let (address, next) = {
                         let mut q = p.queue.lock().unwrap_or_else(|e| e.into_inner());
                         loop {
-                            if let Some(item) = q.pop_front() {
+                            if let Some(item) = q.runnable.pop_front() {
                                 break item;
                             }
                             q = p.more.wait(q).unwrap_or_else(|e| e.into_inner());
                         }
                     };
+                    let _running = Running(&p, address);
                     read_late(&next, false);
                 }
             };
@@ -1194,11 +1311,9 @@ fn send_late(late: &Arc<Late>) {
         Some(pool)
     });
     if let Some(pool) = pool {
-        pool.queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push_back(late.clone());
-        pool.more.notify_one();
+        if pool.queue.lock().unwrap_or_else(|e| e.into_inner()).push(late.address, late.clone()) {
+            pool.more.notify_one();
+        }
     }
 }
 
@@ -1493,6 +1608,11 @@ fn make_ahead() {
 }
 
 static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
+
+/// A busy queue must never block presentation. Omit the gauge in that case.
+pub(crate) fn pending_bytes() -> Option<u64> {
+    QUEUE.try_lock().ok().map(|q| q.as_ref().map_or(0, |q| q.bytes))
+}
 
 fn with_queue<R>(f: impl FnOnce(&mut Queue) -> R) -> R {
     let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -3252,16 +3372,14 @@ fn release(start: u64, len: u64, why: usize) -> u64 {
                 .filter(|p| (start..end).contains(&p.late.address))
             {
                 let mut state = p.late.state();
-                match std::mem::replace(&mut *state, Bytes::Dropped) {
-                    Bytes::Dropped => continue,
-                    Bytes::Read(_, bytes) => freed += bytes,
-                    Bytes::Waiting | Bytes::Reading => {}
-                }
+                let Some(bytes) = state.cancel() else { continue };
+                freed += bytes;
                 drop(state);
                 p.late.settled.notify_all();
                 add(DROPPED, 1);
             }
-            q.bytes = q.bytes.saturating_sub(freed);
+            q.bytes -= freed;
+            crate::work::refunded(freed);
             q.unbind.extend(unbind);
         });
         gone.len() as u64
@@ -4364,7 +4482,7 @@ pub(crate) fn take() -> Option<Drained> {
     // the texture thread has not reached, and waits for the one it is in.
     let (pending, mirrors, unbind) = loop {
         let unread: Vec<Arc<Late>> = with_queue(|q| {
-            let unread = |p: &&Pending| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading);
+            let unread = |p: &&Pending| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading(_));
             q.uploads
                 .iter()
                 .filter(unread)
@@ -4372,9 +4490,26 @@ pub(crate) fn take() -> Option<Drained> {
                 .collect()
         });
         if unread.len() >= 2 {
-            let jobs: Vec<Box<dyn FnOnce() + Send>> = unread
-                .into_iter()
-                .map(|late| Box::new(move || read_late(&late, true)) as Box<dyn FnOnce() + Send>)
+            // The common case is a single read at an address. Only
+            // allocate a second list for actual repeats.
+            let mut groups = BTreeMap::new();
+            for late in unread {
+                use std::collections::btree_map::Entry;
+                match groups.entry(late.address) {
+                    Entry::Vacant(slot) => { slot.insert((late, Vec::new())); }
+                    Entry::Occupied(mut active) => active.get_mut().1.push(late),
+                }
+            }
+            let jobs: Vec<Box<dyn FnOnce() + Send>> = groups
+                .into_values()
+                .map(|(first, rest)| {
+                    Box::new(move || {
+                        read_late(&first, true);
+                        for late in rest {
+                            read_late(&late, true);
+                        }
+                    }) as Box<dyn FnOnce() + Send>
+                })
                 .collect();
             crate::shadow::wide_run(jobs);
         } else {
@@ -4385,7 +4520,7 @@ pub(crate) fn take() -> Option<Drained> {
         let taken = with_queue(|q| {
             if q.uploads
                 .iter()
-                .any(|p| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading))
+                .any(|p| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading(_)))
             {
                 return None;
             }

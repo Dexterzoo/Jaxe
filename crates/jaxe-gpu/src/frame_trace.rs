@@ -100,7 +100,8 @@ struct Sample {
     gpu_busy_est_us: Option<u64>,
     pipeline: u64,
     pending: u64,
-    delta: [u64; 9],
+    upload_pending: Option<u64>,
+    delta: [u64; 17],
     skipped: u64,
 }
 
@@ -145,6 +146,14 @@ impl Sample {
             storage_us,
             bytes,
             residency_us,
+            inline_copies,
+            inline_copy_bytes,
+            enhanced_barriers,
+            upload_refunded_bytes,
+            drain_read_bytes,
+            pacing_hold_us,
+            window_waits,
+            inline_textures,
         ] = self.delta;
         tracing::info!(
             frame = self.frame,
@@ -164,6 +173,15 @@ impl Sample {
             storage_us,
             storage_bytes = bytes,
             residency_us,
+            inline_copies,
+            inline_copy_bytes,
+            enhanced_barriers,
+            upload_refunded_bytes,
+            drain_read_bytes,
+            upload_pending_bytes = self.upload_pending,
+            pacing_hold_us,
+            window_waits,
+            inline_textures,
             skipped = self.skipped,
             "frame trace"
         );
@@ -226,7 +244,7 @@ pub(crate) struct Trace {
     pub(crate) idle_taken: u64,
     last_idle: Option<u64>,
     preparing: Counter,
-    previous: [u64; 9],
+    previous: [u64; 17],
     skipped: u64,
 }
 
@@ -251,7 +269,7 @@ impl Trace {
             writer: Some(_writer),
             tx,
             preparing: Counter::default(),
-            previous: [0; 9],
+            previous: [0; 17],
             skipped: 0,
             idle_taken: 0,
             last_idle: None,
@@ -264,7 +282,7 @@ impl Trace {
         self.writer.unwrap().join().unwrap();
     }
 
-    fn counters() -> [u64; 9] {
+    fn counters() -> [u64; 17] {
         [
             crate::draw::drawn(),
             crate::pipeline::host_counts()[0],
@@ -275,6 +293,14 @@ impl Trace {
             STORAGE_US.load(Relaxed),
             STORAGE_BYTES.load(Relaxed),
             RESIDENCY_US.load(Relaxed),
+            crate::work::INLINE_COPIES.load(Relaxed),
+            crate::work::INLINE_BYTES.load(Relaxed),
+            crate::work::BARRIERS.load(Relaxed),
+            crate::work::REFUNDS.load(Relaxed),
+            crate::work::DRAIN.load(Relaxed),
+            crate::work::HELD_US.load(Relaxed),
+            crate::work::WINDOWS.load(Relaxed),
+            crate::work::INLINE_TEXTURES.load(Relaxed),
         ]
     }
 
@@ -315,6 +341,7 @@ impl Trace {
             pipeline,
             gpu_busy_est_us: self.busy(interval, crate::host::trace_idle_us()),
             pending: crate::pipeline::making(),
+            upload_pending: crate::texevents::pending_bytes(),
             delta,
             skipped: 0,
         };
@@ -410,7 +437,7 @@ mod tests {
             tx,
             writer: None,
             preparing: Counter::default(),
-            previous: [0; 9],
+            previous: [0; 17],
             skipped: 0,
             idle_taken: 0,
             last_idle: None,
