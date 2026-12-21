@@ -8,7 +8,7 @@
 //! process's and the card's memory (the card's as use / the limit of the
 //! kept textures / budget), what of the card's memory each of the layer's
 //! pools holds (`crate::hostmem`), and the host pipelines made and being
-//! made. Toggled with F3 (`jaxe_hle`'s
+//! made. Toggled with F1 (`jaxe_hle`'s
 //! gameinput), shown from the start with `JAXE_PERF_OVERLAY=1`. The
 //! settings menu, in the middle, shows beside it.
 //!
@@ -35,14 +35,14 @@ fn toggles() -> u32 {
     TOGGLES.load(Ordering::Acquire)
 }
 
-/// Keep the public HUD identifiers independent of the order of the F3 cycle.
+/// Keep the public HUD identifiers independent of the order of the F1 cycle.
 const STATES: u32 = 5;
 pub const COMPACT: u32 = 1;
 pub const FULL: u32 = 2;
 pub const FPS_ONLY: u32 = 3;
 pub const STRIP: u32 = 4;
 
-/// F3 cycles from the largest panel down to the transparent FPS counter, then hides it.
+/// F1 cycles from the largest panel down to the transparent FPS counter, then hides it.
 pub fn toggle() {
     change_mode(|mode| match mode {
         0 => FULL,
@@ -79,7 +79,7 @@ pub fn state() -> u32 {
     toggles() % STATES
 }
 
-/// Select a HUD mode directly, independently of the F3 cycle.
+/// Select a HUD mode directly, independently of the F1 cycle.
 pub fn set_state(n: u32) {
     change_mode(|_| n % STATES);
 }
@@ -532,7 +532,7 @@ mod sampler {
         }
     }
 
-    /// The jaxe F3 panel's colours: names cyan, values orange, the FPS label pink, figures white.
+    /// The jaxe F1 panel's colours: names cyan, values orange, the FPS label pink, figures white.
     const CYAN: [u8; 3] = [120, 220, 230];
     const ORANGE: [u8; 3] = [245, 140, 50];
     const PINK: [u8; 3] = [240, 90, 160];
@@ -961,7 +961,7 @@ mod sampler {
         {
             row(s);
         }
-        // The performance log's marks (Ctrl+F3), once there is one.
+        // The performance log's marks (Ctrl+F1), once there is one.
         let marks = crate::perflog::marks();
         if marks > 0 {
             rows.push(line("Mark", format!("{marks}"), Tone::Value));
@@ -1165,7 +1165,7 @@ mod sampler {
                 };
             }
             let mut rows = Vec::new();
-            // jaxe F3 layout: names in cyan with their figures in orange, then the FPS line in pink and white.
+            // jaxe F1 layout: names in cyan with their figures in orange, then the FPS line in pink and white.
             let host = crate::host::host();
             let readings = threads::readings();
             let groups = readings.vram;

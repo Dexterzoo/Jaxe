@@ -88,7 +88,7 @@ pub enum Target {
     /// Live override of the launcher free-roam rain fix (ported from
     /// `skuza-oss/vodka`, GPL-3.0-or-later): default follows `JAXE_RAIN_FIX`.
     RainFix,
-    /// The colour of the F10 menu and the F3 panel (`jaxe_gpu::overlay::ask_colour`): 1 to 8 the launcher's skins
+    /// The colour of the F10 menu and the F1 panel (`jaxe_gpu::overlay::ask_colour`): 1 to 8 the launcher's skins
     /// (Sunset, Purple, Red, Blue, Green, Gold, Pink, Slate); the default, the skin the launcher started with.
     /// Live: the next drawing of the menu or the panel.
     InterfaceColour,
@@ -307,7 +307,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "interface_colour",
         page: Page::Picture,
         label: "Interface colour",
-        about: "The colour of this menu and of the F3 panel: the launcher's theme, or one of its colours. Changes at once.",
+        about: "The colour of this menu and of the F1 panel: the launcher's theme, or one of its colours. Changes at once.",
         target: Target::InterfaceColour,
         choices: &[
             c("sunset", 1.0),

@@ -608,9 +608,9 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
-/// F3 cycles through the performance panels (`jaxe_gpu::overlay::perf`); `JAXE_PERF_KEY` (a key name such as
+/// F1 cycles through the performance panels (`jaxe_gpu::overlay::perf`); `JAXE_PERF_KEY` (a key name such as
 /// `F9`, see `mouse::parse_vk`) picks another. With Ctrl held it drops a mark in the performance log instead
-/// (`jaxe_gpu::perflog::mark`: where a bench run begins). F9 is left to the title and to mods (mod menus use it).
+/// (`jaxe_gpu::perflog::mark`: where a bench run begins). F9 and F3 are left to the title and to mods (mod menus, the multiplayer spawn menu).
 /// Shift+2 copies the frame shown, panels included, to the clipboard (`jaxe_gpu::screenshot`). The title is given
 /// none of these keys.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
@@ -649,10 +649,10 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
-/// The performance panel's key: F3 unless `JAXE_PERF_KEY` names another key.
+/// The performance panel's key: F1 unless `JAXE_PERF_KEY` names another key.
 fn perf_vk(name: Option<&str>) -> u8 {
-    const F3: u8 = 0x72;
-    name.and_then(mouse::parse_vk).unwrap_or(F3)
+    const F1: u8 = 0x70;
+    name.and_then(mouse::parse_vk).unwrap_or(F1)
 }
 
 /// Diagnostics: F7 captures the next frame with its targets
@@ -2517,9 +2517,9 @@ mod keyboard_value_tests {
 #[cfg(test)]
 mod perf_key_tests {
     #[test]
-    fn perf_panel_key_defaults_to_f3_and_accepts_a_named_key() {
-        assert_eq!(super::perf_vk(None), 0x72);
+    fn perf_panel_key_defaults_to_f1_and_accepts_a_named_key() {
+        assert_eq!(super::perf_vk(None), 0x70);
         assert_eq!(super::perf_vk(Some("F9")), 0x78);
-        assert_eq!(super::perf_vk(Some("not a key")), 0x72);
+        assert_eq!(super::perf_vk(Some("not a key")), 0x70);
     }
 }

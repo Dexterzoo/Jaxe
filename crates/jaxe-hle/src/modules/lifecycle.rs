@@ -425,7 +425,7 @@ extern "system" fn window_proc(
                 return 0;
             }
             0x7A if super::gameinput::native_mouse_enabled() => {
-                // VK_F11 toggles manual mouse capture override (F3/F10 stay as they are).
+                // VK_F11 toggles manual mouse capture override (F1/F10 stay as they are).
                 super::gameinput::toggle_user_mouse_capture(hwnd);
                 return 0;
             }

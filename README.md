@@ -53,7 +53,7 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 
 | Default key | In the game |
 | --- | --- |
-| <kbd>F3</kbd> | Cycle through full stats, compact stats, the one-line strip, transparent FPS and hidden. |
+| <kbd>F1</kbd> | Cycle through full stats, compact stats, the one-line strip, transparent FPS and hidden. |
 | <kbd>F10</kbd> | Change picture settings, rebind controls, customize the HUD or adjust the gamepad. |
 | <kbd>Shift</kbd> + <kbd>2</kbd> | Copy the current frame to the clipboard, including visible panels. |
 | <kbd>V</kbd> | Cycle through near, far and first-person cameras. |
@@ -82,7 +82,7 @@ If a mission uses driving controls when you need to shoot on foot, open **F10 �
 | **Frame generation** | FSR 2×, XeSS 2×–4×, ANR via OptiScaler and AMD-NR up to 6×, depending on hardware. Adjust pacing, target FPS and AMD Anti-Lag 2. |
 | **Neural Rendering** | Set up [AMD-NR](#neural-rendering), choose a preset and manage its optional components. |
 | **Frame warp** | Update camera turns just before display while keeping the HUD still. Enable **With frame generation** to combine the two. |
-| **System** | Change language, theme, UI scale, window mode, startup screens, F3 startup and position, shader workers and diagnostics. |
+| **System** | Change language, theme, UI scale, window mode, startup screens, F1 startup and position, shader workers and diagnostics. |
 
 Under **System → Window**, **Fullscreen** and **Borderless** both cover the monitor without changing its display mode. Choose **Windowed** for a framed window. Press **Alt+Enter** to switch back and forth.
 
@@ -175,11 +175,11 @@ To join a server, enable both **Mods → Mods (mods folder)** and **Mods → Mul
 
 ## Performance and stutters
 
-Starting with the overlay hidden, press **F3** once for the full panel, twice for the compact panel, three times for a single line and four times for just FPS on a transparent background. A fifth press hides the overlay.
+Starting with the overlay hidden, press **F1** once for the full panel, twice for the compact panel, three times for a single line and four times for just FPS on a transparent background. A fifth press hides the overlay.
 
-The strip shows readings such as `60 FPS  16.7 ms  CPU  32%  GPU  97%`. **CPU** is the game's share of all logical processors. Choose **F10 → HUD → F3 panel → strip** to go straight to it. Toggle **Frame rate**, **CPU** and **GPU load** independently. With frame generation active, **GAME** is the rendered rate and **OUT** includes generated frames. Milliseconds always refer to game frames.
+The strip shows readings such as `60 FPS  16.7 ms  CPU  32%  GPU  97%`. **CPU** is the game's share of all logical processors. Choose **F10 → HUD → F1 panel → strip** to go straight to it. Toggle **Frame rate**, **CPU** and **GPU load** independently. With frame generation active, **GAME** is the rendered rate and **OUT** includes generated frames. Milliseconds always refer to game frames.
 
-![F3 strip with CPU hidden, 60 game FPS, 16.7 ms, 120 output FPS and 97% GPU load](docs/f9-strip.png)
+![F1 strip with CPU hidden, 60 game FPS, 16.7 ms, 120 output FPS and 97% GPU load](docs/f9-strip.png)
 
 | What to check | How to read it |
 | --- | --- |
@@ -188,7 +188,7 @@ The strip shows readings such as `60 FPS  16.7 ms  CPU  32%  GPU  97%`. **CPU** 
 | **CPU and GPU** | Check the busiest CPU threads, clock speeds and GPU load. CPU clock is an estimate. GPU busy time per game frame comes from queue activity and excludes generated frames. |
 | **Memory** | Compare VRAM usage with its budget and check free RAM. The full panel breaks down VRAM by pool. |
 
-**Missing CPU temperature?** Check **F10 → HUD → CPU temperature**. Both F3 views show °C on the **CPU** row when one of these sources provides a reading, in order of preference.
+**Missing CPU temperature?** Check **F10 → HUD → CPU temperature**. Both F1 views show °C on the **CPU** row when one of these sources provides a reading, in order of preference.
 
 1. **HWiNFO** with shared memory enabled.
 2. **MSI Afterburner** with CPU temperature monitoring enabled.
@@ -197,7 +197,7 @@ The strip shows readings such as `60 FPS  16.7 ms  CPU  32%  GPU  97%`. **CPU** 
 Jaxe never starts or installs a monitor. If none reports a valid CPU temperature, Jaxe leaves it out. A zero in Adrenalin counts as unavailable. A stopped log's last reading expires within 15 seconds of the last observed update.
 
 <details>
-<summary><strong>Find a hitch in the logs, even with F3 hidden</strong></summary>
+<summary><strong>Find a hitch in the logs, even with F1 hidden</strong></summary>
 
 Use **Tools → Open Logs** and search the latest `run-*.log.err` for `frame spike`. With info logging on, Jaxe starts checking after 12 intervals. It logs the worst interval of at least 50 ms and over twice the recent median, at most once every five seconds.
 
@@ -250,7 +250,7 @@ Open **Neural Rendering** and choose a renderer. **Off** is the default. Frame g
 
 Press **Play** to finish setup. Native Mochi downloads its runtime (119 MB) on request and reuses a compatible local Mochi model. If needed, choose your own `nvngx_dlssnr.dll` (310.9.16 or 310.8.0) so Jaxe can prepare the model locally. Jaxe supplies no model. Skipping setup keeps ordinary upscaling. A manual OptiScaler configuration takes priority.
 
-The detailed **F3** panel shows the native renderer's status, average network GPU time and allocated memory. The time excludes Jaxe's input copy. Neural rendering costs GPU time and can reduce FPS. Select **Off** to disable it on the next launch. If an older profile already says **Off** and still uses the advanced **Neural runtime**, set that to **Off** too.
+The detailed **F1** panel shows the native renderer's status, average network GPU time and allocated memory. The time excludes Jaxe's input copy. Neural rendering costs GPU time and can reduce FPS. Select **Off** to disable it on the next launch. If an older profile already says **Off** and still uses the advanced **Neural runtime**, set that to **Off** too.
 
 Native Mochi uses the [vodka-rdna D3D12 wrapper](https://github.com/VGLALALA/vodka-rdna/tree/v1.4.2/native/nr) by VGLALALA and [DLSSNR-AMD](https://gitlab.com/mochizuki0323/DLSSNR-AMD) by mochizuki0323. This community implementation of neural rendering on Radeon works alongside the selected upscaler.
 
@@ -285,14 +285,14 @@ code. Review it before sharing. Automatic game reports exclude these compiler lo
 | **Lost signal in fullscreen** | Set **System → Window → Borderless (No Signal fix)**. |
 | **Graphics broke after an update** | Close the game. **Tools → Fix Shaders** moves the old cache aside so Jaxe can rebuild it. Expect a longer first launch. |
 | **Crashes with add-ons** | Disable the mod menus, multiplayer and **Mods (mods folder)**. Re-enable one at a time to isolate the problem. |
-| **Low FPS or intermittent pauses** | Turn frame generation off and repeat the same route. Compare [F3 readings](#performance-and-stutters) and check **Last session** after exiting. |
+| **Low FPS or intermittent pauses** | Turn frame generation off and repeat the same route. Compare [F1 readings](#performance-and-stutters) and check **Last session** after exiting. |
 
 The **Fixes** page offers targeted changes. The Radeon lighting fix is opt-in and uses extra VRAM. Apply one at a time and use **Reset** to undo it.
 
 ### Report a bug
 
 1. [Check existing issues](https://github.com/JaxeMaster/Jaxe/issues) or [choose a bug report or feature request](https://github.com/JaxeMaster/Jaxe/issues/new/choose). For a bug, include your Jaxe version, CPU, RAM, GPU, VRAM, driver and steps to reproduce.
-2. Use **Tools → Copy Launch Info** for the profile, resolution, upscaler and switches. Mention active mods and frame generation. For stutters, attach a **Shift + 2** capture of the full F3 panel.
+2. Use **Tools → Copy Launch Info** for the profile, resolution, upscaler and switches. Mention active mods and frame generation. For stutters, attach a **Shift + 2** capture of the full F1 panel.
 3. **Tools → Save Logs** saves a full ZIP to your desktop. For large logs, attach the smaller `jaxe-share-*.zip` if available. Review it for private information first. Enable **System → Crash data** or **Debug mode** only when collecting additional diagnostics.
 
 If your bug has the `needs-logs` label, you can attach the reviewed ZIP to the original report or a follow-up comment on GitHub. The label clears automatically when the workflow recognizes your upload.
@@ -311,7 +311,7 @@ The game log records the processor, memory speeds reported by firmware, and the 
 - **slow storage request** shows one slow worker request of at least 100 ms per reporting interval when available. Compare queue, source read, decode, cache and remaining worker time. Check the source first. A memory copy can also have a read time. File reads include OS and scheduling delays.
 - **storage waits** still measures the interval from submission to status completion. A status may wait for several requests. Its maximum can differ from the sampled request. To compare runs, repeat the same route in focus with settings and caches unchanged.
 
-Missing readings are unknown. Look for `cpu_c=` in **hardware sample** lines even when F3 is hidden. `hwinfo_thermal_limit` summarizes recognized thermal flags across sensors, which can include other adapters. These samples alone cannot confirm undervolting, cooling problems, or a particular app's memory use.
+Missing readings are unknown. Look for `cpu_c=` in **hardware sample** lines even when F1 is hidden. `hwinfo_thermal_limit` summarizes recognized thermal flags across sensors, which can include other adapters. These samples alone cannot confirm undervolting, cooling problems, or a particular app's memory use.
 
 The additional diagnostics omit app lists, drive serial numbers and paths. The compact sharing ZIP keeps up to four recognized hardware lines from the start of a long log. Review the rest of the logs before sharing. To disable the additional lines, set `JAXE_HARDWARE_LOG=0` in the launcher's Advanced variables and restart. Remove it to restore logging.
 

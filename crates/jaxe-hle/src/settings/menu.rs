@@ -5,7 +5,7 @@
 //! until everything is let go after it closes, the title is given no pad
 //! or keyboard input. Drawn by `jaxe_gpu::overlay`.
 //!
-//! Its fourth page, HUD, sets what the F3 panel (`jaxe_gpu::overlay::perf`) shows: its state, and each of its
+//! Its fourth page, HUD, sets what the F1 panel (`jaxe_gpu::overlay::perf`) shows: its state, and each of its
 //! parts on or off (kept in hud.ini beside the settings file); the panel resizes to what is left.
 
 use std::time::{Duration, Instant};
@@ -62,7 +62,7 @@ const TAB_NAMES: [&str; PAGE_COUNT] = [
     "menu.tab.pad",
 ];
 
-/// Rows of the `HUD` tab: the F3 panel's state, each of its parts, and all of them back on.
+/// Rows of the `HUD` tab: the F1 panel's state, each of its parts, and all of them back on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HudRow {
     Mode,
@@ -77,7 +77,7 @@ fn hud_rows() -> Vec<HudRow> {
     rows
 }
 
-/// The F3 panel's states in the order the HUD tab offers them (`perf::state`'s numbers) and their names' keys.
+/// The F1 panel's states in the order the HUD tab offers them (`perf::state`'s numbers) and their names' keys.
 const HUD_MODES: [(u32, &str); 5] = [
     (perf::FULL, "menu.hud.mode.full"),
     (perf::COMPACT, "menu.hud.mode.compact"),
@@ -1591,7 +1591,7 @@ fn settings_panel(s: &State) -> Panel {
 /// hud.ini, beside the settings file ([`load_hud`]).
 static HUD_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-/// Reads which of the F3 panel's parts show from hud.ini beside the settings file at `settings`: every part
+/// Reads which of the F1 panel's parts show from hud.ini beside the settings file at `settings`: every part
 /// shows unless the file sets it off. No file, all show.
 pub(super) fn load_hud(settings: &std::path::Path) {
     let path = settings.with_file_name("hud.ini");
@@ -1617,19 +1617,19 @@ pub(super) fn load_hud(settings: &std::path::Path) {
                 _ => {}
             }
         }
-        println!("settings       F3 panel parts from {}", path.display());
+        println!("settings       F1 panel parts from {}", path.display());
     }
     perf::set_items(mask);
     let _ = HUD_FILE.set(path);
 }
 
-/// Writes the F3 panel's parts to hud.ini; the file's name, or why it was not written.
+/// Writes the F1 panel's parts to hud.ini; the file's name, or why it was not written.
 fn save_hud() -> Result<String, String> {
     let Some(path) = HUD_FILE.get() else {
         return Err("hud.ini".to_owned());
     };
     let mask = perf::items();
-    let mut text = String::from("; jaxe: the parts of the F3 panel (F10 > HUD), on or off.\n");
+    let mut text = String::from("; jaxe: the parts of the F1 panel (F10 > HUD), on or off.\n");
     for &(key, bit, _) in perf::ITEMS {
         text.push_str(&format!(
             "{key} = {}\n",
@@ -1713,7 +1713,7 @@ fn act_on_hud(s: &mut State, act: u32) {
                 "menu.hud.note.mode",
                 &[&name, &jaxe_core::i18n::text(key)],
             ));
-            println!("settings       menu: F3 panel -> state {state}");
+            println!("settings       menu: F1 panel -> state {state}");
         } else if act & BACK != 0 {
             s.menu.edit = None;
         }
@@ -1739,7 +1739,7 @@ fn act_on_hud(s: &mut State, act: u32) {
                 perf::set_items(mask);
                 let note = hud_note(hud_item_text(i, "label"), on_off(mask & bit != 0));
                 println!(
-                    "settings       menu: F3 panel {} -> {}",
+                    "settings       menu: F1 panel {} -> {}",
                     perf::ITEMS[i].0,
                     if mask & bit != 0 { "on" } else { "off" }
                 );
@@ -1751,7 +1751,7 @@ fn act_on_hud(s: &mut State, act: u32) {
                     jaxe_core::i18n::text("menu.hud.show_all.label"),
                     on_off(true),
                 );
-                println!("settings       menu: F3 panel, every part on");
+                println!("settings       menu: F1 panel, every part on");
                 s.menu.note = Some(note);
             }
         }
