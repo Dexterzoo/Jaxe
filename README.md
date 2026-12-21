@@ -159,7 +159,11 @@ Turn on **Neural Rendering → Quick setup → Neural rendering**. Start with **
 - **Play** shows progress while loading cached pipelines. New scenes can still require compilation.
 - **System → Shader compiles in play** defaults to **Smooth**. Some objects can appear late while a pipeline builds. One-time effects can still pause the game. **Complete** waits for each missing pipeline, which can cause a hitch.
 
-Both use **System → [Shader build threads](docs/shader-workers.md)**. Leave it on **Auto**, or try **Few** if builds crash. **Tools → Shader Cache Folder** moves the cache without recompiling.
+Both use **System → [Shader build threads](docs/shader-workers.md)**. Leave it on **Auto**, or try **Few** if builds crash.
+
+**You can keep the cache when updating.** Jaxe rebuilds affected shaders as needed. On **Play → This PC**, the cache total includes more than shaders. Hover over the size to see shaders, pipelines, decoded game data (`dstorage`) and other files.
+
+To free up space on the current drive, close the game and use **Tools → Shader Cache Folder** to move the whole cache to another drive without recompiling. **Fix Shaders** keeps a backup of the entire cache, so rebuilding can use more space.
 
 ## Mods and multiplayer
 
@@ -221,7 +225,7 @@ Jaxe installations under the same Windows account share saves and in-game settin
 | --- | --- |
 | `%LOCALAPPDATA%\jaxe\data\<title ID>\` | Shared saves, storage and in-game settings |
 | `%LOCALAPPDATA%\jaxe\backups\` | Save snapshots, independent of the shader cache |
-| `%LOCALAPPDATA%\jaxe\cache\` | Default shared shader cache |
+| `%LOCALAPPDATA%\jaxe\cache\` | Default shared cache for shaders, pipelines, decoded game data and other files |
 | `jaxe.ini` and `profiles.json` | Launcher preferences and saved setups in each installation |
 | `logs\` | Session logs and benchmark results in each installation |
 

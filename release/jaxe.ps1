@@ -4670,7 +4670,7 @@ function Reset-Shaders {
     $old = Join-Path $parent "cache-old-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
     Move-Item -LiteralPath $Cache $old
     Get-ChildItem -LiteralPath $parent -Directory -Filter 'cache-old-*' | Sort-Object Name -Descending | Select-Object -Skip 1 | Remove-Item -Recurse -Force
-    Show-Msg ((TL 'msg.shaderReset' 'Shader cache moved to {0}. The game will rebuild it as needed. The next launch may take longer.') -f $old) | Out-Null
+    Show-Msg ((TL 'msg.shaderReset' 'Backed up the entire cache to {0}. The game will rebuild it as needed. The next launch may take longer.') -f $old) | Out-Null
 }
 
 # A save shipped with the release (saves\*.zip): put in place at the first start of an install that has none.
@@ -6575,7 +6575,7 @@ tooldesc.Save Logs|Re\u00fane los registros m\u00e1s recientes y los ajustes en 
 tool.Reset Game Settings|Reiniciar ajustes del juego
 tooldesc.Reset Game Settings|Devuelve los ajustes del juego (F10) a sus valores predeterminados. Las opciones del launcher se mantienen.
 tool.Fix Shaders|Reparar shaders
-tooldesc.Fix Shaders|Aparta la cach\u00e9 de shaders si hay fallos gr\u00e1ficos o el juego se cierra al cargar. El juego la reconstruye seg\u00fan sea necesario.
+tooldesc.Fix Shaders|Si hay fallos gr\u00e1ficos o el juego se cierra al cargar, guarda toda la cach\u00e9 en una copia de seguridad. Reconstruirla puede ocupar m\u00e1s espacio.
 msg.shaderReady|Cach\u00e9 de shaders preparada. El juego carga los pipelines guardados al arrancar y puede compilar otros nuevos mientras juegas.
 msg.shaderEmpty|A\u00fan no hay nada que preparar. Juega para registrar los shaders que usa el juego.
 msg.shaderStall|Sin progreso durante 60 segundos. Usa {0} para reintentar. Si vuelve a bloquearse, usa {1} para guardar los registros del compilador.
@@ -6583,9 +6583,16 @@ msg.waitGpuUpdate|Espera a que termine la comprobaci\u00f3n de la GPU y vuelve a
 msg.benchSave|Prueba detenida. No se pudo preparar la partida SARC0015. Extrae el paquete completo con bench/save en una carpeta con permisos de escritura y comprueba la carpeta del juego.
 msg.viseMultiplayer|Se omiti\u00f3 VISE porque falta el archivo de compatibilidad multijugador. Desactiva el multijugador o restaura la versi\u00f3n completa de Jaxe para usar el men\u00fa.
 msg.shaderOffer|Han cambiado los ajustes de shaders. \u00bfQuieres preparar ahora los shaders conocidos para reducir los tirones? Si lo omites, el juego los preparar\u00e1 cuando los necesite.
-msg.shaderReset|Cach\u00e9 de shaders trasladada a {0}. El juego la reconstruir\u00e1 seg\u00fan sea necesario. El pr\u00f3ximo inicio puede tardar m\u00e1s.
+msg.shaderReset|Se ha guardado toda la cach\u00e9 en {0}. El juego la reconstruir\u00e1 seg\u00fan sea necesario. El pr\u00f3ximo inicio puede tardar m\u00e1s.
 tool.Shader Cache Folder|Carpeta de cach\u00e9
-tooldesc.Shader Cache Folder|D\u00f3nde se guardan los shaders compilados (varios GB). Predeterminado: %LOCALAPPDATA%\\jaxe\\cache en C:. Elige una carpeta en otra unidad para mover all\u00ed la cach\u00e9; se mueve, no se compila nada de nuevo.
+tooldesc.Shader Cache Folder|Mueve toda la cach\u00e9, incluidos los shaders y los datos del juego decodificados, a otra unidad sin recompilar. La carpeta predeterminada es %LOCALAPPDATA%\\jaxe\\cache.
+msg.pickCache|Elige una carpeta para la cach\u00e9 de Jaxe. La actual es {0}.
+msg.cacheMoved|La cach\u00e9 de Jaxe ahora est\u00e1 en {0}.
+ui.cacheMeasuring|calculando...
+ui.unknown|desconocido
+ui.cacheTotal|Cach\u00e9 total  {0}
+ui.cacheShaders|Shaders  {0}
+ui.cacheDetails|Pipelines  {0}\nDatos del juego decodificados (dstorage)  {1}\nOtros archivos  {2}\n\nPuedes conservar esta cach\u00e9 al actualizar.
 tool.Import Save Folder|Importar carpeta de partida
 msg.saveRecovered|Se recuper\u00f3 {0} de {1}. Una versi\u00f3n m\u00e1s reciente estaba incompleta.
 tooldesc.Import Save Folder|Elige una carpeta (sin comprimir) con tu partida: las carpetas SARC0000~... o una carpeta superior (sirve la carpeta de datos de una instalaci\u00f3n antigua completa). Antes se hace una copia de seguridad de tu partida actual.
@@ -6940,7 +6947,7 @@ tooldesc.Save Logs|R\u00e9unit les journaux et r\u00e9glages les plus r\u00e9cen
 tool.Reset Game Settings|R\u00e9initialiser le jeu
 tooldesc.Reset Game Settings|Remet les r\u00e9glages du jeu (F10) par d\u00e9faut. Les choix du launcher sont conserv\u00e9s.
 tool.Fix Shaders|R\u00e9parer les shaders
-tooldesc.Fix Shaders|Met le cache de shaders de c\u00f4t\u00e9 en cas de probl\u00e8me graphique ou de plantage au chargement. Le jeu le reconstruit au besoin.
+tooldesc.Fix Shaders|En cas de d\u00e9fauts graphiques ou de plantage au chargement, met tout le cache de c\u00f4t\u00e9. Sa reconstruction peut prendre plus de place.
 msg.shaderReady|Cache de shaders pr\u00eat. Le jeu charge les pipelines en cache au d\u00e9marrage et peut en compiler de nouveaux en cours de partie.
 msg.shaderEmpty|Rien \u00e0 pr\u00e9parer pour le moment. Jouez pour enregistrer les shaders utilis\u00e9s par le jeu.
 msg.shaderStall|Aucune progression depuis 60 secondes. Utilisez {0} pour r\u00e9essayer. Si le blocage se reproduit, utilisez {1} pour enregistrer les journaux du compilateur.
@@ -6948,9 +6955,16 @@ msg.waitGpuUpdate|Attendez la fin de la v\u00e9rification du GPU, puis r\u00e9es
 msg.benchSave|Test arr\u00eat\u00e9. Impossible de pr\u00e9parer la sauvegarde SARC0015. Extrayez le paquet complet avec bench/save dans un dossier accessible en \u00e9criture et v\u00e9rifiez le dossier du jeu.
 msg.viseMultiplayer|VISE a \u00e9t\u00e9 ignor\u00e9 car le fichier de compatibilit\u00e9 multijoueur est absent. D\u00e9sactivez le multijoueur ou r\u00e9installez la version compl\u00e8te de Jaxe pour utiliser le menu.
 msg.shaderOffer|Les param\u00e8tres des shaders ont chang\u00e9. Pr\u00e9parer les shaders connus maintenant pour r\u00e9duire les saccades ? Sinon, le jeu les pr\u00e9parera au besoin.
-msg.shaderReset|Cache de shaders d\u00e9plac\u00e9 vers {0}. Le jeu le reconstruira au besoin. Le prochain d\u00e9marrage peut \u00eatre plus long.
+msg.shaderReset|Tout le cache a \u00e9t\u00e9 sauvegard\u00e9 dans {0}. Le jeu le reconstruira au besoin. Le prochain d\u00e9marrage peut \u00eatre plus long.
 tool.Shader Cache Folder|Dossier du cache
-tooldesc.Shader Cache Folder|O\u00f9 sont conserv\u00e9s les shaders compil\u00e9s (plusieurs Go). Par d\u00e9faut : %LOCALAPPDATA%\\jaxe\\cache sur C:. Choisissez un dossier sur un autre disque pour y d\u00e9placer le cache ; il est d\u00e9plac\u00e9, rien n'est recompil\u00e9.
+tooldesc.Shader Cache Folder|D\u00e9place tout le cache, y compris les shaders et les donn\u00e9es de jeu d\u00e9cod\u00e9es, sur un autre disque sans recompiler. Le dossier par d\u00e9faut est %LOCALAPPDATA%\\jaxe\\cache.
+msg.pickCache|Choisissez un dossier pour le cache de Jaxe. Le dossier actuel est {0}.
+msg.cacheMoved|Le cache de Jaxe se trouve maintenant dans {0}.
+ui.cacheMeasuring|calcul en cours...
+ui.unknown|inconnu
+ui.cacheTotal|Cache total  {0}
+ui.cacheShaders|Shaders  {0}
+ui.cacheDetails|Pipelines  {0}\nDonn\u00e9es de jeu d\u00e9cod\u00e9es (dstorage)  {1}\nAutres fichiers  {2}\n\nVous pouvez conserver ce cache lors des mises \u00e0 jour.
 tool.Import Save Folder|Importer un dossier de sauvegarde
 msg.saveRecovered|{0} a \u00e9t\u00e9 r\u00e9cup\u00e9r\u00e9 \u00e0 partir de {1}. Une version plus r\u00e9cente \u00e9tait incompl\u00e8te.
 tooldesc.Import Save Folder|Choisissez un dossier (non compress\u00e9) contenant votre sauvegarde : les dossiers SARC0000~... ou un dossier au-dessus (le dossier data d'une ancienne installation enti\u00e8re convient). Votre sauvegarde actuelle est d'abord sauvegard\u00e9e.
@@ -7304,7 +7318,7 @@ tooldesc.Save Logs|Re\u00fane os logs e ajustes mais recentes num zip na sua \u0
 tool.Reset Game Settings|Redefinir ajustes do jogo
 tooldesc.Reset Game Settings|Volta os ajustes do jogo (F10) ao padr\u00e3o. As escolhas do launcher continuam.
 tool.Fix Shaders|Corrigir shaders
-tooldesc.Fix Shaders|Move o cache de shaders se houver falhas gr\u00e1ficas ou o jogo fechar ao carregar. O jogo recria o cache conforme necess\u00e1rio.
+tooldesc.Fix Shaders|Em caso de falhas gr\u00e1ficas ou travamento ao carregar, faz uma c\u00f3pia de seguran\u00e7a de todo o cache. Recri\u00e1-lo pode ocupar mais espa\u00e7o.
 msg.shaderReady|Cache de shaders pronto. O jogo carrega os pipelines em cache ao iniciar e pode compilar novos durante a partida.
 msg.shaderEmpty|Ainda n\u00e3o h\u00e1 nada para preparar. Jogue para registrar os shaders usados pelo jogo.
 msg.shaderStall|Nenhum progresso por 60 segundos. Use {0} para tentar de novo. Se travar novamente, use {1} para salvar os logs do compilador.
@@ -7312,9 +7326,16 @@ msg.waitGpuUpdate|Aguarde a conclus\u00e3o da verifica\u00e7\u00e3o da GPU e ten
 msg.benchSave|Teste interrompido. N\u00e3o foi poss\u00edvel preparar o save SARC0015. Extraia o pacote completo com bench/save para uma pasta com permiss\u00e3o de grava\u00e7\u00e3o e confira a pasta do jogo.
 msg.viseMultiplayer|O VISE foi ignorado porque falta o arquivo de compatibilidade multijogador. Desative o multijogador ou restaure a vers\u00e3o completa do Jaxe para usar o menu.
 msg.shaderOffer|As configura\u00e7\u00f5es de shaders mudaram. Preparar os shaders conhecidos agora para reduzir engasgos? Se voc\u00ea pular esta etapa, o jogo vai prepar\u00e1-los conforme necess\u00e1rio.
-msg.shaderReset|Cache de shaders movido para {0}. O jogo vai recri\u00e1-lo conforme necess\u00e1rio. A pr\u00f3xima inicializa\u00e7\u00e3o pode demorar mais.
+msg.shaderReset|Todo o cache foi movido para {0}. O jogo vai recri\u00e1-lo conforme necess\u00e1rio. A pr\u00f3xima inicializa\u00e7\u00e3o pode demorar mais.
 tool.Shader Cache Folder|Pasta do cache
-tooldesc.Shader Cache Folder|Onde os shaders compilados ficam guardados (v\u00e1rios GB). Padr\u00e3o: %LOCALAPPDATA%\\jaxe\\cache no C:. Escolha uma pasta em outra unidade para mover o cache para l\u00e1; ele \u00e9 movido, nada \u00e9 compilado de novo.
+tooldesc.Shader Cache Folder|Move todo o cache, incluindo shaders e dados do jogo decodificados, para outra unidade sem recompilar. A pasta padr\u00e3o \u00e9 %LOCALAPPDATA%\\jaxe\\cache.
+msg.pickCache|Escolha uma pasta para o cache do Jaxe. A pasta atual \u00e9 {0}.
+msg.cacheMoved|O cache do Jaxe agora est\u00e1 em {0}.
+ui.cacheMeasuring|calculando...
+ui.unknown|desconhecido
+ui.cacheTotal|Cache total  {0}
+ui.cacheShaders|Shaders  {0}
+ui.cacheDetails|Pipelines  {0}\nDados do jogo decodificados (dstorage)  {1}\nOutros arquivos  {2}\n\nVoc\u00ea pode manter este cache ao atualizar.
 tool.Import Save Folder|Importar pasta de save
 msg.saveRecovered|{0} foi recuperado da vers\u00e3o {1}. Uma vers\u00e3o mais recente estava incompleta.
 tooldesc.Import Save Folder|Escolha uma pasta (sem compactar) com o seu save: as pastas SARC0000~... ou uma pasta acima delas (serve a pasta de dados de uma instala\u00e7\u00e3o antiga inteira). Antes \u00e9 feito um backup do seu save atual.
@@ -7687,7 +7708,7 @@ tooldesc.Save Logs|\u628a\u6700\u65b0\u7684\u65e5\u5fd7\u548c\u8bbe\u7f6e\u6253\
 tool.Reset Game Settings|\u91cd\u7f6e\u6e38\u620f\u8bbe\u7f6e
 tooldesc.Reset Game Settings|\u628a\u6e38\u620f\u5185 (F10) \u8bbe\u7f6e\u6062\u590d\u4e3a\u9ed8\u8ba4\u503c\u3002\u542f\u52a8\u5668\u7684\u9009\u62e9\u4fdd\u6301\u4e0d\u53d8\u3002
 tool.Fix Shaders|\u4fee\u590d\u7740\u8272\u5668
-tooldesc.Fix Shaders|\u5982\u679c\u753b\u9762\u5f02\u5e38\u6216\u6e38\u620f\u5728\u52a0\u8f7d\u65f6\u5d29\u6e83\uff0c\u53ef\u79fb\u8d70\u7740\u8272\u5668\u7f13\u5b58\u3002\u6e38\u620f\u4f1a\u6309\u9700\u91cd\u5efa\u7f13\u5b58\u3002
+tooldesc.Fix Shaders|\u51fa\u73b0\u753b\u9762\u5f02\u5e38\u6216\u52a0\u8f7d\u65f6\u5d29\u6e83\uff0c\u53ef\u5c06\u6574\u4e2a\u7f13\u5b58\u79fb\u81f3\u5907\u4efd\u6587\u4ef6\u5939\u3002\u91cd\u5efa\u7f13\u5b58\u53ef\u80fd\u4f1a\u5360\u7528\u66f4\u591a\u78c1\u76d8\u7a7a\u95f4\u3002
 msg.shaderReady|\u7740\u8272\u5668\u7f13\u5b58\u5df2\u51c6\u5907\u597d\u3002\u6e38\u620f\u542f\u52a8\u65f6\u4ecd\u4f1a\u52a0\u8f7d\u7f13\u5b58\u4e2d\u7684\u7ba1\u7ebf\uff0c\u6e38\u73a9\u65f6\u4e5f\u53ef\u80fd\u7f16\u8bd1\u65b0\u7684\u7ba1\u7ebf\u3002
 msg.shaderEmpty|\u6682\u65f6\u6ca1\u6709\u9700\u8981\u51c6\u5907\u7684\u5185\u5bb9\u3002\u8bf7\u5148\u8fd0\u884c\u6e38\u620f\uff0c\u8bb0\u5f55\u4f7f\u7528\u7684\u7740\u8272\u5668\u3002
 msg.shaderStall|60 \u79d2\u5185\u6ca1\u6709\u8fdb\u5c55\u3002\u8bf7\u4f7f\u7528\u201c{0}\u201d\u91cd\u8bd5\u3002\u5982\u679c\u518d\u6b21\u5361\u4f4f\uff0c\u8bf7\u4f7f\u7528\u201c{1}\u201d\u4fdd\u5b58\u7f16\u8bd1\u5668\u65e5\u5fd7\u3002
@@ -7695,9 +7716,16 @@ msg.waitGpuUpdate|\u8bf7\u7b49\u5f85 GPU \u68c0\u67e5\u5b8c\u6210\uff0c\u7136\u5
 msg.benchSave|\u57fa\u51c6\u6d4b\u8bd5\u5df2\u505c\u6b62\u3002\u65e0\u6cd5\u51c6\u5907\u5b58\u6863 SARC0015\u3002\u8bf7\u5c06\u5305\u542b bench/save \u7684\u5b8c\u6574\u53d1\u884c\u5305\u89e3\u538b\u5230\u53ef\u5199\u6587\u4ef6\u5939\u5e76\u68c0\u67e5\u6e38\u620f\u76ee\u5f55\u3002
 msg.viseMultiplayer|\u7f3a\u5c11\u591a\u4eba\u6e38\u620f\u517c\u5bb9\u6587\u4ef6\uff0c\u5df2\u8df3\u8fc7 VISE\u3002\u8bf7\u5173\u95ed\u591a\u4eba\u6e38\u620f\u6216\u6062\u590d\u5b8c\u6574\u7684 Jaxe \u53d1\u884c\u5305\u4ee5\u4f7f\u7528\u83dc\u5355\u3002
 msg.shaderOffer|\u7740\u8272\u5668\u8bbe\u7f6e\u5df2\u66f4\u6539\u3002\u662f\u5426\u7acb\u5373\u51c6\u5907\u5df2\u77e5\u7684\u7740\u8272\u5668\u4ee5\u51cf\u5c11\u5361\u987f\uff1f\u5982\u679c\u8df3\u8fc7\uff0c\u6e38\u620f\u4f1a\u5728\u9700\u8981\u65f6\u51c6\u5907\u3002
-msg.shaderReset|\u7740\u8272\u5668\u7f13\u5b58\u5df2\u79fb\u81f3 {0}\u3002\u6e38\u620f\u4f1a\u6309\u9700\u91cd\u5efa\u7f13\u5b58\uff0c\u4e0b\u6b21\u542f\u52a8\u53ef\u80fd\u9700\u8981\u66f4\u957f\u65f6\u95f4\u3002
+msg.shaderReset|\u5df2\u5c06\u6574\u4e2a\u7f13\u5b58\u5907\u4efd\u81f3 {0}\u3002\u6e38\u620f\u4f1a\u6309\u9700\u91cd\u5efa\u7f13\u5b58\uff0c\u4e0b\u6b21\u542f\u52a8\u53ef\u80fd\u9700\u8981\u66f4\u957f\u65f6\u95f4\u3002
 tool.Shader Cache Folder|\u7740\u8272\u5668\u7f13\u5b58\u6587\u4ef6\u5939
-tooldesc.Shader Cache Folder|\u5df2\u7f16\u8bd1\u7740\u8272\u5668\u7684\u5b58\u653e\u4f4d\u7f6e\uff08\u6570 GB\uff09\u3002\u9ed8\u8ba4\uff1aC \u76d8\u7684 %LOCALAPPDATA%\\jaxe\\cache\u3002\u9009\u62e9\u53e6\u4e00\u4e2a\u9a71\u52a8\u5668\u4e0a\u7684\u6587\u4ef6\u5939\u5373\u53ef\u628a\u7f13\u5b58\u79fb\u8fc7\u53bb\uff1b\u662f\u79fb\u52a8\uff0c\u4e0d\u4f1a\u91cd\u65b0\u7f16\u8bd1\u3002
+tooldesc.Shader Cache Folder|\u5c06\u6574\u4e2a\u7f13\u5b58\uff08\u5305\u62ec\u7740\u8272\u5668\u548c\u5df2\u89e3\u7801\u7684\u6e38\u620f\u6570\u636e\uff09\u79fb\u5230\u5176\u4ed6\u9a71\u52a8\u5668\uff0c\u65e0\u9700\u91cd\u65b0\u7f16\u8bd1\u3002\u9ed8\u8ba4\u6587\u4ef6\u5939\u4e3a %LOCALAPPDATA%\\jaxe\\cache\u3002
+msg.pickCache|\u8bf7\u9009\u62e9 Jaxe \u7f13\u5b58\u6587\u4ef6\u5939\u3002\u5f53\u524d\u6587\u4ef6\u5939\u4e3a {0}\u3002
+msg.cacheMoved|Jaxe \u7f13\u5b58\u73b0\u4f4d\u4e8e {0}\u3002
+ui.cacheMeasuring|\u6b63\u5728\u8ba1\u7b97...
+ui.unknown|\u672a\u77e5
+ui.cacheTotal|\u7f13\u5b58\u603b\u8ba1  {0}
+ui.cacheShaders|\u7740\u8272\u5668  {0}
+ui.cacheDetails|\u7ba1\u7ebf  {0}\n\u5df2\u89e3\u7801\u7684\u6e38\u620f\u6570\u636e (dstorage)  {1}\n\u5176\u4ed6\u6587\u4ef6  {2}\n\n\u66f4\u65b0\u65f6\u53ef\u4ee5\u4fdd\u7559\u6b64\u7f13\u5b58\u3002
 tool.Import Save Folder|\u5bfc\u5165\u5b58\u6863\u6587\u4ef6\u5939
 msg.saveRecovered|\u5df2\u4ece {1} \u6062\u590d {0}\u3002\u8f83\u65b0\u7684\u7248\u672c\u4e0d\u5b8c\u6574\u3002
 tooldesc.Import Save Folder|\u9009\u62e9\u4e00\u4e2a\u5305\u542b\u4f60\u5b58\u6863\u7684\u6587\u4ef6\u5939\uff08\u672a\u538b\u7f29\uff09\uff1aSARC0000~... \u6587\u4ef6\u5939\uff0c\u6216\u5176\u4e0a\u5c42\u6587\u4ef6\u5939\uff08\u6574\u4e2a\u65e7\u5b89\u88c5\u7684 data \u6587\u4ef6\u5939\u4e5f\u53ef\u4ee5\uff09\u3002\u5f53\u524d\u5b58\u6863\u4f1a\u5148\u5907\u4efd\u3002
@@ -8054,7 +8082,7 @@ tooldesc.Save Logs|\u628a\u6700\u65b0\u7684\u8a18\u9304\u6a94\u548c\u8a2d\u5b9a\
 tool.Reset Game Settings|\u91cd\u8a2d\u904a\u6232\u8a2d\u5b9a
 tooldesc.Reset Game Settings|\u628a\u904a\u6232\u5167 (F10) \u8a2d\u5b9a\u6062\u5fa9\u70ba\u9810\u8a2d\u503c\u3002\u555f\u52d5\u5668\u7684\u9078\u64c7\u4fdd\u6301\u4e0d\u8b8a\u3002
 tool.Fix Shaders|\u4fee\u5fa9\u8457\u8272\u5668
-tooldesc.Fix Shaders|\u82e5\u756b\u9762\u7570\u5e38\u6216\u904a\u6232\u5728\u8f09\u5165\u6642\u7576\u6a5f\uff0c\u53ef\u79fb\u8d70\u8457\u8272\u5668\u5feb\u53d6\u3002\u904a\u6232\u6703\u8996\u9700\u8981\u91cd\u5efa\u5feb\u53d6\u3002
+tooldesc.Fix Shaders|\u82e5\u756b\u9762\u7570\u5e38\u6216\u8f09\u5165\u6642\u7576\u6a5f\uff0c\u53ef\u5c07\u6240\u6709\u5feb\u53d6\u79fb\u81f3\u5099\u4efd\u8cc7\u6599\u593e\u3002\u91cd\u5efa\u5feb\u53d6\u53ef\u80fd\u6703\u5360\u7528\u66f4\u591a\u78c1\u789f\u7a7a\u9593\u3002
 msg.shaderReady|\u8457\u8272\u5668\u5feb\u53d6\u5df2\u6e96\u5099\u597d\u3002\u904a\u6232\u555f\u52d5\u6642\u4ecd\u6703\u8f09\u5165\u5feb\u53d6\u4e2d\u7684\u7ba1\u7dda\uff0c\u904a\u73a9\u6642\u4e5f\u53ef\u80fd\u7de8\u8b6f\u65b0\u7684\u7ba1\u7dda\u3002
 msg.shaderEmpty|\u76ee\u524d\u6c92\u6709\u9700\u8981\u6e96\u5099\u7684\u5167\u5bb9\u3002\u8acb\u5148\u57f7\u884c\u904a\u6232\uff0c\u8a18\u9304\u4f7f\u7528\u7684\u8457\u8272\u5668\u3002
 msg.shaderStall|60 \u79d2\u5167\u6c92\u6709\u9032\u5c55\u3002\u8acb\u4f7f\u7528\u300c{0}\u300d\u91cd\u8a66\u3002\u82e5\u518d\u6b21\u5361\u4f4f\uff0c\u8acb\u4f7f\u7528\u300c{1}\u300d\u5132\u5b58\u7de8\u8b6f\u5668\u8a18\u9304\u3002
@@ -8062,9 +8090,16 @@ msg.waitGpuUpdate|\u8acb\u7b49\u5f85 GPU \u6aa2\u67e5\u5b8c\u6210\uff0c\u7136\u5
 msg.benchSave|\u6548\u80fd\u6e2c\u8a66\u5df2\u505c\u6b62\u3002\u7121\u6cd5\u6e96\u5099\u5b58\u6a94 SARC0015\u3002\u8acb\u5c07\u5305\u542b bench/save \u7684\u5b8c\u6574\u767c\u884c\u5957\u4ef6\u89e3\u58d3\u7e2e\u81f3\u53ef\u5beb\u5165\u7684\u8cc7\u6599\u593e\uff0c\u4e26\u6aa2\u67e5\u904a\u6232\u76ee\u9304\u3002
 msg.viseMultiplayer|\u7f3a\u5c11\u591a\u4eba\u904a\u6232\u76f8\u5bb9\u6027\u6a94\u6848\uff0c\u5df2\u7565\u904e VISE\u3002\u8acb\u95dc\u9589\u591a\u4eba\u904a\u6232\u6216\u9084\u539f\u5b8c\u6574\u7684 Jaxe \u767c\u884c\u5957\u4ef6\u4ee5\u4f7f\u7528\u9078\u55ae\u3002
 msg.shaderOffer|\u8457\u8272\u5668\u8a2d\u5b9a\u5df2\u8b8a\u66f4\u3002\u8981\u7acb\u5373\u6e96\u5099\u5df2\u77e5\u7684\u8457\u8272\u5668\u4ee5\u6e1b\u5c11\u5361\u9813\u55ce\uff1f\u82e5\u7565\u904e\uff0c\u904a\u6232\u6703\u5728\u9700\u8981\u6642\u6e96\u5099\u3002
-msg.shaderReset|\u8457\u8272\u5668\u5feb\u53d6\u5df2\u79fb\u81f3 {0}\u3002\u904a\u6232\u6703\u8996\u9700\u8981\u91cd\u5efa\u5feb\u53d6\uff0c\u4e0b\u6b21\u555f\u52d5\u53ef\u80fd\u9700\u8981\u8f03\u9577\u6642\u9593\u3002
+msg.shaderReset|\u5df2\u5c07\u6240\u6709\u5feb\u53d6\u5099\u4efd\u81f3 {0}\u3002\u904a\u6232\u6703\u8996\u9700\u8981\u91cd\u5efa\u5feb\u53d6\uff0c\u4e0b\u6b21\u555f\u52d5\u53ef\u80fd\u9700\u8981\u8f03\u9577\u6642\u9593\u3002
 tool.Shader Cache Folder|\u8457\u8272\u5668\u5feb\u53d6\u8cc7\u6599\u593e
-tooldesc.Shader Cache Folder|\u5df2\u7de8\u8b6f\u8457\u8272\u5668\u7684\u5b58\u653e\u4f4d\u7f6e\uff08\u6578 GB\uff09\u3002\u9810\u8a2d\uff1aC \u69fd\u7684 %LOCALAPPDATA%\\jaxe\\cache\u3002\u9078\u64c7\u53e6\u4e00\u500b\u78c1\u789f\u6a5f\u4e0a\u7684\u8cc7\u6599\u593e\u5373\u53ef\u628a\u5feb\u53d6\u79fb\u904e\u53bb\uff1b\u662f\u79fb\u52d5\uff0c\u4e0d\u6703\u91cd\u65b0\u7de8\u8b6f\u3002
+tooldesc.Shader Cache Folder|\u5c07\u6240\u6709\u5feb\u53d6\uff08\u5305\u62ec\u8457\u8272\u5668\u548c\u5df2\u89e3\u78bc\u7684\u904a\u6232\u8cc7\u6599\uff09\u79fb\u81f3\u5176\u4ed6\u78c1\u789f\u6a5f\uff0c\u7121\u9808\u91cd\u65b0\u7de8\u8b6f\u3002\u9810\u8a2d\u8cc7\u6599\u593e\u70ba %LOCALAPPDATA%\\jaxe\\cache\u3002
+msg.pickCache|\u8acb\u9078\u64c7 Jaxe \u5feb\u53d6\u8cc7\u6599\u593e\u3002\u76ee\u524d\u7684\u8cc7\u6599\u593e\u70ba {0}\u3002
+msg.cacheMoved|Jaxe \u5feb\u53d6\u5df2\u79fb\u81f3 {0}\u3002
+ui.cacheMeasuring|\u6b63\u5728\u8a08\u7b97...
+ui.unknown|\u672a\u77e5
+ui.cacheTotal|\u5feb\u53d6\u7e3d\u8a08  {0}
+ui.cacheShaders|\u8457\u8272\u5668  {0}
+ui.cacheDetails|\u7ba1\u7dda  {0}\n\u5df2\u89e3\u78bc\u7684\u904a\u6232\u8cc7\u6599 (dstorage)  {1}\n\u5176\u4ed6\u6a94\u6848  {2}\n\n\u66f4\u65b0\u6642\u53ef\u4ee5\u4fdd\u7559\u6b64\u5feb\u53d6\u3002
 tool.Import Save Folder|\u532f\u5165\u5b58\u6a94\u8cc7\u6599\u593e
 msg.saveRecovered|\u5df2\u5f9e {1} \u5fa9\u539f {0}\u3002\u8f03\u65b0\u7684\u7248\u672c\u4e0d\u5b8c\u6574\u3002
 tooldesc.Import Save Folder|\u9078\u64c7\u4e00\u500b\u5305\u542b\u4f60\u5b58\u6a94\u7684\u8cc7\u6599\u593e\uff08\u672a\u58d3\u7e2e\uff09\uff1aSARC0000~... \u8cc7\u6599\u593e\uff0c\u6216\u5176\u4e0a\u5c64\u8cc7\u6599\u593e\uff08\u6574\u500b\u820a\u5b89\u88dd\u7684 data \u8cc7\u6599\u593e\u4e5f\u53ef\u4ee5\uff09\u3002\u76ee\u524d\u5b58\u6a94\u6703\u5148\u5099\u4efd\u3002
@@ -8422,7 +8457,7 @@ tooldesc.Save Logs|\ucd5c\uc2e0 \ub85c\uadf8\uc640 \uc124\uc815\uc744 \ubc14\ud0
 tool.Reset Game Settings|\uac8c\uc784 \uc124\uc815 \ucd08\uae30\ud654
 tooldesc.Reset Game Settings|\uac8c\uc784 \ub0b4(F10) \uc124\uc815\uc744 \uae30\ubcf8\uac12\uc73c\ub85c \ub418\ub3cc\ub9bd\ub2c8\ub2e4. \ub7f0\ucc98\uc5d0\uc11c \uace0\ub978 \uc124\uc815\uc740 \uc720\uc9c0\ub429\ub2c8\ub2e4.
 tool.Fix Shaders|\uc170\uc774\ub354 \ubcf5\uad6c
-tooldesc.Fix Shaders|\ud654\uba74\uc5d0 \ubb38\uc81c\uac00 \uc788\uac70\ub098 \ub85c\ub529 \uc911 \uac8c\uc784\uc774 \uc885\ub8cc\ub418\uba74 \uc170\uc774\ub354 \uce90\uc2dc\ub97c \uc62e\uae41\ub2c8\ub2e4. \uac8c\uc784\uc774 \ud544\uc694\ud560 \ub54c \uce90\uc2dc\ub97c \ub2e4\uc2dc \ub9cc\ub4ed\ub2c8\ub2e4.
+tooldesc.Fix Shaders|\ud654\uba74\uc774 \uae68\uc9c0\uac70\ub098 \ub85c\ub529 \uc911\uc5d0 \uac8c\uc784\uc774 \uc885\ub8cc\ub420 \ub54c \uc804\uccb4 \uce90\uc2dc\ub97c \ubc31\uc5c5 \ud3f4\ub354\ub85c \uc62e\uae41\ub2c8\ub2e4. \uce90\uc2dc\ub97c \ub2e4\uc2dc \ub9cc\ub4e4\uba74 \ub514\uc2a4\ud06c \uacf5\uac04\uc744 \ub354 \uc0ac\uc6a9\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 msg.shaderReady|\uc170\uc774\ub354 \uce90\uc2dc\uac00 \uc900\ube44\ub418\uc5c8\uc2b5\ub2c8\ub2e4. \uac8c\uc784 \uc2dc\uc791 \uc2dc \uce90\uc2dc\ub41c \ud30c\uc774\ud504\ub77c\uc778\uc744 \ubd88\ub7ec\uc624\uba70 \ud50c\ub808\uc774 \uc911 \uc0c8 \ud30c\uc774\ud504\ub77c\uc778\uc744 \ucef4\ud30c\uc77c\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 msg.shaderEmpty|\uc544\uc9c1 \uc900\ube44\ud560 \ud56d\ubaa9\uc774 \uc5c6\uc2b5\ub2c8\ub2e4. \uac8c\uc784\uc744 \ud50c\ub808\uc774\ud558\uba74 \uc0ac\uc6a9\ud55c \uc170\uc774\ub354\uac00 \uae30\ub85d\ub429\ub2c8\ub2e4.
 msg.shaderStall|60\ucd08 \ub3d9\uc548 \uc9c4\ud589\ub418\uc9c0 \uc54a\uc558\uc2b5\ub2c8\ub2e4. {0}\uc744 \uc120\ud0dd\ud574 \ub2e4\uc2dc \uc2dc\ub3c4\ud558\uc138\uc694. \ub610 \uba48\ucd94\uba74 {1}\uc744 \uc120\ud0dd\ud574 \ucef4\ud30c\uc77c\ub7ec \ub85c\uadf8\ub97c \uc800\uc7a5\ud558\uc138\uc694.
@@ -8430,9 +8465,16 @@ msg.waitGpuUpdate|GPU \ud655\uc778\uc774 \uc644\ub8cc\ub420 \ub54c\uae4c\uc9c0 \
 msg.benchSave|\ubca4\uce58\ub9c8\ud06c\uac00 \uc911\ub2e8\ub418\uc5c8\uc2b5\ub2c8\ub2e4. SARC0015 \uc800\uc7a5 \ud30c\uc77c\uc744 \uc900\ube44\ud560 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4. bench/save\uac00 \ud3ec\ud568\ub41c \uc804\uccb4 \ud328\ud0a4\uc9c0\ub97c \uc4f0\uae30 \uac00\ub2a5\ud55c \ud3f4\ub354\uc5d0 \ud480\uace0 \uac8c\uc784 \ud3f4\ub354\ub97c \ud655\uc778\ud558\uc138\uc694.
 msg.viseMultiplayer|\uba40\ud2f0\ud50c\ub808\uc774 \ud638\ud658 \ud30c\uc77c\uc774 \uc5c6\uc5b4 VISE\ub97c \uac74\ub108\ub6f0\uc5c8\uc2b5\ub2c8\ub2e4. \uba54\ub274\ub97c \uc0ac\uc6a9\ud558\ub824\uba74 \uba40\ud2f0\ud50c\ub808\uc774\ub97c \ub044\uac70\ub098 Jaxe \uc804\uccb4 \ud328\ud0a4\uc9c0\ub97c \ubcf5\uc6d0\ud558\uc138\uc694.
 msg.shaderOffer|\uc170\uc774\ub354 \uc124\uc815\uc774 \ubcc0\uacbd\ub418\uc5c8\uc2b5\ub2c8\ub2e4. \ub04a\uae40\uc744 \uc904\uc774\uae30 \uc704\ud574 \uc54c\ub824\uc9c4 \uc170\uc774\ub354\ub97c \uc9c0\uae08 \uc900\ube44\ud560\uae4c\uc694? \uac74\ub108\ub6f0\uba74 \uac8c\uc784\uc774 \ud544\uc694\ud560 \ub54c \uc900\ube44\ud569\ub2c8\ub2e4.
-msg.shaderReset|\uc170\uc774\ub354 \uce90\uc2dc\ub97c {0}(\uc73c)\ub85c \uc62e\uacbc\uc2b5\ub2c8\ub2e4. \uac8c\uc784\uc774 \ud544\uc694\ud560 \ub54c \uce90\uc2dc\ub97c \ub2e4\uc2dc \ub9cc\ub4ed\ub2c8\ub2e4. \ub2e4\uc74c \uc2dc\uc791 \uc2dc \uc2dc\uac04\uc774 \ub354 \uac78\ub9b4 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
+msg.shaderReset|\uc804\uccb4 \uce90\uc2dc\ub97c {0}\uc5d0 \ubc31\uc5c5\ud588\uc2b5\ub2c8\ub2e4. \uac8c\uc784\uc774 \ud544\uc694\uc5d0 \ub530\ub77c \uce90\uc2dc\ub97c \ub2e4\uc2dc \ub9cc\ub4ed\ub2c8\ub2e4. \ub2e4\uc74c \uc2dc\uc791 \uc2dc \uc2dc\uac04\uc774 \ub354 \uac78\ub9b4 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 tool.Shader Cache Folder|\uc170\uc774\ub354 \uce90\uc2dc \ud3f4\ub354
-tooldesc.Shader Cache Folder|\ucef4\ud30c\uc77c\ub41c \uc170\uc774\ub354\uac00 \uc800\uc7a5\ub418\ub294 \uc704\uce58\uc785\ub2c8\ub2e4(\uc218 GB). \uae30\ubcf8\uac12: C:\uc758 %LOCALAPPDATA%\\jaxe\\cache. \ub2e4\ub978 \ub4dc\ub77c\uc774\ube0c\uc758 \ud3f4\ub354\ub97c \uace0\ub974\uba74 \uce90\uc2dc\uac00 \uadf8\ucabd\uc73c\ub85c \uc774\ub3d9\ud569\ub2c8\ub2e4. \uc774\ub3d9\ub9cc \ud558\uba70 \ub2e4\uc2dc \ucef4\ud30c\uc77c\ud558\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4.
+tooldesc.Shader Cache Folder|\uc170\uc774\ub354\uc640 \ub514\ucf54\ub529\ub41c \uac8c\uc784 \ub370\uc774\ud130\ub97c \ud3ec\ud568\ud55c \uc804\uccb4 \uce90\uc2dc\ub97c \ub2e4\uc2dc \ucef4\ud30c\uc77c\ud558\uc9c0 \uc54a\uace0 \ub2e4\ub978 \ub4dc\ub77c\uc774\ube0c\ub85c \uc62e\uae41\ub2c8\ub2e4. \uae30\ubcf8 \ud3f4\ub354\ub294 %LOCALAPPDATA%\\jaxe\\cache\uc785\ub2c8\ub2e4.
+msg.pickCache|Jaxe \uce90\uc2dc \ud3f4\ub354\ub97c \uc120\ud0dd\ud558\uc138\uc694. \ud604\uc7ac \ud3f4\ub354\ub294 {0}\uc785\ub2c8\ub2e4.
+msg.cacheMoved|Jaxe \uce90\uc2dc\uac00 {0} \ud3f4\ub354\ub85c \uc774\ub3d9\ud588\uc2b5\ub2c8\ub2e4.
+ui.cacheMeasuring|\uacc4\uc0b0 \uc911...
+ui.unknown|\uc54c \uc218 \uc5c6\uc74c
+ui.cacheTotal|\uc804\uccb4 \uce90\uc2dc  {0}
+ui.cacheShaders|\uc170\uc774\ub354  {0}
+ui.cacheDetails|\ud30c\uc774\ud504\ub77c\uc778  {0}\n\ub514\ucf54\ub529\ub41c \uac8c\uc784 \ub370\uc774\ud130 (dstorage)  {1}\n\uae30\ud0c0 \ud30c\uc77c  {2}\n\n\uc5c5\ub370\uc774\ud2b8\ud560 \ub54c \uc774 \uce90\uc2dc\ub97c \uc720\uc9c0\ud574\ub3c4 \ub429\ub2c8\ub2e4.
 tool.Import Save Folder|\uc138\uc774\ube0c \ud3f4\ub354 \uac00\uc838\uc624\uae30
 msg.saveRecovered|{1}\uc5d0\uc11c {0}\uc744(\ub97c) \ubcf5\uad6c\ud588\uc2b5\ub2c8\ub2e4. \ucd5c\uc2e0 \ubc84\uc804\uc774 \ubd88\uc644\uc804\ud588\uc2b5\ub2c8\ub2e4.
 tooldesc.Import Save Folder|\uc138\uc774\ube0c\uac00 \ub4e4\uc5b4 \uc788\ub294 \ud3f4\ub354(\uc555\ucd95\ud558\uc9c0 \uc54a\uc740 \uac83)\ub97c \uace0\ub985\ub2c8\ub2e4. SARC0000~... \ud3f4\ub354\uc774\uac70\ub098 \uadf8 \uc0c1\uc704 \ud3f4\ub354\uba74 \ub429\ub2c8\ub2e4(\uc608\uc804 \uc124\uce58\ubcf8\uc758 data \ud3f4\ub354 \uc804\uccb4\ub3c4 \uac00\ub2a5). \ud604\uc7ac \uc138\uc774\ube0c\ub294 \uba3c\uc800 \ubc31\uc5c5\ub429\ub2c8\ub2e4.
@@ -8789,7 +8831,7 @@ tooldesc.Save Logs|\u6700\u65b0\u306e\u30ed\u30b0\u3068\u8a2d\u5b9a\u30921\u3064
 tool.Reset Game Settings|\u30b2\u30fc\u30e0\u8a2d\u5b9a\u3092\u30ea\u30bb\u30c3\u30c8
 tooldesc.Reset Game Settings|\u30b2\u30fc\u30e0\u5185\uff08F10\uff09\u306e\u8a2d\u5b9a\u3092\u521d\u671f\u5024\u306b\u623b\u3057\u307e\u3059\u3002\u30e9\u30f3\u30c1\u30e3\u30fc\u3067\u306e\u9078\u629e\u306f\u305d\u306e\u307e\u307e\u6b8b\u308a\u307e\u3059\u3002
 tool.Fix Shaders|\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u4fee\u5fa9
-tooldesc.Fix Shaders|\u8868\u793a\u304c\u4e71\u308c\u305f\u308a\u30ed\u30fc\u30c9\u4e2d\u306b\u30af\u30e9\u30c3\u30b7\u30e5\u3057\u305f\u308a\u3059\u308b\u5834\u5408\u306b\u30b7\u30a7\u30fc\u30c0\u30fc\u30ad\u30e3\u30c3\u30b7\u30e5\u3092\u9000\u907f\u3057\u307e\u3059\u3002\u30b2\u30fc\u30e0\u306f\u5fc5\u8981\u306b\u5fdc\u3058\u3066\u30ad\u30e3\u30c3\u30b7\u30e5\u3092\u518d\u69cb\u7bc9\u3057\u307e\u3059\u3002
+tooldesc.Fix Shaders|\u8868\u793a\u304c\u4e71\u308c\u305f\u308a\u30ed\u30fc\u30c9\u4e2d\u306b\u30af\u30e9\u30c3\u30b7\u30e5\u3057\u305f\u308a\u3059\u308b\u5834\u5408\u306b\u3001\u30ad\u30e3\u30c3\u30b7\u30e5\u5168\u4f53\u3092\u9000\u907f\u3057\u307e\u3059\u3002\u518d\u69cb\u7bc9\u306b\u306f\u8ffd\u52a0\u306e\u7a7a\u304d\u5bb9\u91cf\u304c\u5fc5\u8981\u306b\u306a\u308b\u3053\u3068\u304c\u3042\u308a\u307e\u3059\u3002
 msg.shaderReady|\u30b7\u30a7\u30fc\u30c0\u30fc\u30ad\u30e3\u30c3\u30b7\u30e5\u306e\u6e96\u5099\u304c\u3067\u304d\u307e\u3057\u305f\u3002\u8d77\u52d5\u6642\u306b\u30ad\u30e3\u30c3\u30b7\u30e5\u6e08\u307f\u306e\u30d1\u30a4\u30d7\u30e9\u30a4\u30f3\u3092\u8aad\u307f\u8fbc\u307f\u3001\u30d7\u30ec\u30a4\u4e2d\u306b\u65b0\u3057\u3044\u30d1\u30a4\u30d7\u30e9\u30a4\u30f3\u3092\u30b3\u30f3\u30d1\u30a4\u30eb\u3059\u308b\u5834\u5408\u304c\u3042\u308a\u307e\u3059\u3002
 msg.shaderEmpty|\u307e\u3060\u6e96\u5099\u3067\u304d\u308b\u9805\u76ee\u304c\u3042\u308a\u307e\u305b\u3093\u3002\u30b2\u30fc\u30e0\u3092\u30d7\u30ec\u30a4\u3059\u308b\u3068\u4f7f\u7528\u3057\u305f\u30b7\u30a7\u30fc\u30c0\u30fc\u304c\u8a18\u9332\u3055\u308c\u307e\u3059\u3002
 msg.shaderStall|60 \u79d2\u9593\u9032\u884c\u304c\u3042\u308a\u307e\u305b\u3093\u3002\u300c{0}\u300d\u3067\u518d\u8a66\u884c\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u518d\u3073\u505c\u6b62\u3057\u305f\u5834\u5408\u306f\u300c{1}\u300d\u3067\u30b3\u30f3\u30d1\u30a4\u30e9\u306e\u30ed\u30b0\u3092\u4fdd\u5b58\u3057\u3066\u304f\u3060\u3055\u3044\u3002
@@ -8797,9 +8839,16 @@ msg.waitGpuUpdate|GPU \u306e\u78ba\u8a8d\u304c\u7d42\u308f\u3063\u305f\u3089\u30
 msg.benchSave|\u30d9\u30f3\u30c1\u30de\u30fc\u30af\u3092\u505c\u6b62\u3057\u307e\u3057\u305f\u3002\u30bb\u30fc\u30d6\u30c7\u30fc\u30bf SARC0015 \u3092\u6e96\u5099\u3067\u304d\u307e\u305b\u3093\u3002bench/save \u3092\u542b\u3080\u5b8c\u5168\u306a\u914d\u5e03\u30d1\u30c3\u30b1\u30fc\u30b8\u3092\u66f8\u304d\u8fbc\u307f\u53ef\u80fd\u306a\u30d5\u30a9\u30eb\u30c0\u30fc\u306b\u5c55\u958b\u3057\u3001\u30b2\u30fc\u30e0\u30d5\u30a9\u30eb\u30c0\u30fc\u3092\u78ba\u8a8d\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 msg.viseMultiplayer|\u30de\u30eb\u30c1\u30d7\u30ec\u30a4\u7528\u306e\u4e92\u63db\u30d5\u30a1\u30a4\u30eb\u304c\u306a\u3044\u305f\u3081 VISE \u3092\u30b9\u30ad\u30c3\u30d7\u3057\u307e\u3057\u305f\u3002\u30e1\u30cb\u30e5\u30fc\u3092\u4f7f\u3046\u306b\u306f\u3001\u30de\u30eb\u30c1\u30d7\u30ec\u30a4\u3092\u7121\u52b9\u306b\u3059\u308b\u304b\u3001Jaxe \u306e\u5b8c\u5168\u306a\u914d\u5e03\u30d1\u30c3\u30b1\u30fc\u30b8\u3092\u5fa9\u5143\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 msg.shaderOffer|\u30b7\u30a7\u30fc\u30c0\u30fc\u8a2d\u5b9a\u304c\u5909\u308f\u308a\u307e\u3057\u305f\u3002\u30ab\u30af\u3064\u304d\u3092\u6291\u3048\u308b\u305f\u3081\u3001\u65e2\u77e5\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u4eca\u3059\u3050\u6e96\u5099\u3057\u307e\u3059\u304b\uff1f\u30b9\u30ad\u30c3\u30d7\u3059\u308b\u3068\u5fc5\u8981\u306b\u5fdc\u3058\u3066\u30b2\u30fc\u30e0\u304c\u6e96\u5099\u3057\u307e\u3059\u3002
-msg.shaderReset|\u30b7\u30a7\u30fc\u30c0\u30fc\u30ad\u30e3\u30c3\u30b7\u30e5\u3092 {0} \u306b\u9000\u907f\u3057\u307e\u3057\u305f\u3002\u5fc5\u8981\u306b\u5fdc\u3058\u3066\u518d\u69cb\u7bc9\u3059\u308b\u305f\u3081\u3001\u6b21\u56de\u306e\u8d77\u52d5\u306b\u6642\u9593\u304c\u304b\u304b\u308b\u3053\u3068\u304c\u3042\u308a\u307e\u3059\u3002
+msg.shaderReset|\u30ad\u30e3\u30c3\u30b7\u30e5\u5168\u4f53\u3092 {0} \u306b\u9000\u907f\u3057\u307e\u3057\u305f\u3002\u30b2\u30fc\u30e0\u304c\u5fc5\u8981\u306b\u5fdc\u3058\u3066\u518d\u69cb\u7bc9\u3059\u308b\u305f\u3081\u3001\u6b21\u56de\u306e\u8d77\u52d5\u306b\u6642\u9593\u304c\u304b\u304b\u308b\u3053\u3068\u304c\u3042\u308a\u307e\u3059\u3002
 tool.Shader Cache Folder|\u30ad\u30e3\u30c3\u30b7\u30e5\u306e\u4fdd\u5b58\u5148
-tooldesc.Shader Cache Folder|\u30b3\u30f3\u30d1\u30a4\u30eb\u6e08\u307f\u30b7\u30a7\u30fc\u30c0\u30fc\u306e\u4fdd\u5b58\u5834\u6240\u3067\u3059\uff08\u6570 GB\uff09\u3002\u65e2\u5b9a: C: \u306e %LOCALAPPDATA%\\jaxe\\cache\u3002\u5225\u306e\u30c9\u30e9\u30a4\u30d6\u306e\u30d5\u30a9\u30eb\u30c0\u3092\u9078\u3076\u3068\u30ad\u30e3\u30c3\u30b7\u30e5\u304c\u305d\u3053\u3078\u79fb\u52d5\u3057\u307e\u3059\u3002\u79fb\u52d5\u3059\u308b\u3060\u3051\u3067\u3001\u518d\u30b3\u30f3\u30d1\u30a4\u30eb\u306f\u3057\u307e\u305b\u3093\u3002
+tooldesc.Shader Cache Folder|\u30b7\u30a7\u30fc\u30c0\u30fc\u3068\u30c7\u30b3\u30fc\u30c9\u6e08\u307f\u306e\u30b2\u30fc\u30e0\u30c7\u30fc\u30bf\u3092\u542b\u3080\u30ad\u30e3\u30c3\u30b7\u30e5\u5168\u4f53\u3092\u3001\u518d\u30b3\u30f3\u30d1\u30a4\u30eb\u305b\u305a\u306b\u5225\u306e\u30c9\u30e9\u30a4\u30d6\u3078\u79fb\u52d5\u3057\u307e\u3059\u3002\u65e2\u5b9a\u306e\u30d5\u30a9\u30eb\u30c0\u30fc\u306f %LOCALAPPDATA%\\jaxe\\cache \u3067\u3059\u3002
+msg.pickCache|Jaxe \u306e\u30ad\u30e3\u30c3\u30b7\u30e5\u30d5\u30a9\u30eb\u30c0\u30fc\u3092\u9078\u629e\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u73fe\u5728\u306e\u30d5\u30a9\u30eb\u30c0\u30fc\u306f {0} \u3067\u3059\u3002
+msg.cacheMoved|Jaxe \u306e\u30ad\u30e3\u30c3\u30b7\u30e5\u3092 {0} \u306b\u79fb\u52d5\u3057\u307e\u3057\u305f\u3002
+ui.cacheMeasuring|\u8a08\u7b97\u4e2d...
+ui.unknown|\u4e0d\u660e
+ui.cacheTotal|\u30ad\u30e3\u30c3\u30b7\u30e5\u5408\u8a08  {0}
+ui.cacheShaders|\u30b7\u30a7\u30fc\u30c0\u30fc  {0}
+ui.cacheDetails|\u30d1\u30a4\u30d7\u30e9\u30a4\u30f3  {0}\n\u30c7\u30b3\u30fc\u30c9\u6e08\u307f\u306e\u30b2\u30fc\u30e0\u30c7\u30fc\u30bf (dstorage)  {1}\n\u305d\u306e\u4ed6\u306e\u30d5\u30a1\u30a4\u30eb  {2}\n\n\u30a2\u30c3\u30d7\u30c7\u30fc\u30c8\u6642\u3082\u3053\u306e\u30ad\u30e3\u30c3\u30b7\u30e5\u3092\u4f7f\u3048\u307e\u3059\u3002
 tool.Import Save Folder|\u30bb\u30fc\u30d6\u30d5\u30a9\u30eb\u30c0\u3092\u53d6\u8fbc
 msg.saveRecovered|{1} \u304b\u3089 {0} \u3092\u5fa9\u5143\u3057\u307e\u3057\u305f\u3002\u65b0\u3057\u3044\u30d0\u30fc\u30b8\u30e7\u30f3\u304c\u4e0d\u5b8c\u5168\u3067\u3057\u305f\u3002
 tooldesc.Import Save Folder|\u30bb\u30fc\u30d6\u304c\u5165\u3063\u3066\u3044\u308b\u30d5\u30a9\u30eb\u30c0\uff08zip \u3067\u306f\u306a\u3044\u3082\u306e\uff09\u3092\u9078\u3073\u307e\u3059\u3002SARC0000~... \u30d5\u30a9\u30eb\u30c0\u3001\u307e\u305f\u306f\u305d\u306e\u4e0a\u4f4d\u306e\u30d5\u30a9\u30eb\u30c0\u3067\u304b\u307e\u3044\u307e\u305b\u3093\uff08\u53e4\u3044\u30a4\u30f3\u30b9\u30c8\u30fc\u30eb\u306e data \u30d5\u30a9\u30eb\u30c0\u5168\u4f53\u3067\u3082\u53ef\uff09\u3002\u73fe\u5728\u306e\u30bb\u30fc\u30d6\u306f\u5148\u306b\u30d0\u30c3\u30af\u30a2\u30c3\u30d7\u3055\u308c\u307e\u3059\u3002
@@ -9157,7 +9206,7 @@ tooldesc.Save Logs|\u0421\u043a\u043b\u0430\u0434\u044b\u0432\u0430\u0435\u0442 
 tool.Reset Game Settings|\u0421\u0431\u0440\u043e\u0441 \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043a \u0438\u0433\u0440\u044b
 tooldesc.Reset Game Settings|\u0412\u043e\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442 \u0432\u043d\u0443\u0442\u0440\u0438\u0438\u0433\u0440\u043e\u0432\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 (F10) \u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e. \u0412\u044b\u0431\u043e\u0440 \u0432 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0435 \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u0442\u0441\u044f.
 tool.Fix Shaders|\u0418\u0441\u043f\u0440\u0430\u0432\u0438\u0442\u044c \u0448\u0435\u0439\u0434\u0435\u0440\u044b
-tooldesc.Fix Shaders|\u041f\u0435\u0440\u0435\u043c\u0435\u0441\u0442\u0438\u0442\u044c \u043a\u044d\u0448 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432, \u0435\u0441\u043b\u0438 \u0438\u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u0438\u0435 \u0438\u0441\u043a\u0430\u0436\u0435\u043d\u043e \u0438\u043b\u0438 \u0438\u0433\u0440\u0430 \u0432\u044b\u043b\u0435\u0442\u0430\u0435\u0442 \u043f\u0440\u0438 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0435. \u0418\u0433\u0440\u0430 \u0437\u0430\u043d\u043e\u0432\u043e \u0441\u043e\u0437\u0434\u0430\u0441\u0442 \u043a\u044d\u0448 \u043f\u043e \u043c\u0435\u0440\u0435 \u043d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c\u043e\u0441\u0442\u0438.
+tooldesc.Fix Shaders|\u041f\u0440\u0438 \u043e\u0448\u0438\u0431\u043a\u0430\u0445 \u0433\u0440\u0430\u0444\u0438\u043a\u0438 \u0438\u043b\u0438 \u0432\u044b\u043b\u0435\u0442\u0435 \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0438 \u043f\u0435\u0440\u0435\u043d\u043e\u0441\u0438\u0442 \u0432\u0435\u0441\u044c \u043a\u044d\u0448 \u0432 \u0440\u0435\u0437\u0435\u0440\u0432\u043d\u0443\u044e \u043f\u0430\u043f\u043a\u0443. \u0414\u043b\u044f \u043d\u043e\u0432\u043e\u0433\u043e \u043a\u044d\u0448\u0430 \u043c\u043e\u0436\u0435\u0442 \u043f\u043e\u043d\u0430\u0434\u043e\u0431\u0438\u0442\u044c\u0441\u044f \u0431\u043e\u043b\u044c\u0448\u0435 \u043c\u0435\u0441\u0442\u0430.
 msg.shaderReady|\u041a\u044d\u0448 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 \u043f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u043b\u0435\u043d. \u041f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435 \u0438\u0433\u0440\u0430 \u0437\u0430\u0433\u0440\u0443\u0436\u0430\u0435\u0442 \u043a\u043e\u043d\u0432\u0435\u0439\u0435\u0440\u044b \u0438\u0437 \u043a\u044d\u0448\u0430, \u0430 \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u0438\u0433\u0440\u044b \u043c\u043e\u0436\u0435\u0442 \u043a\u043e\u043c\u043f\u0438\u043b\u0438\u0440\u043e\u0432\u0430\u0442\u044c \u043d\u043e\u0432\u044b\u0435.
 msg.shaderEmpty|\u041f\u043e\u043a\u0430 \u043d\u0435\u0447\u0435\u0433\u043e \u043f\u043e\u0434\u0433\u043e\u0442\u0430\u0432\u043b\u0438\u0432\u0430\u0442\u044c. \u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0438\u0433\u0440\u0443, \u0447\u0442\u043e\u0431\u044b \u043e\u043d\u0430 \u0437\u0430\u043f\u0438\u0441\u0430\u043b\u0430 \u0441\u043f\u0438\u0441\u043e\u043a \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u043c\u044b\u0445 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432.
 msg.shaderStall|\u041d\u0435\u0442 \u043f\u0440\u043e\u0433\u0440\u0435\u0441\u0441\u0430 \u0432 \u0442\u0435\u0447\u0435\u043d\u0438\u0435 60 \u0441\u0435\u043a\u0443\u043d\u0434. \u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u00ab{0}\u00bb, \u0447\u0442\u043e\u0431\u044b \u043f\u043e\u0432\u0442\u043e\u0440\u0438\u0442\u044c \u043f\u043e\u043f\u044b\u0442\u043a\u0443. \u0415\u0441\u043b\u0438 \u043a\u043e\u043c\u043f\u0438\u043b\u044f\u0446\u0438\u044f \u0441\u043d\u043e\u0432\u0430 \u0437\u0430\u0432\u0438\u0441\u043d\u0435\u0442, \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u00ab{1}\u00bb, \u0447\u0442\u043e\u0431\u044b \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0436\u0443\u0440\u043d\u0430\u043b\u044b \u043a\u043e\u043c\u043f\u0438\u043b\u044f\u0442\u043e\u0440\u0430.
@@ -9165,9 +9214,16 @@ msg.waitGpuUpdate|\u0414\u043e\u0436\u0434\u0438\u0442\u0435\u0441\u044c \u043e\
 msg.benchSave|\u0422\u0435\u0441\u0442 \u043e\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d. \u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u0438\u0442\u044c \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 SARC0015. \u0420\u0430\u0441\u043f\u0430\u043a\u0443\u0439\u0442\u0435 \u0432\u0435\u0441\u044c \u0430\u0440\u0445\u0438\u0432, \u0432\u043a\u043b\u044e\u0447\u0430\u044f bench/save, \u0432 \u043f\u0430\u043f\u043a\u0443 \u0441 \u043f\u0440\u0430\u0432\u0430\u043c\u0438 \u043d\u0430 \u0437\u0430\u043f\u0438\u0441\u044c \u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u043f\u0430\u043f\u043a\u0443 \u0438\u0433\u0440\u044b.
 msg.viseMultiplayer|VISE \u043f\u0440\u043e\u043f\u0443\u0449\u0435\u043d, \u043f\u043e\u0441\u043a\u043e\u043b\u044c\u043a\u0443 \u043e\u0442\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u0435\u0442 \u0444\u0430\u0439\u043b \u0441\u043e\u0432\u043c\u0435\u0441\u0442\u0438\u043c\u043e\u0441\u0442\u0438 \u0441 \u043c\u0443\u043b\u044c\u0442\u0438\u043f\u043b\u0435\u0435\u0440\u043e\u043c. \u0427\u0442\u043e\u0431\u044b \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u044c \u043c\u0435\u043d\u044e, \u0432\u044b\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u043c\u0443\u043b\u044c\u0442\u0438\u043f\u043b\u0435\u0435\u0440 \u0438\u043b\u0438 \u0432\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u0435 \u043f\u043e\u043b\u043d\u044b\u0439 \u043a\u043e\u043c\u043f\u043b\u0435\u043a\u0442 \u0444\u0430\u0439\u043b\u043e\u0432 Jaxe.
 msg.shaderOffer|\u041d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 \u0438\u0437\u043c\u0435\u043d\u0438\u043b\u0438\u0441\u044c. \u041f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u0438\u0442\u044c \u0438\u0437\u0432\u0435\u0441\u0442\u043d\u044b\u0435 \u0448\u0435\u0439\u0434\u0435\u0440\u044b \u0441\u0435\u0439\u0447\u0430\u0441, \u0447\u0442\u043e\u0431\u044b \u0443\u043c\u0435\u043d\u044c\u0448\u0438\u0442\u044c \u0440\u044b\u0432\u043a\u0438? \u0415\u0441\u043b\u0438 \u043f\u0440\u043e\u043f\u0443\u0441\u0442\u0438\u0442\u044c \u044d\u0442\u043e\u0442 \u0448\u0430\u0433, \u0438\u0433\u0440\u0430 \u043f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u0438\u0442 \u0438\u0445 \u043f\u043e \u043c\u0435\u0440\u0435 \u043d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c\u043e\u0441\u0442\u0438.
-msg.shaderReset|\u041a\u044d\u0448 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 \u043f\u0435\u0440\u0435\u043c\u0435\u0449\u0451\u043d \u0432 {0}. \u0418\u0433\u0440\u0430 \u0437\u0430\u043d\u043e\u0432\u043e \u0441\u043e\u0437\u0434\u0430\u0441\u0442 \u0435\u0433\u043e \u043f\u043e \u043c\u0435\u0440\u0435 \u043d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c\u043e\u0441\u0442\u0438. \u0421\u043b\u0435\u0434\u0443\u044e\u0449\u0438\u0439 \u0437\u0430\u043f\u0443\u0441\u043a \u043c\u043e\u0436\u0435\u0442 \u0437\u0430\u043d\u044f\u0442\u044c \u0431\u043e\u043b\u044c\u0448\u0435 \u0432\u0440\u0435\u043c\u0435\u043d\u0438.
+msg.shaderReset|\u0412\u0435\u0441\u044c \u043a\u044d\u0448 \u043f\u0435\u0440\u0435\u043d\u0435\u0441\u0451\u043d \u0432 {0}. \u0418\u0433\u0440\u0430 \u0437\u0430\u043d\u043e\u0432\u043e \u0441\u043e\u0437\u0434\u0430\u0441\u0442 \u0435\u0433\u043e \u043f\u043e \u043c\u0435\u0440\u0435 \u043d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c\u043e\u0441\u0442\u0438. \u0421\u043b\u0435\u0434\u0443\u044e\u0449\u0438\u0439 \u0437\u0430\u043f\u0443\u0441\u043a \u043c\u043e\u0436\u0435\u0442 \u0437\u0430\u043d\u044f\u0442\u044c \u0431\u043e\u043b\u044c\u0448\u0435 \u0432\u0440\u0435\u043c\u0435\u043d\u0438.
 tool.Shader Cache Folder|\u041f\u0430\u043f\u043a\u0430 \u043a\u044d\u0448\u0430 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432
-tooldesc.Shader Cache Folder|\u0413\u0434\u0435 \u0445\u0440\u0430\u043d\u044f\u0442\u0441\u044f \u0441\u043a\u043e\u043c\u043f\u0438\u043b\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u044b\u0435 \u0448\u0435\u0439\u0434\u0435\u0440\u044b (\u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u0413\u0411). \u041f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e: %LOCALAPPDATA%\\jaxe\\cache \u043d\u0430 \u0434\u0438\u0441\u043a\u0435 C:. \u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043f\u0430\u043f\u043a\u0443 \u043d\u0430 \u0434\u0440\u0443\u0433\u043e\u043c \u0434\u0438\u0441\u043a\u0435, \u0447\u0442\u043e\u0431\u044b \u043f\u0435\u0440\u0435\u043d\u0435\u0441\u0442\u0438 \u043a\u044d\u0448 \u0442\u0443\u0434\u0430; \u043e\u043d \u043f\u0435\u0440\u0435\u043d\u043e\u0441\u0438\u0442\u0441\u044f, \u043d\u0438\u0447\u0435\u0433\u043e \u043d\u0435 \u043a\u043e\u043c\u043f\u0438\u043b\u0438\u0440\u0443\u0435\u0442\u0441\u044f \u0437\u0430\u043d\u043e\u0432\u043e.
+tooldesc.Shader Cache Folder|\u041f\u0435\u0440\u0435\u043d\u043e\u0441\u0438\u0442 \u0432\u0435\u0441\u044c \u043a\u044d\u0448, \u0432\u043a\u043b\u044e\u0447\u0430\u044f \u0448\u0435\u0439\u0434\u0435\u0440\u044b \u0438 \u0434\u0435\u043a\u043e\u0434\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u044b\u0435 \u0434\u0430\u043d\u043d\u044b\u0435 \u0438\u0433\u0440\u044b, \u043d\u0430 \u0434\u0440\u0443\u0433\u043e\u0439 \u0434\u0438\u0441\u043a \u0431\u0435\u0437 \u043f\u043e\u0432\u0442\u043e\u0440\u043d\u043e\u0439 \u043a\u043e\u043c\u043f\u0438\u043b\u044f\u0446\u0438\u0438. \u041f\u0430\u043f\u043a\u0430 \u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e \u2014 %LOCALAPPDATA%\\jaxe\\cache.
+msg.pickCache|\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043f\u0430\u043f\u043a\u0443 \u0434\u043b\u044f \u043a\u044d\u0448\u0430 Jaxe. \u0422\u0435\u043a\u0443\u0449\u0430\u044f \u043f\u0430\u043f\u043a\u0430 \u2014 {0}.
+msg.cacheMoved|\u0422\u0435\u043f\u0435\u0440\u044c \u043a\u044d\u0448 Jaxe \u043d\u0430\u0445\u043e\u0434\u0438\u0442\u0441\u044f \u0432 \u043f\u0430\u043f\u043a\u0435 {0}.
+ui.cacheMeasuring|\u043f\u043e\u0434\u0441\u0447\u0451\u0442...
+ui.unknown|\u043d\u0435\u0438\u0437\u0432\u0435\u0441\u0442\u043d\u043e
+ui.cacheTotal|\u0412\u0435\u0441\u044c \u043a\u044d\u0448  {0}
+ui.cacheShaders|\u0428\u0435\u0439\u0434\u0435\u0440\u044b  {0}
+ui.cacheDetails|\u041a\u043e\u043d\u0432\u0435\u0439\u0435\u0440\u044b  {0}\n\u0414\u0435\u043a\u043e\u0434\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u044b\u0435 \u0434\u0430\u043d\u043d\u044b\u0435 \u0438\u0433\u0440\u044b (dstorage)  {1}\n\u0414\u0440\u0443\u0433\u0438\u0435 \u0444\u0430\u0439\u043b\u044b  {2}\n\n\u041f\u0440\u0438 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0438 \u043c\u043e\u0436\u043d\u043e \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u044d\u0442\u043e\u0442 \u043a\u044d\u0448.
 tool.Import Save Folder|\u0418\u043c\u043f\u043e\u0440\u0442 \u043f\u0430\u043f\u043a\u0438 \u0441\u0435\u0439\u0432\u043e\u0432
 msg.saveRecovered|\u0421\u043b\u043e\u0442 {0} \u0432\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u043b\u0435\u043d \u0438\u0437 {1}. \u0411\u043e\u043b\u0435\u0435 \u043d\u043e\u0432\u0430\u044f \u0432\u0435\u0440\u0441\u0438\u044f \u0431\u044b\u043b\u0430 \u043d\u0435\u043f\u043e\u043b\u043d\u043e\u0439.
 tooldesc.Import Save Folder|\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043f\u0430\u043f\u043a\u0443 (\u043d\u0435 \u0430\u0440\u0445\u0438\u0432) \u0441 \u0432\u0430\u0448\u0438\u043c \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435\u043c: \u043f\u0430\u043f\u043a\u0438 SARC0000~... \u0438\u043b\u0438 \u043f\u0430\u043f\u043a\u0443 \u0432\u044b\u0448\u0435 \u043d\u0438\u0445 (\u043f\u043e\u0434\u043e\u0439\u0434\u0451\u0442 \u043f\u0430\u043f\u043a\u0430 data \u0446\u0435\u043b\u043e\u0439 \u0441\u0442\u0430\u0440\u043e\u0439 \u0443\u0441\u0442\u0430\u043d\u043e\u0432\u043a\u0438). \u0422\u0435\u043a\u0443\u0449\u0435\u0435 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u0441\u043d\u0430\u0447\u0430\u043b\u0430 \u043a\u043e\u043f\u0438\u0440\u0443\u0435\u0442\u0441\u044f \u0432 \u0440\u0435\u0437\u0435\u0440\u0432.
@@ -9524,7 +9580,7 @@ tooldesc.Save Logs|Packt die neuesten Logs und Einstellungen in eine zip auf dei
 tool.Reset Game Settings|Spiel zur\u00fccksetzen
 tooldesc.Reset Game Settings|Setzt die Einstellungen im Spiel (F10) auf Standard zur\u00fcck. Die Auswahl im Launcher bleibt.
 tool.Fix Shaders|Shader reparieren
-tooldesc.Fix Shaders|Verschiebt den Shader-Cache bei Grafikfehlern oder Abst\u00fcrzen beim Laden. Das Spiel baut den Cache bei Bedarf neu auf.
+tooldesc.Fix Shaders|Verschiebt bei Grafikfehlern oder Abst\u00fcrzen beim Laden den gesamten Cache in einen Sicherungsordner. Der Neuaufbau kann zus\u00e4tzlichen Speicherplatz belegen.
 msg.shaderReady|Shader-Cache vorbereitet. Das Spiel l\u00e4dt beim Start gespeicherte Pipelines und kann beim Spielen neue kompilieren.
 msg.shaderEmpty|Noch nichts vorzubereiten. Beim Spielen werden die verwendeten Shader erfasst.
 msg.shaderStall|Seit 60 Sekunden kein Fortschritt. Mit \u201e{0}\u201c erneut versuchen. Bei erneutem Stillstand mit \u201e{1}\u201c die Compilerprotokolle speichern.
@@ -9532,9 +9588,16 @@ msg.waitGpuUpdate|Warte, bis die GPU-Pr\u00fcfung abgeschlossen ist, und versuch
 msg.benchSave|Benchmark abgebrochen. Spielstand SARC0015 konnte nicht vorbereitet werden. Entpacke die vollst\u00e4ndige Version mit bench/save in einen beschreibbaren Ordner und pr\u00fcfe den Spielordner.
 msg.viseMultiplayer|VISE wurde \u00fcbersprungen, weil die Datei f\u00fcr die Mehrspielerkompatibilit\u00e4t fehlt. Deaktiviere den Mehrspielermodus oder stelle das vollst\u00e4ndige Jaxe-Paket wieder her, um das Men\u00fc zu nutzen.
 msg.shaderOffer|Die Shader-Einstellungen haben sich ge\u00e4ndert. Bekannte Shader jetzt vorbereiten, um Ruckler zu verringern? Andernfalls bereitet das Spiel sie bei Bedarf vor.
-msg.shaderReset|Shader-Cache nach {0} verschoben. Das Spiel baut ihn bei Bedarf neu auf. Der n\u00e4chste Start kann l\u00e4nger dauern.
+msg.shaderReset|Der gesamte Cache wurde unter {0} gesichert. Das Spiel baut ihn bei Bedarf neu auf. Der n\u00e4chste Start kann l\u00e4nger dauern.
 tool.Shader Cache Folder|Shader-Cache-Ordner
-tooldesc.Shader Cache Folder|Wo die kompilierten Shader liegen (mehrere GB). Standard: %LOCALAPPDATA%\\jaxe\\cache auf C:. W\u00e4hle einen Ordner auf einem anderen Laufwerk, um den Cache dorthin zu verschieben; er wird verschoben, nichts wird neu kompiliert.
+tooldesc.Shader Cache Folder|Verschiebt den gesamten Cache samt Shadern und dekodierten Spieldaten ohne erneutes Kompilieren auf ein anderes Laufwerk. Der Standardordner ist %LOCALAPPDATA%\\jaxe\\cache.
+msg.pickCache|W\u00e4hle einen Ordner f\u00fcr den Jaxe-Cache. Der aktuelle Ordner ist {0}.
+msg.cacheMoved|Der Jaxe-Cache liegt jetzt in {0}.
+ui.cacheMeasuring|wird berechnet...
+ui.unknown|unbekannt
+ui.cacheTotal|Cache gesamt  {0}
+ui.cacheShaders|Shader  {0}
+ui.cacheDetails|Pipelines  {0}\nDekodierte Spieldaten (dstorage)  {1}\nAndere Dateien  {2}\n\nDu kannst diesen Cache bei Updates behalten.
 tool.Import Save Folder|Save-Ordner-Import
 msg.saveRecovered|{0} wurde aus {1} wiederhergestellt. Eine neuere Version war unvollst\u00e4ndig.
 tooldesc.Import Save Folder|W\u00e4hle einen Ordner (nicht gezippt) mit deinem Save: die SARC0000~...-Ordner oder einen Ordner dar\u00fcber (der Datenordner einer ganzen alten Installation geht auch). Dein jetziger Save wird vorher gesichert.
@@ -9876,7 +9939,7 @@ tooldesc.Save Logs|En yeni g\u00fcnl\u00fckleri ve ayarlar\u0131, hata bildirimi
 tool.Reset Game Settings|Oyun Ayar\u0131n\u0131 S\u0131f\u0131rla
 tooldesc.Reset Game Settings|Oyun i\u00e7i (F10) ayarlar\u0131 varsay\u0131lana d\u00f6nd\u00fcr\u00fcr. Ba\u015flat\u0131c\u0131 se\u00e7imlerin kal\u0131r.
 tool.Fix Shaders|Shader'lar\u0131 Onar
-tooldesc.Fix Shaders|G\u00f6r\u00fcnt\u00fc bozulursa veya oyun y\u00fckleme s\u0131ras\u0131nda \u00e7\u00f6kerse shader \u00f6nbelle\u011fini ta\u015f\u0131r. Oyun gerekti\u011finde \u00f6nbelle\u011fi yeniden olu\u015fturur.
+tooldesc.Fix Shaders|G\u00f6r\u00fcnt\u00fc bozulursa veya oyun y\u00fcklenirken \u00e7\u00f6kerse t\u00fcm \u00f6nbelle\u011fi yedek klas\u00f6r\u00fcne ta\u015f\u0131r. Yeniden olu\u015fturmak daha fazla disk alan\u0131 gerektirebilir.
 msg.shaderReady|Shader \u00f6nbelle\u011fi haz\u0131r. Oyun a\u00e7\u0131l\u0131\u015fta \u00f6nbelle\u011fe al\u0131nm\u0131\u015f i\u015flem hatlar\u0131n\u0131 y\u00fckler ve oynarken yenilerini derleyebilir.
 msg.shaderEmpty|Hen\u00fcz haz\u0131rlanacak bir \u015fey yok. Kullan\u0131lan shader\u2019lar\u0131n kaydedilmesi i\u00e7in oyunu oynay\u0131n.
 msg.shaderStall|60 saniyedir ilerleme yok. Yeniden denemek i\u00e7in {0} se\u00e7ene\u011fini kullan\u0131n. Tekrar tak\u0131l\u0131rsa {1} ile derleyici g\u00fcnl\u00fcklerini kaydedin.
@@ -9884,9 +9947,14 @@ msg.waitGpuUpdate|GPU denetiminin bitmesini bekleyin ve motoru g\u00fcncellemek 
 msg.benchSave|Performans testi durdu. SARC0015 kayd\u0131 haz\u0131rlanamad\u0131. bench/save i\u00e7eren tam paketi yaz\u0131labilir bir klas\u00f6re \u00e7\u0131kar\u0131n ve oyun klas\u00f6r\u00fcn\u00fc kontrol edin.
 msg.viseMultiplayer|\u00c7ok oyunculu mod i\u00e7in uyumluluk dosyas\u0131 eksik oldu\u011fundan VISE atland\u0131. Men\u00fcy\u00fc kullanmak i\u00e7in \u00e7ok oyunculu modu kapat\u0131n veya tam Jaxe paketini geri y\u00fckleyin.
 msg.shaderOffer|Shader ayarlar\u0131 de\u011fi\u015fti. Tak\u0131lmalar\u0131 azaltmak i\u00e7in bilinen shader\u2019lar \u015fimdi haz\u0131rlans\u0131n m\u0131? Bu ad\u0131m\u0131 atlarsan\u0131z oyun gerekti\u011finde haz\u0131rlar.
-msg.shaderReset|Shader \u00f6nbelle\u011fi {0} konumuna ta\u015f\u0131nd\u0131. Oyun gerekti\u011finde \u00f6nbelle\u011fi yeniden olu\u015fturacak. Bir sonraki a\u00e7\u0131l\u0131\u015f daha uzun s\u00fcrebilir.
+msg.shaderReset|T\u00fcm \u00f6nbellek {0} konumuna yedeklendi. Oyun gerekti\u011finde \u00f6nbelle\u011fi yeniden olu\u015fturacak. Bir sonraki a\u00e7\u0131l\u0131\u015f daha uzun s\u00fcrebilir.
 tool.Shader Cache Folder|Shader \u00d6nbelle\u011fi
-tooldesc.Shader Cache Folder|Derlenmi\u015f shader'lar\u0131n sakland\u0131\u011f\u0131 yer (birka\u00e7 GB). Varsay\u0131lan: C: \u00fczerinde %LOCALAPPDATA%\\jaxe\\cache. \u00d6nbelle\u011fi ta\u015f\u0131mak i\u00e7in ba\u015fka bir s\u00fcr\u00fcc\u00fcde klas\u00f6r se\u00e7; ta\u015f\u0131n\u0131r, hi\u00e7bir \u015fey yeniden derlenmez.
+tooldesc.Shader Cache Folder|Shader'lar ve kodu \u00e7\u00f6z\u00fclm\u00fc\u015f oyun verileri dahil t\u00fcm \u00f6nbelle\u011fi yeniden derlemeden ba\u015fka bir s\u00fcr\u00fcc\u00fcye ta\u015f\u0131r. Varsay\u0131lan klas\u00f6r %LOCALAPPDATA%\\jaxe\\cache.
+msg.pickCache|Jaxe \u00f6nbelle\u011fi i\u00e7in bir klas\u00f6r se\u00e7. Ge\u00e7erli klas\u00f6r {0}.
+msg.cacheMoved|Jaxe \u00f6nbelle\u011fi art\u0131k {0} konumunda.
+ui.cacheTotal|Toplam \u00f6nbellek  {0}
+ui.cacheShaders|Shader'lar  {0}
+ui.cacheDetails|\u0130\u015flem hatlar\u0131  {0}\nKodu \u00e7\u00f6z\u00fclm\u00fc\u015f oyun verileri (dstorage)  {1}\nDi\u011fer dosyalar  {2}\n\nG\u00fcncelleme s\u0131ras\u0131nda bu \u00f6nbelle\u011fi koruyabilirsin.
 tool.Import Save Folder|Kay\u0131t Klas\u00f6r\u00fc Al
 msg.saveRecovered|{0}, {1} s\u00fcr\u00fcm\u00fcnden kurtar\u0131ld\u0131. Daha yeni bir s\u00fcr\u00fcm eksikti.
 tooldesc.Import Save Folder|Kayd\u0131n\u0131 i\u00e7eren bir klas\u00f6r se\u00e7 (zip de\u011fil): SARC0000~... klas\u00f6rleri ya da bunlar\u0131n \u00fcst\u00fcndeki bir klas\u00f6r (eski bir kurulumun t\u00fcm veri klas\u00f6r\u00fc de olur). \u015eu anki kayd\u0131n \u00f6nce yedeklenir.
@@ -10554,7 +10622,7 @@ ui.sliderOff|%0 (Kapal\u0131)
 ui.slotEmpty|Bo\u015f
 ui.slotFull|Kay\u0131tl\u0131
 ui.slotSaved|Kaydedildi: {0}
-ui.statusLine|Shader \u00f6nbelle\u011fi  {0}\nEtkin modlar  {1}  (mods\\ i\u00e7inde {2}, {3} betik){4}
+ui.statusLine|{0}\nEtkin modlar  {1}  (mods\\ i\u00e7inde {2}, {3} betik){4}
 ui.statusMenuOff|mod men\u00fcs\u00fc kapal\u0131
 ui.statusModsOff|mods klas\u00f6r\u00fc kapal\u0131
 ui.tabReset|{0} varsay\u0131lanlara d\u00f6nd\u00fcr\u00fcld\u00fc.
@@ -14021,6 +14089,7 @@ Reg-T $hcThr.Label 'ui.threads' '{0} threads' '' 'Text' { param($v) $v -f $hw.Th
 $script:barChip = New-RebarButton
 $hwSep = New-Object Windows.Controls.Border; $hwSep.Height = 1; $hwSep.Margin = '0,6,0,10'; Res $hwSep 'Background' 'LineBrush'
 $uiCacheLbl = New-Tb '' 12.5 'MutedBrush' -Wrap
+[Windows.Controls.ToolTipService]::SetShowDuration($uiCacheLbl, 30000)
 [void](Add-Kids $hwS @($hwHead, $hwChips, $script:barChip, $hwSep, $uiCacheLbl))
 $heroR.Child = $hwS
 [void]$heroIn.Children.Add($heroL); [void]$heroIn.Children.Add((Set-Cell $heroR 1))
@@ -14067,7 +14136,13 @@ $script:readTimer.Add_Tick({
     }
     if (!$script:uiReads.Count) { $script:readTimer.Stop() }
 })
-$script:cacheText = 'measuring...'; $script:cacheStamp = $null
+function Format-CacheSize([long]$bytes) {
+    if ($bytes -ge 1GB) { return '{0:0.##} GiB' -f ($bytes / 1GB) }
+    if ($bytes -ge 1MB) { return '{0:0.##} MiB' -f ($bytes / 1MB) }
+    if ($bytes -ge 1KB) { return '{0:0.##} KiB' -f ($bytes / 1KB) }
+    "$bytes B"
+}
+$script:cacheSizes = $null; $script:cacheStamp = $null
 $script:modFiles = @{ Dll = 0; Luau = 0 }
 function Set-StatusLine {
     $dll = if ($s.Mods -eq 'Off') { 0 } else { $script:modFiles.Dll }
@@ -14076,26 +14151,51 @@ function Set-StatusLine {
     if ($s.Mods -eq 'Off') { $off += (TL 'ui.statusModsOff' 'mods folder off') }
     if ($s.ModMenu -ne 'On') { $off += (TL 'ui.statusMenuOff' 'mod menu off') }
     $tail = if ($off.Count) { '  (' + ($off -join ', ') + ')' } else { '' }
-    $ct = if ($script:cacheText -eq 'measuring...') { TL 'ui.cacheMeasuring' 'measuring...' } elseif ($script:cacheText -eq 'unknown') { TL 'ui.unknown' 'unknown' } else { $script:cacheText }
-    $uiCacheLbl.Text = (TL 'ui.statusLine' "Shader cache  {0}`nActive mods  {1}  ({2} in mods\, {3} scripts){4}") -f $ct, ($dll + $lua), $dll, $lua, $tail
+    $sizes = $script:cacheSizes
+    $total = TL 'ui.cacheTotal' 'Cache total  {0}'
+    if ($sizes) {
+        $shaders = (TL 'ui.cacheShaders' 'Shaders  {0}') -f (Format-CacheSize $sizes.Shaders)
+        $summary = ($total -f (Format-CacheSize $sizes.Total)) + "   $([char]0xB7)   $shaders  $([char]0x24D8)"
+        $details = TL 'ui.cacheDetails' "Pipelines  {0}`nDecoded game data (dstorage)  {1}`nOther files  {2}`n`nYou can keep this cache when updating."
+        $uiCacheLbl.ToolTip = "$shaders`n" + ($details -f (Format-CacheSize $sizes.Pipelines),
+            (Format-CacheSize $sizes.DStorage), (Format-CacheSize $sizes.Other))
+    } else {
+        $state = if ($script:cacheStamp) { TL 'ui.unknown' 'unknown' } else { TL 'ui.cacheMeasuring' 'measuring...' }
+        $summary = $total -f $state
+        $uiCacheLbl.ToolTip = $null
+    }
+    $uiCacheLbl.Text = (TL 'ui.statusLine' "{0}`nActive mods  {1}  ({2} in mods\, {3} scripts){4}") -f $summary, ($dll + $lua), $dll, $lua, $tail
 }
 # Count both kinds of mods once per scan. Apply the current toggles when displaying the counts.
 function Update-Status($force) {
     if (-not $force -and $script:cacheStamp -and ((Get-Date) - $script:cacheStamp).TotalSeconds -lt 20) { return }
+    if ($force -and $script:cacheStamp) {
+        # Moving or resetting the cache invalidates the previous folder's breakdown.
+        $script:cacheSizes = $null; $script:cacheStamp = $null
+        Set-StatusLine
+    }
     Start-UiRead 'status' {
         param($dir, $root, $bin)
-        $bytes = 0L
+        $sizes = @{ Shaders = 0L; Pipelines = 0L; DStorage = 0L; Other = 0L }
         try {
             if ([IO.Directory]::Exists($dir)) {
-                foreach ($fi in [IO.DirectoryInfo]::new($dir).EnumerateFiles('*', 'AllDirectories')) { $bytes += $fi.Length }
+                # Classify once per top-level folder, keeping the per-file work to a length sum.
+                foreach ($item in [IO.DirectoryInfo]::new($dir).EnumerateFileSystemInfos()) {
+                    if ($item -is [IO.FileInfo]) { $sizes.Other += $item.Length; continue }
+                    $key = if ($sizes.ContainsKey($item.Name)) { $item.Name } else { 'Other' }
+                    $bytes = 0L
+                    foreach ($fi in $item.EnumerateFiles('*', 'AllDirectories')) { $bytes += $fi.Length }
+                    $sizes[$key] += $bytes
+                }
             }
-        } catch { $bytes = $null }
+            $sizes.Total = $sizes.Shaders + $sizes.Pipelines + $sizes.DStorage + $sizes.Other
+        } catch { $sizes = $null }
         $dll = @(Get-ChildItem -LiteralPath (Join-Path $root 'mods') -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.dll', '.asi' }).Count
         $lua = @(Get-ChildItem -LiteralPath (Join-Path $bin 'scripts') -Recurse -File -Filter '*.luau' -ErrorAction SilentlyContinue).Count
-        @{ Bytes = $bytes; Dll = $dll; Luau = $lua }
+        @{ Sizes = $sizes; Dll = $dll; Luau = $lua }
     } @($Cache, $Root, $Bin) {
         param($scan)
-        $script:cacheText = if ($null -eq $scan.Bytes) { 'unknown' } else { '{0:N2} GB' -f ($scan.Bytes / 1GB) }
+        $script:cacheSizes = $scan.Sizes
         if ($scan) { $script:modFiles = $scan }
         $script:cacheStamp = Get-Date
         Set-StatusLine
@@ -15159,18 +15259,18 @@ function Add-Tool([string]$group, [string]$glyph, [string]$caption, [string]$des
     [void]$grid.Children.Add($b)
 }
 Add-Tool 'Shaders' 'E945' 'Compile Shaders' "Prepare known shaders before playing to reduce stutter. The game still loads the cache at startup and may compile new shaders during play." { Read-Form; Save-Settings $s; Start-Compile; Update-Status $true }
-Add-Tool 'Shaders' 'E90F' 'Fix Shaders' "Move the shader cache aside if graphics look wrong or the game crashes on load. The game rebuilds the cache as needed." { Reset-Shaders; Update-Status $true }
-Add-Tool 'Shaders' 'E8B7' 'Shader Cache Folder' "Where the compiled shaders are kept (several GB). Default: %LOCALAPPDATA%\jaxe\cache on C:. Pick a folder on another drive to move the cache there; it is moved, nothing is compiled again." {
+Add-Tool 'Shaders' 'E90F' 'Fix Shaders' "For graphics glitches or crashes on load. Moves the entire cache to a backup. Rebuilding it can use more disk space." { Reset-Shaders; Update-Status $true }
+Add-Tool 'Shaders' 'E8B7' 'Shader Cache Folder' "Move the entire cache, including shaders and decoded game data, to another drive without recompiling. The default folder is %LOCALAPPDATA%\jaxe\cache." {
     Read-Form
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
-    $picked = Select-Folder "Folder for the shader cache (now: $Cache)"
+    $picked = Select-Folder ((TL 'msg.pickCache' 'Choose a Jaxe cache folder. The current folder is {0}.') -f $Cache)
     if (-not $picked) { return }
     $new = Join-Path $picked 'jaxe-cache'
     if ([IO.Path]::GetFullPath($new).TrimEnd([char]92) -ieq [IO.Path]::GetFullPath($Cache).TrimEnd([char]92)) { return }
     if (Test-Path -LiteralPath $Cache) { if ($f) { $f.Hide() }; $ok = Merge-Tree $Cache $new $true; if ($f) { $f.Show() }; if (-not $ok) { Show-Msg 'Moving the cache failed (disk full?). It stays where it was.' 'OK' 'Warning' | Out-Null; return } }
     else { New-Item -ItemType Directory -Force $new | Out-Null }
     $script:Cache = $new; $s.CacheDir = $new; Save-Settings $s
-    Show-Msg "The shader cache is now in $new." | Out-Null
+    Show-Msg ((TL 'msg.cacheMoved' 'The Jaxe cache is now in {0}.') -f $new) | Out-Null
     Update-Status $true
 }
 Add-Tool 'Saves' 'E8B5' 'Import Saves from Other Launchers' "Search AppData and nearby installations automatically. Review save dates and slots, or browse to another folder." { Show-SavePicker }
