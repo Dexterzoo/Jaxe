@@ -40,7 +40,8 @@ def check_release(path, *, tag=None):
         # checks decompression and CRCs, including files outside bin/.
         archive.extractall(temp)
         root = Path(temp)
-        for required in ("jaxe Launcher.cmd", "jaxe.ps1", "bin/jaxe.exe", "bin/D3D12/D3D12Core.dll"):
+        for required in ("jaxe Launcher.exe", "jaxe Launcher.cmd", "jaxe.ps1", "bin/jaxe.exe",
+                         "bin/D3D12/D3D12Core.dll"):
             if required not in names or not (root / required).is_file():
                 raise ValueError(f"missing extracted file {required}")
         if not any((root / "bin/shader-replace").glob("*.dxil")):

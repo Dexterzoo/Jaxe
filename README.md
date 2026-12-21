@@ -45,7 +45,7 @@ Jaxe detects your hardware and recommends a starting profile. Tune the picture f
 Jaxe includes the launcher and engine. **You’ll need your own copy of a compatible game.**
 
 1. Open the [latest release](https://github.com/JaxeMaster/Jaxe/releases/latest). Under **Assets**, download the `jaxe-v*.zip` package. Skip the **Source code** archives.
-2. Extract the entire ZIP into a new, writable folder. Keep `bin\` beside `jaxe.ps1` and run **`jaxe Launcher.cmd`**.
+2. Extract the entire ZIP into a new, writable folder. Keep `bin\` beside `jaxe.ps1` and run **`jaxe Launcher.exe`**. If your version does not include it, run **`jaxe Launcher.cmd`**.
 3. Use **Choose game folder** to select the folder with `MicrosoftGame.Config` and the game’s `.exe`.
 4. Start with the profile marked **Your card**. Check **Launch with** at the bottom, then press **Play**.
 
@@ -518,7 +518,9 @@ The build produces the engine and CLI at `target\release\jaxe.exe`. For the comp
 
 For story hotkeys, [build the Quicksave mod](tools/quicksave/README.md) separately and include both the DLL and its corresponding source in the package.
 
-Before publishing a release, check the final ZIP against its tag. For example, run
+Before publishing a release, build `jaxe Launcher.exe` on Windows with
+`powershell -ExecutionPolicy Bypass -File tools\launcher-exe\build.ps1` and put it
+beside `jaxe.ps1` in the ZIP. Then check the final ZIP against its tag. For example, run
 `python -B tools/check_release_zip.py jaxe-v2026.12.18.17.zip --tag v2026.12.18.17`.
 The check compares the tag, ZIP name and extracted `version.txt`, then verifies the
 launcher, engine, D3D12 runtime and shader layout. Run it on Linux too to catch
