@@ -1,7 +1,7 @@
 use super::*;
 use crate::queues::GRAPHICS;
 
-fn sub(resource: &ID3D12Resource, index: u32) -> D3D12_TEXTURE_COPY_LOCATION {
+pub(super) fn sub(resource: &ID3D12Resource, index: u32) -> D3D12_TEXTURE_COPY_LOCATION {
     D3D12_TEXTURE_COPY_LOCATION {
         // SAFETY: the location borrows the resource until CopyTextureRegion returns.
         pResource: unsafe { std::mem::transmute_copy(resource) },
@@ -11,7 +11,7 @@ fn sub(resource: &ID3D12Resource, index: u32) -> D3D12_TEXTURE_COPY_LOCATION {
         },
     }
 }
-fn placed(
+pub(super) fn placed(
     resource: &ID3D12Resource,
     f: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
 ) -> D3D12_TEXTURE_COPY_LOCATION {
@@ -23,7 +23,7 @@ fn placed(
     }
 }
 
-fn submit(h: &Host, list: &ID3D12GraphicsCommandList) {
+pub(super) fn submit(h: &Host, list: &ID3D12GraphicsCommandList) {
     // SAFETY: test resources and allocator are kept through this fence.
     unsafe {
         list.Close().unwrap();
@@ -44,7 +44,7 @@ fn submit(h: &Host, list: &ID3D12GraphicsCommandList) {
     }
 }
 
-fn image() -> D3D12_RESOURCE_DESC {
+pub(super) fn image() -> D3D12_RESOURCE_DESC {
     D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
         Width: 1024,

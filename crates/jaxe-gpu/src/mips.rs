@@ -556,6 +556,11 @@ fn queue(ops: impl IntoIterator<Item = Op>) {
     OPS.lock().unwrap_or_else(|e| e.into_inner()).extend(ops);
 }
 
+#[cfg(test)]
+pub(crate) fn test_queue(ops: impl IntoIterator<Item = Op>) {
+    queue(ops);
+}
+
 /// What waits for the submission about to start, in order.
 pub(crate) fn take_into(out: &mut Vec<Op>) {
     out.clear();
@@ -1620,7 +1625,7 @@ fn repaint_where(paints: &[(Content, crate::texture_override::Paint)], only_new:
                 ops.push(Op::Copy {
                     from: hosted.clone(),
                     into: twin.clone(),
-                    subresources: (0..subs).map(|s| (s, s)).collect(),
+                    subresources: (hosted.first_backed()..subs).map(|s| (s, s)).collect(),
                 });
                 TWINS_USED.store(true, std::sync::atomic::Ordering::Release);
                 with_twins(|t| t.insert(Arc::as_ptr(&hosted) as usize, twin.clone()));
@@ -1630,7 +1635,7 @@ fn repaint_where(paints: &[(Content, crate::texture_override::Paint)], only_new:
             let subs = subresources(&desc);
             let mut parts = Vec::new();
             let mut total = 0u64;
-            for sub in 0..subs {
+            for sub in hosted.first_backed()..subs {
                 let Some((mut f, rows, row_bytes, n)) = footprint(&desc, sub) else {
                     continue;
                 };
@@ -1839,10 +1844,11 @@ pub(crate) fn restore_many(contents: &[Content]) -> usize {
         for (hosted, twin) in taken {
             with_twins(|t| t.remove(&(Arc::as_ptr(&hosted) as usize)));
             let subs = subresources(hosted.desc());
+            let first = hosted.first_backed();
             ops.push(Op::Copy {
                 from: twin.clone(),
                 into: hosted,
-                subresources: (0..subs).map(|s| (s, s)).collect(),
+                subresources: (first..subs).map(|s| (s, s)).collect(),
             });
             retired.push((now, twin));
         }
@@ -3521,6 +3527,7 @@ pub(crate) fn remade(n: u64) {
 /// premises found wrong since the start, when one of the counts moved since
 /// the line last said them.
 pub(crate) fn line(frames: f64) {
+    crate::host::mip_tiles::report();
     #[cfg(feature = "diagnostics")]
     {
         let c: [f64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed) as f64 / frames);
