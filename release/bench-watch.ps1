@@ -42,6 +42,10 @@ $deaths = @($lines | Where-Object { $_ -match 'DEATH/RESPAWN' }).Count
 $csv = Get-ChildItem (Join-Path $Root 'logs') -Filter 'perf-*.csv' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
 
 $out = @()
+$camera = @($lines | Where-Object { $_ -match 'viewport check (pass|invalid) ' })
+$validView = $camera.Count -eq 1 -and $camera[0] -match 'viewport check pass '
+if (!$validView) { $out += 'Unscored drive. The camera check failed or was missing.' }
+if ($camera.Count) { $out += $camera[-1] }
 if (-not $csv) { $out += 'No perf log (logs\perf-*.csv): the exe was built without the bench feature.' }
 elseif (-not $start) { $out += "The fly never started (see $tp and the run log)." }
 else {
@@ -61,7 +65,7 @@ else {
         $prep = ($rows | ForEach-Object { [double]$_.preparing_ms } | Measure-Object -Average).Average
         $gw = ($rows | ForEach-Object { [double]$_.gpu_wait_ms } | Measure-Object -Average).Average
         $out += ('host: preparing {0:N1} ms, waiting for card {1:N1} ms, process CPU {2:N0}%' -f $prep, $gw, $cpu)
-        if (!$deaths -and (Test-Path -LiteralPath $done) -and ($lines -match 'finished.*unix=') -and
+        if ($validView -and !$deaths -and (Test-Path -LiteralPath $done) -and ($lines -match 'finished.*unix=') -and
             !($lines -match '(stopped|failed).*unix=')) {
             $comparison = Save-CpuTrial $Dir $Root $avg $low1
             if ($comparison) { $out += $comparison }

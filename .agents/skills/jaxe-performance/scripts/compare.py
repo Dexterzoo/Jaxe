@@ -97,6 +97,9 @@ def settings(text, cli=False):
 
 def lap(text, done):
     require(done.strip() == "drive benchmark done", "bad done marker")
+    if "viewport check" in text:
+        require(text.count("viewport check pass ") == 1 and "viewport check invalid" not in text,
+                "missing or failed drive viewport check")
     require(
         "DEATH/RESPAWN" not in text
         and "STOP:" not in text

@@ -19514,6 +19514,7 @@ pub(crate) fn presented(result: windows::core::HRESULT, base: bool, at: std::tim
     if base {
         crate::frame_trace::present(at, result.0);
         if result.0 == 0 {
+            crate::dlssfg::drive_present();
             crate::session::presented();
         }
     }

@@ -2036,6 +2036,8 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     if ($s.Contains('_Bench')) {
         $script:benchDir = Join-Path $Root ('logs\bench-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
         New-Item -ItemType Directory -Force $script:benchDir | Out-Null
+        # Apply after Extra. A scored lap must never load the player's DLLs.
+        if ($s._Bench -eq '1') { $e.JAXE_NO_MODS = '1' }
         $e.JAXE_DRIVE_BENCH = 1; $e.JAXE_DRIVE_LAPS = 1; $e.JAXE_PERF_LOG = 1
         # bench\card-times present: the card's time by program, printed with the frame lines (profiling runs; costs ~5 fps).
         if (Test-Path -LiteralPath (Join-Path $Root 'bench\card-times')) { $e.JAXE_CARD_TIMES = 1 }

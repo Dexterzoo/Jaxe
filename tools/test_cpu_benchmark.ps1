@@ -21,6 +21,9 @@ function Invoke-TestLap([bool]$Balanced, [int]$Fps, [int]$Low, [string]$Ending =
     $dir = $launch.Env.JAXE_DRIVE_DIR
     $lines = @('lap 1 start unix=100.0', "fly: $Ending unix=125.0")
     if ($Ending -eq 'respawn') { $lines += 'DEATH/RESPAWN', 'fly: finished unix=125.0' }
+    if ($Ending -eq 'stalled') { $lines = @('lap 1 start unix=100.0', 'viewport check invalid stalled=true', 'fly: finished unix=125.0') }
+    elseif ($Ending -eq 'missing') { $lines = @('lap 1 start unix=100.0', 'fly: finished unix=125.0') }
+    else { $lines += 'viewport check pass tracked=195 samples=195' }
     $lines | Set-Content -LiteralPath (Join-Path $dir 'tp-log.txt')
     'done' | Set-Content -LiteralPath $launch.Env.JAXE_DRIVE_DONE
     $rows = foreach ($second in 100..125) {
@@ -39,7 +42,14 @@ function Invoke-TestLap([bool]$Balanced, [int]$Fps, [int]$Low, [string]$Ending =
 }
 
 try {
+    $bench.Mods = 'On'
+    $bench.Extra = 'JAXE_NO_MODS=0'
+    if ((Get-Launch $hw $bench).Env.JAXE_NO_MODS -ne '1') { throw 'Scored drive inherited Play mods' }
     $bench._Bench = 'custom'
+    if ((Get-Launch $hw $bench).Env.JAXE_NO_MODS -ne '0') { throw 'Custom drive lost override' }
+    $bench.Extra = ''
+    if ((Get-Launch $hw $bench).Env.JAXE_NO_MODS -eq '1') { throw 'Custom drive lost enabled mods' }
+    if ($bench.Mods -ne 'On') { throw 'Benchmark changed saved mod selection' }
     if ((Get-CpuBalance $hw $bench (Get-CpuWorkerPlan $hw)).Trial) { throw 'Custom benchmark entered comparison' }
     $bench._Bench = '1'
     $bench.Extra = 'JAXE_APU_WORKERS=1'
@@ -47,6 +57,8 @@ try {
     $bench.Extra = ''
     Invoke-TestLap $true 60 40 'failed'
     Invoke-TestLap $true 60 40 'respawn'
+    Invoke-TestLap $true 60 40 'stalled'
+    Invoke-TestLap $true 60 40 'missing'
     if (Test-Path -LiteralPath $state) { throw 'Failed run or respawn counted' }
     'broken json' | Set-Content -LiteralPath $state
     foreach ($case in @(@(55,40,$true), @(50,40,$false), @(48,40,$false), @(55,30,$false))) {
