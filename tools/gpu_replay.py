@@ -81,6 +81,7 @@ def replay(rd, path, job):
                              base_vertex=action.baseVertex, first_instance=action.instanceOffset,
                              topology=str(state.GetPrimitiveTopology()))
             records.append(dict(draw=index, event=action.eventId, signature=signature, indices=action.numIndices,
+                                indexed=bool(action.flags & rd.ActionFlags.Indexed),
                                 instances=action.numInstances, targets=outputs))
             last_texture = targets[job["slot"]]
         if not records or not any(r["targets"] for r in records):
@@ -129,6 +130,33 @@ def recurring(frames):
             for key in sorted(set.intersection(*(set(table) for table in tables)))] if len(tables) > 1 else []
 
 
+def recurring_sequences(frames, width=3):
+    """Match adjacent indexed calls. A changed binding breaks the sequence."""
+    from collections import defaultdict
+    if len(frames) < 2 or width < 2:
+        return []
+    tables = []
+    for frame in frames:
+        table = defaultdict(list)
+        window = []
+        last_draw = None
+        for row in frame["records"]:
+            sig = row.get("signature", {})
+            if last_draw is not None and row["draw"] != last_draw + 1:
+                window.clear()
+            last_draw = row["draw"]
+            if not row.get("indexed") or not sig.get("programs") or not sig.get("index"):
+                window.clear()
+                continue
+            window.append([sig, row["indices"], row["instances"]])
+            window = window[-width:]
+            if len(window) == width:
+                table[json.dumps(window, sort_keys=True)].append(row["draw"] - width + 1)
+        tables.append(table)
+    return [dict(first_draws=[t[k] for t in tables], count=width, commands=json.loads(k))
+            for k in sorted(set.intersection(*(set(t) for t in tables)))]
+
+
 def worker():
     job = json.loads(os.environ["JAXE_REPLAY_JOB"])
     try:
@@ -138,6 +166,7 @@ def worker():
             result["b"] = replay(rd, job["other"], job)
             frames = [result["a"], result["b"]] + [replay(rd, path, job) for path in job["more"]]
             result["recurring_candidates"] = recurring(frames)
+            result["recurring_sequences"] = recurring_sequences(frames)
             result["first_difference"] = difference(result["a"], result["b"])
     except Exception:
         result = dict(error=traceback.format_exc())

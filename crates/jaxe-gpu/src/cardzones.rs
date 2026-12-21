@@ -1249,7 +1249,22 @@ pub(crate) fn pipeline(p: &crate::pipeline::host::HostPipeline) -> Cow<'static, 
         let programs: Vec<Cow<'static, str>> = p
             .stages
             .iter()
-            .map(|s| program(s.shader.stage, &s.shader.hash))
+            .map(|s| {
+                let label = program(s.shader.stage, &s.shader.hash);
+                if p.compute && crate::frame_work::enabled() {
+                    let name = s
+                        .shader
+                        .compute_symbol()
+                        .or(s.shader.reflection)
+                        .or_else(|| s.shader.cull.then_some("culling"))
+                        .or_else(|| s.shader.ray_miss.then_some("ray miss"))
+                        .or_else(|| s.heap_structures.then_some("heap ray query"));
+                    if let Some(name) = name {
+                        return Cow::Owned(format!("{label} [{name}]"));
+                    }
+                }
+                label
+            })
             .collect();
         let text = match (p.compute, programs.is_empty()) {
             (true, true) => "dispatches".to_owned(),

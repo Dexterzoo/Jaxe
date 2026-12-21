@@ -1955,6 +1955,7 @@ fn detile(
     };
     let mut copies = Vec::with_capacity(parts.len());
     let slices: BTreeSet<u32> = parts.iter().map(|p| p.1).collect();
+    let exclusive = slices.len() == 1;
     for slice in slices {
         // (The title's slice in the layout as it is; the one slice of a
         // relocated one.)
@@ -1978,7 +1979,7 @@ fn detile(
                 rows,
             })
             .collect();
-        if !crate::texture::detile_into(r, bytes, data, &detile_parts) {
+        if !crate::texevents::streamed_rows(r, &detile_parts, bytes, data, total, exclusive) {
             add(NOT_DETILED, 1);
             continue;
         }
@@ -2409,7 +2410,18 @@ impl Store {
             self.by_name.remove(&name);
             return;
         };
-        let view = view_residency();
+        let mut view = view_residency();
+        // Descriptor-level feedback only extends the grace period for a texture
+        // used recently. Never evict active resources or infer invisible pixels.
+        if crate::frame_work::feedback() {
+            let last = s.hosted.bound_at.load(std::sync::atomic::Ordering::Relaxed);
+            if last != 0 && crate::frame::current().saturating_sub(last) <= view.unseen_frames {
+                view.unseen_frames = view
+                    .unseen_frames
+                    .saturating_mul(2)
+                    .min(MAX_VIEW_UNSEEN_FRAMES);
+            }
+        }
         let tier = kept_tier(
             bytes,
             name.first,

@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -60,9 +60,9 @@ pub(crate) fn residency(elapsed: Duration) {
     RESIDENCY_US.fetch_add(elapsed.as_micros() as u64, Relaxed);
 }
 
-pub(crate) fn present(started: Instant, result: i32) {
+pub(crate) fn present(elapsed: Duration, result: i32) {
     if matches!(MODE.get(), Some(Mode::All | Mode::Auto)) {
-        PRESENT_US.fetch_add(started.elapsed().as_micros() as u64, Relaxed);
+        PRESENT_US.fetch_add(elapsed.as_micros() as u64, Relaxed);
         PRESENT_CALLS.fetch_add(1, Relaxed);
         if result != 0 {
             PRESENT_FAILURES.fetch_add(1, Relaxed);

@@ -1,0 +1,101 @@
+//! Experimental scheduling and activity counters. Read switches once, before recording.
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+};
+
+pub(crate) fn enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_FRAME_WORK").as_deref() == Ok("1"))
+}
+
+pub(crate) static PAUSE_RAYS: AtomicBool = AtomicBool::new(false);
+pub(crate) static WIREFRAME: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub(crate) enum Event {
+    DrawBarrier,
+    ComputeBarrier,
+    Mixed,
+    Unknown,
+    Indirect,
+    Other,
+    Rehydrate,
+    Retired,
+    Synchronous,
+    RowsHit,
+    RowsMiss,
+    Evicted,
+    Rebar,
+    Pending,
+    Urgent,
+    Scratch,
+    Empty,
+    Feedback,
+    Wire,
+    RaysOff,
+}
+pub(crate) use Event::*;
+static COUNTERS: [AtomicU64; 20] = [const { AtomicU64::new(0) }; 20];
+pub(crate) fn note(e: Event) {
+    COUNTERS[e as usize].fetch_add(1, Relaxed);
+}
+pub(crate) fn report() {
+    if !enabled() {
+        return;
+    }
+    let n = |e: Event| COUNTERS[e as usize].load(Relaxed);
+    tracing::info!(
+        draw = n(DrawBarrier),
+        compute = n(ComputeBarrier),
+        mixed = n(Mixed),
+        unknown = n(Unknown),
+        indirect = n(Indirect),
+        other = n(Other),
+        "shader barrier producer scope"
+    );
+    tracing::info!(
+        static_blas = n(Rehydrate),
+        async_release = n(Retired),
+        sync_fallback = n(Synchronous),
+        mip_hits = n(RowsHit),
+        mip_misses = n(RowsMiss),
+        idle_evictions = n(Evicted),
+        rebar = n(Rebar),
+        pressure_credit = n(Pending),
+        urgent = n(Urgent),
+        scratch = n(Scratch),
+        empty = n(Empty),
+        feedback = n(Feedback),
+        wire = n(Wire),
+        rt_paused = n(RaysOff),
+        "frame work activity"
+    );
+}
+
+pub fn wire_available() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_INSPECT_WIRE").as_deref() == Ok("1"))
+}
+pub fn wire() -> bool {
+    WIREFRAME.load(Relaxed)
+}
+pub fn rays() -> Option<bool> {
+    crate::rt::armed().then(|| !PAUSE_RAYS.load(Relaxed))
+}
+pub fn toggle_wire() {
+    if wire_available() {
+        WIREFRAME.fetch_xor(true, Relaxed);
+    }
+}
+pub fn toggle_rays() {
+    if crate::rt::armed() {
+        PAUSE_RAYS.fetch_xor(true, Relaxed);
+    }
+}
+
+pub(crate) fn feedback() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_SAMPLER_FEEDBACK").as_deref() == Ok("1"))
+}

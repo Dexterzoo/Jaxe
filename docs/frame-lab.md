@@ -1,5 +1,7 @@
 # Frame diagnostics and recovery
 
+See [Frame scheduling and streaming experiments](frame-work.md) for the optional scheduling paths, F10 inspection controls and offline tools.
+
 The gameplay HUD stays unchanged. Frame diagnostics use the existing log, capture workers and offline tools. The [runtime switch index](runtime-switches.md) links each literal environment variable to its consumers.
 
 ## Reading a slow frame

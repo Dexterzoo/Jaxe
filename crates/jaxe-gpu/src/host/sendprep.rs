@@ -744,16 +744,13 @@ fn protect_readback(lists: &[This]) -> bool {
 
 // Plan while the original pointers are valid. The worker receives only owned lists.
 // Preserve the same dependency-checked cuts as synchronous send-as-prepared.
-pub(crate) fn detach_groups(lists: &[This]) -> Vec<(Vec<crate::list::Detached>, Vec<usize>)> {
+pub(crate) fn split_points(lists: &[This]) -> Vec<usize> {
     if mode() != LIVE || lists.len() < 2 {
-        return vec![crate::list::detach(lists)];
+        return vec![0, lists.len()];
     }
     let p = plan(lists);
     if p.bounds.len() > 2 && protect_readback(lists) {
-        return vec![crate::list::detach(lists)];
+        return vec![0, lists.len()];
     }
     p.bounds
-        .windows(2)
-        .map(|w| crate::list::detach(&lists[w[0]..w[1]]))
-        .collect()
 }

@@ -73,6 +73,28 @@ pub(crate) struct Shader {
     quad: OnceLock<Option<Translated>>,
 }
 
+// Titles often keep a debug entry name in the original container. Limit
+// extraction to a single printable symbol. Hashes remain the stable identity.
+fn compute_symbol(container: &[u8]) -> Option<&str> {
+    container
+        .split(|c| !c.is_ascii_alphanumeric() && *c != b'_')
+        .find(|s| s.starts_with(b"CS_") && (6..=112).contains(&s.len()))
+        .and_then(|s| std::str::from_utf8(s).ok())
+}
+impl Shader {
+    pub(crate) fn compute_symbol(&self) -> Option<&str> {
+        compute_symbol(&self.container)
+    }
+}
+#[test]
+fn compute_marker_excludes_unrelated_binary_data() {
+    assert_eq!(
+        compute_symbol(b"\0DXBC\0CS_Gather_84C1\0foo"),
+        Some("CS_Gather_84C1")
+    );
+    assert_eq!(compute_symbol(b"PS_Gather_CS_wrong"), None);
+}
+
 impl std::fmt::Debug for Shader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} {}", self.stage, self.hash)

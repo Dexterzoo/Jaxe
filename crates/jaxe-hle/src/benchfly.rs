@@ -208,7 +208,16 @@ fn plan() -> Plan {
         settle_s: number("JAXE_DRIVE_SETTLE", 60.0, 0.0, 3600.0) as u64,
         speed: number("JAXE_DRIVE_SPEED", 20.0, 0.1, 200.0),
         step,
-        up: number("JAXE_DRIVE_UP", 6.0, -100.0, 1000.0),
+        up: number(
+            "JAXE_DRIVE_UP",
+            if var("JAXE_STREET_ROUTE").is_some() {
+                1.5
+            } else {
+                6.0
+            },
+            -100.0,
+            1000.0,
+        ),
         taps: var("JAXE_DRIVE_TAPS").is_none_or(|v| v != "0"),
         god: var("JAXE_DRIVE_GOD").is_some_and(|v| v == "1"),
         boot: Duration::from_secs(number("JAXE_DRIVE_BOOT", 600.0, 30.0, 7200.0) as u64),
@@ -432,11 +441,61 @@ fn wait_world(plan: &Plan, log: &TpLog) -> Result<(), String> {
     }
 }
 
+// Absolute, user-recorded coordinates. Require distinct, in-world street
+// waypoints. The existing camera and movement validator runs on every route.
+fn street_points(text: &str) -> Option<Vec<[f32; 3]>> {
+    if text.len() > 64 * 1024 {
+        return None;
+    }
+    let mut points = Vec::new();
+    for line in text
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.starts_with('#'))
+    {
+        let mut it = line.split_ascii_whitespace();
+        let p: [f32; 3] = [
+            it.next()?.parse().ok()?,
+            it.next()?.parse().ok()?,
+            it.next()?.parse().ok()?,
+        ];
+        if it.next().is_some()
+            || !p.iter().all(|n| n.is_finite())
+            || !in_world(p)
+            || points.last().is_some_and(|&a| distance(a, p) < 0.1)
+        {
+            return None;
+        }
+        points.push(p);
+    }
+    ((3..=512).contains(&points.len())).then_some(points)
+}
+
+#[test]
+fn street_route_rejects_repeated_and_invalid_positions() {
+    let valid = ROUTE[..3]
+        .iter()
+        .map(|p| format!("{} {} {}", p[0], p[1], p[2]))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(street_points(&valid).unwrap(), ROUTE[..3]);
+    assert!(street_points(&format!("{valid}\nNaN 1 1")).is_none());
+    assert!(street_points("0 1 2\n0 1 2\n1 2 3").is_none());
+}
+
 fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
     log.say("waiting for shaders before menu input, then for the world");
     wait_world(plan, log)?;
     let custom = var("JAXE_REPLAY_SCENE").as_deref() == Some("1");
-    let points = if custom {
+    let street = var("JAXE_STREET_ROUTE");
+    let points = if let Some(path) = street.as_ref() {
+        let path = Path::new(path);
+        if !path.is_file() || path.metadata().map_err(|e| e.to_string())?.len() > 65536 {
+            return Err("invalid street route file".into());
+        }
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        street_points(&text).ok_or("invalid street waypoints")?
+    } else if custom {
         let path = PathBuf::from(var("JAXE_HISTORY_DIR").ok_or("no history folder")?)
             .join("next-route.txt");
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
@@ -586,7 +645,7 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
             shared.frames.load(Ordering::Relaxed).saturating_sub(1),
             shared.elapsed.get().copied().unwrap_or_default().as_secs_f64(),
             route.length * f64::from(plan.laps),
-            custom,
+            custom || street.is_some(),
         );
     }
     Ok("drive benchmark done".into())
