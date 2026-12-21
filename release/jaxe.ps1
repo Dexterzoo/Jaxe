@@ -1470,7 +1470,8 @@ function Set-ReflectionSettings($game, $s, $low) {
     }
 }
 
-function Get-Launch($hw, $s, [switch]$ForGame) {
+# $Menus says which mod menus Play has put in place. Without it (previews) the selected ones are expected to work.
+function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $s = Resolve-AmdNrQuick $s $hw
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
     if ($s.AmdNrOtterRR -ne 'Off' -or $s.AmdNrRayRegen -ne 'Off') { $c = [ordered]@{}; foreach ($k in @($s.Keys)) { $c[$k] = $s[$k] }; $c.AmdNrOtterRR = 'Off'; $c.AmdNrRayRegen = 'Off'; $s = $c }
@@ -2065,12 +2066,12 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     if ($cpuPolicy -ne 'standard') { $sum += ', CPU balancing ' + $cpuPolicy }
     if ($s.Compile -eq 'Smooth') { $sum += ', smooth compiles' }
     if ($s.DebugMode -eq 'On') { $sum += ', DEBUG MODE (slower)' }
-    # Multiplayer can leave both mod menus out (Start-Game). Explain why Insert/F12 do nothing.
-    if ($s.Multiplayer -eq 'On' -and ($s.ModMenu -eq 'On' -or $s.Kerosene -eq 'On')) { $sum += ', mod menus OFF (multiplayer is on)' }
-    else {
-        if ($s.ModMenu -eq 'On') { $sum += ', mod menu' }
-        if ($s.Kerosene -eq 'On') { $sum += $(if ($s.Mods -eq 'Off') { ', Kerosene OFF (Mods is off)' } else { ', Kerosene' }) }
-    }
+    # Multiplayer needs the rebuilt VISE core for either mod menu (Start-Game). Say why Insert/F12 do nothing.
+    $menuFile = $s.Multiplayer -ne 'On' -or (Test-Path -LiteralPath (Join-Path $Root 'vise-patched\vise_core.dll'))
+    $menuOff = { param($installed)
+        if (!$menuFile) { ' OFF (multiplayer compatibility file is missing)' } elseif ($Menus -and !$installed) { ' OFF (setup failed)' } }
+    if ($s.ModMenu -eq 'On') { $sum += ', mod menu' + (& $menuOff $Menus.Vise) }
+    if ($s.Kerosene -eq 'On') { $sum += ', Kerosene' + $(if ($s.Mods -eq 'Off') { ' OFF (Mods is off)' } else { & $menuOff $Menus.Kerosene }) }
     if ($e.JAXE_ANTILAG2) { $sum += ', Anti-Lag 2' }
     elseif ($s.AntiLag -eq 'On') { $sum += ', Anti-Lag 2 OFF (it works with frame gen Off or FSR 2x only)' }
     # Run benchmark: the unattended drive bench (menus by Enter, one detached camera lap) and the
@@ -4935,7 +4936,8 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     if ($s.Multiplayer -ne 'On') { [void](Set-Sixm $false) }
     # Kerosene loads through the mods folder; tested with multiplayer and the mod menu together (12-11).
     $keroOn = $s.Kerosene -eq 'On' -and $s.Mods -ne 'Off' -and ($s.Multiplayer -ne 'On' -or $viseFixed)
-    if ($keroOn -and -not (Set-Kerosene $true)) { Show-Msg 'Kerosene could not be installed or activated. Close the game and retry Tools > Update Kerosene.' | Out-Null }
+    $keroInstalled = $keroOn -and (Set-Kerosene $true)
+    if ($keroOn -and !$keroInstalled) { Show-Msg 'Kerosene could not be installed or activated. Close the game and retry Tools > Update Kerosene.' | Out-Null }
     if (-not $keroOn) { [void](Set-Kerosene $false) }
     if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with. The game may not start. Check your connection and folder permissions, then retry Tools > Update DirectX." 'OK' 'Warning' | Out-Null }
     if (-not $TuneInput) { Initialize-Cache }
@@ -4951,7 +4953,7 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     # As in Start-Compile, clear the previous child's switches before resolving
     # this launch. Otherwise Set-StreamPolicy sees stale values as overrides.
     Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
-    $l = Get-Launch $hw $s -ForGame:(!$TuneInput -and !$s.Contains('_Bench'))
+    $l = Get-Launch $hw $s -ForGame:(!$TuneInput -and !$s.Contains('_Bench')) -Menus @{ Vise = $viseDeployed; Kerosene = $keroInstalled }
     $l.Env.Remove('JAXE_SAVE_IDENTITIES')
     if ($script:IdentityHome -and !$TuneInput -and !$s.Contains('_Bench') -and !$l.Env.JAXE_DATA_DIR) {
         $l.Env.JAXE_SAVE_IDENTITIES = Get-IdentityList
@@ -5142,7 +5144,7 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
             elseif ($TuneInput -and $_.Name -eq 'JAXE_INPUT_SCRIPT') { "JAXE_INPUT_SCRIPT=$TuneInput" }
             else { Protect-ReportSecrets "$($_.Name)=$($_.Value)" }
         }) +
-        @($(if ($viseOn) { Get-ViseInfo $viseDeployed } elseif ($s.ModMenu -eq 'On') { 'vise: left out (multiplayer is on)' } else { 'vise: off' })) |
+        @($(if ($viseOn) { Get-ViseInfo $viseDeployed } elseif ($s.ModMenu -eq 'On') { 'vise: left out (multiplayer compatibility file is missing)' } else { 'vise: off' })) |
         Set-Content -LiteralPath "$Root\logs\settings-$stamp.txt"
     # Keep snapshots outside the six recent files and the automatic report upload. No GUI means no choice list.
     if ($choices) {
