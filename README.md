@@ -220,13 +220,31 @@ After the first successful base-frame Present and a frame with at least 500 draw
 
 For startup problems, search the run log for `boot stage=`. Times are milliseconds since engine startup. `first_scene` marks the first frame with at least 500 draws. The game may still be loading at that point. **Tools → Open Logs** opens the folder containing `launcher/play-history.csv`. The launcher keeps the latest 20 Play attempts locally, with selected settings, exit code, last observed boot stage, latest FPS sample and hitch counts when available. It excludes this file from Save Logs. Closing the launcher early can leave an entry marked `started`.
 
-With info logging, Jaxe keeps the last eight frame intervals in memory. A **Ctrl + F9** mark, a gap of at least 100 ms or a nonzero base Present result saves that context, the triggering interval and the next three to the run log. Search for `frame trace`. Automatic captures are limited to one every five seconds. Manual marks bypass this limit. Nearby captures share rows. Every hitch still counts.
+With info logging, Jaxe keeps the last eight frame intervals in memory. A **Ctrl + F9** mark, a gap of at least 100 ms, a relative frame spike or a nonzero base Present result saves that context, the triggering interval and the next three to the run log. Search for `frame trace`. Automatic captures are limited to one every five seconds. Manual marks bypass this limit. Nearby captures share rows. Every hitch still counts.
+
+Search the run log for `hitch attribution` or look for `signal=` in the Save Logs timeline. Relative spikes can trigger below 100 ms when a new worst interval is at least 50 ms and exceeds twice the recent median. The strongest measured signal must cover at least half the interval and win outright. Ties and weak signals appear as `unexplained`. CPU preparation, GPU fence waits, pipeline waits, texture residency and Present can overlap. Background storage activity alone cannot establish what blocked the frame.
 
 To disable per-frame collection, set `JAXE_FRAME_TRACE=0` in **System → Diagnostics → Advanced switches** and restart. For a short recording of every frame, set `JAXE_FRAME_TRACE=1`. Continuous logging can produce large files and affect performance. Remove the switch and restart to restore automatic capture. A bounded queue skips records under load and reports the count in `skipped`. The final queued records can be lost at exit.
 
 - Match `frame` and `mark` to the timeline. Compare `interval_us` with CPU preparation (`prepare_us`), GPU fence waits (`gpu_wait_us`) and time in base Present calls (`present_us`). `non_ok` counts base calls that did not return success code zero.
 - `gpu_busy_est_us` estimates activity from the existing card clock when available. A missing value means no estimate. It is not a GPU timestamp measurement.
 - `pipeline_max_us`, `compiled`, `pending` and `shader_misses` show compilation pressure. `storage_us` and `storage_bytes` describe completed storage work. `residency_us` records texture residency waits. Worker time can overlap and span several frames. Compare these signals together without adding them.
+
+**Recovery**
+
+- Keep the launcher open during Play. Three distinct log samples with at least 1,500 draws per frame qualify a local graphics snapshot, even if the game crashes later. This is a rendering heuristic. A failed launch with boot records and no qualifying sample can offer those choices once on the next Play. The launcher checks the engine, title, save profile, GPU and Advanced switches. Tune, benchmarks and multiplayer are excluded. Only the startup and trailing log samples are checked. Recovery uses `settings-recovery.ini` for F10 and the same saves. The next normal Play uses your own settings.
+- Windows save updates retry access and sharing errors up to four times per operation, with 25, 50, 100 and 200 ms delays. Disk-full errors still return immediately.
+- Close the game and compiler. **Tools → Repair Pipelines** checks the lengths and checksums of cached driver blobs. Damaged entries move to adjacent `.damaged` files for rebuilding on demand. Existing backups and unreadable entries are skipped. To preview, run `jaxe repair-pipelines` with the same `JAXE_CACHE_DIR` as Play. Add `--apply` to perform the repair. A driver can still reject an intact blob on load.
+
+**Scheduling experiments**
+
+All three run automatically. To disable one, add its switch below in **System → Diagnostics → Advanced switches** and restart. Remove the switch or set it to `1` to turn it back on. Gameplay performance is unverified.
+
+| Disable with | Default behavior |
+|---|---|
+| `JAXE_PREWARM_WAITS=0` | Keep up to 128 peak graphics pipeline waits of at least 1 ms in `pipelines/graphics-waits-v1.txt`. On the next start, prioritize matching listed pipelines. The order of unranked entries stays stable. Remove the file while the game is closed to reset history. |
+| `JAXE_PIPELINE_INHERIT=0` | Apply the configured `JAXE_WAIT_BOOST` priority while a draw or dispatch waits, including waits that start during compilation. |
+| `JAXE_DSTORAGE_BYPASS=0` | When staging space is full, allow the head of another queue in the same priority class to proceed if it uses no staging. Compare `staging_blocks`, `staging_bypasses` and late status counts in `storage waits`. |
 
 </details>
 
@@ -308,7 +326,7 @@ code. Review it before sharing. Automatic game reports exclude these compiler lo
 | **Game folder rejected** | Select the directory containing `MicrosoftGame.Config` and the executable it names. Check whether there is another folder inside the one you picked. |
 | **Missing DirectX runtime** | Use **Tools → Update DirectX** to check and repair the DirectX 12 Agility SDK in `bin\D3D12\`. |
 | **Lost signal in fullscreen** | Set **System → Window → Borderless (No Signal fix)**. |
-| **Graphics broke after an update** | Close the game. **Tools → Fix Shaders** moves the old cache aside so Jaxe can rebuild it. Expect a longer first launch. |
+| **Graphics broke after an update** | Close the game. Try **Tools → Repair Pipelines** first. **Tools → Fix Shaders** moves the whole cache aside so Jaxe can rebuild it. Expect a longer first launch after a full reset. |
 | **Crashes with add-ons** | Disable the mod menus, multiplayer and **Mods (mods folder)**. Re-enable one at a time to isolate the problem. |
 | **Low FPS or intermittent pauses** | Turn frame generation off and repeat the same route. Compare [F9 readings](#performance-and-stutters) and check **Last session** after exiting. |
 

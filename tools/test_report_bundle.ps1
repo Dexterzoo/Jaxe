@@ -164,6 +164,8 @@ try {
         '2026-12-19T15:00:27.000Z  WARN jaxe_gpu::stall: stall: no successful Present for 20 s (frame 701); private path'
         '2026-12-19T15:00:28.000Z  INFO jaxe_gpu::host: 60.0 fps, 16.7 ms/frame (2.1 ms preparing), 8000 draws/frame'
         '2026-12-19T15:00:29.000Z  INFO jaxe_gpu::host: hitch totals ge100_ms=1 ge500_ms=0'
+        '2026-12-19T15:00:29.100Z  INFO jaxe_gpu::frame_trace: hitch attribution frame=705 interval_us=96539 signal=cpu_prepare strongest_us=70000'
+        '2026-12-19T15:00:29.200Z  INFO jaxe_gpu::frame_trace: hitch attribution frame=900 interval_us=96539 signal=Private strongest_us=70000'
         '2026-12-19T15:00:30.000Z  INFO jaxe_gpu::host: hitch totals ge100_ms=4 ge500_ms=2'
         '2026-12-19T15:00:31.000Z  INFO jaxe_gpu::perflog: perf log: mark mark=3 frame=45 category=Private'
     ) -join "`n"
@@ -194,6 +196,7 @@ try {
                 throw "Incorrect event order or missing context in $timeline"
             }
             if ($timeline -notlike '*>=100 ms 4*>=500 ms 2*category=audio*stall frame=701*no successful Present for 20 s*' -or
+                $timeline -notlike '*hitch frame=705  96539 us  signal=cpu_prepare  strongest=70000 us*' -or
                 $timeline.Contains('boot mapped  +909 ms') -eq $tailOnly -or
                 $timeline -match 'Private|900|ExampleTester|192\.0\.2|synthetic-secret' -or
                 $timeline.Contains('mark #1') -eq $tailOnly -or $timeline.Contains('excerpt') -ne $tailOnly) {

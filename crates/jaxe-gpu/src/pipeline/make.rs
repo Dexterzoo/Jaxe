@@ -720,8 +720,11 @@ pub(crate) fn waiting() -> u64 {
 /// count here, and parallel waits are deliberately not summed.
 static LONGEST_WAIT_US: AtomicU64 = AtomicU64::new(0);
 
-fn note_wait(waited: Duration) {
+fn note_wait(p: &Pending, waited: Duration) {
     LONGEST_WAIT_US.fetch_max(waited.as_micros() as u64, Ordering::Relaxed);
+    if !p.computes() {
+        super::wait_rank::note(&p.key, waited.as_micros() as u64);
+    }
 }
 
 pub(crate) fn take_longest_wait() -> u64 {
@@ -968,6 +971,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         make_here(p);
     } else {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineWait, frame);
+        let _waiter = super::inherit::enter(p, false);
         let (lock, done) = &DONE;
         let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut said = Duration::from_secs(60);
@@ -988,7 +992,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let waited = started.elapsed();
-    note_wait(waited);
+    note_wait(p, waited);
     if waited >= Duration::from_millis(250) {
         tracing::info!(
             frame,
@@ -1273,7 +1277,7 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
         until_made(p, left);
     }
     let elapsed = started.elapsed();
-    note_wait(elapsed);
+    note_wait(p, elapsed);
     let waited = elapsed.min(left);
     {
         let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
@@ -1306,6 +1310,7 @@ static KEPT_MS: AtomicU64 = AtomicU64::new(0);
 /// Waits until `p` is made or `left` has passed.
 fn until_made(p: &Pending, left: Duration) {
     let started = Instant::now();
+    let _waiter = super::inherit::enter(p, false);
     let (lock, done) = &DONE;
     let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
     while p.made.get().is_none() {
@@ -1494,7 +1499,8 @@ fn listed() {
             // the title will need immediately, and on a cold cache they must not wait
             // behind the tens of thousands it never touches.
             let used = super::created::used();
-            let list = super::created::prepare_list(list, &used);
+            let mut list = super::created::prepare_list(list, &used);
+            super::wait_rank::prioritize(&mut list);
             if !used.is_empty() {
                 tracing::info!(
                     used = used.len(),
@@ -1961,6 +1967,7 @@ static CREATED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// waiting in every frame in which pipelines were being made (several runs:
 /// "2504 ms waiting for pipelines" in each such frame).
 fn run_with_frame_budget(
+    p: &Pending,
     spent_lock: &Mutex<(u64, Duration)>,
     budget: Duration,
     frame: u64,
@@ -1981,7 +1988,7 @@ fn run_with_frame_budget(
     let started = Instant::now();
     f(left);
     let elapsed = started.elapsed();
-    note_wait(elapsed);
+    note_wait(p, elapsed);
     let waited = elapsed.min(left);
     {
         let mut spent = spent_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2002,7 +2009,7 @@ fn wait(p: &Pending, frame: u64) {
     // The frame the budget belongs to, and what was waited of it (or is
     // taken by a thread waiting now).
     static SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
-    run_with_frame_budget(&SPENT, WAIT_BUDGET, frame, |left| {
+    run_with_frame_budget(p, &SPENT, WAIT_BUDGET, frame, |left| {
         // (A graphics pipeline takes a driver well under the budget mostly;
         // one made here can take longer, and the frame's budget is spent then.)
         if !p.computes() && claim(p) {
@@ -2018,7 +2025,7 @@ fn wait(p: &Pending, frame: u64) {
 fn wait_budgeted(p: &Pending, frame: u64, budget: Duration) {
     let _zone = jaxe_tracy::zone!("pipeline: budgeted worker wait");
     static SPENT: Mutex<(u64, Duration)> = Mutex::new((u64::MAX, Duration::ZERO));
-    run_with_frame_budget(&SPENT, budget, frame, |left| {
+    run_with_frame_budget(p, &SPENT, budget, frame, |left| {
         until_made(p, left);
     });
 }
@@ -2396,10 +2403,12 @@ fn workers() -> bool {
                                 // the title is waiting for it, so this worker
                                 // runs at normal priority until it is made
                                 // ([`raise_for_waiter`]).
-                                let raised = raise_for_waiter(&p);
+                                let active = super::inherit::enter(&p, true);
+                                let raised = active.is_none() && raise_for_waiter(&p);
                                 let began = Instant::now();
                                 BUSY.fetch_add(1, Ordering::Relaxed);
                                 p.make(Some(&p));
+                                drop(active);
                                 BUSY.fetch_sub(1, Ordering::Relaxed);
                                 if raised {
                                     set_own_priority(false);
@@ -3049,6 +3058,58 @@ mod tests {
             "pixel shader cache (hits, misses) {:?}",
             crate::shader_cache::counts()
         );
+    }
+
+    #[test]
+    fn foreground_wait_changes_the_next_worker_pick_only_when_enabled() {
+        const CHILD: &str = "JAXE_TEST_RANKED_QUEUE";
+        if std::env::var_os(CHILD).is_none() {
+            for value in [None, Some("0"), Some("1")] {
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+                child
+                    .args(["--exact", "pipeline::make::tests::foreground_wait_changes_the_next_worker_pick_only_when_enabled"])
+                    .env(CHILD, if value == Some("0") { "0" } else { "1" })
+                    .env_remove("JAXE_PREWARM_WAITS");
+                if let Some(value) = value {
+                    child.env("JAXE_PREWARM_WAITS", value);
+                }
+                let out = child.output().unwrap();
+                let log = String::from_utf8_lossy(&out.stdout);
+                assert!(out.status.success() && log.contains("1 passed"), "{log}");
+            }
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("jaxe-wait-queue-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        super::super::use_pipeline_cache(dir.clone());
+        let shaders = [b"gfx-1", b"gfx-2"].map(|data| super::super::shader("pixel", data));
+        let mut list = shaders
+            .clone()
+            .map(|shader| super::super::created::Prepared {
+                key: Pending::new(vec![shader.clone()], None).key,
+                shaders: vec![("pixel", shader.hash.clone())],
+                graphics: None,
+            });
+        let enabled = std::env::var(CHILD).unwrap() == "1";
+        let expected = list[usize::from(enabled)].key.clone();
+        let pending = Pending::new(vec![shaders[1].clone()], None);
+        note_wait(&pending, Duration::from_millis(72));
+        super::super::blobs::save_created();
+        super::super::wait_rank::prioritize(&mut list);
+        let mut queue = Queue::new();
+        for item in list {
+            let shader = shaders
+                .iter()
+                .find(|s| s.hash == item.shaders[0].1)
+                .unwrap();
+            let p = Arc::new(Pending::from_listed(vec![shader.clone()], item));
+            assert_eq!(queue.push(&p, QUEUED), Some(true));
+        }
+        let Some(Work::Pipeline(first)) = queue.pop(0) else {
+            panic!("no pipeline work")
+        };
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(first.key(), expected);
     }
 
     #[test]

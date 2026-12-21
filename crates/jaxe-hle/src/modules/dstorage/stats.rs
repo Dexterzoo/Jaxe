@@ -10,6 +10,7 @@
 //! a bounded sample of slow requests alongside the existing status totals.
 
 pub(super) mod slow;
+pub(super) use late::staging_blocked;
 
 /// Where a worker's time goes while it runs a request.
 #[derive(Clone, Copy)]
@@ -329,6 +330,15 @@ mod late {
     static MAX_US: AtomicU64 = AtomicU64::new(0);
     static OVER_100: AtomicU64 = AtomicU64::new(0);
     static OVER_250: AtomicU64 = AtomicU64::new(0);
+    static BLOCKED: AtomicU64 = AtomicU64::new(0);
+    static BYPASSED: AtomicU64 = AtomicU64::new(0);
+
+    pub(crate) fn staging_blocked(bypassed: bool) {
+        BLOCKED.fetch_add(1, Relaxed);
+        if bypassed {
+            BYPASSED.fetch_add(1, Relaxed);
+        }
+    }
     /// Milliseconds since [`start`] of the last summary.
     static LAST_MS: AtomicU64 = AtomicU64::new(0);
 
@@ -359,6 +369,8 @@ mod late {
                 max_ms = MAX_US.swap(0, Relaxed) / 1000,
                 over_100ms = OVER_100.swap(0, Relaxed),
                 over_250ms = OVER_250.swap(0, Relaxed),
+                staging_blocks = BLOCKED.swap(0, Relaxed),
+                staging_bypasses = BYPASSED.swap(0, Relaxed),
                 "storage waits"
             );
             super::slow::report();

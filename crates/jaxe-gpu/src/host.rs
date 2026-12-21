@@ -17912,11 +17912,11 @@ impl Meter {
             self.intervals.push(us);
             hitches::TOTALS.count(us);
             let pipeline = crate::pipeline::take_longest_wait();
-            let gpu = self
+            let (gpu, spike) = self
                 .hitches
                 .frame(us, SUBMISSION_US[1].load(Ordering::Relaxed), pipeline);
             if let Some(trace) = &mut self.trace {
-                trace.record(us, SUBMISSION_US[0].load(Ordering::Relaxed), gpu, pipeline);
+                trace.record(us, SUBMISSION_US[0].load(Ordering::Relaxed), gpu, pipeline, spike);
             }
         } else {
             if let Some(trace) = &mut self.trace {

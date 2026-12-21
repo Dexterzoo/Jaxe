@@ -143,6 +143,7 @@ fn vkd3d_host() -> Option<&'static str> {
 /// Appends the title's creations the list on disk lacks
 /// (`super::created::save`), and says so.
 pub(crate) fn save_created() {
+    super::wait_rank::save();
     super::opening::save_slow();
     match super::created::save() {
         Some(Ok((new, listed))) if new > 0 => {
@@ -444,6 +445,7 @@ fn path_of(dir: &Path, name: &str) -> PathBuf {
 /// An entry's header: [`TAG`], the blob's length (u64, little-endian) and
 /// the first 16 bytes of its blake3 hash; the blob follows.
 const TAG: &[u8; 8] = b"VICBLOB1";
+pub(super) mod repair;
 const HEADER: usize = 8 + 8 + 16;
 
 fn header(blob: &[u8]) -> [u8; HEADER] {
@@ -954,6 +956,7 @@ pub(crate) fn save_soon() {
     }
     let written = COUNTS.written.load(Relaxed);
     if !super::created::waiting()
+        && !super::wait_rank::waiting()
         && !super::opening::slow_waiting()
         && WRITTEN.load(Relaxed) == written
     {

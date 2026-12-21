@@ -1071,11 +1071,14 @@ mod compile;
 mod created;
 mod estimate;
 pub(crate) mod host;
+mod inherit;
 mod make;
 mod offline;
+pub use blobs::repair::{Repair, repair_pipelines};
 pub(crate) use make::take_longest_wait;
 mod opening;
 mod samplers;
+mod wait_rank;
 
 /// Has the blobs' writer append to the lists of the title's creations
 /// (`blobs::save_soon`); called by the host's sweep.

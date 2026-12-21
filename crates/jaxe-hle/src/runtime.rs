@@ -150,7 +150,38 @@ impl Title {
     /// The layer's settings file for the title (`crate::settings`): beside
     /// the saves.
     pub fn settings_file(&self) -> PathBuf {
-        self.storage.with_file_name("settings.ini")
+        // A recovery Play has its own F10 file, with the same storage and
+        // saves. Never import its temporary choices on the next normal Play.
+        let recovery = std::env::var("JAXE_RECOVERY_SESSION").as_deref() == Ok("1");
+        self.storage.with_file_name(if recovery {
+            "settings-recovery.ini"
+        } else {
+            "settings.ini"
+        })
+    }
+}
+
+#[test]
+fn temporary_recovery_changes_only_the_title_settings_file() {
+    const CHILD: &str = "JAXE_TEST_RECOVERY";
+    if let Ok(name) = std::env::var(CHILD) {
+        let mut title = Title::from_manifest("");
+        title.storage = PathBuf::from("sample/storage");
+        assert_eq!(title.saves(), PathBuf::from("sample/saves"));
+        assert_eq!(title.settings_file(), PathBuf::from("sample").join(name));
+        return;
+    }
+    for (flag, name) in [("1", "settings-recovery.ini"), ("0", "settings.ini")] {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "runtime::temporary_recovery_changes_only_the_title_settings_file",
+            ])
+            .env(CHILD, name)
+            .env("JAXE_RECOVERY_SESSION", flag)
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 }
 

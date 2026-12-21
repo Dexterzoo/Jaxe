@@ -12,6 +12,7 @@ $functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
     'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets','Set-StoryQuicksave','Read-ViseMenuProfile'
 $functions += 'Get-FlickerPlan','Set-FlickerPlan','Get-ViseInfo','Get-ViseMenuKey','Get-Sha256','Write-PlayHistory'
+$functions += 'Get-PlayRecovery','Complete-PlayRecovery','Save-PlayRecovery'
 foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true)) {
     . ([scriptblock]::Create($fn.Extent.Text))
 }
@@ -412,6 +413,47 @@ try {
     $readings = [Collections.Queue]::new(@(65,55))
     $report = Invoke-Tune $Tune
     if ($report -notmatch '65 fps' -or $s.FrameRate -ne '90') { throw 'Missing command-line result' }
+    # Drive real Play -> history -> next Play. Only the child process is mocked.
+    $NoGui = $false
+    $ExeMain = $Exe
+    $TitleId = 'AABBCCDD'
+    $s.GameDir = $Root
+    $s.Multiplayer = 'Off'
+    $s.Extra = 'JAXE_DS_TRIGGERS=0;JAXE_RADEON_LIGHTING=0'
+    $choices.FrameRate = @('30','60')
+    $s.FrameRate = '30'
+    $boxes = @{FrameRate='30'}
+    [void][IO.Directory]::CreateDirectory($Bin)
+    [IO.File]::WriteAllText($Exe,'test engine')
+    [IO.File]::WriteAllText("$Root\$GameExeName",'test title')
+    $session = Start-Game $s $hw
+    if (!$session.JaxeRecovery) { throw 'Play did not track the configuration' }
+    $boot = '2026-12-19T15:00:00.000Z  INFO jaxe_gpu::session: boot stage=title elapsed_ms=400'
+    $frames = @(1..3 | ForEach-Object { "2026-12-19T15:00:0$_.000Z  INFO jaxe_gpu::host: 30.0 fps, 33.3 ms/frame (test), 7000 draws/frame" })
+    [IO.File]::WriteAllLines($session.JaxeRunLog, [string[]](@($boot) + $frames))
+    Write-PlayHistory $session.JaxeRunLog 'exited' $null 1 $session.JaxeRecovery
+    if (![IO.File]::Exists($session.JaxeRecovery.Path)) { throw 'Sustained gameplay was lost on a later crash' }
+    if ([IO.File]::ReadAllText($session.JaxeRecovery.Path) -match 'JAXE_|GameDir|TesterKey') { throw 'Unsafe recovery snapshot' }
+    $boxes.FrameRate = $s.FrameRate = '60'
+    $failed = Start-Game $s $hw
+    [IO.File]::WriteAllLines($failed.JaxeRunLog,[string[]]@($boot,($frames[0] -replace '7000','12')))
+    Write-PlayHistory $failed.JaxeRunLog 'exited' $null 1 $failed.JaxeRecovery
+    $before = [IO.File]::ReadAllText("$dir\settings.ini")
+    $iniBefore = [IO.File]::ReadAllText($Ini)
+    $hash = (Get-FileHash -LiteralPath $Exe).Hash
+    $TitleId = 'DEADBEEF'
+    if ((Get-PlayRecovery $s $hw $hash).Good) { throw 'Profile mismatch reused recovery' }
+    $TitleId = 'AABBCCDD'
+    if ((Get-PlayRecovery $s $hw ('F'*64)).Good) { throw 'Build mismatch reused recovery' }
+    $retry = Start-Game $s $hw
+    if ($env:JAXE_RECOVERY_SESSION -ne '1' -or 'game: frame_rate = 30' -notin $runs[-1] -or
+        [IO.File]::ReadAllText("$dir\settings-recovery.ini") -notmatch 'frame_rate = 30' -or
+        $s.FrameRate -ne '60' -or [IO.File]::ReadAllText("$dir\settings.ini") -cne $before -or
+        [IO.File]::ReadAllText($Ini) -cne $iniBefore) { throw 'Recovery failed to isolate the working settings' }
+    Complete-PlayRecovery $retry.JaxeRecovery $boot 1
+    $normal = Start-Game $s $hw
+    if ($env:JAXE_RECOVERY_SESSION -or 'game: frame_rate = 60' -notin $runs[-1]) { throw 'Recovery loop' }
+    'PASS Play recovery stays isolated across failure, build and profile changes'
     'Auto Tune checks passed'
 } finally {
     $env:TEMP = $oldTemp

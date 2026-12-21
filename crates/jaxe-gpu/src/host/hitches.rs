@@ -51,7 +51,8 @@ impl Tracker {
         self.gpu_before = gpu;
     }
 
-    pub(super) fn frame(&mut self, us: u32, gpu: u64, pipeline_max_us: u64) -> u64 {
+    pub(super) fn frame(&mut self, us: u32, gpu: u64, pipeline_max_us: u64) -> (u64, bool) {
+        let mut spike = false;
         let gpu_wait_us = gpu.saturating_sub(self.gpu_before) + std::mem::take(&mut self.gpu_carry);
         self.gpu_before = gpu;
         // Only sort the fixed window for a candidate. Steady low FPS should
@@ -64,6 +65,7 @@ impl Tracker {
             let (_, &mut median_us, _) =
                 history[..self.filled].select_nth_unstable(self.filled / 2);
             if us > median_us.saturating_mul(2) {
+                spike = true;
                 self.worst = Some(Hitch {
                     frame: crate::frame::current(),
                     interval_us: us,
@@ -76,7 +78,7 @@ impl Tracker {
         self.history[self.next] = us;
         self.next = (self.next + 1) % self.history.len();
         self.filled = (self.filled + 1).min(self.history.len());
-        gpu_wait_us
+        (gpu_wait_us, spike)
     }
 
     /// The frame meter just reset the GPU counter. Carry any time added
@@ -179,6 +181,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn relative_spike_captures_the_96ms_interval_with_attribution() {
+        use super::super::{Meter, SUBMISSION_US};
+        const CHILD: &str = "JAXE_TEST_SPIKE_ATTRIBUTION";
+        if std::env::var_os(CHILD).is_some() {
+            jaxe_core::logging::init();
+            let mut meter = Meter::new();
+            let hwnd = windows::Win32::Foundation::HWND::default();
+            meter.frame(hwnd);
+            for _ in 0..15 {
+                meter.presented = Some(Instant::now() - Duration::from_millis(16));
+                meter.frame(hwnd);
+            }
+            SUBMISSION_US[0].fetch_add(70_000, Relaxed);
+            meter.presented = Some(Instant::now() - Duration::from_micros(96_539));
+            meter.frame(hwnd);
+            meter.trace.take().unwrap().drain();
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "--nocapture",
+                "host::hitches::tests::relative_spike_captures_the_96ms_interval_with_attribution",
+            ])
+            .env(CHILD, "1")
+            .env("JAXE_LOG", "info,jaxe_gpu::overlay=warn")
+            .env("JAXE_FRAME_TRACE", "auto")
+            .env("JAXE_PERF_LOG", "0")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        assert_eq!(log.matches("frame trace frame=").count(), 9, "{log}");
+        assert!(
+            log.contains("hitch attribution") && log.contains("signal=cpu_prepare"),
+            "{log}"
+        );
     }
 
     #[test]
