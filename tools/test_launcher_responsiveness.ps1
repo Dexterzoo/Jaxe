@@ -299,7 +299,54 @@ try {
                 $zip.Entries.Name -notcontains 'current.jaxe.ini') 'Only logs and settings from the deferred session'
         } finally { $zip.Dispose() }
     } finally { Remove-Item -LiteralPath $archive -Force }
-    'WPF startup, settings, search, profiles, asynchronous reads and navigation passed'
+    # A child process stands in for the compiler. It reports progress, then waits for this test to end it.
+    [IO.File]::WriteAllText("$Bin\jaxe.exe", 'engine')
+    [IO.File]::WriteAllText("$fixture\compiler.ps1", @'
+[IO.File]::WriteAllText("$PSScriptRoot\compiler-opt.txt", "$env:JAXE_PROBE_OPT")
+[Console]::WriteLine('precompile: Preparing shaders 1 / 4  25% | Preparing pipelines 0 / 9  0%')
+$end = [DateTime]::UtcNow.AddSeconds(20)
+while (![IO.File]::Exists("$PSScriptRoot\compiler-exit.txt") -and [DateTime]::UtcNow -lt $end) { Start-Sleep -Milliseconds 50 }
+exit [int][IO.File]::ReadAllText("$PSScriptRoot\compiler-exit.txt")
+'@)
+    & {
+        function Get-Process {}
+        function Use-Engine {}
+        function Initialize-Cache {}
+        function Show-Msg($text) { $script:compileMessage = $text }
+        function Start-Process($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle, $RedirectStandardOutput, $RedirectStandardError, [switch]$PassThru) {
+            Microsoft.PowerShell.Management\Start-Process -FilePath powershell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$fixture\compiler.ps1`"" -PassThru -WindowStyle Hidden -RedirectStandardOutput $RedirectStandardOutput -RedirectStandardError $RedirectStandardError
+        }
+        Initialize-SettingRow $script:uiRows.ShaderOptimizer
+        $compileTool = @($script:compileTools)[0]
+        foreach ($exit in 0, 5) {
+            [IO.File]::Delete("$fixture\compiler-exit.txt")
+            $s.ShaderOptimizer = 'Auto'; Set-Val 'ShaderOptimizer'
+            $script:compileSeen = $null; $script:compileMessage = ''
+            $probe = New-Object Windows.Threading.DispatcherTimer
+            $probe.Interval = [TimeSpan]::FromMilliseconds(50)
+            $probe.Add_Tick({
+                if ($script:compileSeen -or $uiCompileSub.Text -notmatch '1 / 4') { return }
+                $seen = @{ Bar=$uiCompileBar.Visibility; Overlay=$uiBusy.Visibility; Play=$uiPlayBtn.IsEnabled; Tool=$compileTool.IsEnabled
+                    Browse=$gb.IsEnabled; Part=$uiCompileDone.Width.Value; Row=$boxes.ShaderOptimizer.IsEnabled }
+                $boxes.ShaderOptimizer.SelectedIndex = 1
+                $seen.Edited = $s.ShaderOptimizer
+                $seen.Job = Invoke-Background { 'ran' } @() 5
+                $seen.StillLocked = $script:bgBusy -and !$uiPlayBtn.IsEnabled
+                $script:compileSeen = $seen
+                [IO.File]::WriteAllText("$fixture\compiler-exit.txt", "$exit")
+            })
+            $probe.Start()
+            try { Start-Compile } finally { $probe.Stop() }
+            $seen = $script:compileSeen
+            Assert-Ui ($seen -and $seen.Bar -eq 'Visible' -and $seen.Overlay -eq 'Collapsed' -and $seen.Part -eq 0.25) 'Compile progress must not cover the settings'
+            Assert-Ui (!$seen.Play -and !$seen.Tool -and !$seen.Browse -and !$seen.Job -and $seen.StillLocked) 'Play, tools and downloads must wait for the compiler'
+            Assert-Ui ($seen.Row -and $seen.Edited -eq 'Original' -and $s.ShaderOptimizer -eq 'Original') 'Settings must accept edits during a compile'
+            Assert-Ui ([IO.File]::ReadAllText("$fixture\compiler-opt.txt") -eq 'auto') 'The compiler must keep the switches it started with'
+            Assert-Ui ($uiPlayBtn.IsEnabled -and $compileTool.IsEnabled -and $gb.IsEnabled -and !$script:bgBusy -and $uiCompileBar.Visibility -eq 'Collapsed') "Controls stuck after exit code $exit"
+            Assert-Ui ($script:compileMessage -and ($exit -eq 0 -or $script:compileMessage -match 'code 5')) "No result shown for exit code $exit"
+        }
+    }
+    'WPF startup, settings, search, profiles, asynchronous reads, navigation and edits during a compile passed'
 } finally {
     $env:LOCALAPPDATA = $originalLocal
     if ([IO.Path]::GetDirectoryName($fixture) -eq $env:TEMP.TrimEnd('\') -and [IO.Path]::GetFileName($fixture) -match '^jaxe-ui-[a-f0-9]{32}$') {
