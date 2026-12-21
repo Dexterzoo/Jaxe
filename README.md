@@ -205,6 +205,8 @@ To join a server, enable both **Mods → Mods (mods folder)** and **Mods → Mul
 
 ## Performance and stutters
 
+The current engine applies [Radeon streaming, frame pacing and CPU compatibility changes](docs/radeon-streaming.md) automatically. The standard drive ignores Play mods and checks that the viewport follows the route before using its result for CPU tuning.
+
 Starting with the overlay hidden, press **F9** once for the full panel, twice for the compact panel, three times for a single line and four times for just FPS on a transparent background. A fifth press hides the overlay.
 
 The strip shows readings such as `60 FPS  16.7 ms  CPU  32%  GPU  97%`. **CPU** is the game's share of all logical processors. Choose **F10 → HUD → F9 panel → strip** to go straight to it. Toggle **Frame rate**, **CPU** and **GPU load** independently. With frame generation active, **GAME** is the rendered rate and **OUT** includes generated frames. Milliseconds always refer to game frames.
