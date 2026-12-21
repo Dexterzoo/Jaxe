@@ -18129,6 +18129,28 @@ function Set-GameRunningLook([bool]$on) {
         $script:uiWin.Title = "jaxe+ $Version".Trim()
     }
 }
+# Each game start leaves run-<time>.log, run-<time>.log.err, settings-<time>.txt and launcher\launcher-<time>.jaxe.ini,
+# and nothing removed them (a few hundred MB within weeks). Keep the newest $keep starts and remove the older ones'
+# files together; anything else in logs\ stays. A file still in use (a running game) is left for the next start.
+function Remove-OldRunLogs([int]$keep = 30) {
+    $logs = Join-Path $Root 'logs'
+    if (-not (Test-Path -LiteralPath $logs)) { return }
+    $byStamp = @{}
+    $sets = @(@($logs, '^(run|settings)-(\d{8}-\d{6})\.(log|log\.err|txt)$', 2), @((Join-Path $logs 'launcher'), '^launcher-(\d{8}-\d{6})\.jaxe\.ini$', 1))
+    foreach ($set in $sets) {
+        if (-not (Test-Path -LiteralPath $set[0])) { continue }
+        foreach ($f in [IO.Directory]::GetFiles($set[0])) {
+            $m = [regex]::Match([IO.Path]::GetFileName($f), $set[1])
+            if (!$m.Success) { continue }
+            $stamp = $m.Groups[$set[2]].Value
+            if (!$byStamp.ContainsKey($stamp)) { $byStamp[$stamp] = New-Object Collections.ArrayList }
+            [void]$byStamp[$stamp].Add($f)
+        }
+    }
+    foreach ($stamp in @($byStamp.Keys | Sort-Object -Descending | Select-Object -Skip $keep)) {
+        foreach ($f in $byStamp[$stamp]) { try { [IO.File]::Delete($f) } catch { Write-Verbose $_ } }
+    }
+}
 function Update-GameRunning {
     # The game is a jaxe.exe started as "run <the game's exe> --execute"; a
     # shader compile is the same exe started as "precompile" (the one this
@@ -19079,6 +19101,8 @@ Sync-UiScale
 Update-Status $true
 $script:uiReadyForMsg = $true
 $script:padTimer.Start()
+# Old game logs go once the window is up and idle, so the start is not slowed.
+[void]$script:uiWin.Dispatcher.BeginInvoke([Action]{ try { Remove-OldRunLogs } catch { Write-Verbose $_ } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
 $script:uiWin.Show()
 [void]$script:uiApp.Run()
 [Environment]::Exit(0)
