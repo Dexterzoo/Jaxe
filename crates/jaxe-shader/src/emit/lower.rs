@@ -2880,7 +2880,7 @@ pub fn set_host_rdna2(on: bool) {
     HOST_RDNA2.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn host_is_rdna2() -> bool {
+pub(super) fn host_is_rdna2() -> bool {
     #[cfg(test)]
     if let Some(rdna2) = TEST_HOST_RDNA2.get() {
         return rdna2;
@@ -2924,9 +2924,19 @@ pub fn heap_first_lane() -> bool {
 // cards sharing that slot can select an incompatible view and fault (#149).
 const DECAL: u64 = 0x3e28_ebd6_128b_d351;
 const RDNA2_HEAP_PROGRAMS: &[u64] = &[DECAL, 0x3e7c_51f5_a390_d0f0];
+// #489: both shadow mask dispatches around the stop. Keep their dynamic
+// descriptors per thread, as for #149. Never use pixel helper ops in compute.
+const RX6000_HEAP_PROGRAMS: &[u64] = &[
+    DECAL,
+    0x3e7c_51f5_a390_d0f0,
+    0x0a5e_cfee_6b79_e13b,
+    0x5cf0_0dc3_9042_edaf,
+];
 
 fn default_heap_programs() -> &'static [u64] {
-    if host_is_amd_vendor() && host_is_rdna2() {
+    if super::rx6000_live_lanes() {
+        RX6000_HEAP_PROGRAMS
+    } else if host_is_amd_vendor() && host_is_rdna2() {
         RDNA2_HEAP_PROGRAMS
     } else {
         &[]
@@ -3599,6 +3609,12 @@ impl<'a> Lower<'a> {
         let p = x.p;
         let phi_at = &inputs.phi_at;
         let mut s = Shader::new(x.native.stage == HwStage::Ps);
+        if s.pixel {
+            s.live_lanes = super::live_lanes::LiveLanes::for_pixel(
+                x.st.helper_exits.is_some(),
+                super::by_hash::current_hash(),
+            );
+        }
         s.inputs = x.inputs.clone();
         if s.pixel {
             omit_texcoords(&mut s.inputs, x.unused_texcoords);
@@ -4890,6 +4906,9 @@ impl<'a> Lower<'a> {
             self.mode16 = self.round16[b];
             while i < p.blocks[b].insts.len() {
                 self.inst(b, i)?;
+                if let Some(&v) = self.x.st.helper_exits.as_ref().and_then(|m| m.get(&(b, i))) {
+                    self.retire_helpers(v).map_err(|why| unsupported(p.blocks[b].offset, why))?;
+                }
                 self.mode16 = round16_after(&p.blocks[b].insts[i], self.mode16);
                 if let Some(end) = self.sections.get(&b).and_then(|s| s.get(&i)).map(|s| s.end) {
                     self.close_span();
@@ -4948,7 +4967,7 @@ impl<'a> Lower<'a> {
         let wave_size = self.s.wave_size;
         let dxil = {
             let _zone = jaxe_tracy::zone!("shader: write DXIL");
-            self.s.finish()
+            self.s.try_finish().ok_or_else(|| unsupported(0, "unsafe optimized discard mask"))?
         };
         Ok(Lowered {
             wave_size,
@@ -8278,8 +8297,8 @@ impl<'a> Lower<'a> {
             .s
             .op(c, "isHelperLane.i1", Attr::ReadOnly, self.s.t.i1, 221, &[]);
         let not_helper = self.s.m.bin(c, Bin::Xor, helper, t);
-        let own = self.s.m.bin(c, Bin::And, own, not_helper);
-        let own = self.s.m.cast(c, Cast::ZExt, own, self.s.t.i32);
+        let alive = self.s.m.bin(c, Bin::And, own, not_helper);
+        let own = self.s.m.cast(c, Cast::ZExt, alive, self.s.t.i32);
         let mut any = own;
         for n in 0..4 {
             let kn = self.s.m.i32(n);
@@ -8295,9 +8314,32 @@ impl<'a> Lower<'a> {
         }
         let z = self.s.m.i32(0);
         let q = self.s.m.cmp(c, pred::NE, any, z);
+        // Sacirema d21b919. Read the entire quad first. Demote dead lanes
+        // before any further wave operations, retaining their derivatives.
+        if self.x.st.helper_exits.is_some() {
+            let dead = self.s.m.bin(c, Bin::Xor, alive, t);
+            self.s.op(c, "discard", Attr::NoUnwind, self.s.t.void, 82, &[dead]);
+        }
         LIVE_QUADS.with(|n| n.set([n.get()[0] + 1, n.get()[1]]));
         self.quad_live.insert(v, q);
         Ok(q)
+    }
+
+    fn retire_helpers(&mut self, value: Value) -> Result<(), Why> {
+        if !self.quad_live.contains_key(&value) && !self.quad_live_on.contains(&value) {
+            return Ok(());
+        }
+        let mask = self.x.st.masks[&value];
+        self.close_span();
+        let live = self.boolean(mask, self.cur)?;
+        let leave = self.s.m.new_block();
+        let next = self.s.m.new_block();
+        let yes = self.s.m.bool(true);
+        self.s.m.terminate(self.cur, Term::CondBr(live, next, leave));
+        self.s.op(leave, "discard", Attr::NoUnwind, self.s.t.void, 82, &[yes]);
+        self.s.m.terminate(leave, Term::Ret);
+        self.cur = next;
+        Ok(())
     }
 
     /// [from jaxe/main 9d5ce7a8] `v_readfirstlane_b32`'s result `first` of `own` in a pixel

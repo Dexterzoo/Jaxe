@@ -55,22 +55,7 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.20.1/emit/bitcode/tree.rs.txt"),
         upstream_fnv: 0x048e83602944f66f,
     },
-    Kept {
-        path: "emit/shader.rs",
-        ours: 0x3feafb25316ca043,
-        upstream: include_str!("../key-sources/v2026.12.20.1/emit/shader.rs.txt"),
-        upstream_fnv: 0x5c154e4c44724f17,
-    },
-    // RET-B's compute and vertex shaders are private, memory-only alternatives.
-    // Extending their input allowlist does not change ordinary translations.
-    // Removing the probe adapter re-export leaves the global key unchanged.
-    // The new Auto selection is keyed by the probe's own rule.
-    Kept {
-        path: "emit/mod.rs",
-        ours: 0x486dd037e6e0a907,
-        upstream: include_str!("../key-sources/v2026.12.19.2/emit/mod.rs.txt"),
-        upstream_fnv: 0xa61776a1f8d479af,
-    },
+    // The RX 6000 guard changes emit/mod.rs and emit/shader.rs. Key both directly.
     Kept {
         path: "emit/bitcode/pairs.rs",
         ours: 0x4ec22beaaec11e20,

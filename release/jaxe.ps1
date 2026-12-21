@@ -1697,6 +1697,12 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # (crash fix off: none). On = every AMD card (for those crashes).
     if ($s.CrashFix -eq 'On (all AMD cards)' -or ($s.CrashFix -eq 'Auto' -and $hw.Gen -eq 'RDNA2')) { $e.JAXE_HEAP_FIRST_LANE = 1; $e.JAXE_MESH_COUNTS = 'exact' }
     elseif ($s.CrashFix -eq 'Off') { $e.JAXE_HEAP_FIRST_LANE = 0 }
+    # Apply the same translation policy to shader preparation and Play.
+    # The separate RX 6000 executable predates these guards.
+    if (!$oldEngine -and $hw.Gen -eq 'RDNA2' -and $hw.IsAMD -and
+        $s.CrashFix -in 'Auto','On (all AMD cards)') {
+        $e.JAXE_RX6000_LIVE_LANES = 1
+    }
 
     if ($s.MeshGuard -eq 'On' -or ($s.MeshGuard -eq 'Auto' -and (Test-MeshGuardGpu $hw))) {
         $e.JAXE_GUARD_MESH_INDIRECT = 1

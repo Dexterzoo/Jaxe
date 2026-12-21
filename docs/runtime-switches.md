@@ -451,6 +451,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_RT_POSITIONS_MB` | [rt.rs](../crates/jaxe-gpu/src/rt.rs) |
 | `JAXE_RT_WHOLE` | [sparse.rs](../crates/jaxe-gpu/src/sparse.rs) |
 | `JAXE_RX6000_AUTO` | [rx6000.rs](../crates/jaxe-gpu/src/cardmem/rx6000.rs) |
+| `JAXE_RX6000_LIVE_LANES` | [shader_cache.rs](../crates/jaxe-gpu/src/shader_cache.rs), [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_SAMPLER_FEEDBACK` | [frame_work.rs](../crates/jaxe-gpu/src/frame_work.rs) |
 | `JAXE_SAVE_IDENTITIES` | [menu.rs](../crates/jaxe-hle/src/settings/menu.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_SCREENSHOTS` | [screenshot.rs](../crates/jaxe-gpu/src/screenshot.rs) |
@@ -526,8 +527,12 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_TEST_RECOVERY` | [runtime.rs](../crates/jaxe-hle/src/runtime.rs) |
 | `JAXE_TEST_RETICLE_CACHE` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs) |
 | `JAXE_TEST_ROAD_CHILD` | [road.rs](../crates/jaxe-shader/tests/road.rs) |
+| `JAXE_TEST_RX6000_CACHE` | [shader_cache.rs](../crates/jaxe-gpu/src/shader_cache.rs) |
+| `JAXE_TEST_RX6000_CARD` | [shader_cache.rs](../crates/jaxe-gpu/src/shader_cache.rs) |
+| `JAXE_TEST_RX6000_HIT` | [shader_cache.rs](../crates/jaxe-gpu/src/shader_cache.rs) |
+| `JAXE_TEST_RX6000_PIXEL` | [shader_cache.rs](../crates/jaxe-gpu/src/shader_cache.rs) |
 | `JAXE_TEST_RX6700XT` | [rx6000.rs](../crates/jaxe-gpu/src/cardmem/rx6000.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_TEST_SHADER_CACHE` | [amd_lod.rs](../crates/jaxe-shader/tests/amd_lod.rs), [mesh_outputs.rs](../crates/jaxe-shader/tests/mesh_outputs.rs), [rdna2_heap.rs](../crates/jaxe-shader/tests/rdna2_heap.rs) |
+| `JAXE_TEST_SHADER_CACHE` | [amd_lod.rs](../crates/jaxe-shader/tests/amd_lod.rs), [mesh_outputs.rs](../crates/jaxe-shader/tests/mesh_outputs.rs), [rdna2_heap.rs](../crates/jaxe-shader/tests/rdna2_heap.rs), [rx6000_live.rs](../crates/jaxe-shader/tests/rx6000_live.rs) |
 | `JAXE_TEST_SHADER_PACK` | [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs) |
 | `JAXE_TEST_SPIKE_ATTRIBUTION` | [hitches.rs](../crates/jaxe-gpu/src/host/hitches.rs) |
 | `JAXE_TEST_STREAM_BURSTS` | [stage.rs](../crates/jaxe-gpu/src/descriptor/stage.rs) |

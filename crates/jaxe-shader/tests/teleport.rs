@@ -95,12 +95,20 @@ fn teleport_mesh_bounds() {
                 assert_eq!(limits(", 256"), 4);
                 assert_eq!(before.contains("@dx.op.atomicBinOp.i32"), instrumented);
                 if instrumented {
-                    assert!(
-                        before
-                            .lines()
-                            .any(|line| line.contains("@dx.op.atomicBinOp.i32")
-                                && line.contains("i32 0, i32 12,"))
-                    );
+                    // The raw-buffer offset clamp may survive clean-up. Follow
+                    // its result to the atomic instead of requiring a literal.
+                    assert!(before.lines().any(|line| {
+                        if !line.contains("@dx.op.atomicBinOp.i32") {
+                            return false;
+                        }
+                        let Some((_, args)) = line.split_once("i32 0, i32 ") else {
+                            return false;
+                        };
+                        let offset = args.split(',').next().unwrap();
+                        offset == "12" || (offset.starts_with('%') && before.contains(&format!(
+                            "{offset} = call i32 @dx.op.binary.i32(i32 40, i32 12, i32 2147483584)"
+                        )))
+                    }));
                 }
             }
             let args = after.split_once(')').unwrap().0;

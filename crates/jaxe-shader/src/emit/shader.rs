@@ -315,6 +315,7 @@ pub(crate) struct Shader {
     lds: Option<V>,
     main: V,
     pub entry: usize,
+    pub(super) live_lanes: Option<super::live_lanes::LiveLanes>,
 }
 
 impl Shader {
@@ -407,6 +408,7 @@ impl Shader {
             lds: None,
             main,
             entry,
+            live_lanes: None,
         }
     }
 
@@ -465,6 +467,9 @@ impl Shader {
         opcode: u32,
         args: &[V],
     ) -> V {
+        if opcode == 82 && let Some(lanes) = self.live_lanes.as_mut() {
+            lanes.invalidate();
+        }
         // A buffer offset or element index stays below 2 GiB of bytes.
         // Offsets the title computes from data wrap to near 2^32 (a record
         // before the first, `(x - 1) * stride`); the console reads zeros
@@ -747,15 +752,11 @@ impl Shader {
             && !super::lower::in_lane_pairs()
         {
             self.flags |= flags::WAVE_OPS;
-            let i32t = self.t.i32;
-            self.op(
-                block,
-                "waveReadLaneFirst.i32",
-                Attr::NoUnwind,
-                i32t,
-                118,
-                &[index],
-            )
+            if self.live_lanes.is_some() {
+                self.live_heap_index(block, index, sampler)
+            } else {
+                self.op(block, "waveReadLaneFirst.i32", Attr::NoUnwind, self.t.i32, 118, &[index])
+            }
         } else {
             index
         };
@@ -896,7 +897,11 @@ impl Shader {
     }
 
     /// The finished container.
-    pub fn finish(mut self) -> Vec<u8> {
+    pub fn finish(self) -> Vec<u8> {
+        self.try_finish().expect("unguarded shader")
+    }
+
+    pub(super) fn try_finish(mut self) -> Option<Vec<u8>> {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
         self.fix_user_data_size(ud_size);
         // (`JAXE_UNIFORM_LOADS`: before the clean-up, which takes away the
@@ -965,6 +970,11 @@ impl Shader {
                     self.flags &= !flag;
                 }
             }
+        }
+        // Check the optimized body, not the pre-optimization declarations.
+        // Keep the original program when the optimized mask would drop all lanes.
+        if self.live_lanes.as_ref().is_some_and(|l| l.alpha) && !self.m.usable_discards() {
+            return None;
         }
         let mut resources = None;
         let mut bindings = Vec::new();
@@ -1372,7 +1382,7 @@ impl Shader {
             parts.push((b"PSG1", &psg1));
         }
         parts.extend([(b"PSV0", &psv0[..]), (b"HASH", &hash), (b"DXIL", &dxil)]);
-        container::build(&parts)
+        Some(container::build(&parts))
     }
 
     /// The user-data buffer's annotation carries its size, known only now.

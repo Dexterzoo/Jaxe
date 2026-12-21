@@ -328,6 +328,25 @@ pub(crate) struct Module {
 }
 
 impl Module {
+    /// An optimized live-quad form must still have a real discard and
+    /// must never demote every lane unconditionally on entry. The latter
+    /// also leaves stale native-16 flags on three known pixel programs.
+    pub(super) fn usable_discards(&self) -> bool {
+        let mut found = false;
+        for (b, block) in self.blocks.iter().enumerate() {
+            for &id in &block.body {
+                let Op::Call(f, args) = &self.insts[id as usize].op else { continue };
+                if self.funcs[*f as usize].name != "dx.op.discard" { continue; }
+                if let V::Const(k) = args[1] {
+                    if self.consts[k as usize].1 == Const::Int(0) { continue; }
+                    if b == 0 { return false; }
+                }
+                found = true;
+            }
+        }
+        found
+    }
+
     fn ty(&mut self, def: TypeDef) -> Ty {
         if let Some(&t) = self.type_ids.get(&def) {
             return Ty(t);

@@ -303,8 +303,7 @@ impl Shader {
                 tracing::debug!(
                     hash = %self.hash,
                     error = %e,
-                    "killed lanes: leave at the kill in this program, which does not translate with them going on \
-                     with their quad"
+                    "pixel shader: selected fallback after live-quad translation failed"
                 );
             }
             #[cfg(feature = "diagnostics")]

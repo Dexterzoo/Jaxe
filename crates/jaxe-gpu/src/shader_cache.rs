@@ -106,16 +106,42 @@ fn before_road_test(source: &str) -> Option<String> {
 }
 
 #[test]
-fn legacy_identity_only_removes_the_verified_test_entry() {
+fn legacy_road_identity_rejects_live_lane_translations() {
     let source = include_str!("../../jaxe-shader/src/lib.rs");
-    let old = before_road_test(source).unwrap();
-    let (production, tests) = source
-        .split_once("#[cfg(test)]\nmod switches_tests")
-        .unwrap();
-    assert!(old.starts_with(production));
-    assert!(tests.contains("\"JAXE_ROAD_GRADIENTS\""));
-    assert!(!old.contains("\"JAXE_ROAD_GRADIENTS\""));
+    // d04b252 was eligible for a test-only identity adjustment. The
+    // translator now has a new production input. Never refresh the old
+    // fingerprint to make migration accept this revision.
+    assert!(source.contains("\"JAXE_RX6000_LIVE_LANES\""));
+    assert!(before_road_test(source).is_none());
     assert!(before_road_test(&format!("{source} ")).is_none());
+}
+
+// Run in a fresh process for each mode, sharing only a disposable cache.
+#[test]
+#[ignore = "requires D3D12 and a private RX 6000 cache fixture, see release/RX6000.md"]
+fn live_lane_cache_hit_matches_fresh_translation() {
+    use jaxe_shader::emit;
+    let input = std::fs::read(std::env::var_os("JAXE_TEST_RX6000_PIXEL").unwrap()).unwrap();
+    assert!(blake3::hash(&input).to_hex().starts_with("f1406e86aae17e7e"));
+    // The first limit probe initializes the real adapter. Set the test
+    // identity afterwards so that probing cannot silently overwrite it.
+    crate::descriptor::host::probe_view_limit();
+    emit::set_host_amd(true);
+    emit::set_host_rdna(true);
+    emit::set_host_rdna2(true);
+    emit::set_host_max_wave(64);
+    emit::set_host_native_16bit(true);
+    let card = std::env::var("JAXE_TEST_RX6000_CARD").unwrap() == "1";
+    emit::set_host_rx6000(card);
+    use_shader_cache(std::env::var_os("JAXE_TEST_RX6000_CACHE").unwrap().into());
+    let shader = host_shader(&input).unwrap();
+    let enabled = std::env::var("JAXE_RX6000_LIVE_LANES").unwrap() == "1";
+    assert_eq!(emit::guard_pixel_lanes(), enabled && card);
+    let hit = std::env::var("JAXE_TEST_RX6000_HIT").unwrap() == "1";
+    assert_eq!(counts(), (u64::from(hit), u64::from(!hit)));
+    assert_eq!(encode(&shader), encode(&emit::translate(&input).unwrap()));
+    assert_eq!(encode(&host_shader(&input).unwrap()), encode(&shader));
+    assert_eq!(counts(), (u64::from(hit) + 1, u64::from(!hit)));
 }
 
 /// What identifies this translator: the BLAKE3 of its sources
@@ -174,6 +200,9 @@ fn build(identity: Identity) -> &'static [u8; 32] {
             u8::from(jaxe_shader::emit::host_is_amd()),
             u8::from(jaxe_shader::emit::host_is_amd_vendor()),
             u8::from(jaxe_shader::emit::separate_texture_size_handles()),
+            // Same launcher settings, different selected adapter or Wine.
+            u8::from(jaxe_shader::emit::rx6000_live_lanes()),
+            u8::from(jaxe_shader::emit::guard_pixel_lanes()),
         ]);
         // And the programs whose heap indices are marked non-uniform: their default list
         // depends on the host (RDNA 2), not only on JAXE_HEAP_NONUNIFORM.

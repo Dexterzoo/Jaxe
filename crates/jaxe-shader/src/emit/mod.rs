@@ -104,6 +104,7 @@ mod container;
 mod counted;
 #[cfg(feature = "host")]
 pub mod host;
+mod live_lanes;
 mod lower;
 pub use lower::reused_inputs;
 pub mod optics;
@@ -1304,7 +1305,35 @@ fn discard_exception(mode: &NoLiveQuads, amd_windows: bool, hash: u64) -> bool {
 /// Whether the default Radeon workaround selects immediate discard for this program.
 pub fn amd_immediate_discard(hash: u64) -> bool {
     let host = live_quads_host();
-    discard_exception(kills_go_on(), host, hash) && no_live_quads().takes(host, hash)
+    !guard_pixel_lanes()
+        && discard_exception(kills_go_on(), host, hash)
+        && no_live_quads().takes(host, hash)
+}
+
+static RX6000: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Use the actual adapter, independently of any forced profile or VRS setting.
+pub fn set_host_rx6000(on: bool) {
+    RX6000.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The launcher requests the combined guard on RX 6000. Check the actual
+/// device as well: prewarm, a saved profile and Play can use different GPUs.
+pub fn rx6000_live_lanes() -> bool {
+    static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REQUESTED.get_or_init(|| {
+        std::env::var("JAXE_RX6000_LIVE_LANES").is_ok_and(|s| s.trim() == "1")
+    }) && RX6000.load(std::sync::atomic::Ordering::Relaxed)
+        && live_quads_host()
+        && lower::host_is_rdna2()
+}
+
+/// Explicit legacy policies still select the old paths for comparisons.
+pub fn guard_pixel_lanes() -> bool {
+    rx6000_live_lanes()
+        && heap_first_lane()
+        && matches!(kills_go_on(), NoLiveQuads::ByHost)
+        && matches!(no_live_quads(), NoLiveQuads::ByHost)
 }
 
 fn continued_kill_key(mode: &NoLiveQuads, amd_windows: bool) -> Option<String> {
@@ -1341,6 +1370,14 @@ fn translate_built(
     let hash = by_hash::hash(c);
     let host = live_quads_host();
     let mode = kills_go_on();
+    if guard_pixel_lanes() && live_kills(p) != 0 {
+        // Keep the original per-program AMD fallback, including all six
+        // immediate discards, if the guarded translation cannot be emitted.
+        match translate_pixel_guarded(c, native, p) {
+            Ok(shader) => return Ok(shader),
+            Err(e) => FELL_BACK.with(|f| f.set(Some(e))),
+        }
+    }
     if mode.takes(host, hash)
         && !discard_exception(mode, host, hash)
         && !structure::live_quad_sources(p).is_empty()
@@ -1403,7 +1440,14 @@ pub fn live_quad_kills(container: &[u8]) -> usize {
     let Ok(p) = crate::spill::build(&native) else {
         return 0;
     };
-    let sources = structure::live_quad_sources(&p);
+    live_kills(&p)
+}
+
+fn live_kills(p: &ir::Program) -> usize {
+    let sources = structure::live_quad_sources(p);
+    if sources.is_empty() {
+        return 0;
+    }
     let read: std::collections::HashSet<_> = p
         .blocks
         .iter()
@@ -1440,6 +1484,18 @@ pub fn lane_reads(container: &[u8]) -> [usize; 3] {
 }
 
 /// [`translate_built`] of one structurisation.
+fn translate_pixel_guarded(
+    c: &Container,
+    native: &NativeProgram,
+    p: &ir::Program,
+) -> Result<HostShader, ShaderError> {
+    let mut st = structure::structure(p)?;
+    st.prepare_helper_exits(p)?;
+    let res = resource::track(p, &native.layout, native.stage, Some(&st))?;
+    let io = io::raise(p, native)?;
+    emit(c, native, p, &st, &io, &res)
+}
+
 fn translate_structured(
     c: &Container,
     native: &NativeProgram,
