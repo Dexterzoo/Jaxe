@@ -13,6 +13,39 @@ names another. The mechanism, the folder's lookup and what it checks: `crates/ja
   `main`).
 - Nothing derived from the title's files goes in this folder beyond what the HLSL itself states.
 
+## Dots under moving vehicles
+
+The motion filter is on by default. To disable it, set `JAXE_MOTION_DENOISE=0` in the launcher's
+Advanced variables and restart. Remove the entry or set it to `1` and restart to enable it again.
+The filter costs extra texture reads and can soften small details. It works independently of
+frame generation and Radeon lighting.
+
+The [motion report](https://github.com/skuza-oss/vodka/issues/1196) and
+[sanleesam's investigation](https://github.com/skuza-oss/vodka/pull/3801) point to diffuse light on
+newly exposed pavement. In pass `34fb51b8a0312e82`, the filter checks young history when an object
+moves away, the camera moves, or stationary ground lies near a moving foreground object. Look beyond
+a 3 by 3 group of noisy diffuse samples and keep lines supported at two distances. For the packed
+half-resolution buffer, check the surface at each even/even writer and repair a channel only if all
+accepted neighbours disagree in the same direction. Both paths reject different surface classes,
+normals and planes. Settled history and specular light stay unchanged. No neighbour's previous
+lighting is carried into the gap.
+
+Compare the same road, time of day, camera, speed and upscaler with the switch off and on. Check
+under the wheels and behind the car, then stop and check tire edges and painted lines. Look for
+`motion denoise selected` and the replacement path under `motion-denoise` in the shader log. A missing
+variant or a custom temporal override leaves the previous selection in place.
+
+To compare the normal, fast and guarded shader pairs on D3D12, run these from the repository root
+in an x64 Visual Studio developer shell with a Shader Model 6.6 device.
+
+```powershell
+cargo build --locked --release -p jaxe
+cl /nologo /std:c++17 /EHsc /O2 /Fotarget\motion.obj /Fetarget\motion.exe tools\test_motion_denoise.cpp d3d12.lib dxgi.lib
+.\target\motion.exe
+$env:JAXE_TEST_SHADER_PACK = "$PWD\target"
+cargo test --locked -p jaxe-gpu --lib shader_replace::motion_denoise_keeps_the_selected_temporal_path_and_falls_back_atomically -- --ignored --exact
+```
+
 ## The one rule: you replace the code, not the interface
 
 The translation of the program still runs, and the host builds its root signature, fills its user data and
