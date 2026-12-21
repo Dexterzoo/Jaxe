@@ -438,6 +438,8 @@ struct Lanes {
     staging: u64,
     /// A start waited for staging space since the last finish.
     starved: bool,
+    /// Allow another lane of the same class to use no staging while blocked.
+    skip_blocked: bool,
     /// Updated under the lane lock on either side of Condvar::wait.
     sleepers: usize,
     completion_waiters: usize,
@@ -508,6 +510,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     staged: 0,
                     staging: staging_override().unwrap_or(STAGING),
                     starved: false,
+                    skip_blocked: std::env::var("JAXE_DSTORAGE_BYPASS").as_deref() == Ok("1"),
                     sleepers: 0,
                     completion_waiters: 0,
                     #[cfg(feature = "bench")]
@@ -843,7 +846,7 @@ impl Lanes {
     fn start(&mut self) -> Option<Job> {
         // The class and lane tie-breaks are lexicographic. One traversal
         // gives the same order as selecting a class and then scanning again.
-        let (_, class, _, _, id) = self
+        let (_, class, _, _, mut id) = self
             .lanes
             .iter()
             .filter_map(|(&id, l)| {
@@ -856,20 +859,39 @@ impl Lanes {
                 ))
             })
             .min()?;
-        let lane = self.lanes.get_mut(&id)?;
-        let staging = staging_bytes(&lane.reads.front()?.1);
+        let mut staging = staging_bytes(&self.lanes.get(&id)?.reads.front()?.1);
         if self.staged > 0 && self.staged + staging > self.staging {
             self.starved = true;
             stats::refused();
-            return None;
+            // Only inspect other lane heads. Never take the blocked read's
+            // space, jump a status in its lane, or advance another class.
+            let next = if self.skip_blocked {
+                self.lanes
+                    .iter()
+                    .filter_map(|(&other, lane)| {
+                        if lane.class != class {
+                            return None;
+                        }
+                        let (seq, request, ..) = lane.reads.front()?;
+                        (staging_bytes(request) == 0).then_some((lane.clock, *seq, other))
+                    })
+                    .min()
+            } else {
+                None
+            };
+            stats::staging_blocked(next.is_some());
+            id = next?.2;
+            staging = 0;
         }
+        let lane = self.lanes.get_mut(&id)?;
         let (seq, request, queued, into) = lane.reads.pop_front()?;
         lane.running.insert(seq, request.address_destination());
         self.staged += staging;
         let size = u64::from(request.destination_size.max(request.source_size)).max(1);
         self.now = self.clock[class];
         self.clock[class] += size * COST[class];
-        self.lane_now[class] = lane.clock;
+        // A bypass can leave an older lane clock behind.
+        self.lane_now[class] = self.lane_now[class].max(lane.clock);
         lane.clock += size;
         Some(Job {
             lane: id,
@@ -1869,6 +1891,63 @@ mod queue_tests {
         assert_eq!(workers_from(Some("99"), 16, 4), 64);
         assert_eq!(workers_from(Some("auto"), 12, 8), 3);
         assert_eq!(workers_from(Some("auto"), 32, 16), 8);
+    }
+
+    #[test]
+    fn staging_bypass_keeps_lane_order_and_resumes_the_blocked_read() {
+        let mut lanes = Lanes {
+            lanes: HashMap::new(),
+            destinations: Default::default(),
+            next_id: 0,
+            next_seq: 0,
+            staged: 8,
+            staging: 8,
+            starved: false,
+            skip_blocked: false,
+            sleepers: 0,
+            completion_waiters: 0,
+            #[cfg(feature = "bench")]
+            wake_counts: [0; 4],
+            // The low priority lane has already consumed this round's credit.
+            clock: [1_000, 0, 0],
+            now: 0,
+            lane_now: [0; 3],
+        };
+        for (id, priority, options) in [(1, 0, vec![ZLIB, 0]), (2, 0, vec![0]), (3, -1, vec![0])] {
+            let mut lane = Lane::new(priority, 8);
+            for options in options {
+                // This fixture only schedules reads, no file or destination is accessed.
+                let r = Request {
+                    options: options | PAGE_DESTINATION,
+                    destination: std::ptr::null_mut(),
+                    _page_offset: 0,
+                    destination_size: 8,
+                    source: std::ptr::null(),
+                    offset: 0,
+                    source_size: 8,
+                    intermediate_size: 0,
+                    tag: 0,
+                    name: std::ptr::null(),
+                };
+                lane.unsubmitted
+                    .push(Command::Read(QueuedRequest::new(r), None));
+            }
+            lanes.lanes.insert(id, lane);
+            lanes.submit(id);
+        }
+        assert!(lanes.start().is_none());
+        lanes.skip_blocked = true;
+        let other = lanes.start().unwrap();
+        assert_eq!((other.lane, other.seq, lanes.staged), (2, 2, 8));
+        lanes.finish(&other, Ok(()));
+        assert!(lanes.start().is_none());
+        lanes.staged = 0;
+        let first = lanes.start().unwrap();
+        assert_eq!((first.lane, first.seq, lanes.staged), (1, 0, 8));
+        lanes.finish(&first, Ok(()));
+        assert_eq!(lanes.staged, 0);
+        assert_eq!(lanes.start().unwrap().seq, 1);
+        assert_eq!(lanes.start().unwrap().seq, 3);
     }
 
     // Both tests use the shared scheduler. Keep the manual start() in the
