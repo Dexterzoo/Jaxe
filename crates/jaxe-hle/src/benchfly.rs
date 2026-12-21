@@ -1,6 +1,6 @@
 //! The unattended moving benchmark. With `JAXE_DRIVE_BENCH=1` the default
 //! camera follows a closed route independently of the character and input.
-//! The world and population stream around the lens. The benchmark never
+//! Depth of field is disabled for this view. The world and population stream around it. The benchmark never
 //! moves the player on this path, so route obstacles cannot hit the player.
 //!
 //! The driver waits for shader preparation, enters the world, fixes noon,
@@ -544,7 +544,7 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
         Ok(line) | Err(line) => log.say(&format!("clock 12 0 freeze -> {line}")),
     }
     let mut flight = if plan.detached {
-        log.say("detached camera v1, route heading, pitch -8 deg, vertical FOV 60 deg, player left in place");
+        log.say("detached camera v2, route heading, pitch -8 deg, vertical FOV 60 deg, depth of field off, player left in place");
         Some(camera::Flight::begin(&route, plan.up)?)
     } else {
         None
@@ -573,7 +573,7 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
     };
     jaxe_gpu::dlssfg::watch_drive();
     let route_hash = if plan.detached {
-        blake3::hash(format!("camera-v1|{pts}|{}", plan.up).as_bytes())
+        blake3::hash(format!("camera-v2|{pts}|{}", plan.up).as_bytes())
     } else {
         blake3::hash(pts.as_bytes())
     };

@@ -1443,8 +1443,8 @@ function Get-CpuBalance($hw, $s, $plan) {
     if ($s._Bench -eq '1' -and !$s.Extra -and $s.CompileThreads -eq 'Auto' -and
         !(Test-Path -LiteralPath (Join-Path $Root 'bench\card-times'))) {
         $trial = @{ Key = $key }
-        # A pending player-warp score used a different view. Keep completed decisions.
-        if ($saved.Camera -eq 'detached-v1' -and $saved.Fps -is [ValueType] -and $saved.Low -is [ValueType] -and $saved.Fps -gt 0 -and $saved.Low -gt 0) {
+        # Older camera or lens settings used a different view. Keep completed decisions.
+        if ($saved.Camera -eq 'detached-v2' -and $saved.Fps -is [ValueType] -and $saved.Low -is [ValueType] -and $saved.Fps -gt 0 -and $saved.Low -gt 0) {
             $trial.Fps = $saved.Fps
             $trial.Low = $saved.Low
         }
@@ -2067,6 +2067,8 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
         New-Item -ItemType Directory -Force $script:benchDir | Out-Null
         # Apply after Extra. A scored lap must never load the player's DLLs.
         if ($s._Bench -eq '1') { $e.JAXE_NO_MODS = '1' }
+        # Match the detached engine path, independent of Play's lens and Extra settings.
+        if ($e.JAXE_DRIVE_CAMERA -ne '0') { $e.JAXE_DOF = 'off' }
         $e.JAXE_DRIVE_BENCH = 1; $e.JAXE_DRIVE_LAPS = 1; $e.JAXE_PERF_LOG = 1
         if ($TitleId -and $DataRoot) {
             $e.JAXE_HISTORY_DIR = Join-Path $DataRoot "$TitleId\history"
