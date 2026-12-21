@@ -457,6 +457,78 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
     }
 }
 
+#[cfg(test)]
+#[test]
+#[ignore = "requires D3D12 and a private shader-visible heap"]
+fn heap_pass_keeps_updated_buffer_ranges_without_requeueing_its_own_refresh() {
+    use crate::{descriptor, shadow};
+
+    let device = crate::host::host().unwrap();
+    let bytes = 65536;
+    let memory = crate::resource::Memory::zeroed(bytes, 65536).unwrap();
+    let base = memory.address();
+    shadow::register(0, base, bytes);
+    let heap = descriptor::test_view_heap_with_records();
+    let host = heap.host().unwrap();
+    let mut state = Box::<State>::default();
+    state.set_heaps(&[std::ptr::from_ref(heap.as_ref()).cast()]);
+    let handle = heap.handle(0).unwrap();
+    let mut resource = [0; 14];
+    resource[0] = 1;
+    resource[4] = bytes as u32;
+    let write = |first| {
+        let mut desc = [0; 16];
+        desc[1] = 1;
+        desc[2] = 5768;
+        desc[4] = first;
+        desc[6] = 8;
+        desc[7] = 16;
+        desc[10] = base as u32;
+        desc[11] = (base >> 32) as u32;
+        descriptor::create_placed_srv(std::ptr::null(), &resource, &desc, handle);
+    };
+    for first in [0, 8] {
+        let list = device.new_list().unwrap();
+        write(first);
+        assert!(host.has_buffer_changes());
+        assert!(!host.keeps(0));
+        // Simulate the next frame and force a fresh table bind.
+        state.heap_tables[0] = Default::default();
+        host.buffer_views_frame.store(u64::MAX, Ordering::Release);
+        assert_eq!(state.heap_buffers(&list), host.strides_gpu());
+        assert!(host.keeps(0));
+        assert!(list.kept_for_test(host.strides_buffer().unwrap()));
+        let range = {
+            let heaps = HEAP_PICKS.lock().unwrap();
+            let picks = &heaps.as_ref().unwrap()[&(std::ptr::from_ref(host) as usize)];
+            picks.slots[&0]
+                .copy
+                .as_ref()
+                .map(|(_, from, to)| (*from, *to))
+        };
+        let from = base + u64::from(first) * 16;
+        assert_eq!(range, Some((from, from + 128)));
+        assert_eq!(host.has_buffer_changes(), !crate::perf_flags::aim_streaming());
+        list.close();
+        list.release();
+    }
+    // A table draw still has to tell the next pass about a slot it makes.
+    write(16);
+    assert_eq!(host.buffer_changes(), vec![0]);
+    assert!(host.mirror(0, handle, true).is_some());
+    assert_eq!(host.buffer_changes(), vec![0]);
+    host.buffer_slot_freed(0);
+    assert_eq!(host.buffer_changes(), vec![0]);
+    // A write arriving after the pass took its work list still needs a visit,
+    // even if the ongoing pass happens to see the new view.
+    write(24);
+    let pass = descriptor::host::By::HeapPass;
+    assert!(host.mirror_by(0, handle, pass).is_some());
+    assert_eq!(host.buffer_changes(), vec![0]);
+    drop(heap);
+    shadow::unregister(0, base);
+}
+
 #[derive(Clone, Copy, Default)]
 struct RootResolved {
     addr: u64,
@@ -5029,6 +5101,11 @@ impl State {
         static GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let mut alive =
             !GONE.load(Ordering::Relaxed) && crate::descriptor::host::device_removed().is_none();
+        let by = if crate::perf_flags::aim_streaming() {
+            crate::descriptor::host::By::HeapPass
+        } else {
+            crate::descriptor::host::By::Draw
+        };
         for (n, &index) in slots.iter().enumerate() {
             let _z_slot = jaxe_tracy::zone_fine!("heap pass: a slot");
             let _before = picks.take(index);
@@ -5044,7 +5121,7 @@ impl State {
                 )
             });
             let handle = heap.handle(index);
-            let view = handle.and_then(|handle| host.mirror(index, handle, true));
+            let view = handle.and_then(|handle| host.mirror_by(index, handle, by));
             let now = match (&view, handle) {
                 (Some(view), Some(handle)) => {
                     // Every 64 views while the device lives (a cheap query).

@@ -7,6 +7,7 @@
 //! overlap there.
 
 pub(crate) mod hitches;
+mod streaming;
 
 /// `JAXE_SEND_AS_PREPARED`: a submission's lists go to the queue in groups, each once
 /// prepared (`1`), or the gain is timed (`report`). Off by default.
@@ -10139,6 +10140,7 @@ impl Host {
             seen: Vec<Seen>,
             seen_idx: FastMap<usize, usize>,
             shows: Vec<(u64, std::sync::Arc<Hosted>)>,
+            stream: streaming::Scratch,
             buffers: Vec<ID3D12Resource>,
             barriers: Vec<D3D12_RESOURCE_BARRIER>,
             batch_ops: Vec<(usize, usize, usize)>,
@@ -10153,6 +10155,7 @@ impl Host {
                 seen: Vec::new(),
                 seen_idx: FastMap::with_hasher(FastHash::new()),
                 shows: Vec::new(),
+                stream: streaming::Scratch::default(),
                 buffers: Vec::new(),
                 barriers: Vec::new(),
                 batch_ops: Vec::new(),
@@ -10175,6 +10178,7 @@ impl Host {
             let has_mips = !sc.ops.is_empty();
             let has_drain_uploads = drained.as_ref().is_some_and(|d| !d.uploads.is_empty());
 
+            let batch = (has_mips || has_drain_uploads) && crate::perf_flags::aim_streaming();
             if has_mips || has_drain_uploads {
                 self.graphics_send(
                     if has_mips {
@@ -10527,20 +10531,31 @@ impl Host {
                     for s in &sc.seen {
                         s.hosted.drained();
                     }
-                    for (handle, hosted) in &sc.shows {
-                        hosted.set_sent(number);
-                        crate::texevents::handle_sent(*handle, hosted);
-                        crate::mips::sent(*handle);
+                    if batch {
+                        sc.stream.publish(number, &sc.shows);
+                        sc.stream.unique_uploads(&mut sc.buffers);
+                    } else {
+                        for (handle, hosted) in &sc.shows {
+                            hosted.set_sent(number);
+                            crate::texevents::handle_sent(*handle, hosted);
+                            crate::mips::sent(*handle);
+                        }
                     }
                     retire_vec(std::mem::take(&mut sc.buffers));
                     sc.seen.clear();
                     sc.seen_idx.clear();
                     sc.ops.clear();
-                    for (handle, _) in sc.shows.drain(..) {
-                        let slots = crate::texevents::slots_showing(handle);
-                        crate::mips::remade(slots.len() as u64);
-                        for slot in slots {
+                    if batch {
+                        sc.stream.remake(|slot| {
                             crate::descriptor::remake(slot, crate::descriptor::host::By::Drain);
+                        });
+                    } else {
+                        for (handle, _) in sc.shows.drain(..) {
+                            let slots = crate::texevents::slots_showing(handle);
+                            crate::mips::remade(slots.len() as u64);
+                            for slot in slots {
+                                crate::descriptor::remake(slot, crate::descriptor::host::By::Drain);
+                            }
                         }
                     }
                 }
@@ -10576,6 +10591,9 @@ impl Host {
                     if let Some(buffer) = upload.buffer() {
                         sc.buffers.push(buffer);
                     }
+                }
+                if batch {
+                    sc.stream.unique_uploads(&mut sc.buffers);
                 }
                 retire_vec(std::mem::take(&mut sc.buffers));
                 for handle in drained.mirrors {
@@ -18220,6 +18238,7 @@ impl Meter {
             #[cfg(feature = "diagnostics")]
             crate::tableslots::line(frames);
         }
+        streaming::report();
         // Passes over the heap's buffer views for shaders that pick them by index.
         let picked = crate::draw::HEAP_BUFFER_PASSES.swap(0, Ordering::Relaxed) as f64 / frames;
         let picked_ms =

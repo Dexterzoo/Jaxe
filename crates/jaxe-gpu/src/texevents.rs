@@ -3429,37 +3429,71 @@ pub(crate) fn handle_shows(
 /// before it, exchanged earlier and never shown, are passed over. One
 /// that waits behind it stays, for the drain that sends it.
 pub(crate) fn handle_sent(handle: u64, hosted: &Arc<Hosted>) {
-    let made = with_registry(|r| {
-        let Some(waiting) = r.waiting.get_mut(&handle) else {
-            return false;
-        };
-        let Some(at) = waiting.iter().position(|e| Arc::ptr_eq(&e.hosted, hosted)) else {
-            return false;
-        };
-        let mut ahead: Vec<Entry> = waiting.drain(..=at).collect();
-        if waiting.is_empty() {
-            r.waiting.remove(&handle);
-        }
-        let Some(entry) = ahead.pop() else {
-            return false;
-        };
-        add(HANDLE_PASSED, ahead.len() as u64);
-        for e in ahead {
-            e.hosted.leave();
-        }
-        // (The handle's entry leaves only at its release, which takes
-        // those waiting with it.)
-        let Some(shown) = r.entries.get_mut(&handle) else {
-            entry.hosted.leave();
-            return false;
-        };
-        std::mem::replace(shown, entry).hosted.leave();
-        add(HANDLE_SENT, 1);
-        true
-    });
-    if made {
+    if with_registry(|r| advance(r, handle, hosted)) {
         told(handle);
     }
+}
+
+fn advance(r: &mut Registry, handle: u64, hosted: &Arc<Hosted>) -> bool {
+    let Some(waiting) = r.waiting.get_mut(&handle) else {
+        return false;
+    };
+    let Some(at) = waiting.iter().position(|e| Arc::ptr_eq(&e.hosted, hosted)) else {
+        return false;
+    };
+    let mut ahead = waiting.drain(..=at);
+    let entry = ahead.next_back().expect("drain includes the matching entry");
+    add(HANDLE_PASSED, ahead.len() as u64);
+    for e in ahead {
+        e.hosted.leave();
+    }
+    if waiting.is_empty() {
+        r.waiting.remove(&handle);
+    }
+    // (The handle's entry leaves only at its release, which takes
+    // those waiting with it.)
+    let Some(shown) = r.entries.get_mut(&handle) else {
+        entry.hosted.leave();
+        return false;
+    };
+    std::mem::replace(shown, entry).hosted.leave();
+    add(HANDLE_SENT, 1);
+    true
+}
+
+/// Keep one lock acquisition bounded even when the camera exposes thousands
+/// of textures. Never enter descriptor staging or the mip store under it.
+pub(crate) const SEND_GROUP: usize = 128;
+
+pub(crate) fn publish_group(shows: &[(u64, Arc<Hosted>)]) {
+    assert!(shows.len() <= SEND_GROUP);
+    let mut changed = [false; SEND_GROUP];
+    with_registry(|r| {
+        for (i, (handle, hosted)) in shows.iter().enumerate() {
+            if r.waiting.is_empty() {
+                break;
+            }
+            changed[i] = advance(r, *handle, hosted);
+        }
+    });
+    for ((handle, _), notify) in shows.iter().zip(changed) {
+        if notify {
+            told(*handle);
+        }
+    }
+}
+
+/// Snapshot the slots only after publishing the whole submission. One slot
+/// belongs to at most one address. The caller supplies distinct handles.
+pub(crate) fn slots_for_group(handles: &[u64], slots: &mut Vec<u64>) {
+    slots.clear();
+    with_registry(|r| {
+        for handle in handles {
+            if let Some(shown) = r.by_address.get(handle) {
+                slots.extend(shown.iter().map(|(slot, _)| *slot));
+            }
+        }
+    });
 }
 
 /// The title slots whose host slot shows a texture of the entry at
@@ -6167,4 +6201,69 @@ mod tests {
             .unwrap();
         assert!(written == source);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn check_stream_publication(mut submit: impl FnMut(&[(u64, Arc<Hosted>)]) -> Vec<u64>) {
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_BC7_UNORM;
+    let mut key = [0; 14];
+    key[0] = D3D12_RESOURCE_DIMENSION_TEXTURE2D.0 as u32;
+    key[4] = 256;
+    key[6] = 256;
+    key[7] = 1 | (1 << 16);
+    key[8] = DXGI_FORMAT_BC7_UNORM.0 as u32;
+    key[9] = 1;
+    key[11] = 0x105;
+    let shape = Arc::new(make_shape(&key, 0, false).unwrap());
+    // Unmaterialized textures. No D3D device is required for publication.
+    let old = Arc::new(Hosted {
+        desc: Default::default(),
+        title: shape.desc,
+        made: OnceLock::new(),
+        kind: MIP_HANDLE,
+        ready: AtomicBool::new(false),
+        sent: AtomicU64::new(0),
+        queued: Default::default(),
+        left: AtomicBool::new(false),
+        entries: Default::default(),
+        rest: SHADER_READ,
+        #[cfg(feature = "diagnostics")]
+        present: std::sync::atomic::AtomicU32::new(crate::texlevels::NEVER_READ),
+    });
+    let (skipped, first, final_view, later) = (old.twin(), old.twin(), old.twin(), old.twin());
+    let h = 0xffff_aaaa_0000_0000;
+    for texture in [&old, &skipped, &first, &final_view, &later] {
+        handle_shows(h, key, 0, shape.clone(), texture.clone());
+    }
+    let other = h + SEND_GROUP as u64;
+    let mut shows = vec![(h, first.clone())];
+    for id in (h + 1)..=other {
+        shows.push((id, old.twin()));
+    }
+    shows.push((h, final_view.clone()));
+    shows.push((h, first.clone())); // stale completion cannot displace the newer one
+    with_registry(|r| {
+        r.by_address
+            .insert(h, vec![(21, old.clone()), (22, old.clone())]);
+        r.by_address.insert(other, vec![(23, old.clone())]);
+    });
+    assert_eq!(submit(&shows), [21, 22, 23]);
+    assert!(old.left.load(Relaxed) && skipped.left.load(Relaxed) && first.left.load(Relaxed));
+    assert!(!skipped.ready() && first.ready() && final_view.ready() && !later.ready());
+    with_registry(|r| {
+        assert!(Arc::ptr_eq(&r.entries[&h].hosted, &final_view));
+        assert_eq!(r.waiting[&h].len(), 1);
+        assert!(Arc::ptr_eq(&r.waiting[&h][0].hosted, &later));
+    });
+    assert_eq!(submit(&[(h, later.clone())]), [21, 22]);
+    assert!(final_view.left.load(Relaxed) && later.ready());
+    with_registry(|r| {
+        assert!(!r.waiting.contains_key(&h));
+        let current = r.entries.remove(&h).unwrap().hosted;
+        assert!(Arc::ptr_eq(&current, &later));
+        current.leave();
+        r.by_address.remove(&h);
+        r.by_address.remove(&other);
+    });
+    assert!(submit(&[]).is_empty());
 }

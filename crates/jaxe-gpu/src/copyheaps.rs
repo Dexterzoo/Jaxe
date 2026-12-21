@@ -29,6 +29,8 @@
 //! Lock order: [`FILLING`] is taken with no lock of `crate::shadow`'s held,
 //! and under it only the host device is called, to make a heap.
 
+mod reserve;
+
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -134,7 +136,8 @@ fn place_gpu_upload(size: u64) -> Option<(ID3D12Heap, u64)> {
     {
         return Some((f.heap.clone(), offset));
     }
-    let heap = crate::host::host()?.gpu_upload_buffer_heap(Pool::Copies, SLAB)?;
+    let heap = reserve::take()
+        .or_else(|| crate::host::host()?.gpu_upload_buffer_heap(Pool::Copies, SLAB))?;
     crate::host::name(&heap, || "small direct buffer objects, a GPU_UPLOAD heap of them".to_owned());
     if GPU_UPLOAD_HEAPS.fetch_add(1, Relaxed) == 0 {
         tracing::info!(
