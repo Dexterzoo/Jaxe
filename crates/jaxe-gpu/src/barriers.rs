@@ -1724,6 +1724,7 @@ fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Te
     // and `Texture` `D3D12_TEXTURE_BARRIER`'s, the barriers outlive the
     // call, and the textures they borrow are held by the caller.
     unsafe { list7.Barrier(&groups[..count]) };
+    crate::work::BARRIERS.fetch_add((globals.len() + textures.len()) as u64, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Whether a whole-texture entry is a redundant restate of the layout the
@@ -2150,6 +2151,18 @@ pub(crate) fn cable_wait<'a>(list: &HostList, programs: impl Iterator<Item = &'a
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| tracing::info!("JAXE_CABLE_BARRIER: ordered cable mesh and pixel work"));
     true
+}
+
+// The distant window mask is written by compute. Its indirect arguments
+// and shading reads must both see those writes.
+pub(crate) fn window_wait(list: &HostList) {
+    let order = Global {
+        sync: [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT | SYNC_ALL_SHADING],
+        access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT | ACCESS_SHADER_RESOURCE | ACCESS_UNORDERED_ACCESS],
+    };
+    list.note_gpu_work();
+    record(&list.list7, &[order], &[]);
+    crate::work::WINDOWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Order compute UAV producers and consumers (histogram and phone lighting).

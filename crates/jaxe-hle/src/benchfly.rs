@@ -490,6 +490,9 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
         laps: plan.laps,
         guard: plan.god,
     };
+    jaxe_gpu::dlssfg::watch_drive();
+    let route_hash = blake3::hash(pts.as_bytes());
+    log.say(&format!("viewport check required route_blake3={route_hash}"));
     let (shared, reporter) =
         match fly_start(&route, fly_plan, start, plan.dir.clone(), log.dir.clone()) {
             Ok(started) => {
@@ -1691,6 +1694,72 @@ fn write_text(folder: &Path, name: &str, body: &str) {
     }
 }
 
+// Sample at the reporter's existing 100 ms cadence, outside the render
+// thread. The chase camera can trail the player and cut across corners.
+#[derive(Default)]
+struct ViewCheck {
+    total: u32,
+    tracked: u32,
+    last: Option<(u64, u64)>,
+    anchor: Option<([f32; 3], [f32; 3])>,
+    stalled: bool,
+    missing: u32,
+}
+
+impl ViewCheck {
+    fn observe(&mut self, player: [f32; 3], camera: Option<jaxe_gpu::dlssfg::DriveCamera>, now: Instant) {
+        self.total += 1;
+        let Some(c) = camera.filter(|c| {
+            c.position.iter().all(|n| n.is_finite())
+                && now.saturating_duration_since(c.when) <= Duration::from_millis(500)
+                && self.last != Some((c.recorded, c.presented))
+        }) else {
+            self.missing += 1;
+            return;
+        };
+        self.last = Some((c.recorded, c.presented));
+        if distance(c.position, player) <= 50.0 {
+            self.tracked += 1;
+        }
+        let (from, eye) = *self.anchor.get_or_insert((player, c.position));
+        if distance(player, from) >= 25.0 {
+            self.stalled |= distance(c.position, eye) < 1.0;
+            self.anchor = Some((player, c.position));
+        }
+    }
+
+    fn valid(&self) -> bool {
+        self.total >= 10 && self.tracked * 10 >= self.total * 9 && !self.stalled
+    }
+
+    fn summary(&self) -> String {
+        let verdict = if self.valid() { "pass" } else { "invalid" };
+        format!("viewport check {verdict} tracked={} samples={} missing={} stalled={} last_frames={:?}",
+            self.tracked, self.total, self.missing, self.stalled, self.last)
+    }
+}
+
+#[test]
+fn moving_chase_camera_passes_but_frozen_or_missing_views_do_not() {
+    let now = Instant::now();
+    let mut checks: [ViewCheck; 4] = Default::default();
+    for frame in 0..30 {
+        let player = [frame as f32 * 2.0, 0.0, 0.0];
+        let sample = jaxe_gpu::dlssfg::DriveCamera {
+            recorded: frame, presented: frame + 1, when: now,
+            position: [player[0] - 8.0, 0.0, 1.5],
+        };
+        checks[0].observe(player, Some(sample), now);
+        checks[1].observe(player, Some(jaxe_gpu::dlssfg::DriveCamera { position: [0.0; 3], ..sample }), now);
+        checks[2].observe(player, None, now);
+        checks[3].observe(player, Some(sample), now + Duration::from_secs(1));
+    }
+    assert!(checks[0].valid());
+    assert!(checks[1].stalled);
+    assert!(checks[1..].iter().all(|check| !check.valid()));
+}
+
+
 /// The reporter: tells the log each lap's start and the end (`posfind fly: ..`,
 /// the scorer's text), `tp-log.txt` the lap lines, and writes
 /// `fly-progress.txt` every second and `fly-end.txt` (ending `done`) at the end.
@@ -1698,11 +1767,20 @@ fn fly_report(folder: Option<&Path>, tplog: Option<&Path>, s: &FlyShared, focus_
     let tp = TpLog {
         dir: tplog.map(Path::to_path_buf),
     };
+    let mut view = ViewCheck::default();
+    let began = Instant::now();
     let (mut told, mut written, mut last_lap) = (0usize, None::<Instant>, 0u32);
     let (mut focus_last, mut focus_sum, mut focus_n, mut focus_most) = (0f32, 0f64, 0u64, 0f32);
     loop {
         sleep(Duration::from_millis(100));
         let ended = s.state.load(Ordering::Acquire) != FLY_RUNNING;
+        if began.elapsed() >= Duration::from_secs(5) && !ended {
+            let camera = jaxe_gpu::dlssfg::drive_camera();
+            view.observe(s.at(), camera, Instant::now());
+        }
+        if ended {
+            tp.say(&view.summary());
+        }
         let fresh: Vec<(String, Option<u32>, Option<&'static str>, f64)> = s
             .events
             .lock()

@@ -1610,10 +1610,12 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
             crate::barriers::wait(list, crate::barriers::Wait::CopyBetween);
             list.list
                 .CopyBufferRegion(&to.buffer, into, &through, 0, len);
+            crate::work::inline_copy(len, 2);
             list.keep(&through);
         } else {
             list.list
                 .CopyBufferRegion(&to.buffer, into, &from.buffer, at, len);
+            crate::work::inline_copy(len, 1);
         }
     }
     crate::barriers::wait(list, crate::barriers::Wait::CopyAfter);
@@ -1860,6 +1862,7 @@ extern "system" fn copy_texture_region(
     // live resources; the box is the title's (same layout).
     list.note_gpu_work();
     unsafe {
+        crate::work::inline_texture();
         list.list.CopyTextureRegion(
             (&raw const to_location).cast(),
             x,
@@ -1913,6 +1916,7 @@ fn owned_footprint_source(
     unsafe {
         list.list
             .CopyBufferRegion(&through, 0, &shadow.buffer, at, bytes);
+        crate::work::inline_copy(bytes, 1);
         list.list.ResourceBarrier(&[crate::host::transition(
             &through,
             D3D12_RESOURCE_STATE_COPY_DEST,
@@ -2008,6 +2012,7 @@ fn read_back(
         // footprint lies in the copy (checked above); the box is the
         // title's.
         unsafe {
+            crate::work::inline_texture();
             list.list.CopyTextureRegion(
                 (&raw const to).cast(),
                 0,
@@ -2046,6 +2051,7 @@ fn read_back(
     // in `copy_texture_region`), naming a live texture and our buffer, which
     // the list keeps until it is reset; the box is the title's.
     unsafe {
+        crate::work::inline_texture();
         list.list.CopyTextureRegion(
             (&raw const to).cast(),
             0,
@@ -2133,6 +2139,7 @@ pub(crate) fn copy_into_block(
             },
         };
         list.note_gpu_work();
+        crate::work::inline_texture();
         list.list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
     }
     if let Some([_, from_barrier]) = bracket {

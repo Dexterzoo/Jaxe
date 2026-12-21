@@ -247,6 +247,17 @@ class DriveTests(unittest.TestCase):
         self.assertEqual(p.returncode, expected, p.stdout[:300] + p.stderr)
         return json.loads(p.stdout)
 
+    def test_viewport_check_excludes_frozen_or_missing_views_and_accepts_legacy(self):
+        fixture(self.root)
+        log = (self.root / "A1" / "tp-log.txt").read_text()
+        done = "drive benchmark done"
+        legacy = gate.lap(log, done)
+        current = log + "viewport check required route_blake3=fixture\n"
+        for suffix in ["", "viewport check invalid stalled=true", "viewport check invalid missing=50"]:
+            with self.assertRaisesRegex(ValueError, "viewport"):
+                gate.lap(current + suffix, done)
+        self.assertEqual(legacy, gate.lap(current + "viewport check pass samples=50", done))
+
     def test_control_and_intervals(self):
         fixture(self.root)
         report = self.cli(0)

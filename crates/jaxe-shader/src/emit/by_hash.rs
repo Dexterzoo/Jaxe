@@ -789,6 +789,11 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         f.list(lit, |f, &at| f.usize(at));
         any = true;
     }
+    if road_gradients(h) {
+        f.0.update(b"road-normal-gradients-v1");
+        f.0.update(include_bytes!("bitcode/opt/road.rs"));
+        any = true;
+    }
     any |= fog_fix::feed(h, &mut f);
     // (tag 7)
     any |= super::sites::feed(h, &mut f);
@@ -973,4 +978,11 @@ mod tests {
             );
         }
     }
+}
+
+pub(super) fn road_gradients(hash: u64) -> bool {
+    static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var("JAXE_ROAD_GRADIENTS").as_deref() != Ok("0")
+    });
+    hash == 0xd4f7_cbbb_f181_e452 && super::lower::host_is_amd_vendor() && *ENABLED
 }

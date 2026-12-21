@@ -234,7 +234,8 @@ fn classify(bytes: &[u8], ip: u64) -> Decoded {
         // A zeroing loop replaced while this thread faulted on its `clzero` ([`replace_zero_loop`]): the jump to
         // its code.
         Code::Jmp_rel32_64
-            if bytes.first() == Some(&0xe9) && in_arena(ins.near_branch_target()) =>
+            if bytes.first() == Some(&0xe9) && (in_arena(ins.near_branch_target())
+                || fields::installed(ip, ins.near_branch_target())) =>
         {
             Some(Op::Replaced)
         }
@@ -598,6 +599,11 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
     // SAFETY: forwarded from the caller.
     if !unsafe { apply(ctx, op, decoded.next) } {
         return 0;
+    }
+    if matches!(op, Op::Insertq { .. } | Op::Extrq { .. }) && patches() & PATCH_FIELDS != 0 {
+        // The current fault was already emulated. Only future visits jump.
+        // SAFETY: the faulting instruction is still mapped as above.
+        unsafe { fields::install(rip, &bytes[..(decoded.next - rip) as usize], op) };
     }
     let (name, bit) = op.kind();
     count_site(rip, bit);
@@ -1205,8 +1211,12 @@ const PATCH_LOOPS: u32 = 1;
 #[cfg(windows)]
 const PATCH_SPINS: u32 = 2;
 
+#[cfg(windows)]
+const PATCH_FIELDS: u32 = 4;
+mod fields;
+
 /// What is replaced in the title's code where it faults (`JAXE_CONSOLE_PATCH`, bits: 1 zeroing loops, 2 spin
-/// waits; unset: 1; 0: nothing, all done in the handler as before).
+/// waits, 4 immediate SSE4a fields). Zero disables all three.
 #[cfg(windows)]
 fn patches() -> u32 {
     static ON: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -1214,7 +1224,8 @@ fn patches() -> u32 {
         std::env::var("JAXE_CONSOLE_PATCH")
             .ok()
             .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(PATCH_LOOPS)
+            .unwrap_or(PATCH_LOOPS | PATCH_FIELDS)
+            & if fields::supported() { u32::MAX } else { !PATCH_FIELDS }
     })
 }
 

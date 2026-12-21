@@ -20,6 +20,8 @@ use crate::object::{HRESULT, S_FALSE, S_OK, This};
 const TIMEOUT: HRESULT = S_FALSE;
 /// The frame-origin event: the one that starts frames and makes tokens.
 const ORIGIN: u32 = 0;
+const FLIP: u32 = 2;
+mod adaptive;
 /// Make the frame's token even if the wait times out (the title starts the
 /// frame early).
 const TOKEN_ON_TIMEOUT: u32 = 2;
@@ -454,6 +456,12 @@ pub(crate) extern "system" fn wait(
         tick -= 1;
         wait = Duration::ZERO;
     }
+    // Only successful blocking flips train the controller. An extra hold
+    // must fit in the original timeout and cannot stack with origin pacing.
+    let adaptive = kind == FLIP && limit >= clock_interval() && wait <= limit;
+    let extra = if adaptive { adaptive::hold(wait, limit) } else { Duration::ZERO };
+    let before = (!extra.is_zero()).then(Instant::now);
+    wait += extra;
     crate::framewaits::slept(wait.min(limit).as_micros() as u64);
     // Opt-in skip of `Sleep(0)` yields when a wait duration is already zero
     // (late frames and zero-timeout origin polls).
@@ -468,6 +476,14 @@ pub(crate) extern "system" fn wait(
             pace_sleep(wait);
         }
         last(kind).fetch_max(tick, Ordering::Relaxed);
+        if adaptive {
+            let now = Instant::now();
+            adaptive::completed(now);
+            if let Some(start) = before {
+                let elapsed = now.saturating_duration_since(start).saturating_sub(wait - extra);
+                crate::work::HELD_US.fetch_add(elapsed.as_micros() as u64, Ordering::Relaxed);
+            }
+        }
         if even {
             // Kept on the even schedule when on time, moved to now when late.
             let now = Instant::now();

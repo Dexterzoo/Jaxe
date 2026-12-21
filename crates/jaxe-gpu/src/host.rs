@@ -3082,6 +3082,8 @@ fn create() -> windows::core::Result<Host> {
         };
         jaxe_shader::emit::set_host_rdna2(rdna2);
         let desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
+        let (vendor, device_id) = desc.as_ref().map_or((0, 0), |d| (d.VendorId, d.DeviceId));
+        crate::rt::adapter(vendor, device_id);
         let bytes = desc.as_ref().map_or(0, |d| d.DedicatedVideoMemory as u64);
         crate::cardmem::auto::init(bytes, discrete_device(&device));
         let rx_name = desc.map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
@@ -19508,6 +19510,7 @@ pub(crate) fn presented(result: windows::core::HRESULT, base: bool, at: std::tim
     if base {
         crate::frame_trace::present(at, result.0);
         if result.0 == 0 {
+            crate::dlssfg::drive_present();
             crate::session::presented();
         }
     }

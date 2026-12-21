@@ -135,6 +135,11 @@ mod tests {
                 SUBMISSION_US[1].fetch_add(61, Relaxed);
                 crate::frame_trace::storage(Duration::from_micros(898), 512);
                 crate::frame_trace::residency(Duration::from_micros(71));
+                crate::work::inline_copy(16, 2);
+                crate::work::inline_texture();
+                crate::work::refunded(12);
+                crate::work::drain_read(24);
+                crate::work::BARRIERS.fetch_add(3, Relaxed);
                 presented(windows::core::HRESULT(0), true, Instant::now());
                 meter.frame(hwnd);
             }
@@ -176,7 +181,10 @@ mod tests {
                 );
                 assert!(row.contains("base_presents=1 non_ok=0"), "{row}");
                 assert!(
-                    row.contains("storage_us=898 storage_bytes=512 residency_us=71 skipped=0"),
+                    row.contains("storage_us=898 storage_bytes=512 residency_us=71")
+                        && row.contains("inline_copies=2 inline_copy_bytes=32 enhanced_barriers=3")
+                        && row.contains("upload_refunded_bytes=12 drain_read_bytes=24")
+                        && row.contains("inline_textures=1 skipped=0"),
                     "{row}"
                 );
             }

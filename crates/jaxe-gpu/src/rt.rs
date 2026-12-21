@@ -291,6 +291,41 @@ fn make_ready() -> Option<Ready> {
     })
 }
 
+// Limit this to positively identified Navi 2x adapters. Missing driver
+// features alone are also possible on newer cards with an older runtime.
+static RDNA2_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn navi2x(vendor: u32, device: u32) -> bool {
+    // 73f0 is the RX 7600M XT (RDNA3) despite sharing the older PCI range.
+    vendor == 0x1002 && matches!(device, 0x73a0..=0x73ef | 0x73f1..=0x73ff | 0x7420..=0x743f)
+}
+
+pub(crate) fn adapter(vendor: u32, device: u32) {
+    let enabled = navi2x(vendor, device) && std::env::var("JAXE_RDNA2_RT_GUARD").as_deref() != Ok("0");
+    RDNA2_GUARD.store(enabled, Ordering::Relaxed);
+    if enabled {
+        tracing::info!("RDNA2 ray tracing: order position copies, group up to four builds and stage sizes locally");
+    }
+}
+
+fn batch_full(guard: bool, builds: usize) -> bool {
+    guard && builds >= 4
+}
+
+#[test]
+fn only_navi2x_limits_parallel_rt_builds() {
+    for device in [0x73bf, 0x73df, 0x73ff, 0x743f] {
+        assert!(navi2x(0x1002, device));
+    }
+    for device in [0, 0x731f, 0x73f0, 0x744c, 0x747e, 0x7550, 0x7590] {
+        assert!(!navi2x(0x1002, device));
+    }
+    assert!(!navi2x(0, 0x73bf));
+    assert!(!batch_full(true, 3));
+    assert!(batch_full(true, 4));
+    assert!(!batch_full(false, 40));
+}
+
 /// The pool (in unordered access for good: it is written on some lists and read on others,
 /// on both queues, and no list knows at its recording what state another left it in; a buffer
 /// is promoted to it from the common state at its first use in a list) and its passes. The
@@ -4171,6 +4206,28 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let base = scratch
         .as_ref()
         .map_or(0, |s| unsafe { s.GetGPUVirtualAddress() });
+    let guard = RDNA2_GUARD.load(Ordering::Relaxed);
+    let local = post.as_ref().filter(|_| guard).and_then(|_| {
+        let bytes = u64::from(slots) * 8;
+        if bytes == 0 {
+            return None;
+        }
+        let card = buffer(bytes, D3D12_RESOURCE_STATE_COPY_DEST, "RT size queries")?;
+        let (zero, data) = host()?.upload_buffer(crate::hostmem::Pool::RayTracing, bytes)?;
+        // Clear on each execution of the recorded list, including skipped
+        // slots. Never clear from a mapping a previous replay can overwrite.
+        // SAFETY: fresh upload and destination of at least bytes, kept by l.
+        unsafe {
+            std::ptr::write_bytes(data, 0, bytes as usize);
+            l4.CopyBufferRegion(&card, 0, &zero, 0, bytes);
+            l4.ResourceBarrier(&[transition(
+                &card, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            )]);
+        }
+        l.keep(&zero);
+        l.keep(&card);
+        Some((card, bytes))
+    });
     // One barrier for the builds and the copies of the positions: both read what shaders
     // wrote earlier on this list (skinned vertices), and a copy written again in place may
     // have been read by a dispatch before it.
@@ -4179,7 +4236,11 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         before[1] = transition(
             &p.resource,
             D3D12_RESOURCE_STATE_COMMON,
-            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            if local.is_some() {
+                D3D12_RESOURCE_STATE_COPY_DEST
+            } else {
+                D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+            },
         );
         2
     } else {
@@ -4191,6 +4252,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // The copies of the positions, from what the builds read.
     if !writes.is_empty() {
         write_copies(&ready.copies, l, &jobs, &writes);
+        if guard {
+            // SAFETY: the position dispatches and builds share this list.
+            unsafe { l4.ResourceBarrier(&[uav_barrier()]) };
+        }
         passes = true;
     }
     crate::cardzones::own(l, "layer: ray-tracing structure builds");
@@ -4200,9 +4265,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // them; the geometry descriptions live through the calls.
     unsafe {
         // (the post-build buffer's GPU address: a live buffer)
-        let post_gpu = post
-            .as_ref()
-            .map_or(0, |p| p.resource.GetGPUVirtualAddress());
+        let post_gpu = local.as_ref().map(|(card, _)| card)
+            .or_else(|| post.as_ref().map(|p| &p.resource))
+            .map_or(0, |buffer| buffer.GetGPUVirtualAddress());
         // The first of the call's builds since the last barrier between them. D3D12 runs builds
         // with no barrier between them at once: one that reads or writes bytes another of them
         // writes goes behind a barrier ([`hazard`]), and with `JAXE_RT_BUILD_BARRIERS` every one.
@@ -4213,7 +4278,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 if let Some(h) = met {
                     hazard_seen(h);
                 }
-                if met.is_some() || serial {
+                if met.is_some() || serial || batch_full(guard, i - since) {
                     l4.ResourceBarrier(&[uav_barrier()]);
                     since = i;
                 }
@@ -4237,7 +4302,18 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         current::build(l, *gpu, jobs[*index].array.as_ref(), holds, ranges, None);
         shown_built(l, *dest, resource, *gpu, span, holds);
     }
-    give_sizes(l, post.as_ref(), &jobs, &descs);
+    if let (Some((card, bytes)), Some(mapped)) = (&local, &post) {
+        // SAFETY: every build is complete before the copy. Both resources
+        // live through submission. give_sizes transitions the mapped
+        // result from COPY_DEST before any of the shadow copies.
+        unsafe {
+            l4.ResourceBarrier(&[transition(
+                card, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE,
+            )]);
+            l4.CopyBufferRegion(&mapped.resource, 0, card, 0, *bytes);
+        }
+    }
+    give_sizes(l, post.as_ref(), local.is_some(), &jobs, &descs);
     if let Some(scratch) = &scratch {
         l.keep(scratch);
     }
@@ -4459,7 +4535,7 @@ fn post_build(qwords: u64) -> Option<Arc<PostBuild>> {
 }
 
 /// After the builds of [`record_jobs`] on `l` (their post-build information
-/// written into `post`, in unordered access), each title ask for a compacted size of a
+/// written into `post` directly or copied back from VRAM), each title ask for a compacted size of a
 /// structure built here is answered: the qword copied from `post` into the host copy of the
 /// title's destination, declared written, so that the layer puts it back into title memory
 /// after the submission, where the title reads it (`gbuf_readback_size_qword_then_alloc_q`,
@@ -4469,6 +4545,7 @@ fn post_build(qwords: u64) -> Option<Arc<PostBuild>> {
 fn give_sizes(
     l: &HostList,
     post: Option<&Arc<PostBuild>>,
+    staged: bool,
     jobs: &[Job],
     descs: &[(
         D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC,
@@ -4482,7 +4559,11 @@ fn give_sizes(
             l.list.ResourceBarrier(&[
                 transition(
                     &post.resource,
-                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    if staged {
+                        D3D12_RESOURCE_STATE_COPY_DEST
+                    } else {
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+                    },
                     D3D12_RESOURCE_STATE_COPY_SOURCE,
                 ),
                 uav_barrier(),

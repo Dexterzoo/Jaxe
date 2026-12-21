@@ -62,3 +62,33 @@ pub(crate) fn report() {
         "dropped work totals"
     );
 }
+
+// Trace deltas belong to the interval in which the operation was recorded.
+// Outstanding bytes are a gauge, so they are sampled separately.
+pub(crate) static INLINE_COPIES: AtomicU64 = AtomicU64::new(0);
+pub(crate) static INLINE_TEXTURES: AtomicU64 = AtomicU64::new(0);
+pub(crate) static INLINE_BYTES: AtomicU64 = AtomicU64::new(0);
+pub(crate) static BARRIERS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static REFUNDS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static DRAIN: AtomicU64 = AtomicU64::new(0);
+pub(crate) static HELD_US: AtomicU64 = AtomicU64::new(0);
+pub(crate) static WINDOWS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn inline_copy(bytes: u64, calls: u64) {
+    INLINE_COPIES.fetch_add(calls, Relaxed);
+    INLINE_BYTES.fetch_add(bytes * calls, Relaxed);
+}
+
+pub(crate) fn inline_texture() {
+    INLINE_TEXTURES.fetch_add(1, Relaxed);
+}
+
+pub(crate) fn refunded(bytes: u64) {
+    if bytes != 0 {
+        REFUNDS.fetch_add(bytes, Relaxed);
+    }
+}
+
+pub(crate) fn drain_read(bytes: u64) {
+    DRAIN.fetch_add(bytes, Relaxed);
+}

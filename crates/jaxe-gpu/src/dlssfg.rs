@@ -394,6 +394,43 @@ pub struct Camera {
 
 static CAMERA_SOURCE: OnceLock<fn() -> Option<Camera>> = OnceLock::new();
 
+// Sample the render thread's viewport even with frame generation off.
+// A dispatch can be recorded ahead of presentation. Publish it at most
+// once, at the next base present, and retain both frame IDs.
+#[derive(Clone, Copy)]
+pub struct DriveCamera {
+    pub recorded: u64,
+    pub presented: u64,
+    pub when: std::time::Instant,
+    pub position: [f32; 3],
+}
+
+#[derive(Default)]
+struct Viewport {
+    pending: Option<DriveCamera>,
+    latest: Option<DriveCamera>,
+}
+
+static VIEWPORT: std::sync::OnceLock<Mutex<Viewport>> = std::sync::OnceLock::new();
+
+pub fn watch_drive() {
+    *held(VIEWPORT.get_or_init(Default::default)) = Viewport::default();
+}
+
+pub fn drive_camera() -> Option<DriveCamera> {
+    held(VIEWPORT.get()?).latest
+}
+
+pub(crate) fn drive_present() {
+    if let Some(viewport) = VIEWPORT.get() {
+        let mut v = held(viewport);
+        if let Some(mut sample) = v.pending.take() {
+            sample.presented = crate::frame::current();
+            v.latest = Some(sample);
+        }
+    }
+}
+
 /// Sets what reads the title's camera on the thread that records its
 /// upscaler dispatch. Without one no frame is generated.
 pub fn set_camera_source(source: fn() -> Option<Camera>) {
@@ -703,6 +740,18 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
+    if let Some(viewport) = VIEWPORT.get() {
+        let sample = CAMERA_SOURCE.get().and_then(|read| read()).map(|camera| {
+            let [x, y, z, _] = camera.matrix[3];
+            DriveCamera {
+                recorded: crate::frame::current(),
+                presented: 0,
+                when: std::time::Instant::now(),
+                position: [x, y, z],
+            }
+        });
+        held(viewport).pending = sample;
+    }
     if generated_each() == 0 && !crate::xefg::on() {
         return;
     }

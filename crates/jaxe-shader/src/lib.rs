@@ -176,6 +176,7 @@ mod switches_tests {
         "JAXE_MASKED_GLARE",
         "JAXE_PROBE_OPT",
         "JAXE_REFLECTION_RULES",
+        "JAXE_ROAD_GRADIENTS",
         "JAXE_STARBURST",
         "JAXE_UNMASKED_GLARE",
     ];
