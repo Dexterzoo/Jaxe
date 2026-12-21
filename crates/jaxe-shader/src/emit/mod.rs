@@ -99,7 +99,7 @@
 mod alike;
 mod bitcode;
 pub(crate) mod by_hash;
-pub use by_hash::{amd_lod_fix, code_key, rules_for};
+pub use by_hash::{amd_lod_fix, code_key, fog_coordinate, rules_for};
 mod container;
 mod counted;
 #[cfg(feature = "host")]
@@ -922,7 +922,9 @@ pub struct HostShader {
     /// title's `R16G16B16A16_UINT` and `R16_UINT` buffers) and a 16-bit
     /// float one alike; an unsigned view carries them unchanged, and the
     /// host shows a 16-bit float or signed buffer view at these places as
-    /// the unsigned format of the same layout.
+    /// the unsigned format of the same layout. This list also records a
+    /// packed 32-bit fog coordinate when lowered as an integer. The stage
+    /// plan distinguishes that entry with [`fog_coordinate`].
     pub half_views: Vec<(u8, u32)>,
     /// The accesses lowered so, for the log.
     pub half_accesses: u32,

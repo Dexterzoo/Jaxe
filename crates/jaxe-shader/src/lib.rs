@@ -167,6 +167,7 @@ mod switches_tests {
     const KEYED_PER_PROGRAM: &[&str] = &[
         "JAXE_AMD_LOD_FIX",
         "JAXE_BLOOM_PRECISION",
+        "JAXE_FOG_FIX",
         "JAXE_FOG_TILE_BOUNDS",
         "JAXE_GI_REFLECT_FIX",
         "JAXE_GLARE_PRECISION",

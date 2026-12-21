@@ -32,6 +32,9 @@ struct Kept {
 }
 
 const KEPT: &[Kept] = &[
+    // Fog reconstruction changes only four code rules (feed_code). Packed
+    // coordinates key the writer and both readers via fog_fix::feed. The
+    // unchanged unsigned-view list carries their slots through the cache.
     // JAXE_AMD_LOD_FIX selects three code ranges in emit/by_hash.rs.
     // feed_code keys those ranges for both normal and quad-mask translations.
     // emit/mod.rs re-exports the log query, lib.rs adds the switch to a test.
@@ -57,7 +60,7 @@ const KEPT: &[Kept] = &[
     },
     Kept {
         path: "lib.rs",
-        ours: 0xbc0094db8292b830,
+        ours: 0x912da87f0ee8b6ef,
         upstream: include_str!("../key-sources/v2026.12.20.1/lib.rs.txt"),
         upstream_fnv: 0xb675a53ad7d86f0c,
     },
@@ -65,7 +68,7 @@ const KEPT: &[Kept] = &[
     // Extending their input allowlist does not change ordinary translations.
     Kept {
         path: "emit/mod.rs",
-        ours: 0x459959d5febbdb33,
+        ours: 0x21a77898c924ef91,
         upstream: include_str!("../key-sources/v2026.12.19.2/emit/mod.rs.txt"),
         upstream_fnv: 0xa61776a1f8d479af,
     },
@@ -90,13 +93,13 @@ const KEPT: &[Kept] = &[
     },
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0xf1c0e2ffd80c5452,
+        ours: 0x78b21a79d16c26a4,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
     Kept {
         path: "emit/lower.rs",
-        ours: 0x826d50dfb692501c,
+        ours: 0x6de632f7f60e0ab4,
         upstream: include_str!("../key-sources/v2026.12.19.2/emit/lower.rs.txt"),
         upstream_fnv: 0x2dc134d8b861ba06,
     },

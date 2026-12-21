@@ -53,6 +53,25 @@ The port adapts GPL-3.0-or-later code by zounio and the contributors listed in t
 
 For an isolated hardware check, run `cargo test --locked -p jaxe-gpu --lib folded_upload_and_async_texture_on_device -- --ignored --nocapture` on a D3D12 device that supports asynchronous residency. This enqueues a committed texture and checks bytes copied across two lists submitted together. It does not evaluate the appearance of an in-game scene.
 
+## Fog comparisons
+
+The existing tile guard stays on. It rejects the padded row in an 80 × 45 grid before it can consume a slot in either list. This covers the open-sky case in [LARP #5522](https://github.com/leixner/LXlarp/pull/33) without extending every typed buffer view.
+
+Use **System → Diagnostics → Advanced switches** and restart after changing the value. The optional corrections apply to translated shaders. Custom replacements keep their own code and bindings.
+
+| `JAXE_FOG_FIX` | What changes |
+|---|---|
+| Unset or `0` | Original reconstruction and coordinate formats. |
+| `history` | The two classified passes and the High and Low passes clamp old lighting to one standard deviation around the new samples. They halve the history weight only where the current frame has no sample. |
+| `coords` | On AMD, keep the packed tile coordinates as integers in the writer and both readers. Other devices keep their original bindings. |
+| `1` | Both corrections on AMD. History alone elsewhere. |
+
+This adapts [sanleesam's moving-beam work](https://github.com/skuza-oss/vodka/pull/4018) and [whiledos's packed coordinates](https://github.com/skuza-oss/vodka/commit/a0435c2f5880b18d138115a91befd166477cc617) under GPL-3.0-or-later. Only affected translations receive new cache keys. Leave raymarch quality, lighting and full resolution unchanged while comparing.
+
+For outdoor sun shafts, hold the camera still with the sun behind trees, then pan past the same branches. Compare the edges of the beams against roofs and dark foliage. Watch for square patches that persist while stationary and trails that follow the camera.
+
+Use one save with fixed weather and exposure, frame generation off and the same camera path. Compare a moving beam at night, a pole against a foggy lamp, then a slow pan past bright sky. Check stationary fog for additional noise or shimmer and look for missing tiles, trails and light leaking over silhouettes. The effect on [outdoor halos](https://github.com/skuza-oss/vodka/issues/4395) is unverified.
+
 ## Developer experiments
 
 For diagnostics only, use the existing Advanced switches field (`Extra` in `jaxe.ini`) for a controlled run. Remove the entry and restart to restore normal behavior. Multiple entries use a semicolon between them. The launcher clears inherited JAXE variables on Play. With direct engine invocations, set the environment variables for that process. Keep the master at 100% when comparing individual passes.
