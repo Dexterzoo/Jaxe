@@ -105,6 +105,7 @@ mod counted;
 #[cfg(feature = "host")]
 pub mod host;
 mod lower;
+pub use lower::reused_inputs;
 pub mod optics;
 mod made;
 mod own_bits;

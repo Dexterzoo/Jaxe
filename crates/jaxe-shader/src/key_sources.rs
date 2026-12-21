@@ -20,6 +20,9 @@
 //! min/max bits (1024, 2048) of `JAXE_SHADER_OPT` added: with the variable
 //! unset, the release and this build translated `shaders.rpf` to the same
 //! 25,692 files, byte for byte.
+//!
+//! Rechecked the emit/mod.rs and emit/lower.rs translation input reuse
+//! against 0761896. All 25,692 emitted files were byte identical.
 
 /// A file's upstream text, kept for the key while the file is `ours`.
 struct Kept {
@@ -68,7 +71,7 @@ const KEPT: &[Kept] = &[
     // Extending their input allowlist does not change ordinary translations.
     Kept {
         path: "emit/mod.rs",
-        ours: 0x21a77898c924ef91,
+        ours: 0xa39536748a619dab,
         upstream: include_str!("../key-sources/v2026.12.19.2/emit/mod.rs.txt"),
         upstream_fnv: 0xa61776a1f8d479af,
     },
@@ -99,7 +102,7 @@ const KEPT: &[Kept] = &[
     },
     Kept {
         path: "emit/lower.rs",
-        ours: 0x6de632f7f60e0ab4,
+        ours: 0x5c911a7b1f4b8b2e,
         upstream: include_str!("../key-sources/v2026.12.19.2/emit/lower.rs.txt"),
         upstream_fnv: 0x2dc134d8b861ba06,
     },

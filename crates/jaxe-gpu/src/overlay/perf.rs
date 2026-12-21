@@ -152,6 +152,22 @@ pub const ITEMS: &[(&str, u32, bool)] = &[
 /// The parts shown, bits of [`ITEMS`]: all until the HUD tab or hud.ini says otherwise.
 static ITEMS_ON: AtomicU32 = AtomicU32::new(ALL_ITEMS);
 
+static LAYOUT: [AtomicU32; ITEMS.len()] = [const { AtomicU32::new(0) }; ITEMS.len()];
+
+pub fn placement(index: usize) -> Option<[u32; 3]> {
+    let v = LAYOUT.get(index)?.load(Ordering::Relaxed);
+    (v != 0).then_some([v & 255, (v >> 8) & 255, v >> 16])
+}
+
+pub fn set_placement(index: usize, pos: Option<[u32; 3]>) {
+    if let Some(slot) = LAYOUT.get(index) {
+        let v = pos.map_or(0, |[x, y, scale]| {
+            x.min(100) | (y.min(100) << 8) | (scale.clamp(50, 200) << 16)
+        });
+        slot.store(v, Ordering::Relaxed);
+    }
+}
+
 pub fn items() -> u32 {
     ITEMS_ON.load(Ordering::Relaxed)
 }
@@ -253,7 +269,7 @@ mod sampler {
         CPU, ERRORS, FPS, FRAME_GEN, FRAME_GRAPH, GPU, GPU_TEMP, LOWS, PIPELINES, POOLS, RAM,
         RENDER, STUTTER, SYSTEM,
     };
-    use super::{PAD, PAD_STATE, VERSION, VRAM, VRAM_BAR, on, pad_line};
+    use super::{PAD, PAD_STATE, VERSION, VRAM, VRAM_BAR, pad_line};
     use crate::hostmem::{Place, Pool};
 
     /// The panel's width in characters. The graph has a bar for each three
@@ -344,7 +360,35 @@ mod sampler {
         if s.presents.len() > PRESENT_SAMPLES {
             s.presents.pop_front();
         }
-        super::super::show_in_corner(s.panel());
+        let mask = super::items();
+        let mut detached = 0;
+        let mut shown = 0;
+        if matches!(s.toggles % STATES, super::FULL | super::COMPACT) {
+            for (i, &(_, bit, full)) in super::ITEMS.iter().enumerate() {
+                if mask & bit == 0
+                    || (full && s.toggles % STATES != super::FULL)
+                    || super::placement(i).is_none()
+                {
+                    continue;
+                }
+                detached |= bit;
+                let panel = s.panel(bit);
+                if !panel.rows.is_empty() {
+                    super::super::put_at(i + 3, panel);
+                    shown |= bit;
+                }
+            }
+        }
+        super::super::clear_parts(shown);
+        let rest = mask & !detached;
+        if rest != 0 || detached == 0 {
+            let panel = s.panel(rest);
+            if !panel.rows.is_empty() {
+                super::super::show_in_corner(panel);
+                return;
+            }
+        }
+        super::super::take_away(super::super::Place::Corner);
     }
 
     /// One row from existing frame, CPU and GPU counters. OUT counts all presents,
@@ -435,9 +479,12 @@ mod sampler {
     /// its room with it, the rows' height and the width the longest left needs. The width only grows while the same
     /// parts show in the same state (a figure a character shorter at the next refresh does not make it jump), and
     /// starts again from what is needed when they change. Spans that end at the right edge move with it.
-    fn fit(mut panel: Panel) -> Panel {
+    fn fit(mut panel: Panel, mask: u32) -> Panel {
         const NARROWEST: u16 = 16;
         static WIDEST: Mutex<(u32, u16)> = Mutex::new((u32::MAX, 0));
+        if panel.rows.is_empty() && mask != super::items() {
+            return panel;
+        }
         if panel.rows.is_empty() {
             panel.rows.push(line("F10 > HUD", "", Tone::Dim));
         }
@@ -465,7 +512,7 @@ mod sampler {
             need = need.max(left + gap + right);
         }
         let need = need.min(COLUMNS);
-        let key = super::items() | (TOGGLES.load(Ordering::Acquire) % STATES) << 24;
+        let key = mask | (TOGGLES.load(Ordering::Acquire) % STATES) << 24;
         let columns = {
             let mut widest = WIDEST.lock().unwrap_or_else(|e| e.into_inner());
             if widest.0 == key {
@@ -773,8 +820,15 @@ mod sampler {
         (values.join("  "), tone)
     }
 
-    fn hardware_rows(rows: &mut Vec<Row>, compact: bool, readings: Readings) {
-        let mask = super::items();
+    fn hardware_rows(rows: &mut Vec<Row>, compact: bool, readings: Readings, mask: u32) {
+        let on = |bit: u32| mask & bit != 0;
+        if mask == CLOCKS {
+            for (name, reading) in [("CPU", readings.cpu_ghz), ("GPU", readings.gpu.ghz)] {
+                if let Some(ghz) = reading {
+                    rows.push(line(name, format!("{ghz:.2} GHz"), Tone::Value))
+                }
+            }
+        }
         if on(CPU) || on(CPU_TEMP) {
             let figures = on(CPU).then(threads::figures).flatten();
             let text = cpu_text(figures.as_ref().map(|f| f.process), readings, mask);
@@ -1071,7 +1125,8 @@ mod sampler {
 
         /// The compact panel: the frame rate and time, the frames' graph, then a row each for the lows, the
         /// stutters, the CPU, the GPU (busy share, temperature, fan), the memory and the errors.
-        fn compact_panel(&self, n: u32, sum: f32, shown: Option<f64>) -> Panel {
+        fn compact_panel(&self, n: u32, sum: f32, shown: Option<f64>, mask: u32) -> Panel {
+            let on = |bit: u32| mask & bit != 0;
             let mut rows = Vec::new();
             let mean_ms = if n > 0 { sum / n as f32 } else { 0.0 };
             let mut head = Vec::new();
@@ -1142,7 +1197,7 @@ mod sampler {
                 rows.push(self.stutter_row());
             }
             let readings = threads::readings();
-            hardware_rows(&mut rows, true, readings);
+            hardware_rows(&mut rows, true, readings, mask);
             let groups = readings.vram;
             let ram = readings.resident.filter(|_| on(RAM)).map(gb);
             let vram = groups
@@ -1160,13 +1215,11 @@ mod sampler {
             if on(ERRORS) {
                 rows.push(errors_row());
             }
-            fit(Panel {
-                columns: COLUMNS,
-                rows,
-            })
+            fit(Panel { columns: COLUMNS, rows }, mask)
         }
 
-        fn panel(&mut self) -> Panel {
+        fn panel(&mut self, mask: u32) -> Panel {
+            let on = |bit: u32| mask & bit != 0;
             // The title's frames: the last second's rate, large, and its
             // frame time; after the rate, in brackets, what the swap chain
             // was given while frame generation runs.
@@ -1198,7 +1251,7 @@ mod sampler {
                 return frame_strip(n, sum, shown, cpu, busy, mask);
             }
             if mode == super::COMPACT {
-                return self.compact_panel(n, sum, shown);
+                return self.compact_panel(n, sum, shown, mask);
             }
             let longest = self.times.iter().copied().fold(0.0f32, f32::max);
             let mut head = Vec::new();
@@ -1393,7 +1446,7 @@ mod sampler {
             if on(STUTTER) {
                 rows.push(self.stutter_row());
             }
-            hardware_rows(&mut rows, false, readings);
+            hardware_rows(&mut rows, false, readings, mask);
             if on(RAM)
                 && let Some(resident) = readings.resident
             {
@@ -1430,7 +1483,7 @@ mod sampler {
                 }
                 if on(super::PRESSURE_HISTORY) {
                     self.pressure.rows(&mut rows, g[0][1], g[0][0]);
-                } else {
+                } else if !super::on(super::PRESSURE_HISTORY) {
                     self.pressure = Pressure::default();
                 }
                 if on(VRAM_BAR) || on(POOLS) {
@@ -1457,7 +1510,7 @@ mod sampler {
             // Ray tracing: on while the title built structures in the last second (the counter moved since the
             // panel's last refresh a second ago or less); frame generation: the generator presenting now.
             let (builds, host_rt) = crate::rt::activity();
-            let rt_on = builds != RT_SEEN.swap(builds, Ordering::Relaxed);
+            let rt_on = on(RENDER) && builds != RT_SEEN.swap(builds, Ordering::Relaxed);
             let rt_line = match (rt_on, host_rt) {
                 (true, _) => ("ON", Tone::Rgb(GENERATED)),
                 (false, true) => ("IDLE", Tone::Dim),
@@ -1627,10 +1680,7 @@ mod sampler {
             while rows.last().is_some_and(|r| r.band == Band::Rule) {
                 rows.pop();
             }
-            fit(Panel {
-                columns: COLUMNS,
-                rows,
-            })
+            fit(Panel { columns: COLUMNS, rows }, mask)
         }
     }
 
@@ -1646,6 +1696,18 @@ mod sampler {
             let original = perf::state();
             perf::set_state(0);
             let slot = &overlay::SLOTS[Place::Corner as usize];
+            // A detached FPS line has its own slot. Changing modes hides stale slots.
+            perf::set_placement(0, Some([150, 25, 300]));
+            assert_eq!(perf::placement(0), Some([100, 25, 200]));
+            perf::set_state(perf::FULL);
+            frame();
+            let part = &overlay::SLOTS[3];
+            assert!(part.shown.load(Ordering::Acquire));
+            assert!(!part.panel.lock().unwrap().as_ref().unwrap().1.rows.is_empty());
+            perf::set_placement(0, None);
+            perf::set_state(0);
+            frame();
+            assert!(!part.shown.load(Ordering::Acquire));
             // Existing F10 IDs stay stable even though the order changes.
             for mode in [2, 1, 4, 3] {
                 perf::toggle();

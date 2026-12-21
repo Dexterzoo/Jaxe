@@ -130,12 +130,13 @@ struct Slot {
     panel: Mutex<Option<(u64, Panel)>>,
 }
 
-static SLOTS: [Slot; 3] = [const {
+const SLOT_COUNT: usize = 3 + perf::ITEMS.len();
+static SLOTS: [Slot; SLOT_COUNT] = [const {
     Slot {
         shown: AtomicBool::new(false),
         panel: Mutex::new(None),
     }
-}; 3];
+}; SLOT_COUNT];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
@@ -144,7 +145,11 @@ static CHANGING: Mutex<()> = Mutex::new(());
 static NUMBER: AtomicU64 = AtomicU64::new(0);
 
 fn put(place: Place, panel: Panel) -> u64 {
-    let slot = &SLOTS[place as usize];
+    put_at(place as usize, panel)
+}
+
+fn put_at(index: usize, panel: Panel) -> u64 {
+    let slot = &SLOTS[index];
     let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
     *slot.panel.lock().unwrap_or_else(|e| e.into_inner()) = Some((number, panel));
     let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
@@ -220,6 +225,7 @@ fn perf_corner_places_the_panel_in_each_corner() {
 
 /// Shows no panel in the corner from the next present on.
 pub(crate) fn hide_corner() {
+    clear_parts(0);
     take_away(Place::Corner);
 }
 
@@ -901,17 +907,30 @@ pub(crate) unsafe fn encode(picture: &Picture, texel: Texel, to: *mut u8, pitch:
     }
 }
 
-/// The panel to draw at `place`: its number, its picture and the look it
+fn clear_parts(keep: u32) {
+    let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    for (i, slot) in SLOTS[3..].iter().enumerate() {
+        if keep & perf::ITEMS[i].1 == 0 {
+            slot.shown.store(false, Ordering::Release)
+        }
+    }
+    SHOWN.store(
+        SLOTS.iter().any(|s| s.shown.load(Ordering::Acquire)),
+        Ordering::Release,
+    );
+}
+
+/// The panel to draw at `index`: its number, its picture and the look it
 /// was drawn with (`look_of` gives it, or none if the panel does not fit),
 /// unless it is the one numbered `drawn`. Drawn outside the place's lock,
 /// which [`show`] takes.
 fn picture(
-    place: Place,
+    index: usize,
     drawn: u64,
     look_of: impl FnOnce(&Panel) -> Option<Look>,
 ) -> Option<(u64, Picture, Look)> {
     let (number, panel) = {
-        let panel = SLOTS[place as usize]
+        let panel = SLOTS[index]
             .panel
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -1052,7 +1071,8 @@ mod copy {
         }
     }
 
-    static DRAWN: [Mutex<Option<Drawn>>; 3] = [const { Mutex::new(None) }; 3];
+    static DRAWN: [Mutex<Option<Drawn>>; super::SLOT_COUNT] =
+        [const { Mutex::new(None) }; super::SLOT_COUNT];
 
     fn texel(format: DXGI_FORMAT) -> Option<Texel> {
         Some(match format {
@@ -1085,15 +1105,47 @@ mod copy {
         } else {
             texel
         };
-        let buffers: Vec<ID3D12Resource> = PLACES
+        let mut buffers: Vec<ID3D12Resource> = PLACES
             .iter()
             .filter(|&&place| {
                 SLOTS[place as usize]
                     .shown
                     .load(std::sync::atomic::Ordering::Acquire)
             })
-            .filter_map(|&place| record_one(host, list, back, format, texel, width, height, place))
+            .filter_map(|&place| {
+                record_one(
+                    host,
+                    list,
+                    back,
+                    format,
+                    texel,
+                    width,
+                    height,
+                    place,
+                    place as usize,
+                    None,
+                )
+            })
             .collect();
+        for (i, slot) in SLOTS[3..].iter().enumerate() {
+            if slot.shown.load(std::sync::atomic::Ordering::Acquire)
+                && let Some(layout) = super::perf::placement(i)
+                && let Some(buffer) = record_one(
+                    host,
+                    list,
+                    back,
+                    format,
+                    texel,
+                    width,
+                    height,
+                    Place::Corner,
+                    i + 3,
+                    Some(layout),
+                )
+            {
+                buffers.push(buffer);
+            }
+        }
         (!buffers.is_empty()).then_some(buffers)
     }
 
@@ -1108,8 +1160,10 @@ mod copy {
         width: u32,
         height: u32,
         place: Place,
+        index: usize,
+        layout: Option<[u32; 3]>,
     ) -> Option<ID3D12Resource> {
-        let mut drawn = DRAWN[place as usize]
+        let mut drawn = DRAWN[index]
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let output = (width, height, format.0);
@@ -1129,7 +1183,7 @@ mod copy {
                 (s > 0).then(|| Look::menu(s))
             }
             Place::Corner | Place::Top => {
-                let scale = corner_scale(height);
+                let scale = corner_scale(height) * layout.map_or(1.0, |p| p[2] as f32 / 100.0);
                 let look = if place == Place::Corner {
                     Look::performance(scale, panel)
                 } else {
@@ -1143,7 +1197,7 @@ mod copy {
                 fit
             }
         };
-        if let Some((number, picture, look)) = picture(place, d.number, look_of) {
+        if let Some((number, picture, look)) = picture(index, d.number, look_of) {
             let pitch = (picture.width as u64 * texel.bytes() as u64)
                 .next_multiple_of(u64::from(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
             let (resource, data) = host.upload_buffer(
@@ -1198,6 +1252,10 @@ mod copy {
         }
         let (x, y) = match place {
             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
+            Place::Corner if layout.is_some() => {
+                let [x, y, _] = layout?;
+                ((width - f.Width) * x / 100, (height - f.Height) * y / 100)
+            }
             Place::Corner => super::corner_at(super::perf_corner(), [width, height], [f.Width, f.Height], inset),
             Place::Top => ((width - f.Width) / 2, inset),
         };

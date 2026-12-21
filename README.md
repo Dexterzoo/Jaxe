@@ -57,6 +57,7 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 | <kbd>Ctrl</kbd> + <kbd>F9</kbd> | Mark a problem in the run log, even with the performance panel hidden. |
 | <kbd>F10</kbd> | Change picture settings, rebind controls, customize the HUD or adjust the gamepad. |
 | <kbd>Shift</kbd> + <kbd>2</kbd> | Copy the current frame to the clipboard, including visible panels. |
+| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> | Save a full output-resolution PNG to `screenshots` in the launcher directory. Set `JAXE_SCREENSHOTS` to choose another folder. |
 | <kbd>V</kbd> | Cycle through near, far and first-person cameras. |
 | <kbd>F11</kbd> | Toggle mouse capture. |
 | <kbd>Alt</kbd> + <kbd>Enter</kbd> | Switch between windowed and fullscreen. |
@@ -66,6 +67,25 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 | <kbd>F7</kbd> | Open the FasterMP server browser in free roam. |
 | <kbd>F12</kbd> | Open Kerosene when enabled. |
 | <kbd>Home</kbd> | Open the AMD-NR or OptiScaler menu when active. |
+
+**F10 shortcuts**
+
+- Press **Ctrl+F**, type a word or setting key, and press **F3** for the next match. **Enter** ends the search on that row. **Ctrl+Backspace** asks to reset the current page. **Esc** cancels. Search and preset naming use Latin letters, digits, spaces and underscores, up to 16 characters.
+- Under **Controls → Graphics profiles**, save your picture settings in one of three slots. With a saved slot selected, press **F2** to name it. Press **Enter** to save the name. Overwriting that slot keeps its name.
+- Under **HUD**, highlight a part and use **Ctrl+arrows** to move it in 5% steps. Use **Ctrl+plus/minus** to resize it from 50% to 200% and **Ctrl+Home** to dock it. The full and compact F9 panels remember positions in `hud.ini`. The strip and FPS-only modes keep their fixed designs.
+- Under **Controls → Portable save**, choose **Export ZIP** or **Restore ZIP**. Jaxe closes the game before opening the file picker, so finish saving first. Choose a new filename to export. Restore asks for confirmation, validates the save and backs up the active profile before replacing it. The launcher restarts the game even if you cancel.
+
+**Diagnostics**
+
+Jaxe tracks live texture allocations by shape and format, and reports skipped draws and dispatches by reason. Look for `texture allocations`, `dropped work totals` and `optimization work` in the engine log. These counters include startup. To check a benchmark folder for actual work, run `python -B .agents/skills/jaxe-performance/scripts/compare.py --activity <folder>`. Add `--require strip_bytes` to fail when multi-row detiling did no work. A zero can be normal, for example when all shaders were cached.
+
+Adaptive background texture decoding, idle pipeline preparation and validated warm ordering are enabled automatically. Set `JAXE_ADAPTIVE_DECODE=0`, `JAXE_IDLE_PREWARM=0` or `JAXE_WARM_MANIFEST=0` to isolate a problem. The warm list contains ordering hints. Jaxe still checks the driver cache separately.
+
+**Launcher tools**
+
+- **Cache Storage** measures translated shaders, driver pipeline blobs, image files and DirectStorage separately. Close the game and select a group to move it to the Recycle Bin. Pipeline lists stay in place. Unknown files or links can disable cleanup.
+- **Mod Order** lists DLLs and ASIs loaded directly by Jaxe. Check the ones to enable, move them with the arrows and enter prerequisite filenames separated by commas. The launcher writes `mods/order.ini`. For example, `map.asi=on,base.dll` requires `base.dll` to load first. Missing, disabled, failed and circular dependencies block their dependents. ViceHook still manages its own plugins.
+- Pause and loading limits each start at **60 FPS**. Choose **Off** to inherit normal pacing. Loading covers preload and waiting for the local player on supported builds. The stricter background limit still applies.
 
 Under **Controls**, choose **Auto** to mix mouse, keyboard and controller, or select **Steam Controller Support**. Set **Button icons** to Keyboard, PlayStation or Xbox. Adjust layout, vibration and dead zones in **F10 → Pad**.
 

@@ -43,6 +43,7 @@
 //! nothing else. The counts are atomics, read without a lock of the
 //! layer's by the panel four times a second ([`now`]).
 
+mod textures;
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -194,7 +195,10 @@ pub(crate) fn committed(pool: Pool, heap: &D3D12_HEAP_PROPERTIES, resource: &ID3
                 .SizeInBytes
         }
     };
-    tag(resource, pool, place_of(heap), bytes);
+    let place = place_of(heap);
+    let shape =
+        (pool == Pool::Textures && place == Place::Card).then(|| textures::Shape::from(desc));
+    tag(resource, pool, place, bytes, shape);
 }
 
 /// `heap`, made for `pool` and used whole by it, is counted into it until
@@ -202,7 +206,13 @@ pub(crate) fn committed(pool: Pool, heap: &D3D12_HEAP_PROPERTIES, resource: &ID3
 pub(crate) fn heap(pool: Pool, heap: &ID3D12Heap) {
     // SAFETY: a plain query of a live heap.
     let desc = unsafe { heap.GetDesc() };
-    tag(heap, pool, place_of(&desc.Properties), desc.SizeInBytes);
+    tag(
+        heap,
+        pool,
+        place_of(&desc.Properties),
+        desc.SizeInBytes,
+        None,
+    );
 }
 
 /// A heap of `crate::heaps`' of `bytes` was made at `place`;
@@ -230,9 +240,19 @@ pub(crate) fn piece_back(pool: Pool, place: Place, bytes: u64) {
 }
 
 /// Counts `bytes` at `place` into `pool` until the host destroys `object`.
-fn tag(object: &ID3D12Object, pool: Pool, place: Place, bytes: u64) {
+fn tag(
+    object: &ID3D12Object,
+    pool: Pool,
+    place: Place,
+    bytes: u64,
+    shape: Option<textures::Shape>,
+) {
+    if let Some(k) = shape {
+        textures::change(k, bytes, true);
+    }
     let tag = Box::into_raw(Box::new(Tag {
         methods: &METHODS,
+        shape,
         refs: AtomicU32::new(1),
         pool,
         place,
@@ -260,6 +280,7 @@ fn tag(object: &ID3D12Object, pool: Pool, place: Place, bytes: u64) {
 struct Tag {
     methods: &'static Methods,
     refs: AtomicU32,
+    shape: Option<textures::Shape>,
     pool: Pool,
     place: Place,
     bytes: u64,
@@ -320,6 +341,9 @@ impl Tag {
             // SAFETY: the last reference: made by `Box::into_raw` in `tag`.
             let tag = unsafe { Box::from_raw(this.cast::<Tag>()) };
             sub(tag.pool as usize, tag.place as usize, tag.bytes);
+            if let Some(k) = tag.shape {
+                textures::change(k, tag.bytes, false);
+            }
         }
         left
     }
@@ -454,6 +478,8 @@ static OVER: AtomicBool = AtomicBool::new(false);
 /// Once a second (the frame line's): writes the account's line when it is
 /// [`due`].
 pub(crate) fn second() {
+    crate::work::report();
+    crate::pipeline::idle_tick();
     let debug = tracing::enabled!(tracing::Level::DEBUG);
     if !debug && !tracing::enabled!(tracing::Level::INFO) {
         return;
@@ -479,6 +505,7 @@ pub(crate) fn second() {
         return;
     }
     WRITTEN.store(now, Ordering::Relaxed);
+    textures::report();
     if (trace || crate::shadow::pressure_enabled())
         && let Some(f) = crate::cardmem::figures()
     {

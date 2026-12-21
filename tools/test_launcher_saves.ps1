@@ -5,7 +5,7 @@ $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path "$PSScri
 if ($errors) { throw $errors[0] }
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-    $n.Name -in 'Get-SaveDirectories','Test-HasSaves','Initialize-TitleData','Get-SaveAccount','Get-SaveSlots','Get-LauncherRoots','Get-SaveSources','Install-SaveSet','Import-SaveFrom','Backup-LaunchSave'
+    $n.Name -in 'Get-SaveDirectories','Test-HasSaves','Initialize-TitleData','Get-SaveAccount','Get-SaveSlots','Get-LauncherRoots','Get-SaveSources','Install-SaveSet','Export-PortableSave','Import-SaveFrom','Backup-LaunchSave'
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
 
 function Get-Process { if ($script:gameRunning) { [pscustomobject]@{Id=42} } }
@@ -254,6 +254,12 @@ try {
     if ($message -notlike 'Import failed*') { throw 'All-broken manual slot was accepted' }
     Assert-File "$here\$slot" 'manual'
     Assert-File "$here\$auto" 'autosave'
+    Export-PortableSave "$tempRoot\portable.zip"
+    [IO.File]::WriteAllText("$here\$slot",'mutated')
+    Import-SaveFrom "$tempRoot\portable.zip" $false -Restore
+    Assert-File "$here\$slot" 'manual'
+    Assert-File "$here\$auto" 'autosave'
+    'PASS portable ZIP restores both slots'
     'PASS manual slot recovery, autosave, locked manifest and failed import'
     'Migration, detection, junction traversal, import, restore, rotation, rollback and ZIP presets passed'
 } finally {

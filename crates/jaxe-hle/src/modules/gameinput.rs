@@ -638,7 +638,14 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     if !two {
         SWALLOW_TWO.store(false, Ordering::Relaxed);
     } else if shift && !was_two && !mnk::capturing_rebind() {
-        jaxe_gpu::screenshot::request();
+        if keys
+            .iter()
+            .any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3))
+        {
+            jaxe_gpu::screenshot::request_file();
+        } else {
+            jaxe_gpu::screenshot::request();
+        }
         SWALLOW_TWO.store(true, Ordering::Relaxed);
     }
     let swallow_two = SWALLOW_TWO.load(Ordering::Relaxed);
@@ -796,6 +803,10 @@ fn menu_input(
                 held |= action;
             }
         }
+    }
+    if jaxe_gpu::frame::needs_phase() {
+        let loading = jaxe_gpu::pipeline::holding_input() || crate::mousehook::awaiting_player();
+        jaxe_gpu::frame::set_phase(!loading && crate::mousehook::pause_for_cap(), loading);
     }
     let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
     let anything = !keys.is_empty() || pads.iter().flatten().any(PadState::pressed);

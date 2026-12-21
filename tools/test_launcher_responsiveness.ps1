@@ -29,6 +29,10 @@ try {
     $end = $source.IndexOf('function Start-ReviewedPlay', $start)
     $picker = $source.Substring($start, $end - $start).Replace('[void]$dlg.Win.ShowDialog()', '$script:pickerDialog = $dlg')
     $source = $source.Substring(0, $start) + $picker + $source.Substring($end)
+    $start = $source.IndexOf('function Show-CacheInventory')
+    $end = $source.IndexOf('function Add-Tool(', $start)
+    $tools = $source.Substring($start, $end - $start).Replace('[void]$dlg.Win.ShowDialog()', '$script:toolDialog = $dlg')
+    $source = $source.Substring(0,$start) + $tools + $source.Substring($end)
     $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
     $source = $source.Remove($handler, $source.IndexOf('$script:ready = $true', $handler) - $handler)
     $source = $source -replace '(?m)^if \(-not \$NoGui\) \{ \[void\]\[jaxeLauncher.Con\]::ShowWindow.*', ''
@@ -49,7 +53,7 @@ try {
             Assert-Ui ($script:i18n[$lang][$key] -and (T $key) -eq $script:i18n[$lang][$key]) "Missing $key in $lang"
         }
         if ($lang -eq 'English') { continue } # Dialog defaults are inline.
-        foreach ($caption in 'Preview Launch','Save Profiles','Resume Previous Launch','Export Bindings','Import Bindings') {
+        foreach ($caption in 'Preview Launch','Save Profiles','Resume Previous Launch','Export Bindings','Import Bindings','Mod Order','Cache Storage') {
             Assert-Ui ((TL "tool.$caption" '') -and (TL "tooldesc.$caption" '')) "Missing $caption in $lang"
         }
         foreach ($key in 'msg.shaderReady','msg.shaderEmpty','msg.shaderOffer','msg.shaderReset') {
@@ -61,6 +65,40 @@ try {
     Assert-Ui (!(Confirm-LaunchPreview @('command line','test switches'))) 'Preview unexpectedly launched'
     Assert-Ui ($previewDialog.Body.Children[0].Text -match 'test switches' -and $previewDialog.Foot.Children.Count -eq 2) 'Incomplete preview dialog'
     $previewDialog.Win.Close()
+
+    $plan = (Get-Launch $hw $s).Env
+    Assert-Ui ($plan.JAXE_PAUSE_FPS -eq '60' -and $plan.JAXE_LOADING_FPS -eq '60') 'New caps not active for existing profiles'
+    $custom = @{} + $s
+    $custom.LoadingFps = 'Off'
+    $custom.PauseFps = '30'
+    $plan = (Get-Launch $hw $custom).Env
+    Assert-Ui ($plan.JAXE_PAUSE_FPS -eq '30' -and $plan.JAXE_LOADING_FPS -eq '0') 'Phase caps coupled'
+    [IO.File]::WriteAllText("$fixture\mods\base.dll",'fixture')
+    Show-ModOrder
+    $mods = $script:toolDialog.Win.Tag.List
+    Assert-Ui ($mods.Items.Count -eq 2) 'Missing mods'
+    $mods.Items[1].Children[1].Text = 'base.dll'
+    $mods.Items[0].Children[0].IsChecked = $false
+    $script:toolDialog.Foot.Children[1].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    $script:toolDialog.Foot.Children[2].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    $rules = Get-ModRules "$fixture\mods\order.ini" @("$fixture\mods")
+    Assert-Ui (@($rules.Keys)[0] -eq 'example.asi' -and $rules['example.asi'][1] -eq 'base.dll' -and !$rules['base.dll'][0]) 'Order or dependencies lost'
+    [IO.File]::Delete("$fixture\mods\base.dll")
+    [IO.File]::Delete("$fixture\mods\order.ini")
+    $script:toolDialog = $null
+    [void][IO.Directory]::CreateDirectory("$fixture\jaxe\cache\images")
+    [IO.File]::WriteAllText("$fixture\jaxe\cache\images\jaxe-image-0123456789abcdef.dll",'bytes')
+    Show-CacheInventory
+    Wait-Ui { $null -ne $script:toolDialog }
+    $entry = $script:toolDialog.Body.Children[0].Children[1]
+    Assert-Ui ($entry.IsEnabled -and $entry.Tag -eq 'images') 'Cache scan lost group'
+    $script:toolDialog.Win.Close()
+    [IO.File]::WriteAllText("$fixture\jaxe\cache\images\untouched.txt",'private')
+    $groups = Get-CacheInventory "$fixture\jaxe\cache" images
+    Assert-Ui (!$groups.images.Safe -and $groups.images.Bytes -eq 12) 'Unknown files made eligible for cleanup'
+    Assert-Ui (!(Get-CacheInventory "$fixture\jaxe\cache" '..\mods').Count) 'Escaping cache group accepted'
+    [IO.File]::Delete("$fixture\jaxe\cache\images\untouched.txt")
+    [IO.File]::Delete("$fixture\jaxe\cache\images\jaxe-image-0123456789abcdef.dll")
     & {
         function Get-Process {}
         Show-IdentityPicker

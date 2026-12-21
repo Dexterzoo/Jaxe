@@ -495,6 +495,8 @@ const COST: [u64; 3] = [100, 10, 1];
 const STAGING: u64 = 32 << 20;
 
 struct Lanes {
+    decoding: usize,
+    decode_limit: usize,
     lanes: HashMap<u64, Lane>,
     destinations: destinations::Destinations,
     next_id: u64,
@@ -577,6 +579,14 @@ fn scheduler() -> Option<&'static Scheduler> {
                     next_id: 0,
                     next_seq: 0,
                     staged: 0,
+                    decoding: 0,
+                    decode_limit: if std::env::var("JAXE_ADAPTIVE_DECODE").as_deref() == Ok("0")
+                        || workers() < 4
+                    {
+                        usize::MAX
+                    } else {
+                        workers().div_ceil(2)
+                    },
                     staging: staging_override().unwrap_or(STAGING),
                     starved: false,
                     skip_blocked: std::env::var("JAXE_DSTORAGE_BYPASS").as_deref() != Ok("0"),
@@ -936,6 +946,21 @@ fn work(scheduler: &'static Scheduler, reader: usize) {
     }
 }
 
+// Never hold back urgent work. A missed first check immediately revokes slack
+// for this class. Require a sequence of completed texture batches to rearm.
+static SLACK: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+fn observe_texture(class: usize, pending: bool) {
+    if pending {
+        SLACK[class].store(0, Ordering::Relaxed);
+    } else {
+        SLACK[class].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn defer_decode(class: usize, slack: u32, backlog: usize, age: Duration) -> bool {
+    class < 2 && slack >= 16 && backlog < 32 && age < Duration::from_millis(4)
+}
+
 impl Lanes {
     /// Starts the next read of the class with the least virtual time, from
     /// its lane that has started the fewest bytes, if the staging buffer
@@ -943,10 +968,24 @@ impl Lanes {
     fn start(&mut self) -> Option<Job> {
         // The class and lane tie-breaks are lexicographic. One traversal
         // gives the same order as selecting a class and then scanning again.
-        let (_, class, _, _, mut id) = self
+        let mut deferred = false;
+        let selected = self
             .lanes
             .iter()
             .filter_map(|(&id, l)| {
+                let (_, r, at, _) = l.reads.front()?;
+                if self.decoding >= self.decode_limit
+                    && r.options & BCPACK != 0
+                    && defer_decode(
+                        l.class,
+                        SLACK[l.class].load(Ordering::Relaxed),
+                        l.reads.len(),
+                        at.elapsed(),
+                    )
+                {
+                    deferred = true;
+                    return None;
+                }
                 Some((
                     self.clock[l.class],
                     l.class,
@@ -955,7 +994,14 @@ impl Lanes {
                     id,
                 ))
             })
-            .min()?;
+            .min();
+        if deferred {
+            // At least half the workers are still running. Their next completion
+            // wakes sleepers and retries the predicate, including after a miss.
+            self.starved = true;
+            jaxe_gpu::work::deferred_decode();
+        }
+        let (_, class, _, _, mut id) = selected?;
         let mut staging = staging_bytes(&self.lanes.get(&id)?.reads.front()?.1);
         if self.staged > 0 && self.staged + staging > self.staging {
             self.starved = true;
@@ -984,6 +1030,7 @@ impl Lanes {
         let (seq, request, queued, into) = lane.reads.pop_front()?;
         lane.running.insert(seq, request.address_destination());
         self.staged += staging;
+        self.decoding += usize::from(request.options & BCPACK != 0);
         let size = u64::from(request.destination_size.max(request.source_size)).max(1);
         self.now = self.clock[class];
         self.clock[class] += size * COST[class];
@@ -1004,6 +1051,7 @@ impl Lanes {
 
     fn finish(&mut self, job: &Job, result: Result<(), HRESULT>) {
         self.staged -= job.staging;
+        self.decoding -= usize::from(job.request.options & BCPACK != 0);
         if let Some(lane) = self.lanes.get_mut(&job.lane) {
             if let Some(dest) = lane.running.remove(&job.seq) {
                 self.destinations.remove(dest);
@@ -1877,6 +1925,16 @@ mod queue_tests {
     use super::*;
 
     #[test]
+    fn only_slack_background_texture_work_can_be_deferred() {
+        for class in 0..3 {
+            assert_eq!(defer_decode(class, 16, 2, Duration::ZERO), class < 2);
+            assert!(!defer_decode(class, 0, 2, Duration::ZERO));
+            assert!(!defer_decode(class, 16, 32, Duration::ZERO));
+            assert!(!defer_decode(class, 16, 2, Duration::from_millis(4)));
+        }
+    }
+
+    #[test]
     fn only_eligible_readers_boost_for_backlog_or_age() {
         let priority =
             |class, backlog, ms| read_priority(-1, true, class, backlog, Duration::from_millis(ms));
@@ -2018,6 +2076,8 @@ mod queue_tests {
             next_id: 0,
             next_seq: 0,
             staged: 8,
+            decoding: 0,
+            decode_limit: usize::MAX,
             staging: 8,
             starved: false,
             skip_blocked: false,

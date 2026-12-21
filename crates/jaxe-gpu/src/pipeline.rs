@@ -1073,6 +1073,15 @@ mod estimate;
 pub(crate) mod host;
 mod inherit;
 mod make;
+mod warm;
+pub(crate) use make::idle_tick;
+pub(crate) fn missing_cause(this: This) -> crate::work::Miss {
+    if this.is_null() {
+        crate::work::Miss::Unset
+    } else {
+        pipeline(this).host.missing_cause()
+    }
+}
 mod offline;
 pub use blobs::repair::{Repair, repair_pipelines};
 pub(crate) use make::take_longest_wait;

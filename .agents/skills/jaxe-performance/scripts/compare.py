@@ -199,6 +199,39 @@ def score(text, start, end):
     return result
 
 
+COUNTERS = ("texture_allocations", "decode_deferrals", "strip_bytes", "idle_ready",
+            "shader_retries", "manifest_queued", "classified_drops")
+
+
+def activation(text):
+    """Cumulative engine work, including startup. Never infer activity from a requested setting."""
+    latest = {}
+    for line in text.splitlines():
+        if "optimization work" not in line:
+            continue
+        plain = re.sub(r"\x1b\[[\d;]*m", "", line)
+        fields = dict(re.findall(r"\b(\w+)=(\d+)\b", plain))
+        require(all(k in fields for k in COUNTERS), "incomplete optimization sample")
+        current = {k: int(fields[k]) for k in COUNTERS}
+        require(all(current[k] >= latest.get(k, 0) for k in COUNTERS), "counter reset or mixed logs")
+        latest = current
+    return {"totals": latest, "inactive": [k for k in COUNTERS if latest.get(k) == 0]}
+
+
+def activity_log(folder, hashes):
+    paths = [p for p in (folder / "stderr.log", folder / "stdout.log") if p.is_file()]
+    paths.extend(folder.glob("run-*.log"))
+    paths.extend(folder.glob("run-*.log.err"))
+    found = []
+    for path in paths:
+        data = path.read_bytes()
+        if b"optimization work" in data:
+            hashes[path.name] = hashlib.sha256(data).hexdigest()
+            found.append(activation(data.decode("utf-8-sig", errors="replace")))
+    require(len(found) <= 1, "ambiguous optimization logs")
+    return found[0] if found else activation("")
+
+
 def load_run(folder):
     hashes = {}
     cli = (folder / "profile.txt").is_file()
@@ -213,7 +246,9 @@ def load_run(folder):
         and math.isclose(float(height), float(config.get("JAXE_DRIVE_UP", 6)), rel_tol=1e-6),
         "recorded route differs from effective settings",
     )
-    result = score(read_one(folder / "logs" if cli else folder, "perf*.csv", hashes), start, end)
+    perf_dir = folder / "logs" if cli and (folder / "logs").is_dir() else folder
+    result = score(read_one(perf_dir, "perf*.csv", hashes), start, end)
+    work = activity_log(folder, hashes)
     blockers = [
         key
         for key in (
@@ -240,6 +275,7 @@ def load_run(folder):
             "end_ms": end,
             "sha256": hashes,
             "metrics": result,
+            "activity": work,
             "blockers": blockers,
             "redacted": output is None or "<redacted>" in config.values(),
         },
@@ -254,6 +290,13 @@ def assess(runs):
     arms = [[v["metrics"] for k, v in runs.items() if k.startswith(side)] for side in "AB"]
     summary = {}
     failures, review = [], []
+    for name, run in runs.items():
+        work = run.get("activity")
+        if name.startswith("B") and work:
+            if not work["totals"]:
+                review.append(f"{name} missing optimization counters")
+            elif inactive := [k for k in work["inactive"] if k != "classified_drops"]:
+                review.append(f"{name} inactive paths: {', '.join(inactive)}")
     if len(runs) < 8:
         review.append("one ABBA block only")
     if any(run.get("redacted") for run in runs.values()):
@@ -350,8 +393,18 @@ def main():
     parser.add_argument(
         "--inspect", action="store_true", help="diagnostics for one run, always requires review"
     )
+    parser.add_argument("--activity", action="store_true", help="check execution counters in one run folder")
+    parser.add_argument("--require", action="append", choices=COUNTERS, default=[])
     args = parser.parse_args()
     try:
+        if args.activity:
+            work = activity_log(args.root, {})
+            require(work["totals"], "missing optimization counters")
+            for key in args.require:
+                require(work["totals"][key] > 0, f"{key} was inactive")
+            print(json.dumps(work, indent=2))
+            return 0
+        require(not args.require, "--require needs --activity")
         if args.inspect:
             config, _, run = load_run(args.root)
             report = dict(status="REVIEW", engine=config["engine"], route=config["route"], **run)

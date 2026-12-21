@@ -223,12 +223,57 @@ fn focused() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
-/// Holds the frame about to begin until the background interval since the last one has passed.
+static PHASE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn phase_caps() -> &'static [u32; 3] {
+    static CAPS: OnceLock<[u32; 3]> = OnceLock::new();
+    CAPS.get_or_init(|| {
+        let cap = |key| {
+            std::env::var(key)
+                .map_or(Some(60), |v| v.trim().parse::<u32>().ok())
+                .filter(|v| (5..=240).contains(v))
+                .unwrap_or(0)
+        };
+        [0, cap("JAXE_PAUSE_FPS"), cap("JAXE_LOADING_FPS")]
+    })
+}
+
+pub fn needs_phase() -> bool {
+    *phase_caps() != [0; 3]
+}
+
+pub fn set_phase(paused: bool, loading: bool) {
+    PHASE.store(
+        if loading { 2 } else { u32::from(paused) },
+        Ordering::Relaxed,
+    );
+}
+
+fn phase_gap(fps: u32, background: Option<Duration>) -> Option<Duration> {
+    background.max((fps != 0).then(|| Duration::from_secs_f64(1.0 / f64::from(fps))))
+}
+
+#[test]
+fn phase_caps_preserve_stricter_background_and_uncapped_play() {
+    assert_eq!(phase_gap(0, None), None);
+    assert_eq!(phase_gap(20, None), Some(Duration::from_millis(50)));
+    assert_eq!(
+        phase_gap(60, Some(Duration::from_millis(50))),
+        Some(Duration::from_millis(50))
+    );
+}
+
+/// Apply the stricter active limit once, at the beginning of a real frame.
 fn background_hold() {
     static PREV: Mutex<Option<Instant>> = Mutex::new(None);
-    let Some(gap) = background_fps() else { return };
+    let background = background_fps();
+    let fps = phase_caps()[PHASE.load(Ordering::Relaxed) as usize];
+    if fps == 0 && background.is_none() {
+        return;
+    }
+    let gap = phase_gap(fps, background.filter(|_| !focused()));
     let mut prev = PREV.lock().unwrap_or_else(|e| e.into_inner());
-    if !focused() {
+    if let Some(gap) = gap {
         if let Some(p) = *prev {
             let left = (p + gap).saturating_duration_since(Instant::now());
             if !left.is_zero() {

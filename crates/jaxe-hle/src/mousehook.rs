@@ -1946,6 +1946,28 @@ unsafe fn title_pause_active(base: usize, include_frontend: bool) -> bool {
     false
 }
 
+/// Input polls can outnumber frames. Use only the mapped flags here, without
+/// walking the title's HUD component list on every gameplay poll.
+pub fn pause_for_cap() -> bool {
+    if crate::settings::menu_open() || is_map_active() {
+        return true;
+    }
+    let base = READ_BASE.load(Ordering::Acquire);
+    // SAFETY: the same three checked data slots used by title_pause_active.
+    base != 0 && unsafe {
+        *((base + USER_PAUSE) as *const u8) != 0
+            || *((base + MENU_PAUSE) as *const u8) != 0
+            || *((base + SYS_PAUSE) as *const u8) != 0
+    }
+}
+
+/// Only sample the player slot on a recognized, mapped title.
+pub fn awaiting_player() -> bool {
+    let base = READ_BASE.load(Ordering::Acquire);
+    // SAFETY: same checked data section and slot as menu_or_paused_cause_with_map.
+    base != 0 && unsafe { ((base + LOCAL_PLAYER) as *const u64).read_unaligned() == 0 }
+}
+
 /// Returns `true` when the F1 settings overlay is open, or when the title is
 /// in the world (`LOCAL_PLAYER != 0`) and on a pause menu or map.
 /// Never returns `true` during boot, shader precompilation, or initial loading

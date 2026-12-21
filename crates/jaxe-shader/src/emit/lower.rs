@@ -360,14 +360,49 @@ pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
     lower_for_binding(parts, false)
 }
 
+static REUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Number of lower retries which reused the program's immutable index.
+pub fn reused_inputs() -> u64 {
+    REUSED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+struct ImmutableInputs {
+    phi_at: HashMap<Value, (usize, usize)>,
+    writes_uavs: bool,
+}
+
+impl ImmutableInputs {
+    fn build(p: &Program) -> Self {
+        let mut phi_at = HashMap::new();
+        for (b, block) in p.blocks.iter().enumerate() {
+            for (i, phi) in block.phis.iter().enumerate() {
+                phi_at.insert(phi.value, (b, i));
+            }
+        }
+        let writes_uavs = p.blocks.iter().flat_map(|b| &b.insts).any(|i| {
+            matches!(i.fields, Fields::Image { .. } | Fields::Buffer { .. })
+                && (i.name().contains("store") || i.name().contains("atomic"))
+        });
+        Self {
+            phi_at,
+            writes_uavs,
+        }
+    }
+}
+
 pub(super) fn lower_for_binding(parts: &Parts, relay_b: bool) -> Result<Lowered, ShaderError> {
     let _zone = jaxe_tracy::zone!("shader: lower");
+    let inputs = ImmutableInputs::build(parts.p);
     let mut bad = HashMap::new();
     let (mut ask, mut together, mut wavewise) = (HashSet::new(), HashSet::new(), HashSet::new());
     loop {
         // The kills are counted for the attempt that stands, not for each one tried.
         LIVE_QUADS.set([0; 2]);
-        let mut lower = Lower::new(parts, &bad, &ask, &together, &wavewise);
+        if !bad.is_empty() || !ask.is_empty() || !together.is_empty() || !wavewise.is_empty() {
+            REUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let mut lower = Lower::new(parts, &inputs, &bad, &ask, &together, &wavewise);
         lower.relay_b = relay_b;
         match lower.run() {
             Ok(l) => return Ok(l),
@@ -652,7 +687,7 @@ struct Lower<'a> {
     reordered: Reordered,
     lane_bits: HashMap<Value, V>,
     /// IR phi location by value.
-    phi_at: HashMap<Value, (usize, usize)>,
+    phi_at: &'a HashMap<Value, (usize, usize)>,
     /// Who reads each value, for [`Self::read_as_numbers`].
     readers: Readers,
     /// Descriptor dwords with no host value (addresses, formats, all of a constant
@@ -3555,18 +3590,14 @@ fn color_outputs(
 impl<'a> Lower<'a> {
     fn new(
         x: &'a Parts<'a>,
+        inputs: &'a ImmutableInputs,
         bad: &'a HashMap<Value, Why>,
         ask: &'a HashSet<usize>,
         together: &'a HashSet<usize>,
         wavewise: &'a HashSet<usize>,
     ) -> Self {
         let p = x.p;
-        let mut phi_at = HashMap::new();
-        for (b, block) in p.blocks.iter().enumerate() {
-            for (i, phi) in block.phis.iter().enumerate() {
-                phi_at.insert(phi.value, (b, i));
-            }
-        }
+        let phi_at = &inputs.phi_at;
         let mut s = Shader::new(x.native.stage == HwStage::Ps);
         s.inputs = x.inputs.clone();
         if s.pixel {
@@ -3601,10 +3632,7 @@ impl<'a> Lower<'a> {
         }
         s.ordered_views = super::by_hash::current_lowering().ordered_views;
         let insts = || p.blocks.iter().flat_map(|b| &b.insts);
-        let writes_uavs = insts().any(|i| {
-            matches!(i.fields, Fields::Image { .. } | Fields::Buffer { .. })
-                && (i.name().contains("store") || i.name().contains("atomic"))
-        });
+        let writes_uavs = inputs.writes_uavs;
         // A compute program whose threads hand each other data through memory across its group
         // barriers (writes and reads of views, `s_barrier`): mark its UAVs globally coherent.
         // The console runs a group on one CU (shared vector cache); an AMD RDNA host runs it
