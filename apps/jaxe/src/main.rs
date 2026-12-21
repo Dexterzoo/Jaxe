@@ -163,6 +163,12 @@ enum Command {
     /// Prepare the disk cache for known shader pipelines without starting the game.
     /// The game loads cached pipelines and can compile new ones during play.
     Precompile,
+    /// Check cached driver pipelines offline. Close the game first.
+    RepairPipelines {
+        /// Rename damaged entries to .damaged for rebuilding on next use.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
     /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes.
     #[cfg(windows)]
@@ -293,6 +299,18 @@ fn main() -> Result<()> {
         }
         Command::Config => show_config(),
         Command::ZipLogs => ziplogs::run(),
+        Command::RepairPipelines { apply } => {
+            let dir = jaxe_core::Config::load()?.cache_subdir("pipelines")?;
+            let report = jaxe_gpu::pipeline::repair_pipelines(&dir, apply)?;
+            println!(
+                "Pipelines checked {}  damaged {}  isolated {}  skipped {}",
+                report.checked, report.damaged, report.isolated, report.skipped
+            );
+            if report.skipped > 0 {
+                anyhow::bail!("Some entries were inaccessible or already had a backup");
+            }
+            Ok(())
+        }
         Command::Precompile => {
             let began = std::time::Instant::now();
             let cfg = jaxe_core::Config::load()?;

@@ -4738,6 +4738,40 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     $gameProcess
 }
 
+function Repair-Pipelines {
+    if ($script:bgBusy -or $script:closing) { return }
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) {
+        Show-Msg (TL 'msg.repairBusy' 'Close the game and shader compiler first.') 'OK' 'Warning' | Out-Null
+        return
+    }
+    $result = if ($Cache -and [IO.Path]::IsPathRooted($Cache) -and [IO.File]::Exists($ExeMain)) {
+        Invoke-Background {
+            param($engine, $folder, $cacheDir)
+            $info = [Diagnostics.ProcessStartInfo]::new($engine, 'repair-pipelines --apply')
+            $info.WorkingDirectory = $folder
+            $info.UseShellExecute = $false
+            $info.CreateNoWindow = $true
+            $info.EnvironmentVariables['JAXE_CACHE_DIR'] = $cacheDir
+            $info.RedirectStandardOutput = $true
+            $process = [Diagnostics.Process]::Start($info)
+            try {
+                $summary = $process.StandardOutput.ReadToEnd()
+                $process.WaitForExit()
+                if ($summary -match '(?m)^Pipelines checked (\d+)  damaged (\d+)  isolated (\d+)  skipped (\d+)\r?$') {
+                    [pscustomobject]@{ Checked=$Matches[1]; Isolated=$Matches[3]; Skipped=$Matches[4] }
+                }
+            } finally { $process.Dispose() }
+        } @($ExeMain,$Root,$Cache) 3600 -DelayBusy
+    }
+    if ($script:closing) { return }
+    if (!$result) {
+        Show-Msg (TL 'msg.repairError' 'Could not check the pipeline cache. Check the game files and cache folder.') 'OK' 'Warning' | Out-Null
+        return
+    }
+    $message = TL 'msg.repairDone' 'Checked {0} pipelines. Set aside {1} damaged entries for rebuilding. Skipped {2}.'
+    Show-Msg ($message -f $result.Checked,$result.Isolated,$result.Skipped) | Out-Null
+}
+
 function Reset-Shaders {
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then use Fix Shaders.' 'OK' 'Warning' | Out-Null; return }
     if (-not (Test-Path -LiteralPath $Cache)) { Show-Msg 'There is no shader cache to reset.' | Out-Null; return }
@@ -6736,6 +6770,11 @@ tooldesc.Save Logs|Re\u00fane los registros m\u00e1s recientes y los ajustes en 
 tool.Reset Game Settings|Reiniciar ajustes del juego
 tooldesc.Reset Game Settings|Devuelve los ajustes del juego (F10) a sus valores predeterminados. Las opciones del launcher se mantienen.
 tool.Fix Shaders|Reparar shaders
+tool.Repair Pipelines|Reparar pipelines
+tooldesc.Repair Pipelines|A\u00edsla solo archivos da\u00f1ados de la cach\u00e9 del controlador. Conserva shaders traducidos y listas.
+msg.repairBusy|Cierra el juego y el compilador de shaders.
+msg.repairError|No se pudo revisar la cach\u00e9. Comprueba los archivos del juego y la carpeta de cach\u00e9.
+msg.repairDone|Se revisaron {0} pipelines. Se aislaron {1} para reconstruirlos. Se omitieron {2}.
 tooldesc.Fix Shaders|Aparta la cach\u00e9 de shaders si hay fallos gr\u00e1ficos o el juego se cierra al cargar. El juego la reconstruye seg\u00fan sea necesario.
 msg.shaderReady|Cach\u00e9 de shaders preparada. El juego carga los pipelines guardados al arrancar y puede compilar otros nuevos mientras juegas.
 msg.shaderEmpty|A\u00fan no hay nada que preparar. Juega para registrar los shaders que usa el juego.
@@ -7101,6 +7140,11 @@ tooldesc.Save Logs|R\u00e9unit les journaux et r\u00e9glages les plus r\u00e9cen
 tool.Reset Game Settings|R\u00e9initialiser le jeu
 tooldesc.Reset Game Settings|Remet les r\u00e9glages du jeu (F10) par d\u00e9faut. Les choix du launcher sont conserv\u00e9s.
 tool.Fix Shaders|R\u00e9parer les shaders
+tool.Repair Pipelines|R\u00e9parer les pipelines
+tooldesc.Repair Pipelines|Isole les fichiers endommag\u00e9s du cache du pilote et conserve les shaders traduits et les listes.
+msg.repairBusy|Fermez le jeu et le compilateur de shaders.
+msg.repairError|V\u00e9rification impossible. V\u00e9rifiez les fichiers du jeu et le dossier du cache.
+msg.repairDone|{0} pipelines v\u00e9rifi\u00e9s. {1} entr\u00e9es isol\u00e9es pour reconstruction. {2} ignor\u00e9es.
 tooldesc.Fix Shaders|Met le cache de shaders de c\u00f4t\u00e9 en cas de probl\u00e8me graphique ou de plantage au chargement. Le jeu le reconstruit au besoin.
 msg.shaderReady|Cache de shaders pr\u00eat. Le jeu charge les pipelines en cache au d\u00e9marrage et peut en compiler de nouveaux en cours de partie.
 msg.shaderEmpty|Rien \u00e0 pr\u00e9parer pour le moment. Jouez pour enregistrer les shaders utilis\u00e9s par le jeu.
@@ -7465,6 +7509,11 @@ tooldesc.Save Logs|Re\u00fane os logs e ajustes mais recentes num zip na sua \u0
 tool.Reset Game Settings|Redefinir ajustes do jogo
 tooldesc.Reset Game Settings|Volta os ajustes do jogo (F10) ao padr\u00e3o. As escolhas do launcher continuam.
 tool.Fix Shaders|Corrigir shaders
+tool.Repair Pipelines|Reparar pipelines
+tooldesc.Repair Pipelines|Isola s\u00f3 arquivos danificados do cache do driver. Preserva shaders traduzidos e listas.
+msg.repairBusy|Feche o jogo e o compilador de shaders.
+msg.repairError|N\u00e3o foi poss\u00edvel verificar o cache. Confira os arquivos do jogo e a pasta do cache.
+msg.repairDone|{0} pipelines verificados. {1} itens isolados para reconstru\u00e7\u00e3o. {2} ignorados.
 tooldesc.Fix Shaders|Move o cache de shaders se houver falhas gr\u00e1ficas ou o jogo fechar ao carregar. O jogo recria o cache conforme necess\u00e1rio.
 msg.shaderReady|Cache de shaders pronto. O jogo carrega os pipelines em cache ao iniciar e pode compilar novos durante a partida.
 msg.shaderEmpty|Ainda n\u00e3o h\u00e1 nada para preparar. Jogue para registrar os shaders usados pelo jogo.
@@ -7848,6 +7897,11 @@ tooldesc.Save Logs|\u628a\u6700\u65b0\u7684\u65e5\u5fd7\u548c\u8bbe\u7f6e\u6253\
 tool.Reset Game Settings|\u91cd\u7f6e\u6e38\u620f\u8bbe\u7f6e
 tooldesc.Reset Game Settings|\u628a\u6e38\u620f\u5185 (F10) \u8bbe\u7f6e\u6062\u590d\u4e3a\u9ed8\u8ba4\u503c\u3002\u542f\u52a8\u5668\u7684\u9009\u62e9\u4fdd\u6301\u4e0d\u53d8\u3002
 tool.Fix Shaders|\u4fee\u590d\u7740\u8272\u5668
+tool.Repair Pipelines|\u4fee\u590d\u7ba1\u7ebf
+tooldesc.Repair Pipelines|\u4ec5\u9694\u79bb\u9a71\u52a8\u7f13\u5b58\u4e2d\u635f\u574f\u7684\u6587\u4ef6\u3002\u4fdd\u7559\u5df2\u8f6c\u6362\u7684\u7740\u8272\u5668\u548c\u7ba1\u7ebf\u5217\u8868\u3002
+msg.repairBusy|\u8bf7\u5148\u5173\u95ed\u6e38\u620f\u548c\u7740\u8272\u5668\u7f16\u8bd1\u5668\u3002
+msg.repairError|\u65e0\u6cd5\u68c0\u67e5\u7ba1\u7ebf\u7f13\u5b58\u3002\u8bf7\u68c0\u67e5\u6e38\u620f\u6587\u4ef6\u548c\u7f13\u5b58\u6587\u4ef6\u5939\u3002
+msg.repairDone|\u5df2\u68c0\u67e5 {0} \u6761\u7ba1\u7ebf\uff0c\u9694\u79bb\u4e86 {1} \u4e2a\u635f\u574f\u9879\u4ee5\u4fbf\u91cd\u5efa\uff0c\u8df3\u8fc7\u4e86 {2} \u4e2a\u3002
 tooldesc.Fix Shaders|\u5982\u679c\u753b\u9762\u5f02\u5e38\u6216\u6e38\u620f\u5728\u52a0\u8f7d\u65f6\u5d29\u6e83\uff0c\u53ef\u79fb\u8d70\u7740\u8272\u5668\u7f13\u5b58\u3002\u6e38\u620f\u4f1a\u6309\u9700\u91cd\u5efa\u7f13\u5b58\u3002
 msg.shaderReady|\u7740\u8272\u5668\u7f13\u5b58\u5df2\u51c6\u5907\u597d\u3002\u6e38\u620f\u542f\u52a8\u65f6\u4ecd\u4f1a\u52a0\u8f7d\u7f13\u5b58\u4e2d\u7684\u7ba1\u7ebf\uff0c\u6e38\u73a9\u65f6\u4e5f\u53ef\u80fd\u7f16\u8bd1\u65b0\u7684\u7ba1\u7ebf\u3002
 msg.shaderEmpty|\u6682\u65f6\u6ca1\u6709\u9700\u8981\u51c6\u5907\u7684\u5185\u5bb9\u3002\u8bf7\u5148\u8fd0\u884c\u6e38\u620f\uff0c\u8bb0\u5f55\u4f7f\u7528\u7684\u7740\u8272\u5668\u3002
@@ -8215,6 +8269,11 @@ tooldesc.Save Logs|\u628a\u6700\u65b0\u7684\u8a18\u9304\u6a94\u548c\u8a2d\u5b9a\
 tool.Reset Game Settings|\u91cd\u8a2d\u904a\u6232\u8a2d\u5b9a
 tooldesc.Reset Game Settings|\u628a\u904a\u6232\u5167 (F10) \u8a2d\u5b9a\u6062\u5fa9\u70ba\u9810\u8a2d\u503c\u3002\u555f\u52d5\u5668\u7684\u9078\u64c7\u4fdd\u6301\u4e0d\u8b8a\u3002
 tool.Fix Shaders|\u4fee\u5fa9\u8457\u8272\u5668
+tool.Repair Pipelines|\u4fee\u5fa9\u7ba1\u7dda
+tooldesc.Repair Pipelines|\u50c5\u9694\u96e2\u9a45\u52d5\u7a0b\u5f0f\u5feb\u53d6\u4e2d\u640d\u58de\u7684\u6a94\u6848\u3002\u4fdd\u7559\u5df2\u8f49\u63db\u7684\u8457\u8272\u5668\u548c\u7ba1\u7dda\u6e05\u55ae\u3002
+msg.repairBusy|\u8acb\u5148\u95dc\u9589\u904a\u6232\u548c\u8457\u8272\u5668\u7de8\u8b6f\u5668\u3002
+msg.repairError|\u7121\u6cd5\u6aa2\u67e5\u7ba1\u7dda\u5feb\u53d6\u3002\u8acb\u6aa2\u67e5\u904a\u6232\u6a94\u6848\u548c\u5feb\u53d6\u8cc7\u6599\u593e\u3002
+msg.repairDone|\u5df2\u6aa2\u67e5 {0} \u689d\u7ba1\u7dda\uff0c\u9694\u96e2\u4e86 {1} \u500b\u640d\u58de\u9805\u76ee\u4ee5\u4fbf\u91cd\u5efa\uff0c\u7565\u904e\u4e86 {2} \u500b\u3002
 tooldesc.Fix Shaders|\u82e5\u756b\u9762\u7570\u5e38\u6216\u904a\u6232\u5728\u8f09\u5165\u6642\u7576\u6a5f\uff0c\u53ef\u79fb\u8d70\u8457\u8272\u5668\u5feb\u53d6\u3002\u904a\u6232\u6703\u8996\u9700\u8981\u91cd\u5efa\u5feb\u53d6\u3002
 msg.shaderReady|\u8457\u8272\u5668\u5feb\u53d6\u5df2\u6e96\u5099\u597d\u3002\u904a\u6232\u555f\u52d5\u6642\u4ecd\u6703\u8f09\u5165\u5feb\u53d6\u4e2d\u7684\u7ba1\u7dda\uff0c\u904a\u73a9\u6642\u4e5f\u53ef\u80fd\u7de8\u8b6f\u65b0\u7684\u7ba1\u7dda\u3002
 msg.shaderEmpty|\u76ee\u524d\u6c92\u6709\u9700\u8981\u6e96\u5099\u7684\u5167\u5bb9\u3002\u8acb\u5148\u57f7\u884c\u904a\u6232\uff0c\u8a18\u9304\u4f7f\u7528\u7684\u8457\u8272\u5668\u3002
@@ -8583,6 +8642,11 @@ tooldesc.Save Logs|\ucd5c\uc2e0 \ub85c\uadf8\uc640 \uc124\uc815\uc744 \ubc14\ud0
 tool.Reset Game Settings|\uac8c\uc784 \uc124\uc815 \ucd08\uae30\ud654
 tooldesc.Reset Game Settings|\uac8c\uc784 \ub0b4(F10) \uc124\uc815\uc744 \uae30\ubcf8\uac12\uc73c\ub85c \ub418\ub3cc\ub9bd\ub2c8\ub2e4. \ub7f0\ucc98\uc5d0\uc11c \uace0\ub978 \uc124\uc815\uc740 \uc720\uc9c0\ub429\ub2c8\ub2e4.
 tool.Fix Shaders|\uc170\uc774\ub354 \ubcf5\uad6c
+tool.Repair Pipelines|\ud30c\uc774\ud504\ub77c\uc778 \ubcf5\uad6c
+tooldesc.Repair Pipelines|\ub4dc\ub77c\uc774\ubc84 \uce90\uc2dc\uc5d0\uc11c \uc190\uc0c1\ub41c \ud30c\uc77c\ub9cc \ubd84\ub9ac\ud569\ub2c8\ub2e4. \ubcc0\ud658\ub41c \uc170\uc774\ub354\uc640 \ubaa9\ub85d\uc740 \uc720\uc9c0\ud569\ub2c8\ub2e4.
+msg.repairBusy|\uba3c\uc800 \uac8c\uc784\uacfc \uc170\uc774\ub354 \ucef4\ud30c\uc77c\ub7ec\ub97c \uc885\ub8cc\ud558\uc138\uc694.
+msg.repairError|\uce90\uc2dc\ub97c \uac80\uc0ac\ud560 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4. \uac8c\uc784 \ud30c\uc77c\uacfc \uce90\uc2dc \ud3f4\ub354\ub97c \ud655\uc778\ud558\uc138\uc694.
+msg.repairDone|\ud30c\uc774\ud504\ub77c\uc778 {0}\uac1c \uac80\uc0ac \uc644\ub8cc. \uc7ac\uc0dd\uc131\uc744 \uc704\ud574 {1}\uac1c\ub97c \ubd84\ub9ac\ud558\uace0 {2}\uac1c\ub97c \uac74\ub108\ub6f0\uc5c8\uc2b5\ub2c8\ub2e4.
 tooldesc.Fix Shaders|\ud654\uba74\uc5d0 \ubb38\uc81c\uac00 \uc788\uac70\ub098 \ub85c\ub529 \uc911 \uac8c\uc784\uc774 \uc885\ub8cc\ub418\uba74 \uc170\uc774\ub354 \uce90\uc2dc\ub97c \uc62e\uae41\ub2c8\ub2e4. \uac8c\uc784\uc774 \ud544\uc694\ud560 \ub54c \uce90\uc2dc\ub97c \ub2e4\uc2dc \ub9cc\ub4ed\ub2c8\ub2e4.
 msg.shaderReady|\uc170\uc774\ub354 \uce90\uc2dc\uac00 \uc900\ube44\ub418\uc5c8\uc2b5\ub2c8\ub2e4. \uac8c\uc784 \uc2dc\uc791 \uc2dc \uce90\uc2dc\ub41c \ud30c\uc774\ud504\ub77c\uc778\uc744 \ubd88\ub7ec\uc624\uba70 \ud50c\ub808\uc774 \uc911 \uc0c8 \ud30c\uc774\ud504\ub77c\uc778\uc744 \ucef4\ud30c\uc77c\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 msg.shaderEmpty|\uc544\uc9c1 \uc900\ube44\ud560 \ud56d\ubaa9\uc774 \uc5c6\uc2b5\ub2c8\ub2e4. \uac8c\uc784\uc744 \ud50c\ub808\uc774\ud558\uba74 \uc0ac\uc6a9\ud55c \uc170\uc774\ub354\uac00 \uae30\ub85d\ub429\ub2c8\ub2e4.
@@ -8950,6 +9014,11 @@ tooldesc.Save Logs|\u6700\u65b0\u306e\u30ed\u30b0\u3068\u8a2d\u5b9a\u30921\u3064
 tool.Reset Game Settings|\u30b2\u30fc\u30e0\u8a2d\u5b9a\u3092\u30ea\u30bb\u30c3\u30c8
 tooldesc.Reset Game Settings|\u30b2\u30fc\u30e0\u5185\uff08F10\uff09\u306e\u8a2d\u5b9a\u3092\u521d\u671f\u5024\u306b\u623b\u3057\u307e\u3059\u3002\u30e9\u30f3\u30c1\u30e3\u30fc\u3067\u306e\u9078\u629e\u306f\u305d\u306e\u307e\u307e\u6b8b\u308a\u307e\u3059\u3002
 tool.Fix Shaders|\u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u4fee\u5fa9
+tool.Repair Pipelines|\u30d1\u30a4\u30d7\u30e9\u30a4\u30f3\u3092\u4fee\u5fa9
+tooldesc.Repair Pipelines|\u30c9\u30e9\u30a4\u30d0\u30fc\u30ad\u30e3\u30c3\u30b7\u30e5\u5185\u306e\u7834\u640d\u30d5\u30a1\u30a4\u30eb\u306e\u307f\u9694\u96e2\u3057\u3001\u5909\u63db\u6e08\u307f\u30b7\u30a7\u30fc\u30c0\u30fc\u3068\u4e00\u89a7\u3092\u4fdd\u6301\u3057\u307e\u3059\u3002
+msg.repairBusy|\u30b2\u30fc\u30e0\u3068\u30b7\u30a7\u30fc\u30c0\u30fc\u30b3\u30f3\u30d1\u30a4\u30e9\u30fc\u3092\u7d42\u4e86\u3057\u3066\u304f\u3060\u3055\u3044\u3002
+msg.repairError|\u78ba\u8a8d\u3067\u304d\u307e\u305b\u3093\u3067\u3057\u305f\u3002\u30b2\u30fc\u30e0\u30d5\u30a1\u30a4\u30eb\u3068\u30ad\u30e3\u30c3\u30b7\u30e5\u30d5\u30a9\u30eb\u30c0\u30fc\u3092\u78ba\u8a8d\u3057\u3066\u304f\u3060\u3055\u3044\u3002
+msg.repairDone|{0} \u4ef6\u3092\u78ba\u8a8d\u3057\u307e\u3057\u305f\u3002\u518d\u69cb\u7bc9\u306e\u305f\u3081 {1} \u4ef6\u3092\u9694\u96e2\u3057\u3001{2} \u4ef6\u3092\u30b9\u30ad\u30c3\u30d7\u3057\u307e\u3057\u305f\u3002
 tooldesc.Fix Shaders|\u8868\u793a\u304c\u4e71\u308c\u305f\u308a\u30ed\u30fc\u30c9\u4e2d\u306b\u30af\u30e9\u30c3\u30b7\u30e5\u3057\u305f\u308a\u3059\u308b\u5834\u5408\u306b\u30b7\u30a7\u30fc\u30c0\u30fc\u30ad\u30e3\u30c3\u30b7\u30e5\u3092\u9000\u907f\u3057\u307e\u3059\u3002\u30b2\u30fc\u30e0\u306f\u5fc5\u8981\u306b\u5fdc\u3058\u3066\u30ad\u30e3\u30c3\u30b7\u30e5\u3092\u518d\u69cb\u7bc9\u3057\u307e\u3059\u3002
 msg.shaderReady|\u30b7\u30a7\u30fc\u30c0\u30fc\u30ad\u30e3\u30c3\u30b7\u30e5\u306e\u6e96\u5099\u304c\u3067\u304d\u307e\u3057\u305f\u3002\u8d77\u52d5\u6642\u306b\u30ad\u30e3\u30c3\u30b7\u30e5\u6e08\u307f\u306e\u30d1\u30a4\u30d7\u30e9\u30a4\u30f3\u3092\u8aad\u307f\u8fbc\u307f\u3001\u30d7\u30ec\u30a4\u4e2d\u306b\u65b0\u3057\u3044\u30d1\u30a4\u30d7\u30e9\u30a4\u30f3\u3092\u30b3\u30f3\u30d1\u30a4\u30eb\u3059\u308b\u5834\u5408\u304c\u3042\u308a\u307e\u3059\u3002
 msg.shaderEmpty|\u307e\u3060\u6e96\u5099\u3067\u304d\u308b\u9805\u76ee\u304c\u3042\u308a\u307e\u305b\u3093\u3002\u30b2\u30fc\u30e0\u3092\u30d7\u30ec\u30a4\u3059\u308b\u3068\u4f7f\u7528\u3057\u305f\u30b7\u30a7\u30fc\u30c0\u30fc\u304c\u8a18\u9332\u3055\u308c\u307e\u3059\u3002
@@ -9318,6 +9387,11 @@ tooldesc.Save Logs|\u0421\u043a\u043b\u0430\u0434\u044b\u0432\u0430\u0435\u0442 
 tool.Reset Game Settings|\u0421\u0431\u0440\u043e\u0441 \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043a \u0438\u0433\u0440\u044b
 tooldesc.Reset Game Settings|\u0412\u043e\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442 \u0432\u043d\u0443\u0442\u0440\u0438\u0438\u0433\u0440\u043e\u0432\u044b\u0435 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 (F10) \u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e. \u0412\u044b\u0431\u043e\u0440 \u0432 \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0435 \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0435\u0442\u0441\u044f.
 tool.Fix Shaders|\u0418\u0441\u043f\u0440\u0430\u0432\u0438\u0442\u044c \u0448\u0435\u0439\u0434\u0435\u0440\u044b
+tool.Repair Pipelines|\u0412\u043e\u0441\u0441\u0442\u0430\u043d\u043e\u0432\u0438\u0442\u044c \u043a\u043e\u043d\u0432\u0435\u0439\u0435\u0440\u044b
+tooldesc.Repair Pipelines|\u0418\u0437\u043e\u043b\u0438\u0440\u0443\u0435\u0442 \u0442\u043e\u043b\u044c\u043a\u043e \u043f\u043e\u0432\u0440\u0435\u0436\u0434\u0451\u043d\u043d\u044b\u0435 \u0444\u0430\u0439\u043b\u044b \u043a\u044d\u0448\u0430 \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u0430. \u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442 \u043f\u0435\u0440\u0435\u0432\u0435\u0434\u0451\u043d\u043d\u044b\u0435 \u0448\u0435\u0439\u0434\u0435\u0440\u044b \u0438 \u0441\u043f\u0438\u0441\u043a\u0438 \u043a\u043e\u043d\u0432\u0435\u0439\u0435\u0440\u043e\u0432.
+msg.repairBusy|\u0421\u043d\u0430\u0447\u0430\u043b\u0430 \u0437\u0430\u043a\u0440\u043e\u0439\u0442\u0435 \u0438\u0433\u0440\u0443 \u0438 \u043a\u043e\u043c\u043f\u0438\u043b\u044f\u0442\u043e\u0440 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432.
+msg.repairError|\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u043f\u0440\u043e\u0432\u0435\u0440\u0438\u0442\u044c \u043a\u044d\u0448. \u041f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0444\u0430\u0439\u043b\u044b \u0438\u0433\u0440\u044b \u0438 \u043f\u0430\u043f\u043a\u0443 \u043a\u044d\u0448\u0430.
+msg.repairDone|\u041f\u0440\u043e\u0432\u0435\u0440\u0435\u043d\u043e \u043a\u043e\u043d\u0432\u0435\u0439\u0435\u0440\u043e\u0432 {0}. \u0418\u0437\u043e\u043b\u0438\u0440\u043e\u0432\u0430\u043d\u043e \u0434\u043b\u044f \u043f\u0435\u0440\u0435\u0441\u0431\u043e\u0440\u043a\u0438 {1}. \u041f\u0440\u043e\u043f\u0443\u0449\u0435\u043d\u043e {2}.
 tooldesc.Fix Shaders|\u041f\u0435\u0440\u0435\u043c\u0435\u0441\u0442\u0438\u0442\u044c \u043a\u044d\u0448 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432, \u0435\u0441\u043b\u0438 \u0438\u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u0438\u0435 \u0438\u0441\u043a\u0430\u0436\u0435\u043d\u043e \u0438\u043b\u0438 \u0438\u0433\u0440\u0430 \u0432\u044b\u043b\u0435\u0442\u0430\u0435\u0442 \u043f\u0440\u0438 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0435. \u0418\u0433\u0440\u0430 \u0437\u0430\u043d\u043e\u0432\u043e \u0441\u043e\u0437\u0434\u0430\u0441\u0442 \u043a\u044d\u0448 \u043f\u043e \u043c\u0435\u0440\u0435 \u043d\u0435\u043e\u0431\u0445\u043e\u0434\u0438\u043c\u043e\u0441\u0442\u0438.
 msg.shaderReady|\u041a\u044d\u0448 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432 \u043f\u043e\u0434\u0433\u043e\u0442\u043e\u0432\u043b\u0435\u043d. \u041f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435 \u0438\u0433\u0440\u0430 \u0437\u0430\u0433\u0440\u0443\u0436\u0430\u0435\u0442 \u043a\u043e\u043d\u0432\u0435\u0439\u0435\u0440\u044b \u0438\u0437 \u043a\u044d\u0448\u0430, \u0430 \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u0438\u0433\u0440\u044b \u043c\u043e\u0436\u0435\u0442 \u043a\u043e\u043c\u043f\u0438\u043b\u0438\u0440\u043e\u0432\u0430\u0442\u044c \u043d\u043e\u0432\u044b\u0435.
 msg.shaderEmpty|\u041f\u043e\u043a\u0430 \u043d\u0435\u0447\u0435\u0433\u043e \u043f\u043e\u0434\u0433\u043e\u0442\u0430\u0432\u043b\u0438\u0432\u0430\u0442\u044c. \u0417\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0438\u0433\u0440\u0443, \u0447\u0442\u043e\u0431\u044b \u043e\u043d\u0430 \u0437\u0430\u043f\u0438\u0441\u0430\u043b\u0430 \u0441\u043f\u0438\u0441\u043e\u043a \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u043c\u044b\u0445 \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432.
@@ -9685,6 +9759,11 @@ tooldesc.Save Logs|Packt die neuesten Logs und Einstellungen in eine zip auf dei
 tool.Reset Game Settings|Spiel zur\u00fccksetzen
 tooldesc.Reset Game Settings|Setzt die Einstellungen im Spiel (F10) auf Standard zur\u00fcck. Die Auswahl im Launcher bleibt.
 tool.Fix Shaders|Shader reparieren
+tool.Repair Pipelines|Pipelines reparieren
+tooldesc.Repair Pipelines|Isoliert nur defekte Dateien im Treibercache. \u00dcbersetzte Shader und Listen bleiben erhalten.
+msg.repairBusy|Bitte zuerst Spiel und Shader-Compiler schlie\u00dfen.
+msg.repairError|Pr\u00fcfung fehlgeschlagen. Spieldateien und Cache-Ordner pr\u00fcfen.
+msg.repairDone|{0} Pipelines gepr\u00fcft. {1} Eintr\u00e4ge zum Neuaufbau isoliert. {2} \u00fcbersprungen.
 tooldesc.Fix Shaders|Verschiebt den Shader-Cache bei Grafikfehlern oder Abst\u00fcrzen beim Laden. Das Spiel baut den Cache bei Bedarf neu auf.
 msg.shaderReady|Shader-Cache vorbereitet. Das Spiel l\u00e4dt beim Start gespeicherte Pipelines und kann beim Spielen neue kompilieren.
 msg.shaderEmpty|Noch nichts vorzubereiten. Beim Spielen werden die verwendeten Shader erfasst.
@@ -10037,6 +10116,11 @@ tooldesc.Save Logs|En yeni g\u00fcnl\u00fckleri ve ayarlar\u0131, hata bildirimi
 tool.Reset Game Settings|Oyun Ayar\u0131n\u0131 S\u0131f\u0131rla
 tooldesc.Reset Game Settings|Oyun i\u00e7i (F10) ayarlar\u0131 varsay\u0131lana d\u00f6nd\u00fcr\u00fcr. Ba\u015flat\u0131c\u0131 se\u00e7imlerin kal\u0131r.
 tool.Fix Shaders|Shader'lar\u0131 Onar
+tool.Repair Pipelines|\u0130\u015flem hatlar\u0131n\u0131 onar
+tooldesc.Repair Pipelines|S\u00fcr\u00fcc\u00fc \u00f6nbelle\u011findeki bozuk dosyalar\u0131 ay\u0131r\u0131r. \u00c7evrilen g\u00f6lgelendiriciler ve listeler korunur.
+msg.repairBusy|\u00d6nce oyunu ve g\u00f6lgelendirici derleyicisini kapat\u0131n.
+msg.repairError|\u00d6nbellek denetlenemedi. Oyun dosyalar\u0131n\u0131 ve \u00f6nbellek klas\u00f6r\u00fcn\u00fc kontrol edin.
+msg.repairDone|{0} i\u015flem hatt\u0131 denetlendi. Yeniden olu\u015fturmak i\u00e7in {1} \u00f6\u011fe ayr\u0131ld\u0131. {2} \u00f6\u011fe atland\u0131.
 tooldesc.Fix Shaders|G\u00f6r\u00fcnt\u00fc bozulursa veya oyun y\u00fckleme s\u0131ras\u0131nda \u00e7\u00f6kerse shader \u00f6nbelle\u011fini ta\u015f\u0131r. Oyun gerekti\u011finde \u00f6nbelle\u011fi yeniden olu\u015fturur.
 msg.shaderReady|Shader \u00f6nbelle\u011fi haz\u0131r. Oyun a\u00e7\u0131l\u0131\u015fta \u00f6nbelle\u011fe al\u0131nm\u0131\u015f i\u015flem hatlar\u0131n\u0131 y\u00fckler ve oynarken yenilerini derleyebilir.
 msg.shaderEmpty|Hen\u00fcz haz\u0131rlanacak bir \u015fey yok. Kullan\u0131lan shader\u2019lar\u0131n kaydedilmesi i\u00e7in oyunu oynay\u0131n.
@@ -15331,6 +15415,7 @@ function Add-Tool([string]$group, [string]$glyph, [string]$caption, [string]$des
     [void]$grid.Children.Add($b)
 }
 Add-Tool 'Shaders' 'E945' 'Compile Shaders' "Prepare known shaders before playing to reduce stutter. The game still loads the cache at startup and may compile new shaders during play." { Read-Form; Save-Settings $s; Start-Compile; Update-Status $true }
+Add-Tool 'Shaders' 'E73E' 'Repair Pipelines' "Check driver cache entries and set aside only damaged files. Keep translated shaders and pipeline lists." { Repair-Pipelines }
 Add-Tool 'Shaders' 'E90F' 'Fix Shaders' "Move the shader cache aside if graphics look wrong or the game crashes on load. The game rebuilds the cache as needed." { Reset-Shaders; Update-Status $true }
 Add-Tool 'Shaders' 'E8B7' 'Shader Cache Folder' "Where the compiled shaders are kept (several GB). Default: %LOCALAPPDATA%\jaxe\cache on C:. Pick a folder on another drive to move the cache there; it is moved, nothing is compiled again." {
     Read-Form

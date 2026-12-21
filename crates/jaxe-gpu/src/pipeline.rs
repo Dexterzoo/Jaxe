@@ -1073,6 +1073,7 @@ mod estimate;
 pub(crate) mod host;
 mod make;
 mod offline;
+pub use blobs::repair::{Repair, repair_pipelines};
 pub(crate) use make::take_longest_wait;
 mod opening;
 mod samplers;
