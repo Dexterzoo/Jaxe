@@ -6,6 +6,7 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 $names = 'Ask-CrashUpload','Invoke-CrashCheck','Get-LaunchDiagnosis','Write-CrashDecision','Read-CrashRunTail','Send-CrashReport','Get-ReportResultText','Update-GameRunning','Save-Settings'
+$names += 'Write-PlayHistory'
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
@@ -222,6 +223,32 @@ try {
         if ([bool]$script:offers -ne $gpuLast) { throw 'Used the wrong GPU crash record' }
     }
     Remove-Item -LiteralPath $record
+
+    # Record the launch configuration before in-game edits. A later Play must
+    # not absorb a delayed exit or expose arbitrary overrides in the history.
+    Reset-Case
+    $history = "$Root\logs\launcher\play-history.csv"
+    $launch = @{ Game=@{frame_rate=60}; Env=@{JAXE_UPSCALER='fsr'; JAXE_FRAME_GENERATION='2x'; JAXE_FRAME_GENERATOR='fsr'; JAXE_EXTRA='private'} }
+    Write-PlayHistory $log 'started' $launch
+    $launch.Game.frame_rate=30
+    Write-PlayHistory "$Root\logs\run-20261217-205433.log.err" 'started' $launch
+    $head = '2026-12-17T20:54:34.120Z  INFO jaxe_gpu::session: boot stage=device elapsed_ms=120'
+    $fps = '2026-12-17T20:54:41.120Z  INFO jaxe_gpu::host: 60.5 fps, 16.5 ms/frame'
+    $totals = '2026-12-17T20:54:41.120Z  INFO jaxe_gpu::host: hitch totals ge100_ms=4 ge500_ms=2'
+    # Even a normal info log can exceed 200 KiB before the first scene.
+    $scene = '2026-12-17T20:55:21.120Z  INFO jaxe_gpu::session: boot stage=first_scene elapsed_ms=47120'
+    [IO.File]::WriteAllText($log, "$head`n" + ('x' * 220000) + "`n$scene`n" + ('x' * 615000) + "`n$fps`n$totals`n")
+    $script:playProcess = [pscustomobject]@{HasExited=$true;StartTime=Get-Date;JaxeRunLog=$log;ExitCode=0;Id=42}
+    Update-GameRunning
+    $rows = @(Import-Csv -LiteralPath $history)
+    if ($rows[0].State -ne 'started' -or $rows[0].FrameRate -ne '30' -or
+        $rows[1].State -ne 'exited' -or $rows[1].ExitCode -ne '0' -or $rows[1].FrameRate -ne '60' -or
+        $rows[1].FrameGen -ne 'fsr-2x' -or $rows[1].LastBoot -ne 'first_scene' -or $rows[1].BootMs -ne '47120' -or
+        $rows[1].LastFps -ne '60.5' -or $rows[1].Ge100ms -ne '4' -or $rows[1].Ge500ms -ne '2') { throw 'History used the wrong launch or missed bounded exit data' }
+    foreach ($i in 1..21) { Write-PlayHistory ("run-20261218-0000{0:D2}.log.err" -f $i) 'failed' $launch }
+    $rows = @(Import-Csv -LiteralPath $history)
+    if ($rows.Count -ne 20 -or $rows[-1].Run -ne '20261218-000002' -or (Get-Content $history -Raw) -match 'private|JAXE_') { throw 'History retention or field filtering failed' }
+    'PASS bounded Play history, exit identity and launch-time settings'
 
     # A missing crash record must not suppress a terminal failure. A running
     # game defers the prompt. Multiple timer ticks and reopening do not repeat it.
@@ -469,7 +496,7 @@ try {
     & {
         Add-Type -AssemblyName System.Windows.Forms
         $helpers = 'Send-Report','Invoke-Background','Read-ReportTail','Protect-ReportSecrets','Protect-ReportText',
-            'Get-CrashHeadline','New-LogBundle','Write-LauncherSettings','Copy-LocalReportLog','Optimize-ReportZip'
+            'Get-CrashHeadline','New-LogBundle','Write-LauncherSettings','Copy-LocalReportLog','Add-ReportEvents','Optimize-ReportZip'
         foreach ($node in $ast.FindAll({param($n)
             $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $helpers
         }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
@@ -518,6 +545,9 @@ try {
             }
             if ($metadata.files -notcontains (Split-Path $log -Leaf) -or
                 ($metadata.files -contains 'crashes.log') -eq [bool]$Deferred) { throw "Wrong bundle: $($metadata.files)" }
+            if (($metadata.files -contains 'timeline-20261217-205432.txt') -ne $stderr.StartsWith('jaxe: ')) {
+                throw "Wrong timeline in upload: $($metadata.files)"
+            }
         }
         Test-CrashMetadata ($old + "unix time $stamp, process 42`n$wait") ''
         Test-CrashMetadata $old ''

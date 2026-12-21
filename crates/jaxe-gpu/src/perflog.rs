@@ -39,11 +39,44 @@ pub(crate) fn on() -> bool {
 }
 
 static MARKS: AtomicU32 = AtomicU32::new(0);
+static CATEGORY: AtomicU32 = AtomicU32::new(0);
 
-/// Drops a mark (Ctrl+F9): the rows from the next one on carry the new count.
+/// Stable log names. The F10 HUD page translates these for display only.
+pub const CATEGORIES: [&str; 6] = [
+    "general",
+    "visual",
+    "audio",
+    "stutter",
+    "input",
+    "streaming",
+];
+
+pub fn category() -> usize {
+    CATEGORY.load(Ordering::Relaxed) as usize
+}
+
+pub fn set_category(index: usize) {
+    if index < CATEGORIES.len() {
+        CATEGORY.store(index as u32, Ordering::Relaxed);
+    }
+}
+
+/// Ctrl+F9 also works without a bench log. Read the existing counters without
+/// resetting the frame meter or waiting on the presenting thread.
 pub fn mark() {
     let n = MARKS.fetch_add(1, Ordering::Relaxed) + 1;
-    tracing::info!(mark = n, "perf log: mark");
+    let (errors, warnings) = jaxe_core::logging::counts();
+    tracing::info!(
+        mark = n,
+        frame = crate::frame::current(),
+        pipelines_pending = crate::pipeline::making(),
+        dropped_since_reset = crate::draw::dropped_now(),
+        shader_misses = crate::shader_cache::counts().1,
+        errors,
+        warnings,
+        category = %CATEGORIES[category()],
+        "perf log: mark"
+    );
 }
 
 /// The marks dropped so far (the performance panel shows the count).
@@ -235,7 +268,7 @@ fn open() -> Option<Log> {
     });
     match made {
         Ok(out) => {
-            tracing::info!(path = %path.display(), "perf log: a row a second (JAXE_PERF_LOG=1 turned it on; Ctrl+F3 drops a mark)");
+            tracing::info!(path = %path.display(), "perf log: a row a second (JAXE_PERF_LOG=1 turned it on; Ctrl+F9 drops a mark)");
             Some(Log {
                 out,
                 started: std::time::Instant::now(),

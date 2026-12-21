@@ -274,6 +274,93 @@ fn after_s() -> u64 {
     })
 }
 
+// The frame-start counter can keep advancing behind a stuck swap chain.
+// Require continuous progress on that counter. A stopped producer is the
+// existing no-frame watchdog's job. A suspended process gets a fresh window.
+#[derive(Default)]
+struct PresentationWatch {
+    presents: u64,
+    since_ms: u64,
+    tick_ms: u64,
+    advance_ms: u64,
+    reported: bool,
+}
+
+impl PresentationWatch {
+    fn sample(
+        &mut self,
+        now: u64,
+        presents: u64,
+        advanced: bool,
+        threshold_s: u64,
+        active: impl FnOnce() -> bool,
+    ) -> Option<u64> {
+        let gap = now.saturating_sub(self.tick_ms);
+        self.tick_ms = now;
+        let stopped = now.saturating_sub(self.advance_ms) >= 2000;
+        if advanced {
+            self.advance_ms = now;
+        }
+        if presents == 0 || presents != self.presents || gap >= 2000 || stopped {
+            self.presents = presents;
+            self.since_ms = now;
+            self.reported = false;
+            return None;
+        }
+        let seconds = now.saturating_sub(self.since_ms) / 1000;
+        if !advanced || self.reported || seconds == 0 {
+            return None;
+        }
+        // Only query window state when presentation is already a second late.
+        if !active() {
+            self.since_ms = now;
+            return None;
+        }
+        if seconds < threshold_s {
+            return None;
+        }
+        self.reported = true;
+        Some(seconds)
+    }
+}
+
+fn watching_gameplay() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, IsIconic};
+    // SAFETY: read-only process and window queries. An invalid HWND is benign.
+    crate::capture::first_world_frame().is_some()
+        && crate::frame::foreground()
+        && unsafe {
+            windows_sys::Win32::System::Diagnostics::Debug::IsDebuggerPresent() == 0
+                && !IsIconic(GetForegroundWindow()).as_bool()
+        }
+        && !crate::pager::in_stream_pause()
+}
+
+#[test]
+fn advancing_frames_report_one_missing_present_until_recovery() {
+    let mut watch = PresentationWatch::default();
+    let mut tick =
+        |s: u64, n, advancing, active| watch.sample(s * 1000, n, advancing, 3, || active);
+    for s in 1..=5 {
+        assert_eq!(tick(s, 0, true, true), None);
+    }
+    for s in 6..=10 {
+        assert_eq!(tick(s, 1, true, true), (s == 9).then_some(3));
+    }
+    // A real Present rearms. Background/loading, a debugger gap and stopped
+    // frame starts must not contribute time towards the next warning.
+    assert_eq!(tick(11, 2, true, true), None);
+    for s in 12..=16 {
+        assert_eq!(tick(s, 2, true, false), None);
+    }
+    for s in 30..=35 {
+        assert_eq!(tick(s, 2, false, true), None);
+    }
+    for s in 36..=40 {
+        assert_eq!(tick(s, 2, true, true), (s == 39).then_some(3));
+    }
+}
+
 /// Starts the thread that watches for stalls, once.
 pub(crate) fn start() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -286,15 +373,26 @@ pub(crate) fn start() {
             .name("jaxe-stall".into())
             .spawn(|| {
                 let mut frame = crate::frame::current();
+                let mut watch = PresentationWatch::default();
                 let mut since = std::time::Instant::now();
                 // Said at the time, and once more at three times it (what
                 // moved between the two tells a slow wait from a stuck one).
                 let mut said = 0;
                 loop {
                     std::thread::sleep(std::time::Duration::from_millis(100));
-                    COARSE.store(now_ms(), Relaxed);
+                    let tick = now_ms();
+                    COARSE.store(tick, Relaxed);
                     crate::host::tick();
                     let now = crate::frame::current();
+                    if let Some(s) = watch.sample(
+                        tick,
+                        crate::session::presents(),
+                        now != frame,
+                        after_s(),
+                        watching_gameplay,
+                    ) {
+                        say(&format!("no successful Present for {s} s (frame {now})"));
+                    }
                     if now != frame {
                         (frame, since, said) = (now, std::time::Instant::now(), 0);
                         continue;

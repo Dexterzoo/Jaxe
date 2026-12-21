@@ -54,6 +54,7 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 | Default key | In the game |
 | --- | --- |
 | <kbd>F9</kbd> | Cycle through full stats, compact stats, the one-line strip, transparent FPS and hidden. |
+| <kbd>Ctrl</kbd> + <kbd>F9</kbd> | Mark a problem in the run log, even with the performance panel hidden. |
 | <kbd>F10</kbd> | Change picture settings, rebind controls, customize the HUD or adjust the gamepad. |
 | <kbd>Shift</kbd> + <kbd>2</kbd> | Copy the current frame to the clipboard, including visible panels. |
 | <kbd>V</kbd> | Cycle through near, far and first-person cameras. |
@@ -113,7 +114,7 @@ At 1080p on a 1080p desktop, an 8 GB RX 7600 and a 12 GB RX 7700 XT both use FSR
 
 If the benchmark cannot prepare SARC0015, extract the complete ZIP including `bench\save` to a writable folder and check your game folder. The benchmark stops before starting the game. Each run uses a fresh folder under `bench-data`. You can remove those copies with Jaxe closed.
 
-After a normal run, **Play → Last session** shows frame rate and freezes.
+After a normal run, **Play → Last session** shows frame rate and the number of frame intervals **≥100 ms / ≥500 ms**. Both totals cover the whole session, including menus and loading. A 600 ms interval adds one to each total. Older engines show the previous estimate of freezes from five-second windows.
 
 On Ryzen PCs with 8–16 logical processors, the current engine starts with CPU balancing enabled. To compare it with the original settings, leave **Shader build threads** on **Auto**, clear **Advanced switches** and run the benchmark twice under the same conditions. The launcher [compares both laps](docs/cpu.md) and remembers the result.
 
@@ -197,11 +198,31 @@ The strip shows readings such as `60 FPS  16.7 ms  CPU  32%  GPU  97%`. **CPU** 
 Jaxe never starts or installs a monitor. If none reports a valid CPU temperature, Jaxe leaves it out. A zero in Adrenalin counts as unavailable. A stopped log's last reading expires within 15 seconds of the last observed update.
 
 <details>
-<summary><strong>Find a hitch in the logs, even with F9 hidden</strong></summary>
+<summary><strong>Mark a problem and find it in the logs, even with F9 hidden</strong></summary>
 
-Use **Tools → Open Logs** and search the latest `run-*.log.err` for `frame spike`. With info logging on, Jaxe starts checking after 12 intervals. It logs the worst interval of at least 50 ms and over twice the recent median, at most once every five seconds.
+Press **Ctrl + F9** when you see or hear a problem. After playing, choose **Tools → Save Logs** and open `timeline-<date>-<time>.txt` in the ZIP. Tell the developer what happened at each mark, for example “mark #2, the road disappeared.” Normal info logging is enough.
+
+For recurring problems, choose **F10 → HUD → Ctrl+F9 category** and confirm General, Visual, Audio, Stutter, Input or Streaming. The choice lasts until you change it or restart. You can still press **Ctrl + F9** with the HUD hidden. Automatic checks run even if you never press it.
+
+The timeline lists boot milestones, marks, frame spikes, stalls and recognized failures in log order, plus the latest available hitch totals. Compare frame numbers because the spike report can arrive after your mark. A mark records the category, frame number when you pressed the keys, pending pipelines, draws and dispatches dropped since the frame meter last reset, and running totals for shader cache misses, logged errors and warnings.
+
+The launcher checks the two newest run logs in the ZIP. For each run with matching events it keeps the latest 24 of each type and the largest logged spike if it fell outside that list. Smaller ZIPs and uploads cover only their included excerpts. If the mark is missing, check the full desktop ZIP.
+
+For more context, use **Tools → Open Logs** and search the matching `run-*.log.err` for `perf log: mark` or `frame spike`. With info logging on, Jaxe starts checking after 12 intervals. It logs the worst interval of at least 50 ms and over twice the recent median, at most once every five seconds.
 
 Compare the longest on-demand pipeline wait with GPU waits. The waits can overlap, so adding them can overstate the delay. Thread load, clocks, temperatures, memory and system-wide disk reads are nearby samples. Disk activity alone cannot identify the cause.
+
+After the first successful base-frame Present and a frame with at least 500 draws, Jaxe checks for frame starts continuing without a successful Present. It logs one warning per stall after 20 seconds by default. Change the threshold with `JAXE_STALL_S` in seconds. Zero disables the stall watcher. An unchanged picture that keeps presenting successfully can escape this check.
+
+For startup problems, search the run log for `boot stage=`. Times are milliseconds since engine startup. `first_scene` marks the first frame with at least 500 draws. The game may still be loading at that point. **Tools → Open Logs** opens the folder containing `launcher/play-history.csv`. The launcher keeps the latest 20 Play attempts locally, with selected settings, exit code, last observed boot stage, latest FPS sample and hitch counts when available. It excludes this file from Save Logs. Closing the launcher early can leave an entry marked `started`.
+
+With info logging, Jaxe keeps the last eight frame intervals in memory. A **Ctrl + F9** mark, a gap of at least 100 ms or a nonzero base Present result saves that context, the triggering interval and the next three to the run log. Search for `frame trace`. Automatic captures are limited to one every five seconds. Manual marks bypass this limit. Nearby captures share rows. Every hitch still counts.
+
+To disable per-frame collection, set `JAXE_FRAME_TRACE=0` in **System → Diagnostics → Advanced switches** and restart. For a short recording of every frame, set `JAXE_FRAME_TRACE=1`. Continuous logging can produce large files and affect performance. Remove the switch and restart to restore automatic capture. A bounded queue skips records under load and reports the count in `skipped`. The final queued records can be lost at exit.
+
+- Match `frame` and `mark` to the timeline. Compare `interval_us` with CPU preparation (`prepare_us`), GPU fence waits (`gpu_wait_us`) and time in base Present calls (`present_us`). `non_ok` counts base calls that did not return success code zero.
+- `gpu_busy_est_us` estimates activity from the existing card clock when available. A missing value means no estimate. It is not a GPU timestamp measurement.
+- `pipeline_max_us`, `compiled`, `pending` and `shader_misses` show compilation pressure. `storage_us` and `storage_bytes` describe completed storage work. `residency_us` records texture residency waits. Worker time can overlap and span several frames. Compare these signals together without adding them.
 
 </details>
 

@@ -4399,6 +4399,71 @@ function Test-DualSense {
         return [bool](Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match $pattern } | Select-Object -First 1)
     }
 }
+# Local, bounded Play history. Index by the unique run log, even if a different
+# game starts before the launcher observes the exit. Never store Extra or paths.
+function Write-PlayHistory([string]$Log, [string]$State, $Launch, $ExitCode) {
+    if (!$Log -or [IO.Path]::GetFileName($Log) -notmatch '^run-([0-9]{8}-[0-9]{6})\.log\.err$') { return }
+    $stamp = $Matches[1]
+    $dir = Join-Path $Root 'logs\launcher'
+    $file = Join-Path $dir 'play-history.csv'
+    $temp = "$file.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        [void][IO.Directory]::CreateDirectory($dir)
+        $entries = @()
+        if ([IO.File]::Exists($file)) { $entries = @(Import-Csv -LiteralPath $file -ErrorAction Stop) }
+        if ($Launch) {
+            $e = $Launch.Env
+            $row = [pscustomobject][ordered]@{
+                Run = $stamp; State = $State; ExitCode = ''; LastBoot = ''; BootMs = ''
+                FrameRate = $(if ($Launch.Game.frame_rate -match '^[0-9]{1,4}$') { $Launch.Game.frame_rate })
+                Upscaler = $(if ($e.JAXE_UPSCALER -in 'fsr','xess','off','dlss') { $e.JAXE_UPSCALER })
+                FrameGen = $(if ($e.JAXE_XESS_FG -match '^[2-9]$') { "xess-$($e.JAXE_XESS_FG)x" }
+                    elseif ($e.JAXE_FRAME_GENERATOR -in 'fsr','dlss' -and $e.JAXE_FRAME_GENERATION -match '^[2-9]x$') {
+                        "$($e.JAXE_FRAME_GENERATOR)-$($e.JAXE_FRAME_GENERATION)"
+                    } else { 'off' })
+                LastFps = ''; Ge100ms = ''; Ge500ms = ''
+            }
+            $entries = @($row) + @($entries | Where-Object Run -ne $stamp | Select-Object -First 19)
+        } else {
+            $row = $entries | Where-Object Run -eq $stamp | Select-Object -First 1
+            if (!$row) { return }
+            $row.State = $State
+            if ($null -ne $ExitCode) { $row.ExitCode = [int]$ExitCode }
+            # Read bounded startup and trailing samples. Older engines may have neither.
+            if ([IO.File]::Exists($Log)) {
+                $reader = [IO.StreamReader]::new([IO.File]::Open($Log,'Open','Read','ReadWrite'))
+                try {
+                    # The normal device and shader reports can exceed 200 KiB
+                    # before first_scene. Bound the exit read even with tracing.
+                    $buffer = [char[]]::new(524288)
+                    $head = [string]::new($buffer,0,$reader.ReadBlock($buffer,0,$buffer.Length))
+                    $tail = ''
+                    if (!$reader.EndOfStream) {
+                        $head = $head.Substring(0, $head.LastIndexOf("`n") + 1)
+                        $reader.DiscardBufferedData()
+                        [void]$reader.BaseStream.Seek(-65536, [IO.SeekOrigin]::End)
+                        $tail = $reader.ReadToEnd()
+                    }
+                    $text = ($head + "`n" + $tail) -replace '\x1b\[[0-9;]*m',''
+                    $last = [Text.RegularExpressions.RegexOptions]::RightToLeft
+                    $boot = [regex]::Match($text,'jaxe_gpu::session: boot stage=(start|prepared|mapped|device|title|first_present|first_scene) elapsed_ms=([0-9]+)',$last)
+                    if ($boot.Success) { $row.LastBoot = $boot.Groups[1].Value; $row.BootMs = $boot.Groups[2].Value }
+                    $totals = [regex]::Match($text,'jaxe_gpu::host: hitch totals ge100_ms=([0-9]+) ge500_ms=([0-9]+)',$last)
+                    if ($totals.Success) { $row.Ge100ms = $totals.Groups[1].Value; $row.Ge500ms = $totals.Groups[2].Value }
+                    $fps = [regex]::Match($text,'jaxe_gpu::host: ([0-9]+\.[0-9]+) fps,',$last)
+                    if ($fps.Success) { $row.LastFps = $fps.Groups[1].Value }
+                } finally { $reader.Dispose() }
+            }
+        }
+        $options = @{}
+        if ($PSVersionTable.PSVersion.Major -lt 6) { $options.NoTypeInformation = $true }
+        $entries | Export-Csv -LiteralPath $temp -Encoding UTF8 -ErrorAction Stop @options
+        if ([IO.File]::Exists($file)) { [IO.File]::Replace($temp,$file,[NullString]::Value) }
+        else { [IO.File]::Move($temp,$file) }
+    } catch { Write-Verbose $_ }
+    finally { if ([IO.File]::Exists($temp)) { Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue } }
+}
+
 function Start-Game($s, $hw, [string]$TuneInput) {
     # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
     if ($script:bgBusy) { return }
@@ -4644,11 +4709,21 @@ function Start-Game($s, $hw, [string]$TuneInput) {
         try { Backup-LaunchSave } catch { Write-Warning "Save backup failed: $_" }
     }
     # The log is the engine's output (stdout and stderr), as the reference launcher kept it.
-    $gameProcess = Start-Process -FilePath $Exe -WorkingDirectory $Root -ArgumentList $a -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
-    if (!$gameProcess) { return }
+    $record = !$s.Contains('_Bench') -and !$TuneInput
+    try {
+        $gameProcess = Start-Process -FilePath $Exe -WorkingDirectory $Root -ArgumentList $a -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -ErrorAction Stop
+    } catch {
+        if ($record) { Write-PlayHistory "$log.err" 'failed' $l }
+        throw
+    }
+    if (!$gameProcess) {
+        if ($record) { Write-PlayHistory "$log.err" 'failed' $l }
+        return
+    }
     # Windows PowerShell 5.1 can lose ExitCode if the handle is first requested after exit.
     try { [void]$gameProcess.Handle } catch { Write-Verbose $_ }
     $gameProcess | Add-Member -NotePropertyName JaxeRunLog -NotePropertyValue "$log.err"
+    if ($record) { Write-PlayHistory "$log.err" 'started' $l }
     # Keep tracking the child even if writing a marker or updating the UI fails.
     if ($l.FirstDred -and $env:JAXE_D3D12_DRED) {
         try { [IO.File]::WriteAllText((Join-Path $Root 'logs\dred-once'), $stamp) }
@@ -5482,9 +5557,66 @@ function Read-ReportTail([string]$path, [int]$limit, [switch]$KeepHardware) {
     } finally { $reader.Dispose() }
 }
 
+# Index only records in the text actually included in the ZIP. A spike can
+# arrive after a later mark because the sampler reports on another thread.
+# Keep log order and both frame numbers. Never copy free text (thread names,
+# stack traces or the rest of a crash line) into this index.
+function Add-ReportEvents($timeline, [string]$text) {
+    if (!$text.Contains('perf log: mark') -and !$text.Contains('frame spike ') -and
+        !$text.Contains('stall: no ') -and !$text.Contains('jaxe: ') -and
+        !$text.Contains('hitch totals') -and !$text.Contains('boot stage=')) { return }
+    $text = $text -creplace '\x1b\[[0-9;]*m', ''
+    $pattern = '(?m)^(?:(?<at>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z) +' +
+        '(?:INFO jaxe_gpu::perflog: perf log: mark mark=(?<mark>[0-9]{1,10})' +
+        '(?<fields>(?: (?:frame|pipelines_pending|dropped_since_reset|shader_misses|errors|warnings)=[0-9]{1,20}){0,6}' +
+        '(?: category=(?:general|visual|audio|stutter|input|streaming))?)(?=\r?$)' +
+        '|INFO jaxe_gpu::session: boot stage=(?<boot>start|prepared|mapped|device|title|first_present|first_scene) elapsed_ms=(?<ms>[0-9]{1,20})(?=\r?$)' +
+        '|INFO jaxe_gpu::host: hitch totals ge100_ms=(?<hitches>[0-9]{1,10}) ge500_ms=(?<freezes>[0-9]{1,10})(?=\r?$)' +
+        '|INFO jaxe_gpu::overlay::threads: frame spike (?<spike>[0-9]{1,10}\.[0-9]) ms \(recent median (?<median>[0-9]{1,10}\.[0-9]) ms\), ' +
+        'GPU waits (?<gpu>[0-9]{1,20}\.[0-9]) ms, longest pipeline wait (?<pipeline>[0-9]{1,20}\.[0-9]) ms\. ' +
+        'Nearby sample[^\r\n]{0,2048} frame=(?<frame>[0-9]{1,20})(?=\r?$)' +
+        '|WARN jaxe_gpu::stall: stall: no (?<progress>frame begun|successful Present) for (?<stall>[0-9]{1,20}) s \(frame (?<frame>[0-9]{1,20})\);)' +
+        '|jaxe: (?<failure>host GPU failure|host GPU not responding|unhandled exception|panic on thread|host abort)\b)'
+    foreach ($event in [regex]::Matches($text, $pattern)) {
+        $g = $event.Groups
+        if ($g['hitches'].Success) {
+            # Cumulative across this run, even if the ZIP contains only its tail.
+            $timeline.Totals = "Run totals at $($g['at'].Value)  >=100 ms $($g['hitches'].Value)  >=500 ms $($g['freezes'].Value)"
+            continue
+        } elseif ($g['boot'].Success) {
+            $kind = 'boot'
+            $line = "$($g['at'].Value)  boot $($g['boot'].Value)  +$($g['ms'].Value) ms"
+        } elseif ($g['mark'].Success) {
+            $kind = 'mark'
+            $line = "$($g['at'].Value)  mark #$($g['mark'].Value)$($g['fields'].Value)"
+        } elseif ($g['spike'].Success) {
+            $kind = 'spike'
+            $line = "$($g['at'].Value)  spike frame=$($g['frame'].Value)  $($g['spike'].Value) ms, median $($g['median'].Value) ms, " +
+                "GPU waits $($g['gpu'].Value) ms, longest pipeline wait $($g['pipeline'].Value) ms"
+            $ms = [double]::Parse($g['spike'].Value, [cultureinfo]::InvariantCulture)
+            if ($ms -gt $timeline.MaxMs) {
+                $timeline.MaxMs = $ms
+                $timeline.Worst = $line
+            }
+        } elseif ($g['stall'].Success) {
+            $kind = 'stall'
+            $line = "$($g['at'].Value)  stall frame=$($g['frame'].Value)  no $($g['progress'].Value) for $($g['stall'].Value) s"
+        } else {
+            $kind = 'failure'
+            $line = "time unavailable  $($g['failure'].Value)"
+        }
+        # A burst of spikes must never evict a player's marks or stall reports.
+        if (!$timeline.ContainsKey($kind)) { $timeline[$kind] = [Collections.Generic.Queue[object]]::new() }
+        $queue = $timeline[$kind]
+        if ($queue.Count -ge 24) { [void]$queue.Dequeue() }
+        $timeline.Total++
+        $queue.Enqueue([pscustomobject]@{ Order=$timeline.Total; Line=$line })
+    }
+}
+
 # Redact complete lines in batches. For very long unbroken lines keep bounded
 # overlap so a switch name or username crossing the read boundary still matches.
-function Copy-LocalReportLog([string]$path, [IO.Stream]$destination) {
+function Copy-LocalReportLog([string]$path, [IO.Stream]$destination, $timeline) {
     $reader = [IO.StreamReader]::new([IO.File]::Open($path, 'Open', 'Read', 'ReadWrite'))
     try {
         $writer = [IO.StreamWriter]::new($destination, [Text.UTF8Encoding]::new($false), 65536, $true)
@@ -5507,6 +5639,7 @@ function Copy-LocalReportLog([string]$path, [IO.Stream]$destination) {
                     $safe = Protect-ReportSecrets $block.Substring(0, $end)
                     if ($name) { $safe = $pattern.Replace($safe, 'user') }
                     $writer.Write($safe)
+                    if ($timeline) { Add-ReportEvents $timeline $safe }
                     $pending = $block.Substring($end)
                     continue
                 }
@@ -5537,6 +5670,7 @@ function Copy-LocalReportLog([string]$path, [IO.Stream]$destination) {
             $safe = Protect-ReportSecrets $pending
             if ($name) { $safe = $pattern.Replace($safe, 'user') }
             $writer.Write($safe)
+            if ($timeline) { Add-ReportEvents $timeline $safe }
         } finally { $writer.Dispose() }
     } finally { $reader.Dispose() }
 }
@@ -5715,7 +5849,12 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact, $Session) {
                     try { $inputFile.CopyTo($output) } finally { $output.Dispose() }
                 } finally { $inputFile.Dispose() }
             }
+            # At most two extra text entries, even if six runs have no paired
+            # files. The relay allows sixteen entries including crash records.
+            $indexed = @($files | Where-Object Name -Match '^run-\d{8}-\d{6}\.log\.err$' |
+                Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 2)
             foreach ($f in $files) {
+                $timeline = if ($f -in $indexed) { @{ Total=0 } }
                 $entry = $archive.CreateEntry($f.Name, $level)
                 $stream = $entry.Open()
                 try {
@@ -5723,10 +5862,27 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact, $Session) {
                         $keepHardware = $Compact -and $f.Name -match '^run-\d{8}-\d{6}\.log\.err$'
                         $text = Read-ReportTail $f.FullName $TailChars -KeepHardware:$keepHardware
                         if ($Compact) { $text = $text -replace '\x1b\[[0-9;]*m', '' }
+                        if ($timeline) { Add-ReportEvents $timeline $text }
                         $bytes = [Text.Encoding]::UTF8.GetBytes([string]$text)
                         $stream.Write($bytes, 0, $bytes.Length)
-                    } else { Copy-LocalReportLog $f.FullName $stream }
+                    } else { Copy-LocalReportLog $f.FullName $stream $timeline }
                 } finally { $stream.Dispose() }
+                if ($timeline.Total -or $timeline.Totals) {
+                    $name = 'timeline-' + $f.Name.Substring(4, 15) + '.txt'
+                    if ($name -in $files.Name) { continue }
+                    $rows = @($timeline.boot + $timeline.mark + $timeline.spike + $timeline.stall + $timeline.failure | Sort-Object Order)
+                    $scope = if ($TailChars -gt 0) { 'log excerpt' } else { 'full log' }
+                    $writer = [IO.StreamWriter]::new($archive.CreateEntry($name, $level).Open())
+                    try {
+                        $writer.WriteLine("$($f.Name) ($scope)  $($rows.Count) of $($timeline.Total) events, latest 24 per type")
+                        $writer.WriteLine('Log order, UTC. Spike reports can arrive late. Compare frame numbers. Waits can overlap.')
+                        if ($timeline.Totals) { $writer.WriteLine($timeline.Totals) }
+                        if ($timeline.Worst -and $timeline.Worst -notin $rows.Line) {
+                            $writer.WriteLine("Largest earlier logged spike  $($timeline.Worst)")
+                        }
+                        foreach ($row in $rows) { $writer.WriteLine($row.Line) }
+                    } finally { $writer.Dispose() }
+                }
             }
             if ($TailChars -eq 0 -and $choices -and !$hasSnapshot -and !$Session) {
                 $writer = [IO.StreamWriter]::new($archive.CreateEntry('current.jaxe.ini', $level).Open())
@@ -5780,7 +5936,7 @@ function Save-Logs([string]$Desktop = [Environment]::GetFolderPath('Desktop')) {
     # The existing download worker keeps the window responsive. Only pass
     # the allowlisted choices used to build the fallback settings snapshot.
     $definitions = @{}
-    foreach ($name in 'Export-LogFiles','New-LogBundle','Optimize-ReportZip','Protect-ReportSecrets','Protect-ReportText','Read-ReportTail','Copy-LocalReportLog','Write-LauncherSettings') {
+    foreach ($name in 'Export-LogFiles','New-LogBundle','Optimize-ReportZip','Protect-ReportSecrets','Protect-ReportText','Read-ReportTail','Copy-LocalReportLog','Add-ReportEvents','Write-LauncherSettings') {
         $definitions[$name] = (Get-Item "Function:\$name").Definition
     }
     $picked = @{}
@@ -5928,7 +6084,7 @@ function Get-CrashHeadline($Session) {
 function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $true) {
     # Capture the pending game session before the UI starts pumping messages.
     # A second launch must never substitute its logs for the reported crash.
-    $helpers = 'Write-LauncherSettings','Read-ReportTail','Copy-LocalReportLog','New-LogBundle',
+    $helpers = 'Write-LauncherSettings','Read-ReportTail','Copy-LocalReportLog','Add-ReportEvents','New-LogBundle',
         'Protect-ReportSecrets','Protect-ReportText','Optimize-ReportZip','Get-CrashHeadline','Invoke-ReportUpload'
     $settings = [ordered]@{}
     foreach ($k in $s.Keys) { $settings[$k] = $s[$k] }
@@ -14395,15 +14551,15 @@ $acBench.Slot.Content = $benchBtn
 [void](Add-Kids $qsGrid @($acDetect, $acTune, $acBench, $acPage))
 [void]$pPlBody.Children.Add($uiPlayLower)
 # ---- Last session: how the newest game ran, read from its log (the host writes its fps and frame spacing every 5 s) ----
-# Only time in the world counts (5 s windows of over 1000 draws; menus and loading screens draw far fewer). Busy areas
-# are the windows of 7000 draws or more. A freeze is a gap of half a second or more between two frames, counted from
-# 30 s into play so that loading the world is left out.
+# FPS filters out low-draw windows. New engines count all present gaps across
+# the session. Older logs only supply a maximum per window after warm-up.
 function Get-LastSession($folder = $Root) {
     $err = Get-ChildItem -LiteralPath (Join-Path $folder 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if (-not $err) { return $null }
     $inv = [Globalization.CultureInfo]::InvariantCulture
     $fpsRx = [regex]'^(\S+?)Z\s.*?jaxe_gpu::host\S*\s+([\d.]+) fps, .*?, (\d+) draws/frame'
     $gapRx = [regex]'^(\S+?)Z\s.*?jaxe_gpu::host\S*\s+times between presents.*?longest ([\d.]+)'
+    $hitches = $null; $freezes = 0
     $all = New-Object Collections.Generic.List[double]; $busy = New-Object Collections.Generic.List[double]
     $gaps = New-Object Collections.Generic.List[object]; $start = $null; $end = $null; $fs = $null; $rd = $null
     try {
@@ -14413,6 +14569,10 @@ function Get-LastSession($folder = $Root) {
         while ($null -ne ($line = $rd.ReadLine())) {
             if ($line.IndexOf('jaxe_gpu::host', [StringComparison]::Ordinal) -lt 0) { continue }
             $line = $line -replace "\x1b\[[0-9;]*m", ''
+            if ($line -match 'jaxe_gpu::host: hitch totals ge100_ms=([0-9]{1,10}) ge500_ms=([0-9]{1,10})$') {
+                $hitches = [long]$Matches[1]; $freezes = [long]$Matches[2]
+                continue
+            }
             $m = $fpsRx.Match($line)
             if ($m.Success) {
                 $draws = [int]$m.Groups[3].Value
@@ -14421,17 +14581,20 @@ function Get-LastSession($folder = $Root) {
                 $f = [double]::Parse($m.Groups[2].Value, $inv); $all.Add($f); if ($draws -ge 7000) { $busy.Add($f) }
                 continue
             }
+            if ($null -ne $hitches) { continue }
             $m = $gapRx.Match($line)
             if ($m.Success) { $gaps.Add(@([datetime]::Parse($m.Groups[1].Value, $inv), [double]::Parse($m.Groups[2].Value, $inv))) }
         }
     } catch { return $null } finally { if ($rd) { $rd.Dispose() } elseif ($fs) { $fs.Dispose() } }
     if (-not $start) { return $null }
-    $freezes = 0; foreach ($g in $gaps) { if ($g[0] -ge $start.AddSeconds(30) -and $g[1] -ge 500) { $freezes++ } }
+    if ($null -eq $hitches) {
+        foreach ($g in $gaps) { if ($g[0] -ge $start.AddSeconds(30) -and $g[1] -ge 500) { $freezes++ } }
+    }
     $b = @($busy | Sort-Object)
     $when = if ($err.Name -match '^run-(\d{8}-\d{6})') { [datetime]::ParseExact($Matches[1], 'yyyyMMdd-HHmmss', $inv) } else { $err.LastWriteTime }
     [pscustomobject]@{
         When = $when; Minutes = [int]($end - $start).TotalMinutes; Avg = [int][Math]::Round(($all | Measure-Object -Average).Average)
-        Busy = $(if ($b.Count -ge 3) { [int][Math]::Round($b[[int][Math]::Floor($b.Count / 2)]) } else { $null }); Freezes = $freezes
+        Busy = $(if ($b.Count -ge 3) { [int][Math]::Round($b[[int][Math]::Floor($b.Count / 2)]) } else { $null }); Freezes = $freezes; Hitches = $hitches
     }
 }
 $uiLsBox = New-Stack; $uiLsBox.Margin = '0,28,0,0'
@@ -14461,7 +14624,11 @@ function Set-LastSessionCard($ls) {
         (New-LsStat (TL 'ui.lsPlayed' 'Played') ((TL 'ui.runMin' '{0} min') -f $ls.Minutes) $ls.When.ToString('d MMM HH:mm') 0),
         (New-LsStat (TL 'ui.lsAvg' 'Average') "$($ls.Avg) fps" (TL 'ui.lsAvgSub' 'whole session') 1),
         (New-LsStat (TL 'ui.lsBusy' 'Busy areas') $(if ($ls.Busy) { "$($ls.Busy) fps" } else { '-' }) (TL 'ui.lsBusySub' 'city, traffic') 2),
-        (New-LsStat (TL 'ui.lsFreezes' 'Freezes') "$($ls.Freezes)" (TL 'ui.lsFreezesSub' 'over half a second') 3 ($ls.Freezes -gt 2)),
+        $(if ($null -ne $ls.Hitches) {
+            New-LsStat '≥100 / ≥500 ms' "$($ls.Hitches) / $($ls.Freezes)" (TL 'ui.lsAvgSub' 'whole session') 3 ($ls.Freezes -gt 2)
+        } else {
+            New-LsStat (TL 'ui.lsFreezes' 'Freezes') "$($ls.Freezes)" (TL 'ui.lsFreezesSub' 'over half a second') 3 ($ls.Freezes -gt 2)
+        }),
         (Set-Cell $tipT 4)))
     $uiLsCard.Child = $g
 }
@@ -15916,6 +16083,7 @@ function Update-GameRunning {
             }
         }
         $code = try { $ended.ExitCode } catch { $null }
+        if ($ended.JaxeRunLog) { Write-PlayHistory $ended.JaxeRunLog 'exited' $null $code }
         if ($ended -and $script:restartPids -contains $ended.Id) {
             Write-CrashDecision 'skip: launcher restart'
         } else {

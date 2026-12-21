@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use jaxe_game::settings::{Page, Target, When};
 use jaxe_gpu::overlay::{self, Band, Panel, Row, Span, Tone, perf};
+use jaxe_gpu::perflog;
 
 use crate::modules::gameinput::mnk;
 use crate::modules::gameinput::padcfg;
@@ -66,12 +67,13 @@ const TAB_NAMES: [&str; PAGE_COUNT] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HudRow {
     Mode,
+    Mark,
     Item(usize),
     ShowAll,
 }
 
 fn hud_rows() -> Vec<HudRow> {
-    let mut rows = vec![HudRow::Mode];
+    let mut rows = vec![HudRow::Mode, HudRow::Mark];
     rows.extend((0..perf::ITEMS.len()).map(HudRow::Item));
     rows.push(HudRow::ShowAll);
     rows
@@ -1691,6 +1693,29 @@ fn hud_mode_applies_the_frame_strip_only_on_confirm() {
     }
     assert_eq!(perf::state(), perf::STRIP);
     perf::set_state(original);
+
+    act_on_hud(&mut s, DOWN);
+    let original_panel = perf::state();
+    let original = perflog::category();
+    act_on_hud(&mut s, CONFIRM);
+    act_on_hud(&mut s, RIGHT);
+    act_on_hud(&mut s, BACK);
+    assert_eq!(perflog::category(), original);
+    for offset in 1..=perflog::CATEGORIES.len() {
+        act_on_hud(&mut s, CONFIRM);
+        act_on_hud(&mut s, RIGHT);
+        act_on_hud(&mut s, CONFIRM);
+        assert_eq!(
+            perflog::category(),
+            (original + offset) % perflog::CATEGORIES.len()
+        );
+        assert_eq!(perf::state(), original_panel);
+    }
+}
+
+fn mark_label(index: usize) -> String {
+    let key = format!("menu.hud.mark.{}", perflog::CATEGORIES[index]);
+    jaxe_core::i18n::text(&key).to_owned()
 }
 
 fn act_on_hud(s: &mut State, act: u32) {
@@ -1699,13 +1724,28 @@ fn act_on_hud(s: &mut State, act: u32) {
     let cur = rows[at];
     s.menu.note = None;
     if let Some(e) = s.menu.edit {
-        let n = HUD_MODES.len();
+        let n = if cur == HudRow::Mark {
+            perflog::CATEGORIES.len()
+        } else {
+            HUD_MODES.len()
+        };
         if act & (UP | LEFT) != 0 {
             s.menu.edit = Some((e + n - 1) % n);
         } else if act & (DOWN | RIGHT) != 0 {
             s.menu.edit = Some((e + 1) % n);
         } else if act & CONFIRM != 0 {
             s.menu.edit = None;
+            if cur == HudRow::Mark {
+                perflog::set_category(e % n);
+                s.menu.note = Some(jaxe_core::i18n::format(
+                    "menu.hud.note.mode",
+                    &[
+                        &jaxe_core::i18n::text("menu.hud.mark.label"),
+                        &mark_label(e % n),
+                    ],
+                ));
+                return;
+            }
             let (state, key) = HUD_MODES[e % n];
             perf::set_state(state);
             let name = jaxe_core::i18n::text("menu.hud.mode.label");
@@ -1733,6 +1773,7 @@ fn act_on_hud(s: &mut State, act: u32) {
                 let now = perf::state();
                 s.menu.edit = Some(HUD_MODES.iter().position(|&(m, _)| m == now).unwrap_or(0));
             }
+            HudRow::Mark => s.menu.edit = Some(perflog::category()),
             HudRow::Item(i) => {
                 let bit = perf::ITEMS[i].1;
                 let mask = perf::items() ^ bit;
@@ -1811,6 +1852,23 @@ fn show_hud(s: &State) {
                     Tone::Now,
                 ));
             }
+            HudRow::Mark => {
+                let value = match s.menu.edit.filter(|_| selected) {
+                    Some(e) => format!("< {} >", mark_label(e % perflog::CATEGORIES.len())),
+                    None => mark_label(perflog::category()),
+                };
+                spans.push(span(
+                    LABEL_AT,
+                    jaxe_core::i18n::text("menu.hud.mark.label"),
+                    label_tone,
+                ));
+                spans.push(span(VALUE_AT, value, Tone::Value));
+                spans.push(span(
+                    WHEN_AT,
+                    jaxe_core::i18n::text("menu.when.now"),
+                    Tone::Now,
+                ));
+            }
             HudRow::Item(i) => {
                 let (_, bit, full_only) = perf::ITEMS[i];
                 let shown = mask & bit != 0;
@@ -1854,6 +1912,7 @@ fn show_hud(s: &State) {
     let selected = list[at];
     let about_text = match selected {
         HudRow::Mode => jaxe_core::i18n::text("menu.hud.mode.about"),
+        HudRow::Mark => jaxe_core::i18n::text("menu.hud.mark.about"),
         HudRow::Item(i) => hud_item_text(i, "about"),
         HudRow::ShowAll => jaxe_core::i18n::text("menu.hud.show_all.about"),
     };
@@ -1864,6 +1923,7 @@ fn show_hud(s: &State) {
     }
     let effect_text = match selected {
         HudRow::Mode => jaxe_core::i18n::text("menu.hud.mode.effect"),
+        HudRow::Mark => jaxe_core::i18n::text("menu.hud.mark.effect"),
         _ => jaxe_core::i18n::text("menu.hud.effect"),
     };
     let mut effect = wrap(effect_text, (COLUMNS - 2) as usize);

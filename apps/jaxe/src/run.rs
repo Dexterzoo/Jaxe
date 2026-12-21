@@ -31,6 +31,7 @@ pub fn run(
     }
 
     if execute {
+        jaxe_gpu::session::boot("prepared");
         crate::pieces::table(&hash).map_err(anyhow::Error::msg)?;
     }
 
@@ -47,6 +48,9 @@ pub fn run(
     // Co-op (JAXE_COOP, launcher Multiplayer): its settings read before the title runs; off, nothing of it runs.
     jaxe_coop_shell::start();
     let image = jaxe_loader::load(&prepared, &images)?;
+    if execute {
+        jaxe_gpu::session::boot("mapped");
+    }
     // The title's watchdog is fed while a draw or dispatch waits for its
     // pipeline (`jaxe_gpu::pipeline`, "wait for every pipeline").
     if let Some(heartbeat) = jaxe_loader::watchdog_heartbeat(image.base(), &prepared.original_hash)
@@ -308,6 +312,7 @@ pub fn run(
     // The upscaler can be unavailable. A failed host device leaves the
     // title unable to run any command lists, even with upscaling off.
     jaxe_gpu::require_gameplay_device().map_err(anyhow::Error::msg)?;
+    jaxe_gpu::session::boot("device");
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
@@ -363,12 +368,13 @@ pub fn run(
     // Co-op: its natives found in the title's code and its one hook, after every patch of ours (a native entry of
     // ours it meets is refused cleanly by its prologue check). Off, it returns at once.
     jaxe_coop_shell::title_mapped(image.base(), &hash);
+    jaxe_gpu::session::boot("title");
     // SAFETY: imports are bound; from here on we run title code.
     let main =
         unsafe { Arc::new(image).spawn_main(dlls, jaxe_hle::modules::placement::title_thread)? };
-    let code = main
-        .join()
-        .map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
+    let result = main.join();
+    jaxe_gpu::session::finish();
+    let code = result.map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     println!("title exited with {code}");
     Ok(())
 }

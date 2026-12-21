@@ -67,6 +67,7 @@ mod copystat;
 pub mod dlss;
 pub mod dlssfg;
 pub mod ffx;
+pub mod frame_trace;
 pub mod framewaits;
 pub mod fsr;
 mod fsrfg;
@@ -92,6 +93,7 @@ pub mod pieces;
 mod pix;
 mod poolheap;
 mod prof;
+pub mod session;
 /// Diagnostics: what each host descriptor shows, and those that show a destroyed object.
 mod shows;
 /// The title's freed view slots, held back from its pool while lists in flight can name them.

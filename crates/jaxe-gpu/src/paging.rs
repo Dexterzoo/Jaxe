@@ -233,6 +233,14 @@ pub(crate) fn settle(resource: &ID3D12Resource) {
 // Only time an actual residency fence. A GPU queue wait is asynchronous and
 // its submission time says nothing about the time it took to page a texture.
 fn wait_for(fence: &ID3D12Fence, value: u64) {
+    let start = crate::frame_trace::enabled().then(std::time::Instant::now);
+    wait_for_residency(fence, value);
+    if let Some(start) = start {
+        crate::frame_trace::residency(start.elapsed());
+    }
+}
+
+fn wait_for_residency(fence: &ID3D12Fence, value: u64) {
     if crate::cardmem::auto::enabled() && timed_wait(fence, value) {
         return;
     }

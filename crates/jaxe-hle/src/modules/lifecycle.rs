@@ -573,6 +573,7 @@ pub fn wait_for_previous() {
 }
 
 fn end() {
+    jaxe_gpu::session::finish();
     super::gameinput::shutdown();
     super::xgamesave::written();
     // Compiled host pipelines kept for the next run.

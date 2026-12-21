@@ -11,7 +11,7 @@ $functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-
     'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
     'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets','Set-StoryQuicksave','Read-ViseMenuProfile'
-$functions += 'Get-ViseInfo','Get-ViseMenuKey','Get-Sha256'
+$functions += 'Get-ViseInfo','Get-ViseMenuKey','Get-Sha256','Write-PlayHistory'
 foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true)) {
     . ([scriptblock]::Create($fn.Extent.Text))
 }
@@ -171,16 +171,28 @@ try {
     catch { if ($_.Exception.Message -ne 'Simulated launch failure') { throw } }
     finally { $script:failStart = $false }
     if (Test-Path -LiteralPath $marker) { throw 'Failed launch spent first AMD run' }
-    $xt.Text += ';JAXE_D3D12_DRED=0'
+    $history = "$Root\logs\launcher\play-history.csv"
+    $failed = @(Import-Csv -LiteralPath $history)
+    if ($failed.Count -ne 1 -or $failed[0].State -ne 'failed') { throw 'Lost failed launch or recorded a Tune step' }
+    $xt.Text += ';JAXE_D3D12_DRED=0;JAXE_FRAME_TRACE=1'
     Read-Form
     Start-Game $s $hw | Out-Null
     if ((Test-Path Env:JAXE_D3D12_DRED) -or (Test-Path -LiteralPath $marker)) { throw 'Advanced DRED opt-out ignored' }
-    $xt.Text = $xt.Text.Replace(';JAXE_D3D12_DRED=0','')
+    if ($env:JAXE_FRAME_TRACE -ne '1') { throw 'Advanced trace switch did not reach Play' }
+    $xt.Text = $xt.Text.Replace(';JAXE_FRAME_TRACE=1',';JAXE_FRAME_TRACE=0')
+    Read-Form
+    Start-Game $s $hw | Out-Null
+    if ($env:JAXE_FRAME_TRACE -ne '0') { throw 'Play lost the explicit frame trace opt-out' }
+    $xt.Text = $xt.Text.Replace(';JAXE_D3D12_DRED=0;JAXE_FRAME_TRACE=0','')
     Read-Form
     Start-Game $s $hw | Out-Null
     if ('JAXE_D3D12_DRED=1' -notin $runs[-1] -or !(Test-Path -LiteralPath $marker) -or
         $env:JAXE_CULL_TRACE -or $env:JAXE_UPLOAD_JOURNAL) { throw 'First AMD game must use DRED alone' }
     if ($env:JAXE_QUICKSAVE -ne '1') { throw 'Normal Play did not enable story hotkeys' }
+    if (Test-Path Env:JAXE_FRAME_TRACE) { throw 'Play did not restore automatic capture after removing the override' }
+    $played = @(Import-Csv -LiteralPath $history)
+    if ($played.Count -ne 4 -or $played[0].State -ne 'started' -or $played[0].FrameRate -ne '75') { throw 'Play history missed resolved settings' }
+    if ((Get-Content -LiteralPath $history -Raw) -match 'JAXE_|[\\/]') { throw 'Unexpected path or override in Play history' }
     if ($env:JAXE_INPUT_SCRIPT -or 'game: frame_rate = 75' -notin $runs[-1]) { throw 'Play did not sync normally' }
     if ($script:lastStartupProfile -ne "$Root\bench\save" -or $script:lastArguments[-1] -ne '-skipToIIS') {
         throw 'Skip did not request both startup movies and the read-only profile'

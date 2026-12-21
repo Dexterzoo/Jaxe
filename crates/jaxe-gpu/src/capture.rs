@@ -242,8 +242,11 @@ pub(crate) fn frame_drew(frame: u64, drawn: u64) {
         && WORLD
             .compare_exchange(u64::MAX, frame, Relaxed, Relaxed)
             .is_ok()
-        && world_on()
     {
+        crate::session::boot("first_scene");
+        if !world_on() {
+            return;
+        }
         tracing::debug!(
             frame,
             "capture: the first frame of 500 draws or more; frames {} and {} are captured",

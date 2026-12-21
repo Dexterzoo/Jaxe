@@ -1961,6 +1961,22 @@ static COPY_BACK: [std::sync::atomic::AtomicU64; 2] = [
 
 /// Both queue watchers must be live before the HUD can estimate GPU time.
 static CLOCK_WATCHERS: AtomicU32 = AtomicU32::new(0);
+static CARD_CLOCK: OnceLock<Option<CardClock>> = OnceLock::new();
+
+/// Sample the existing clock only. Include an open idle span so an idle GPU
+/// doesn't look busy until the next submission. Never wait for the queue lock.
+pub(crate) fn trace_idle_us() -> Option<u64> {
+    if CLOCK_WATCHERS.load(Ordering::Relaxed) != 2
+        || !(crate::overlay::shown() || Host::card_clock_held_enabled())
+    {
+        return None;
+    }
+    let state = CARD_CLOCK.get()?.as_ref()?.state.try_lock().ok()?;
+    let open = state
+        .none
+        .map_or(0, |(at, _)| at.elapsed().as_micros() as u64);
+    Some(CARD_CLOCK_US[0].load(Ordering::Relaxed) + open)
+}
 
 /// The card's clock, for the frame line of every run, in microseconds since
 /// the last one: how long the card had nothing of ours queued on either
@@ -2242,11 +2258,12 @@ fn presents_ahead_line() {
 }
 
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
-/// frame's time. Returns the card's busy share by this count, in percent.
-fn card_clock_line(frames: f64, ms: f64) -> f64 {
-    let [idle, behind, stood, both, graphics, compute] = CARD_CLOCK_US
+/// frame's time. Returns the busy share in percent and completed idle time.
+fn card_clock_line(frames: f64, ms: f64) -> (f64, u64) {
+    let raw = CARD_CLOCK_US
         .each_ref()
-        .map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
+        .map(|c| c.swap(0, Ordering::Relaxed));
+    let [idle, behind, stood, both, graphics, compute] = raw.map(|us| us as f64 / 1000.0 / frames);
     let busy = if ms > 0.0 {
         (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0)
     } else {
@@ -2270,7 +2287,7 @@ fn card_clock_line(frames: f64, ms: f64) -> f64 {
          the other queue: the graphics queue {graphics:.1} ms, the compute queue {compute:.1} ms",
         busy
     );
-    busy
+    (busy, raw[0])
 }
 
 /// Of the preparing: title memory copies (microseconds, bytes), since the
@@ -8883,9 +8900,8 @@ impl Host {
         if !crate::overlay::shown() && !Self::card_clock_held_enabled() {
             return None;
         }
-        static CLOCK: OnceLock<Option<CardClock>> = OnceLock::new();
         static WATCH: std::sync::Once = std::sync::Once::new();
-        let clock = CLOCK
+        let clock = CARD_CLOCK
             .get_or_init(|| {
                 // SAFETY: plain fences on our device.
                 let fence = || {
@@ -17813,6 +17829,7 @@ impl Plots {
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
+    trace: Option<Box<crate::frame_trace::Trace>>,
     since: std::time::Instant,
     frames: u32,
     #[cfg(feature = "diagnostics")]
@@ -17825,16 +17842,23 @@ struct Meter {
     presented: Option<std::time::Instant>,
     intervals: Vec<u32>,
     hitches: hitches::Tracker,
+    last_hitches: Option<(u32, u32)>,
     sampled_gpu: bool,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
     plots: Plots,
 }
 
+pub(crate) fn report_hitches() {
+    let (ge100_ms, ge500_ms) = hitches::TOTALS.read();
+    tracing::info!(ge100_ms, ge500_ms, "hitch totals");
+}
+
 impl Meter {
     fn new() -> Self {
         let now = std::time::Instant::now();
         Meter {
+            trace: crate::frame_trace::Trace::open(),
             since: now,
             frames: 0,
             #[cfg(feature = "diagnostics")]
@@ -17844,6 +17868,7 @@ impl Meter {
             presented: None,
             intervals: Vec::new(),
             hitches: hitches::Tracker::default(),
+            last_hitches: None,
             sampled_gpu: false,
             caption: None,
             plots: Plots::new(),
@@ -17889,12 +17914,20 @@ impl Meter {
         if let Some(before) = self.presented.replace(now) {
             let us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
             self.intervals.push(us);
-            self.hitches.frame(
-                us,
-                SUBMISSION_US[1].load(Ordering::Relaxed),
-                crate::pipeline::take_longest_wait(),
-            );
+            hitches::TOTALS.count(us);
+            let pipeline = crate::pipeline::take_longest_wait();
+            let gpu = self
+                .hitches
+                .frame(us, SUBMISSION_US[1].load(Ordering::Relaxed), pipeline);
+            if let Some(trace) = &mut self.trace {
+                trace.record(us, SUBMISSION_US[0].load(Ordering::Relaxed), gpu, pipeline);
+            }
         } else {
+            if let Some(trace) = &mut self.trace {
+                trace.baseline(SUBMISSION_US[0].load(Ordering::Relaxed));
+                self.hitches
+                    .baseline(SUBMISSION_US[1].load(Ordering::Relaxed));
+            }
             // Discard any pipeline work before the first present.
             crate::pipeline::take_longest_wait();
             crate::overlay::threads::tick(None);
@@ -17938,7 +17971,15 @@ impl Meter {
         (self.since, self.frames, self.drawn) = (std::time::Instant::now(), 0, drawn);
         // Of a frame, ms preparing submissions and ms waiting for the GPU.
         let submission = SUBMISSION_US.each_ref().map(|t| t.swap(0, Ordering::Relaxed));
+        if let Some(trace) = &mut self.trace {
+            trace.reset_preparing(submission[0]);
+        }
         crate::overlay::threads::tick(self.hitches.second(now, submission[1]));
+        let totals = hitches::TOTALS.read();
+        if self.last_hitches != Some(totals) {
+            report_hitches();
+            self.last_hitches = Some(totals);
+        }
         let [cpu, gpu] = submission.map(|us| us as f64 / 1000.0 / frames);
         let [copy_ms, copy_mb] = [0, 1].map(|i| {
             let scale = if i % 2 == 0 { 1e3 } else { 1e6 };
@@ -18065,7 +18106,10 @@ impl Meter {
         crate::skinstat::line(frames);
         #[cfg(feature = "diagnostics")]
         crate::nullviews::line(frames);
-        let busy = card_clock_line(frames, ms);
+        let (busy, idle_us) = card_clock_line(frames, ms);
+        if let Some(trace) = &mut self.trace {
+            trace.idle_taken += idle_us;
+        }
         // No idle measurements while the queue clock is off. Skip the first
         // partial interval when the panel reopens.
         let sampled = CLOCK_WATCHERS.load(Ordering::Relaxed) == 2
@@ -19093,7 +19137,7 @@ impl Host {
                 crate::xefg::before_present();
                 let at = std::time::Instant::now();
                 let result = p.swap_chain.Present(present_interval(), present_flags());
-                presented(result);
+                presented(result, true, at);
                 if result.0 == 0 {
                     crate::framewarp::presented(turn, at);
                 }
@@ -19463,8 +19507,14 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
 /// The result of a swap chain's Present: one other than plain success is
 /// said once for each result, since a swap chain that shows nothing says
 /// why only there.
-pub(crate) fn presented(result: windows::core::HRESULT) {
+pub(crate) fn presented(result: windows::core::HRESULT, base: bool, at: std::time::Instant) {
     crate::overlay::perf::presented();
+    if base {
+        crate::frame_trace::present(at, result.0);
+        if result.0 == 0 {
+            crate::session::presented();
+        }
+    }
     if result.0 == 0 {
         return;
     }
