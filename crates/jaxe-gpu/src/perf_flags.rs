@@ -15,6 +15,13 @@ pub(crate) fn env_bool(cell: &OnceLock<bool>, var: &str, label: &str) -> bool {
     })
 }
 
+/// Keep the aim and combat streaming changes together for comparisons.
+#[inline]
+pub(crate) fn aim_streaming() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "JAXE_AIM_STREAMING", "aim and combat streaming")
+}
+
 /// Whether a flag's value leaves its optimization on: unset, or anything but
 /// `0` / `off`. The value is trimmed first: `set JAXE_OPT_FENCE_WAIT=0 ` in a
 /// `.cmd` keeps the space, and the switch must still turn the path off.

@@ -10,6 +10,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_AFTERMATH` | [aftermath.rs](../crates/jaxe-gpu/src/aftermath.rs) |
 | `JAXE_AFTERMATH_PATH` | [aftermath.rs](../crates/jaxe-gpu/src/aftermath.rs) |
 | `JAXE_AGE_GUARD` | [build.rs](../apps/jaxe/build.rs) |
+| `JAXE_AIM_STREAMING` | [stage.rs](../crates/jaxe-gpu/src/descriptor/stage.rs), [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs) |
 | `JAXE_AL2_FG` | [antilag.rs](../crates/jaxe-gpu/src/antilag.rs) |
 | `JAXE_AL2_GUARD` | [antilag.rs](../crates/jaxe-gpu/src/antilag.rs) |
 | `JAXE_ALIAS_OWN` | [poolheap.rs](../crates/jaxe-gpu/src/poolheap.rs) |
@@ -142,7 +143,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_DOF_DUMP` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs) |
 | `JAXE_DOF_TEST` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs) |
 | `JAXE_DRAW_FAST` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
-| `JAXE_DRIVE_BENCH` | [frame_lab.rs](../crates/jaxe-gpu/src/frame_lab.rs), [nodof.rs](../crates/jaxe-gpu/src/nodof.rs), [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs), [titlecalls.rs](../crates/jaxe-hle/src/benchfly/titlecalls.rs), [activity.rs](../crates/jaxe-hle/src/settings/activity.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_DRIVE_BENCH` | [frame_lab.rs](../crates/jaxe-gpu/src/frame_lab.rs), [nodof.rs](../crates/jaxe-gpu/src/nodof.rs), [created.rs](../crates/jaxe-gpu/src/pipeline/created.rs), [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs), [titlecalls.rs](../crates/jaxe-hle/src/benchfly/titlecalls.rs), [activity.rs](../crates/jaxe-hle/src/settings/activity.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DRIVE_BOOT` | [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs) |
 | `JAXE_DRIVE_CAMERA` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs), [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DRIVE_DIR` | [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -357,7 +358,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_OWNED_SLAB` | [ownedslab.rs](../crates/jaxe-gpu/src/ownedslab.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_OWNERLESS_VIEWS` | [descriptor.rs](../crates/jaxe-gpu/src/descriptor.rs) |
 | `JAXE_PACKED_SHADERS` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs) |
-| `JAXE_PACK_COPIES` | [cardmem.rs](../crates/jaxe-gpu/src/cardmem.rs), [copyheaps.rs](../crates/jaxe-gpu/src/copyheaps.rs), [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs) |
+| `JAXE_PACK_COPIES` | [cardmem.rs](../crates/jaxe-gpu/src/cardmem.rs), [copyheaps.rs](../crates/jaxe-gpu/src/copyheaps.rs), [reserve.rs](../crates/jaxe-gpu/src/copyheaps/reserve.rs), [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs) |
 | `JAXE_PAD_EFFECTS_LOG` | [playstation.rs](../crates/jaxe-hle/src/modules/gameinput/playstation.rs) |
 | `JAXE_PAD_SECONDS` | [playstation.rs](../crates/jaxe-hle/src/modules/gameinput/playstation.rs) |
 | `JAXE_PARALLEL_SUBMIT` | [sendprep.rs](../crates/jaxe-gpu/src/host/sendprep.rs), [queue.rs](../crates/jaxe-gpu/src/queue.rs), [submitahead.rs](../crates/jaxe-gpu/src/submitahead.rs) |
@@ -528,6 +529,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_TEST_SHADER_CACHE` | [amd_lod.rs](../crates/jaxe-shader/tests/amd_lod.rs), [mesh_outputs.rs](../crates/jaxe-shader/tests/mesh_outputs.rs), [rdna2_heap.rs](../crates/jaxe-shader/tests/rdna2_heap.rs) |
 | `JAXE_TEST_SHADER_PACK` | [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs) |
 | `JAXE_TEST_SPIKE_ATTRIBUTION` | [hitches.rs](../crates/jaxe-gpu/src/host/hitches.rs) |
+| `JAXE_TEST_STREAM_BURSTS` | [stage.rs](../crates/jaxe-gpu/src/descriptor/stage.rs) |
 | `JAXE_TEST_TITLE` | [patches.rs](../crates/jaxe-ultrawide/src/patches.rs) |
 | `JAXE_TEST_VENDOR` | [fog_reconstruction.rs](../crates/jaxe-shader/tests/fog_reconstruction.rs) |
 | `JAXE_TEST_VRAM_GB` | [cardmem.rs](../crates/jaxe-gpu/src/cardmem.rs), [auto.rs](../crates/jaxe-gpu/src/cardmem/auto.rs), [paging.rs](../crates/jaxe-gpu/src/paging.rs), [jaxe.ps1](../release/jaxe.ps1) |

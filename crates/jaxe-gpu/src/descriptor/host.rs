@@ -121,8 +121,10 @@ pub(crate) enum By {
     /// The title's write of the slot's record (a device call that makes or
     /// copies a view), on the thread that writes.
     Write,
-    /// A draw that reads the slot through a table, or a pass for one.
+    /// A draw that reads the slot through a table.
     Draw,
+    /// The heap pass is already collecting this slot and its backing.
+    HeapPass,
     /// A submission's drain, after the fills it sends ahead of its lists
     /// (`super::mirror_now`).
     Drain,
@@ -1408,7 +1410,7 @@ impl HostHeap {
     /// Records what title slot `index` now holds for shaders that pick
     /// buffers from the heap: its element stride in the table, and whether
     /// it is a buffer view at all.
-    fn note_buffer(&self, index: u32, view: Option<&View>) {
+    fn note_buffer(&self, index: u32, view: Option<&View>, by: By) {
         if self.sampler {
             return;
         }
@@ -1468,6 +1470,12 @@ impl HostHeap {
             .get(word)
             .map(|w| w.load(std::sync::atomic::Ordering::Relaxed) & bit != 0)
             .unwrap_or(true);
+        // This pass records the slot's current range and backing immediately
+        // after mirror_by. Its own refresh of an existing buffer needs no
+        // second visit. Never remove a queued write, free, or invalidation.
+        if by == By::HeapPass && was_buffer && stride.is_some() {
+            return;
+        }
         if !was_buffer && stride.is_none() {
             return;
         }
@@ -1808,7 +1816,7 @@ impl HostHeap {
 
     /// Makes host slot `index` from the record the title has at `handle`
     /// if it changed since, and returns the view recorded there. Buffer
-    /// views are made only for draws ([`By::Draw`]), which also copy their
+    /// views are made only for draws and the heap pass, which also copy their
     /// data: a host copy of a buffer is made on first use.
     pub(crate) fn mirror_by(&self, index: u32, handle: u64, by: By) -> Option<View> {
         self.make_from(index, handle, by, false)
@@ -1848,7 +1856,7 @@ impl HostHeap {
     /// makes it null.
     fn make_from(&self, index: u32, handle: u64, by: By, again: bool) -> Option<View> {
         let _zone = jaxe_tracy::zone_fine!("views: mirror a title slot");
-        let for_draw = by == By::Draw;
+        let for_draw = matches!(by, By::Draw | By::HeapPass);
         // Diagnostics: the title slots device calls write (they must lie
         // below the host's own regions).
         #[cfg(feature = "diagnostics")]
@@ -2033,11 +2041,11 @@ impl HostHeap {
                     let old = (old_key != REMADE_AWAY)
                         .then(|| view_at(old_key as u32, (old_key >> 32) as u32))
                         .flatten();
-                    self.note_buffer(index, None);
+                    self.note_buffer(index, None, by);
                     self.clear_host_slot(index, old.as_ref(), was_buffer);
                 } else {
                     self.make_null(index);
-                    self.note_buffer(index, None);
+                    self.note_buffer(index, None, by);
                 }
                 crate::texevents::not_shown(handle);
             } else if for_draw || (by == By::Drain && jaxe_shader::emit::host_is_amd_vendor()) {
@@ -2045,7 +2053,7 @@ impl HostHeap {
                     crate::texevents::not_held(handle);
                 }
                 // Left for later and stale since: out of the sets and the stride table.
-                self.note_buffer(index, None);
+                self.note_buffer(index, None, by);
             } else {
                 // (A slot made null meanwhile whose record names no view now:
                 // a hold of it is over; the title's write ends it, not a bind.)
@@ -2107,7 +2115,7 @@ impl HostHeap {
             let publish_after =
                 jaxe_shader::emit::host_is_amd_vendor() && publish_stride_after_write(&view);
             if !publish_after {
-                self.note_buffer(index, Some(&view));
+                self.note_buffer(index, Some(&view), by);
             }
             // A view of a texture object that has no host copy yet waits
             // for it, as buffer views wait for a draw: the slot is made
@@ -2225,7 +2233,7 @@ impl HostHeap {
             }
             self.set_shift(index, kept.as_ref().map_or(0, |k| k.1));
             if publish_after {
-                self.note_buffer(index, Some(&view));
+                self.note_buffer(index, Some(&view), by);
             }
             let kept = kept.map(|k| k.0);
             // A title slot keeps why it reads nothing for the draws that

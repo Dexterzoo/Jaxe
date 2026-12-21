@@ -154,6 +154,17 @@ pub(crate) fn test_view_heap() -> Box<Heap> {
     })
 }
 
+#[cfg(test)]
+pub(crate) fn test_view_heap_with_records() -> Box<Heap> {
+    let mut heap = test_view_heap();
+    let memory = Memory::zeroed(heap.end() - heap.start, 64).unwrap();
+    heap.start = memory.address();
+    heap.memory = Some(memory);
+    let at = std::ptr::from_ref(heap.as_ref()) as usize;
+    shader_heaps_change(|heaps| heaps.push((heap.start, heap.end(), at)));
+    heap
+}
+
 /// Shader-visible heaps by address range, for mirroring descriptor writes:
 /// start, end, heap. Changed when a heap is made or dropped, and held by
 /// [`release_dynamic`] over its use of one.

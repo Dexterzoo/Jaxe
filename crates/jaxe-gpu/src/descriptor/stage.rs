@@ -149,6 +149,10 @@ const FRAMED_MOST: usize = 1 << 15;
 /// Changes of host copies kept for those that ask what was told since a
 /// count ([`met_since`], [`changes_in`]).
 const LOG: usize = 4096;
+/// Let the once-per-frame heap pass see past a streaming burst. Never extend the
+/// scan of a single view. The deque grows only as changes actually arrive.
+const BURST_LOG: usize = 32768;
+pub(crate) static EXTENDED_PASSES: AtomicU64 = AtomicU64::new(0);
 const BUFFER: u32 = 1;
 
 /// On lines of memory of its own (64 bytes each): what recording threads
@@ -626,7 +630,7 @@ impl Drop for Live {
 }
 
 /// Changes of the host copies buffer views find by address: a count, and
-/// the last [`LOG`] of them as (count after it, start, end).
+/// the last [`LOG`] or [`BURST_LOG`] of them as (count after it, start, end).
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static CHANGES: Mutex<VecDeque<(u64, u64, u64)>> = Mutex::new(VecDeque::new());
 
@@ -645,7 +649,12 @@ pub(crate) fn changed(start: u64, end: u64) {
         // Under the lock: the log's counts are in order. (After the change
         // itself: a making that began after this count saw the change.)
         let seq = SEQ.fetch_add(1, SeqCst) + 1;
-        if log.len() == LOG {
+        let limit = if crate::perf_flags::aim_streaming() {
+            BURST_LOG
+        } else {
+            LOG
+        };
+        if log.len() == limit {
             log.pop_front();
         }
         log.push_back((seq, start, end));
@@ -785,14 +794,19 @@ pub(crate) fn changes_in(after: u64, upto: u64) -> Option<Vec<(u64, u64)>> {
     if log.front().is_none_or(|c| c.0 > after + 1) {
         return None;
     }
-    Some(
-        log.iter()
-            .rev()
-            .skip_while(|c| c.0 > upto)
-            .take_while(|c| c.0 > after)
-            .map(|c| (c.1, c.2))
-            .collect(),
-    )
+    // Sequence numbers are contiguous under CHANGES. Skip newer writes in
+    // constant time rather than visiting the whole burst under the lock.
+    let first = log.front()?.0;
+    let last = log.back()?.0;
+    if upto > last {
+        return None;
+    }
+    if last - after > LOG as u64 {
+        EXTENDED_PASSES.fetch_add(1, Relaxed);
+    }
+    let from = (after + 1 - first) as usize;
+    let to = (upto + 1 - first) as usize;
+    Some(log.range(from..to).rev().map(|c| (c.1, c.2)).collect())
 }
 
 /// A buffer view's host copy as `super::host::buffer_copy` resolved it: the
@@ -809,7 +823,9 @@ pub(crate) type Answer<'a> = ((&'a Arc<crate::shadow::Shadow>, u64, u64), u64, (
 /// log no longer has them all.
 pub(crate) fn met_since(stamp: u64, (start, end): (u64, u64)) -> bool {
     let log = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
-    log.front().is_some_and(|c| c.0 > stamp + 1)
+    // Older answers must still be rechecked after LOG changes, even when
+    // a longer history is available to changes_in.
+    log.back().is_some_and(|c| c.0.saturating_sub(stamp) > LOG as u64)
         || log
             .iter()
             .rev()
@@ -2876,4 +2892,56 @@ pub(crate) fn line(frames: f64) {
         per(N::EndedSets.into()),
     );
     ways::line(frames);
+}
+
+#[cfg(test)]
+mod burst_tests {
+    use super::*;
+
+    // Own the process. Renderer tests share the change log and the runtime flag is read once.
+    #[test]
+    fn streaming_burst_preserves_heap_history_and_bounds_individual_lookups() {
+        const CHILD: &str = "JAXE_TEST_STREAM_BURSTS";
+        let Ok(mode) = std::env::var(CHILD) else {
+            for mode in ["unset", "0", "off", "1"] {
+                let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+                cmd.args(["--exact", "descriptor::stage::burst_tests::streaming_burst_preserves_heap_history_and_bounds_individual_lookups"])
+                    .env(CHILD, mode)
+                    .env_remove("JAXE_AIM_STREAMING");
+                if mode != "unset" {
+                    cmd.env("JAXE_AIM_STREAMING", mode);
+                }
+                let result = cmd.output().unwrap();
+                assert!(result.status.success(), "{mode}: {}", String::from_utf8_lossy(&result.stdout));
+                assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+            }
+            return;
+        };
+        let start = seq();
+        for i in 0..4096 {
+            changed(2 * i, 2 * i + 1);
+        }
+        let end = seq();
+        assert_eq!(changes_in(start, end).unwrap().len(), 4096);
+        assert!(met_since(start, (0, 1)));
+        assert!(!met_since(start, (1, 2)));
+        changed(8192, 8193);
+        // Long, single-view lookups must stay conservative even in extended history mode.
+        assert!(met_since(start, (1, 2)));
+        assert!(!met_since(start + 1, (0, 1)));
+        assert_eq!(changes_in(end, seq()), Some(vec![(8192, 8193)]));
+        if matches!(mode.as_str(), "unset" | "1") {
+            let previous = changes_in(start, end).expect("a 4097-change burst forced a full heap walk");
+            assert_eq!(previous.len(), 4096);
+            assert_eq!(previous.first(), Some(&(8190, 8191)));
+            assert_eq!(previous.last(), Some(&(0, 1)));
+            for _ in 4097..32768 {
+                changed(20000, 20001);
+            }
+            assert_eq!(changes_in(start, seq()).unwrap().len(), 32768);
+            changed(30000, 30001);
+        }
+        assert!(changes_in(start, seq()).is_none());
+        assert_eq!(changes_in(seq(), seq()), Some(vec![]));
+    }
 }
