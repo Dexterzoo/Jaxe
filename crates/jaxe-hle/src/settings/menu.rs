@@ -104,6 +104,7 @@ enum ControlRow {
     MenuMouse,
     Prompts,
     Bind(usize),
+    SaveIdentity,
     Profiles,
     ResetDefaults,
     Restart,
@@ -123,6 +124,9 @@ fn control_rows() -> Vec<ControlRow> {
         rows.push(ControlRow::Bind(i));
     }
     rows.push(ControlRow::Profiles);
+    if save_identities().len() > 1 {
+        rows.push(ControlRow::SaveIdentity);
+    }
     rows.push(ControlRow::ResetDefaults);
     rows.push(ControlRow::Restart);
     rows.push(ControlRow::Quit);
@@ -443,6 +447,22 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return true;
     }
 
+    if s.menu.open
+        && s.menu.page == TAB_CONTROLS
+        && s.menu.edit.is_none()
+        && raw_vks.contains(&0x24)
+        && let Some(ControlRow::Bind(i)) = control_rows().get(s.menu.cursor[TAB_CONTROLS]).copied()
+    {
+        let meta = control_meta(i);
+        s.menu.note = Some(match mnk::update(|b| b.reset_action(meta.key)) {
+            Ok(_) => jaxe_core::i18n::format("menu.binding.reset", &[&meta.label]),
+            Err(error) => format!("Could not save bindings.ini ({error})."),
+        });
+        s.menu.rebind_swallow = true;
+        show(s);
+        return true;
+    }
+
     let pressed = held & !s.menu.held;
     s.menu.held = held;
     if pressed & FIRST_PERSON != 0
@@ -622,6 +642,7 @@ fn control_choice_count(row: ControlRow) -> usize {
         ControlRow::VehicleAutoCenter | ControlRow::Prompts => 3,
         ControlRow::ResetDefaults => 4,
         ControlRow::Profiles => 1 + 2 * PROFILE_SLOTS,
+        ControlRow::SaveIdentity => 1 + save_identities().len(),
         ControlRow::Sensitivity => SENS_STEPS.len(),
         ControlRow::Bind(_) => 0,
     }
@@ -637,7 +658,7 @@ fn control_current_edit_idx(row: ControlRow) -> usize {
         ControlRow::MenuMouse => usize::from(b.menu_mouse),
         ControlRow::Prompts => b.prompts.to_index(),
         ControlRow::ResetDefaults => 0, // 0 = cancel, 1 = Standard, 2 = Standard FPS, 3 = everything
-        ControlRow::Profiles => 0, // 0 = cancel, then save to each slot, then load each slot
+        ControlRow::Profiles | ControlRow::SaveIdentity => 0,
         ControlRow::Quit | ControlRow::Restart => 0,
         ControlRow::Bind(_) => 0,
     }
@@ -670,6 +691,13 @@ fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
             "menu.restart.cancel"
         })
         .to_owned(),
+        ControlRow::SaveIdentity => idx
+            .checked_sub(1)
+            .and_then(|i| save_identities().get(i))
+            .map_or_else(
+                || jaxe_core::i18n::text("menu.restart.cancel").to_owned(),
+                |(_, name)| name.clone(),
+            ),
         ControlRow::Profiles => match profile_action(idx) {
             Some((true, slot)) => jaxe_core::i18n::format("menu.profile.save", &[&slot]),
             Some((false, slot)) => jaxe_core::i18n::format("menu.profile.load", &[&slot]),
@@ -686,9 +714,20 @@ fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
 }
 
 fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
-    if row == ControlRow::Restart {
-        if idx == 1 {
-            match restart_through_launcher() {
+    if matches!(row, ControlRow::Restart | ControlRow::SaveIdentity) {
+        if idx > 0 {
+            let identity = if row == ControlRow::SaveIdentity {
+                let Some((id, _)) = save_identities().get(idx - 1) else {
+                    return;
+                };
+                if *id == save_identities()[0].0 {
+                    return;
+                }
+                Some(id.as_str())
+            } else {
+                None
+            };
+            match restart_through_launcher(identity) {
                 // The same end as Quit's: the launcher's start waits for this process to be gone.
                 Ok(()) => {
                     crate::modules::lifecycle::end_title("restart from the menu", Box::new(|| {}))
@@ -726,7 +765,7 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
         return;
     }
     let res = match row {
-        ControlRow::Quit | ControlRow::Restart => return,
+        ControlRow::Quit | ControlRow::Restart | ControlRow::SaveIdentity => return,
         ControlRow::Enabled => {
             let on = idx != 0;
             mnk::update(|b| b.enabled = on).map(|p| {
@@ -1266,6 +1305,15 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "action",
             "Ends the game cleanly (as closing the window does): pick 'quit now' and confirm.",
         ),
+        ControlRow::SaveIdentity => (
+            jaxe_core::i18n::text("menu.identity.label"),
+            save_identities()
+                .first()
+                .map(|(_, name)| name.clone())
+                .unwrap_or_default(),
+            "restart",
+            jaxe_core::i18n::text("menu.identity.about"),
+        ),
         ControlRow::Profiles => (
             jaxe_core::i18n::text("menu.profile.label"),
             jaxe_core::i18n::text("menu.restart.choose").to_owned(),
@@ -1352,10 +1400,19 @@ fn show_controls(s: &State) {
     let effect_text = if s.menu.rebind.is_some() {
         "Press any keyboard key, mouse button (Mouse1-Mouse5), or scroll wheel. Esc cancels; Delete clears.".to_owned()
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
-        format!(
-            "Default: {}. Takes effect immediately and saves to bindings.ini.",
-            mnk::CONTROLS[i].default_text
-        )
+        let meta = mnk::CONTROLS[i];
+        let conflicts = mnk::current().conflicts(meta.key);
+        let mut text = jaxe_core::i18n::format("menu.binding.home", &[&meta.default_text]);
+        if !conflicts.is_empty() {
+            let shared = conflicts
+                .into_iter()
+                .map(|(vk, other)| format!("{} ({})", control_meta(other).label, mnk::vk_name(vk)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            text.push(' ');
+            text.push_str(&jaxe_core::i18n::format("menu.binding.shared", &[&shared]));
+        }
+        text
     } else {
         "Takes effect immediately and saves to bindings.ini. Hotkeys: F8 auto-center, F11 lock, [/] sens.".to_owned()
     };
@@ -1963,7 +2020,40 @@ fn show_hud(s: &State) {
 
 /// Restart through the same installation after F10 settings changes. Older
 /// launchers kept data directly below their install directory.
-fn restart_through_launcher() -> Result<(), String> {
+fn parse_identities(list: &str) -> Vec<(String, String)> {
+    list.split('|')
+        .filter_map(|item| {
+            let (id, name) = item.split_once('=')?;
+            if !(id == "default" || id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+                || name.is_empty()
+                || name.chars().count() > 24
+                || name.chars().any(char::is_control)
+            {
+                return None;
+            }
+            Some((id.to_owned(), name.to_owned()))
+        })
+        .collect()
+}
+
+fn save_identities() -> &'static [(String, String)] {
+    static LIST: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        parse_identities(&std::env::var("JAXE_SAVE_IDENTITIES").unwrap_or_default())
+    })
+}
+
+#[test]
+fn identity_picker_accepts_only_launcher_ids_and_preserves_active_first() {
+    let rows = parse_identities(
+        "0123456789abcdef0123456789abcdef=Second|default=Default|../bad=No|x' =Bad",
+    );
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].1, "Second");
+    assert_eq!(rows[1].0, "default");
+}
+
+fn restart_through_launcher(identity: Option<&str>) -> Result<(), String> {
     let root = std::env::var_os("JAXE_LAUNCHER_DIR")
         .filter(|d| !d.is_empty())
         .map(std::path::PathBuf::from)
@@ -1979,8 +2069,11 @@ fn restart_through_launcher() -> Result<(), String> {
         return Err(format!("{} is not there", script.display()));
     }
     let quoted = script.display().to_string().replace('\'', "''");
+    // Only the validated opaque ID crosses the command line. The save
+    // provider is opened by a new process after the old one has exited.
+    let option = identity.map_or_else(String::new, |id| format!(" -SaveIdentity '{id}'"));
     let command = format!(
-        "Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; & '{quoted}' -NoGui",
+        "Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; & '{quoted}' -NoGui{option}",
         std::process::id()
     );
     let mut start = std::process::Command::new("powershell.exe");

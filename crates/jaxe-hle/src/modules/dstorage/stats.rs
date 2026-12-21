@@ -10,7 +10,7 @@
 //! a bounded sample of slow requests alongside the existing status totals.
 
 pub(super) mod slow;
-pub(super) use late::staging_blocked;
+pub(super) use late::{first_poll, report_due, report_waits, staging_blocked, submit_timing};
 
 /// Where a worker's time goes while it runs a request.
 #[derive(Clone, Copy)]
@@ -341,6 +341,41 @@ mod late {
     }
     /// Milliseconds since [`start`] of the last summary.
     static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    static DUE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static LOCK_WAIT: AtomicU64 = AtomicU64::new(0);
+    static LOCK_HOLD: AtomicU64 = AtomicU64::new(0);
+    static POLLS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    static PENDING: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+    static AGE: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+    pub(crate) fn submit_timing(wait: Duration, hold: Duration) {
+        LOCK_WAIT.fetch_max(wait.as_micros() as u64, Relaxed);
+        LOCK_HOLD.fetch_max(hold.as_micros() as u64, Relaxed);
+    }
+
+    static TEXTURE_POLLS: AtomicU64 = AtomicU64::new(0);
+    static TEXTURE_PENDING: AtomicU64 = AtomicU64::new(0);
+    static TEXTURE_PENDING_AGE: AtomicU64 = AtomicU64::new(0);
+
+    pub(crate) fn first_poll(class: usize, age_us: u64, pending: bool, texture: bool) {
+        if texture {
+            TEXTURE_POLLS.fetch_add(1, Relaxed);
+            if pending {
+                TEXTURE_PENDING.fetch_add(1, Relaxed);
+                TEXTURE_PENDING_AGE.fetch_max(age_us, Relaxed);
+            }
+        }
+        POLLS[class].fetch_add(1, Relaxed);
+        if pending {
+            PENDING[class].fetch_add(1, Relaxed);
+        }
+        AGE[class].fetch_max(age_us, Relaxed);
+        jaxe_gpu::frame_trace::storage_demand(pending);
+    }
+
+    pub(crate) fn report_due() -> bool {
+        DUE.load(Relaxed)
+    }
 
     fn start() -> std::time::Instant {
         static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -361,6 +396,14 @@ mod late {
         let now = start().elapsed().as_millis() as u64;
         let last = LAST_MS.load(Relaxed);
         if now >= last + 5_000 && LAST_MS.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+            DUE.store(true, Relaxed);
+        }
+    }
+
+    // Called after dropping the scheduler guard. Never format the summary
+    // or collect the list of slow requests while workers need that guard.
+    pub(crate) fn report_waits() {
+        if DUE.swap(false, Relaxed) {
             let n = N.swap(0, Relaxed);
             let sum = SUM_US.swap(0, Relaxed);
             tracing::info!(
@@ -374,6 +417,17 @@ mod late {
                 "storage waits"
             );
             super::slow::report();
+            tracing::info!(
+                submit_wait_max_us=LOCK_WAIT.swap(0, Relaxed),
+                submit_hold_max_us=LOCK_HOLD.swap(0, Relaxed),
+                first_polls=?POLLS.each_ref().map(|v| v.swap(0, Relaxed)),
+                pending_at_first_poll=?PENDING.each_ref().map(|v| v.swap(0, Relaxed)),
+                first_poll_max_us=?AGE.each_ref().map(|v| v.swap(0, Relaxed)),
+                bcpack_batches=TEXTURE_POLLS.swap(0, Relaxed),
+                bcpack_pending=TEXTURE_PENDING.swap(0, Relaxed),
+                bcpack_pending_age_max_us=TEXTURE_PENDING_AGE.swap(0, Relaxed),
+                "storage demand (low, normal, high)"
+            );
         }
     }
 

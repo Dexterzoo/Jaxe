@@ -13,6 +13,8 @@ $functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-
     'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets','Set-StoryQuicksave','Read-ViseMenuProfile'
 $functions += 'Get-FlickerPlan','Set-FlickerPlan','Get-ViseInfo','Get-ViseMenuKey','Get-Sha256','Write-PlayHistory'
 $functions += 'Get-PlayRecovery','Complete-PlayRecovery','Save-PlayRecovery'
+$functions += 'Get-RecipeId','Get-RecipeKeys','Save-PlayRecipe','Restore-PlayRecipe','Get-LaunchPreview',
+    'Get-SaveIdentities','Get-ActiveIdentity','Set-SaveIdentity','Get-IdentityList','New-SaveIdentity','Copy-IdentityFolder','Write-ProfileRecord'
 foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true)) {
     . ([scriptblock]::Create($fn.Extent.Text))
 }
@@ -105,6 +107,12 @@ try {
     # A previous Play enables settings sync. F10 also changed a detail value.
     Set-Content -LiteralPath "$dir\settings.ini" -Value @('frame_rate = 30','lod_scale = 0.5')
     Set-Content -LiteralPath "$dir\launcher-wrote.ini" -Value @('frame_rate=30','lod_scale=default')
+    $previewGame = [ordered]@{lod_scale='default'}
+    $beforePick = $s.D_lod_scale
+    $beforeWrite = [IO.File]::ReadAllText("$dir\launcher-wrote.ini")
+    Set-GameSettings $previewGame -PreviewOnly
+    if ($previewGame.lod_scale -ne '0.5' -or $beforePick -ne $s.D_lod_scale -or
+        [IO.File]::ReadAllText("$dir\launcher-wrote.ini") -cne $beforeWrite) { throw 'Preview lost F10 change or rewrote settings' }
     $readings = [Collections.Queue]::new(@(45,65))
     Invoke-Tune 60 | Out-Null
     if ($runs.Count -ne 2) { throw 'Expected two Tune launches' }
@@ -454,6 +462,62 @@ try {
     $normal = Start-Game $s $hw
     if ($env:JAXE_RECOVERY_SESSION -or 'game: frame_rate = 60' -notin $runs[-1]) { throw 'Recovery loop' }
     'PASS Play recovery stays isolated across failure, build and profile changes'
+    $script:DefaultData = $DataRoot
+    $script:DefaultBackups = $BackupRoot
+    $script:IdentityHome = "$Root\identities"
+    $Cache = "$Root\cache"
+    [void][IO.Directory]::CreateDirectory($Cache)
+    Set-SaveIdentity (Get-ActiveIdentity)
+    $save = "$TitleId\saves\player\slot\0"
+    Write-ProfileRecord "$DataRoot\$save" 'original'
+    $empty = New-SaveIdentity 'Empty'
+    $copy = New-SaveIdentity 'Copy' -CopyCurrent
+    Set-SaveIdentity $copy -Persist
+    if ([IO.File]::ReadAllText("$DataRoot\$save") -ne 'original' -or $BackupRoot -eq $DefaultBackups) { throw 'Profile copy did not isolate saves and backups' }
+    Write-ProfileRecord "$DataRoot\$save" 'other'
+    [void](New-SaveIdentity 'Second' -RenameId $copy)
+    if ((Get-IdentityList) -notlike "$copy=Second|*" -or (Get-ActiveIdentity) -ne $copy) { throw 'F10 profile order' }
+    Set-SaveIdentity $empty -Persist
+    if ([IO.File]::Exists("$DataRoot\$save")) { throw 'New profile inherited saves' }
+    foreach ($bad in '..\other','missing') {
+        try { Set-SaveIdentity $bad -Persist; throw 'Unexpected selection' } catch { if ($_.Exception.Message -notlike 'Save profile unavailable*') { throw } }
+    }
+    if ((Get-ActiveIdentity) -ne $empty) { throw 'Invalid selection persisted' }
+    Set-SaveIdentity default -Persist
+    if ([IO.File]::ReadAllText("$DataRoot\$save") -ne 'original' -or $BackupRoot -ne $DefaultBackups) { throw 'Default save modified' }
+    'PASS save profile creation, copy, rename, path rejection and isolation'
+
+    function Confirm-LaunchPreview([string[]]$lines) { $script:previewLines = $lines; $script:allowPlay }
+    $script:allowPlay = $true
+    $s.Extra += ';JAXE_TEST_TOKEN=private-value'
+    $selected = Start-Game $s $hw -Review
+    if ("Command  $($lastArguments -join ' ')" -notin $previewLines -or !($previewLines -match '^Game SHA-256  [A-F0-9]{64}$') -or
+        ($previewLines -match 'private-value') -or !($previewLines -match '^\[advanced\] JAXE_DS_TRIGGERS=0$') -or
+        $env:JAXE_SAVE_IDENTITIES -notlike 'default=Default|*' -or ($runs[-1] -match 'JAXE_SAVE_IDENTITIES')) { throw 'Preview differs from Play or leaks secrets' }
+    $path = "$Root\logs\launcher\last-play.json"
+    $recipe = [IO.File]::ReadAllText($path)
+    if ($recipe -match 'private-value|JAXE_|GameDir' -or ($recipe | ConvertFrom-Json).Values.FrameRate -ne '60') { throw 'Wrong Play snapshot' }
+    $count = $runs.Count
+    $script:allowPlay = $false
+    $boxes.FrameRate = $s.FrameRate = '30'
+    $before = [IO.File]::ReadAllText("$dir\settings.ini")
+    [void](Start-Game $s $hw -Review)
+    if ($runs.Count -ne $count -or [IO.File]::ReadAllText("$dir\settings.ini") -cne $before) { throw 'Cancel started game or changed settings' }
+    $script:allowPlay = $true
+    [void](Start-Game $s $hw -Replay)
+    if ($runs.Count -ne $count + 1 -or $env:JAXE_RECOVERY_SESSION -ne '1' -or 'game: frame_rate = 60' -notin $runs[-1] -or
+        [IO.File]::ReadAllText("$dir\settings-recovery.ini") -notmatch 'frame_rate = 60' -or $s.FrameRate -ne '30' -or
+        [IO.File]::ReadAllText("$path") -cne $recipe) { throw 'Replay was not isolated' }
+    Set-SaveIdentity $copy -Persist
+    try { [void](Start-Game $s $hw -Replay); throw 'Replayed wrong profile' } catch { if ($_.Exception.Message -notlike 'The build*') { throw } }
+    Set-SaveIdentity default -Persist
+    Write-ProfileRecord $path ($recipe.Replace('"FrameRate":','"Extra":'))
+    try { [void](Start-Game $s $hw -Replay); throw 'Unsupported replay setting' } catch { if ($_.Exception.Message -notlike '*unsupported setting*') { throw } }
+    Write-ProfileRecord $path $recipe
+    [IO.File]::WriteAllText("$Root\$GameExeName",'updated title')
+    try { [void](Start-Game $s $hw -Replay); throw 'Replayed after update' } catch { if ($_.Exception.Message -notlike 'The build*') { throw } }
+    if ($runs.Count -ne $count + 1) { throw 'Rejected replay started game' }
+    'PASS resolved preview, cancel, replay and validation'
     'Auto Tune checks passed'
 } finally {
     $env:TEMP = $oldTemp

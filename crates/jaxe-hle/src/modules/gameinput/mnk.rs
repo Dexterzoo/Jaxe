@@ -507,6 +507,99 @@ fn latched(vk: u8) -> bool {
 
 pub(crate) fn forget_buttons() {
     LATCHED.store(0, Ordering::Relaxed);
+    forget_taps();
+}
+
+// Keep only presses the game has not seen yet. A host poll consumes a
+// press even if the physical key is still down. Ignore auto-repeat.
+#[derive(Default)]
+struct Taps(Vec<(u8, Instant, bool)>);
+
+impl Taps {
+    fn event(&mut self, vk: u8, down: bool, now: Instant) {
+        if down {
+            if self.0.len() == 8 {
+                self.0.remove(0);
+            }
+            self.0.push((vk, now, false));
+        } else if let Some((_, _, released)) =
+            self.0.iter_mut().rev().find(|(k, _, up)| *k == vk && !up)
+        {
+            *released = true;
+        }
+    }
+
+    fn poll(&mut self, keys: &mut Vec<u8>, now: Instant) {
+        self.0.retain(|&(vk, pressed, released)| {
+            if keys.contains(&vk)
+                || now.saturating_duration_since(pressed) > Duration::from_millis(100)
+            {
+                return false;
+            }
+            // GetAsyncKeyState may already be up while WM_KEYUP is in flight.
+            if released {
+                keys.push(vk);
+            }
+            !released
+        });
+    }
+}
+
+static TAPS: Mutex<Taps> = Mutex::new(Taps(Vec::new()));
+
+pub(crate) fn note_key(vk: u8, down: bool, repeated: bool) {
+    // Keep menu shortcuts, system keys and modifier pairs on their native path.
+    if repeated
+        || matches!(vk, 0..=7 | 0x10..=0x12 | 0x1b | 0x5b..=0x5d | 0x70..=0x87 | 0xa0..=0xa5)
+        || capturing_rebind()
+        || crate::settings::menu_open()
+        || jaxe_gpu::pipeline::holding_input()
+    {
+        return;
+    }
+    TAPS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .event(vk, down, Instant::now());
+}
+
+pub(super) fn take_taps(keys: &mut Vec<u8>) {
+    if capturing_rebind() || crate::settings::menu_open() || jaxe_gpu::pipeline::holding_input() {
+        forget_taps();
+        return;
+    }
+    TAPS.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .poll(keys, Instant::now());
+}
+
+pub(super) fn forget_taps() {
+    TAPS.lock().unwrap_or_else(|e| e.into_inner()).0.clear();
+}
+
+#[test]
+fn short_tap_reaches_one_poll_without_replaying_a_hold_or_expired_press() {
+    let mut taps = Taps::default();
+    let t = Instant::now();
+    let mut keys = Vec::new();
+    taps.event(b'X', true, t);
+    taps.poll(&mut keys, t + Duration::from_millis(9));
+    assert!(keys.is_empty());
+    taps.event(b'X', false, t + Duration::from_millis(10));
+    taps.poll(&mut keys, t + Duration::from_millis(33));
+    assert_eq!(keys, [b'X']);
+    keys.clear();
+    taps.poll(&mut keys, t + Duration::from_millis(66));
+    assert!(keys.is_empty());
+    taps.event(b'A', true, t);
+    keys.push(b'A');
+    taps.poll(&mut keys, t);
+    assert_eq!(keys, [b'A']);
+    keys.clear();
+    taps.event(b'A', false, t);
+    taps.event(b'B', true, t);
+    taps.event(b'B', false, t);
+    taps.poll(&mut keys, t + Duration::from_millis(101));
+    assert!(keys.is_empty());
 }
 
 pub(crate) fn note_button(message: u32, wparam: usize) -> bool {
@@ -852,6 +945,45 @@ impl Default for Bindings {
 }
 
 impl Bindings {
+    pub(crate) fn reset_action(&mut self, key: &str) {
+        self.set_keys_for(key, Self::default().keys_for(key));
+    }
+
+    /// Intentional overlaps in the built-in layout and controls used in
+    /// separate vehicle contexts do not need a conflict warning.
+    pub(crate) fn conflicts(&self, key: &str) -> Vec<(u8, usize)> {
+        fn context(name: &str) -> u8 {
+            if name.starts_with("Aircraft") {
+                return 4;
+            }
+            match name {
+                "Handbrake" | "LightLT" | "LightRT" | "LTMore" | "LTLess" | "RTMore" | "RTLess"
+                | "FullRT" => 2,
+                "OnFootHold" | "Focus" => 1,
+                "Camera" | "Menu" | "View" | "DpadUp" | "DpadDown" | "DpadLeft" | "DpadRight" => 7,
+                _ => 3,
+            }
+        }
+        let keys = self.keys_for(key);
+        static DEFAULTS: OnceLock<Bindings> = OnceLock::new();
+        let defaults = DEFAULTS.get_or_init(Self::default);
+        let original = defaults.keys_for(key);
+        let mut found = Vec::new();
+        for (i, other) in CONTROLS.iter().enumerate() {
+            if key == other.key || context(key) & context(other.key) == 0 {
+                continue;
+            }
+            for vk in self.keys_for(other.key) {
+                if keys.contains(&vk)
+                    && !(original.contains(&vk) && defaults.keys_for(other.key).contains(&vk))
+                {
+                    found.push((vk, i));
+                }
+            }
+        }
+        found
+    }
+
     /// An explicit binding always takes precedence over vehicle radio scrolling.
     pub(super) fn uses_wheel(&self) -> bool {
         let wheel = |key: &u8| matches!(*key, WHEEL_UP | WHEEL_DOWN);
@@ -1285,6 +1417,115 @@ pub(crate) fn bindings_path() -> PathBuf {
         return PathBuf::from(local).join("jaxe").join("bindings.ini");
     }
     PathBuf::from("bindings.ini")
+}
+
+/// Read a complete portable profile through the game's binding parser.
+fn portable_profile(path: &Path) -> Result<String, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = text.trim_start_matches('\u{feff}');
+    let parsed = parse(text)?;
+    let mut names = std::collections::HashSet::new();
+    for line in text.lines() {
+        if let Some((name, _)) = line.split('#').next().unwrap_or("").split_once('=')
+            && !names.insert(name.trim().to_ascii_lowercase())
+        {
+            return Err(format!("Duplicate binding {}", name.trim()));
+        }
+    }
+    if CONTROLS
+        .iter()
+        .any(|c| c.key != "OnFootHold" && !names.contains(&c.key.to_ascii_lowercase()))
+    {
+        return Err("Incomplete profile. Export a full bindings file first.".into());
+    }
+    Ok(parsed.to_ini())
+}
+
+fn transfer(active: &Path, file: &Path, import: bool) -> Result<Option<PathBuf>, String> {
+    if file
+        .extension()
+        .is_none_or(|e| !e.eq_ignore_ascii_case("ini"))
+    {
+        return Err("Choose an .ini file".into());
+    }
+    if !import {
+        let text = if active.try_exists().map_err(|e| e.to_string())? {
+            let source = std::fs::read_to_string(active).map_err(|e| e.to_string())?;
+            parse(source.trim_start_matches('\u{feff}'))?.to_ini()
+        } else {
+            Bindings::default().to_ini()
+        };
+        use std::io::Write;
+        std::fs::File::create_new(file)
+            .and_then(|mut out| out.write_all(text.as_bytes()))
+            .map_err(|e| e.to_string())?;
+        return Ok(None);
+    }
+    let text = portable_profile(file)?;
+    let backup = if active.try_exists().map_err(|e| e.to_string())? {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let backup = active.with_extension(format!("backup-{stamp}.ini"));
+        let mut out = std::fs::File::create_new(&backup).map_err(|e| e.to_string())?;
+        let mut source = std::fs::File::open(active).map_err(|e| e.to_string())?;
+        std::io::copy(&mut source, &mut out)
+            .and_then(|_| out.sync_all())
+            .map_err(|e| e.to_string())?;
+        Some(backup)
+    } else {
+        None
+    };
+    save_file(active, &text).map_err(|e| e.to_string())?;
+    Ok(backup)
+}
+
+pub fn transfer_profile(file: &Path, import: bool) -> Result<Option<PathBuf>, String> {
+    transfer(&bindings_path(), file, import)
+}
+
+#[test]
+fn portable_bindings_restore_multiple_and_unbound_keys_and_reject_bad_imports() {
+    let dir = std::env::temp_dir().join(format!("jaxe-bindings-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let active = dir.join("bindings.ini");
+    let file = dir.join("pilot.ini");
+    let mut b = Bindings::default();
+    b.set_keys_for("AircraftFire", vec![b'F', b'H']);
+    b.set_keys_for("MoveUp", Vec::new());
+    std::fs::write(&active, b.to_ini()).unwrap();
+    transfer(&active, &file, false).unwrap();
+    std::fs::write(&active, DEFAULT_BINDINGS).unwrap();
+    let backup = transfer(&active, &file, true).unwrap().unwrap();
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), DEFAULT_BINDINGS);
+    let before = std::fs::read_to_string(&active).unwrap();
+    let loaded = parse(&before).unwrap();
+    assert_eq!(loaded.keys_for("AircraftFire"), [b'F', b'H']);
+    assert!(loaded.keys_for("MoveUp").is_empty());
+    for invalid in ["MoveLeft = D", "A = unknown-key"] {
+        std::fs::write(&file, invalid).unwrap();
+        assert!(transfer(&active, &file, true).is_err());
+        assert_eq!(std::fs::read_to_string(&active).unwrap(), before);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn reset_one_action_preserves_neighbor_and_ignores_aircraft_overlaps() {
+    let mut b = Bindings::default();
+    b.set_keys_for("MoveLeft", vec![b'P']);
+    b.set_keys_for("AircraftGear", vec![b'P']);
+    assert!(b.conflicts("MoveLeft").is_empty());
+    b.set_keys_for("MoveRight", vec![b'P']);
+    let found = b.conflicts("MoveLeft");
+    assert_eq!(CONTROLS[found[0].1].key, "MoveRight");
+    b.reset_action("MoveLeft");
+    assert_eq!(
+        b.keys_for("MoveLeft"),
+        Bindings::default().keys_for("MoveLeft")
+    );
+    assert_eq!(b.keys_for("MoveRight"), [b'P']);
 }
 
 struct LiveStore {
@@ -1726,7 +1967,7 @@ impl Mouse {
 }
 
 /// Legacy right-stick mouse sampler used only when `JAXE_NATIVE_MOUSE=0`.
-pub(super) fn sample() -> Option<PadState> {
+pub(super) fn sample(keys: &[super::KeyState]) -> Option<PadState> {
     let b = current();
     if !b.enabled {
         return None;
@@ -1788,7 +2029,7 @@ pub(super) fn sample() -> Option<PadState> {
             if is_mouse_button(vk) {
                 down || latched(vk)
             } else {
-                down
+                down || keys.iter().any(|key| key.virtual_key == vk)
             }
         }
     };

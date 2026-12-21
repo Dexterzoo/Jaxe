@@ -2147,7 +2147,7 @@ fn fallback_with_bindings(
 pub(super) fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat, cinematic: bool) -> PadState {
     let in_menu = crate::mousehook::is_menu_or_paused();
     if !native_mouse_enabled()
-        && let Some(state) = mnk::sample()
+        && let Some(state) = mnk::sample(keys)
     {
         return scale_key_sticks(state, *KEY_STICK_MENU, in_menu, false);
     }
@@ -2583,6 +2583,32 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_space_tap_maps_to_one_pad_press() {
+        let bindings = mnk::Bindings::default();
+        let poll = || {
+            let mut keys = Vec::new();
+            mnk::take_taps(&mut keys);
+            let keys = keys
+                .into_iter()
+                .map(|virtual_key| KeyState {
+                    virtual_key,
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>();
+            fallback_with_bindings(&bindings, &keys, VehicleSeat::None, false, false, None).buttons
+                & A
+        };
+        mnk::note_key(b' ', true, false);
+        mnk::note_key(b' ', false, false);
+        assert_eq!(poll(), A);
+        assert_eq!(poll(), 0);
+        mnk::note_key(b' ', true, false);
+        mnk::note_key(b' ', false, false);
+        mnk::forget_buttons();
+        assert_eq!(poll(), 0);
+    }
 
     #[test]
     fn on_foot_hold_routes_driver_aim_and_fire_to_triggers_until_release() {

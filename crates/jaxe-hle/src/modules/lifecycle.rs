@@ -283,6 +283,10 @@ extern "system" fn window_proc(
         super::gameinput::mnk::wheel_scroll(hwnd, ((wparam >> 16) as u16 as i16).into());
     }
     let _ = super::gameinput::mnk::note_button(message, wparam);
+    if matches!(message, wm::WM_KEYDOWN | wm::WM_KEYUP) {
+        let down = message == wm::WM_KEYDOWN;
+        super::gameinput::mnk::note_key(wparam as u8, down, down && lparam & (1 << 30) != 0);
+    }
     if super::gameinput::mnk::capturing_rebind()
         && matches!(
             message,
