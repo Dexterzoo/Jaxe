@@ -16,7 +16,7 @@ if ($Wpf) {
         }
         Add-Type -TypeDefinition 'namespace jaxeLauncher { public static class DiscordPresence {} }'
         $screen = @{Width=3840;Height=2160}
-        $source = $source.Substring(0,$source.IndexOf('$script:uiWin.Show()'))
+        $source = $source.Substring(0,$source.IndexOf("`n" + '$script:uiWin.Show()'))
         $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
         $source = $source.Remove($handler,$source.IndexOf('$script:ready = $true',$handler) - $handler)
         $source = $source -replace '(?m)^if \(-not \$NoGui\) \{ \[void\]\[jaxeLauncher.Con\]::ShowWindow.*', ''
@@ -172,7 +172,7 @@ if ($Wpf) {
             Initialize-LauncherLanguage $lang
             if ($lang -eq 'English') { continue }
             foreach ($key in 'ui.profLowNote','ui.smallCard','ui.seriesSNoFg','ui.profileReset','lbl.ProfileRules','help.ProfileRules','opt.Classic','opt.Updated','ui.confirmDetect',
-                'lbl.ShaderOptimizer','help.ShaderOptimizer','opt.Original','opt.Combined','probe.newest','probe.override') {
+                'lbl.ShaderOptimizer','help.ShaderOptimizer','opt.Original','opt.Combined','probe.newest','probe.override','fix.nvidiaMesh.title','fix.nvidiaMesh.desc') {
                 if (!$script:i18n[$lang][$key]) { throw "Missing $key in $lang" }
             }
         }
@@ -210,6 +210,34 @@ if ($Wpf) {
             throw 'GPU correction changed manual choices or left stale controls'
         }
         'PASS GPU correction, Series S shortcut, Detect and saved launch'
+        Select-Page $pFx.Index
+        $mesh = $script:fixRows | Where-Object { $_.Fix.K -eq 'nvidiaMesh' }
+        if (!$mesh -or $mesh.Card.Visibility -ne 'Collapsed') { throw 'Expected a hidden NVIDIA fix on Radeon' }
+        $system = @{Build=26100; Windows='Windows'; Boot='UEFI'}
+        $nv = ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t10DE:21C4`t6144`tno`tNVIDIA GeForce GTX 1660 SUPER")
+        Set-RebarStatus $nv $system
+        $s.Profile = 'Auto'
+        Show-Tier
+        if ($mesh.Card.Visibility -ne 'Visible' -or $mesh.Apply.Visibility -ne 'Visible' -or
+            (Get-Launch $hw $s).Env.Contains('JAXE_NVIDIA_MESH_GUARD')) { throw 'Expected an opt-in NVIDIA fix on Auto' }
+        $mesh.Apply.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        $saved = Load-Settings
+        if ((Get-Launch $hw $saved -ForGame).Env.JAXE_NVIDIA_MESH_GUARD -ne '1') { throw 'Lost NVIDIA fix after restart' }
+        ($uiProfCards | Where-Object Tag -eq 'RX 7000').IsChecked = $true
+        if ($mesh.Apply.Visibility -ne 'Collapsed' -or $mesh.Reset.Visibility -ne 'Visible' -or
+            (Get-Launch $hw $s).Env.Contains('JAXE_NVIDIA_MESH_GUARD')) { throw 'NVIDIA fix leaked into RX profile' }
+        ($uiProfCards | Where-Object Tag -eq 'Other').IsChecked = $true
+        if ((Get-Launch $hw $s).Env.JAXE_NVIDIA_MESH_GUARD -ne '1') { throw 'Other lost the saved fix' }
+        foreach ($adapter in $record,(ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t8086:56A0`t8192`tno`tIntel Arc A770"))) {
+            Set-RebarStatus $adapter $system
+            if ($mesh.Reset.Visibility -ne 'Visible' -or (Get-Launch $hw $s).Env.Contains('JAXE_NVIDIA_MESH_GUARD')) {
+                throw 'Stale NVIDIA fix reached a different adapter or could not be reset'
+            }
+        }
+        $mesh.Reset.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        Set-RebarStatus $nv $system
+        if ((Get-Launch $hw (Load-Settings)).Env.Contains('JAXE_NVIDIA_MESH_GUARD')) { throw 'Reset did not persist' }
+        'PASS NVIDIA mesh guard opt-in, restart, profile and adapter changes, reset'
     } finally {
         $env:LOCALAPPDATA = $oldLocal
         if ((Split-Path $fixture -Parent) -eq $env:TEMP.TrimEnd('\') -and (Split-Path $fixture -Leaf) -match '^jaxe-profile-ui-[a-f0-9]{32}$') {

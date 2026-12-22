@@ -1,4 +1,6 @@
 @'
+fix.nvidiaMesh.title|Pouca mem\u00f3ria ao preparar shaders (NVIDIA)
+fix.nvidiaMesh.desc|Experimental. Quando a mem\u00f3ria dispon\u00edvel no Windows est\u00e1 quase no fim, adia a prepara\u00e7\u00e3o dos mesh shaders opcionais at\u00e9 o jogo precisar deles. Pode haver travadinhas ou objetos surgindo de repente. Reinicie o jogo ap\u00f3s aplicar ou redefinir a op\u00e7\u00e3o.
 shadow.title|Prote\u00e7\u00e3o contra cintila\u00e7\u00e3o
 shadow.Auto|Auto
 shadow.Off|Desativada
