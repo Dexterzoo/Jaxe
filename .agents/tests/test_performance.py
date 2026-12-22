@@ -85,6 +85,32 @@ def fixture(root, mode="flat", *, cli=False, switch=False, runs=8):
 
 
 class ActivationTests(unittest.TestCase):
+    def test_frame_work_requires_streamed_hits_and_distinguishes_barrier_producers(self):
+        base = "optimization work " + " ".join(f"{k}=1" for k in gate.COUNTERS)
+        base += "\nruntime activity " + " ".join(f"{k}=4" for k in gate.RUNTIME_COUNTERS)
+        scope = "shader barrier producer scope draw=1 compute=2 mixed=0 unknown=0 indirect=0 other=0"
+        work = ("frame work activity static_blas=1 async_release=2 sync_fallback=0 mip_hits=0 "
+                "mip_misses=4 idle_evictions=1 rebar=0 pressure_credit=0 urgent=1 scratch=1 "
+                "empty=0 feedback=0 wire=0 rt_paused=0")
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "stderr.log"
+            def require(key):
+                return subprocess.run([sys.executable, "-B", str(SCRIPT), d, "--activity",
+                                       "--require", key], capture_output=True, text=True)
+            log.write_text(base)
+            self.assertIn("not measured", require("mip_hits").stdout)
+            log.write_text("\n".join((base, scope, work)))
+            self.assertEqual(require("bc7_hits").returncode, 0)
+            self.assertIn("inactive", require("mip_hits").stdout)
+            self.assertEqual(require("async_release").returncode, 0)
+            self.assertEqual(require("barrier_compute").returncode, 0)
+            log.write_text(base + "\n" + work.replace("mip_hits=0", "mip_hits=3"))
+            self.assertEqual(require("mip_hits").returncode, 0)
+        for broken in (work + "\n" + work.replace("async_release=2", "async_release=1"),
+                       work.replace(" mip_hits=0", ""), scope.replace(" draw=1", "")):
+            with self.assertRaises(ValueError):
+                gate.activation(base + "\n" + broken)
+
     def test_cache_activity_reports_rejections_without_counting_them_as_success(self):
         old = "optimization work " + " ".join(f"{k}=1" for k in gate.COUNTERS)
         old += "\nruntime activity " + " ".join(f"{k}=0" for k in gate.RUNTIME_COUNTERS)
