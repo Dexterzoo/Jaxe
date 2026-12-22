@@ -110,7 +110,7 @@ int main() {
     const char *plain[] = {"fast-cs", "radeon-lighting/lighting-history",
                            "radeon-lighting/lighting-history/stability"};
     const char *filters[] = {"", "motion-denoise", "spatial-denoise", "hybrid-denoise"};
-    constexpr U modes = 28;
+    constexpr U modes = 78;
     std::vector<Plane> control(modes);
     Plane motionOnly{};
     for (U arg = 0; arg < 12; arg++) {
@@ -143,10 +143,29 @@ int main() {
         // 20: missing specular probe. 21: intentional black specular sample.
         // 22/23: broad body shadow and darker tire contacts in diffuse/specular.
         // 24/25: isolated normal/depth breaks. 26/27: single real outliers.
+        // 28-40: a patch of old, darker light on otherwise stable shaded road.
+        // Departing, parked, approaching, current contact, glint, coplanar,
+        // material seam, young trail, distant trail, camera pan, parallax,
+        // a moving receiver and a departing vehicle during camera translation.
+        // 41-43: feed back the actual diffuse output for three more frames
+        // once the truck has left and the camera has stopped moving.
+        // 44-49: old shadow and fresh speckles in shade. Settled and young
+        // history, a matching contact, still darker now, a line and a glint.
+        // 50-59: young speckled history on level road after the caster
+        // leaves the search radius. Check settled history, a contact line,
+        // depth and material edges, a glint, a normal break, a missing probe,
+        // uniform old light and unrelated history behind a depth discontinuity.
+        // 60-63: mixed dark and light neighbours on newly visible pavement,
+        // then the same patch with history. Test diffuse and specular separately.
+        // 64-75: age, normal, class, depth, specular mask, glint, line, edge,
+        // missing probe, black specular, low visibility and bright history.
+        // 76-77: confirmed dark contact and just two dim reflection samples.
+        Plane lastDiffuse{};
         for (U mode = 0; mode < modes; mode++) {
             bool packed = mode >= 6 && mode <= 9;
             bool spec = mode == 11 || mode == 13 || mode == 16 || mode == 20 ||
-                        mode == 21 || mode == 23 || mode == 27;
+                        mode == 21 || mode == 23 || mode == 27 || mode == 61 ||
+                        mode == 63 || mode == 68 || mode == 69 || mode == 73 || mode == 77;
             keep.clear();
             ComPtr<ID3D12CommandAllocator> ca;
             check(d->CreateCommandAllocator(qd.Type, IID_PPV_ARGS(&ca)));
@@ -205,6 +224,7 @@ int main() {
             cam[4] = cam[8] = cam[12] = bits(1);
             cam[19] = cam[20] = bits(1);
             prev[104] = prev[109] = prev[115] = bits(1);
+            if (mode == 38 || mode == 40) prev[117] = bits(-16.f / H);
             exp[0] = exp[1] = bits(1);
             tile[630] = tile[631] = 1;
             buf(b[28], mainCB);
@@ -285,6 +305,83 @@ int main() {
                                 prevZ[j].x *= -1;
                             }
                             if (mode == 12 || mode == 13) meta[j].x = fl(10);
+                            if (mode >= 60) {
+                                bool neighbour = x == 10 && y == 9;
+                                bool low = center || neighbour || (x == 9 && y == 10) ||
+                                           (x == 8 && y == 8);
+                                if (mode == 70) low = x == y;
+                                if (mode == 71) low = x <= 9;
+                                if (mode == 77) low = neighbour || (x == 8 && y == 8);
+                                float now = low ? .05f : .08f;
+                                if (mode == 69 && center) now = 1.f;
+                                if (mode == 73 && center) now = 0;
+                                float old = mode == 75 ? .10f : mode == 76 ? now : .035f;
+                                diff[j] = {now, now, now, 0};
+                                prevDiff[j] = {old, old, old, 0};
+                                meta[j].x = fl(mode == 64 ? 10 : 3);
+                                rough[j].x = fl(!center || mode == 74 ? 15 : mode == 72 ? 255 : 127);
+                                depth[j].x = mode == 67 && neighbour ? .25f : .5f;
+                                prevZ[j].x = mode == 62 || mode == 63 || mode == 64 || mode == 75 || mode == 76
+                                    ? (spec ? -2.f : 2.f) : 0.f;
+                                if (mode == 65 && neighbour) normal[j] = {1, 1, 1, 0};
+                                if (mode == 66 && neighbour) mat[j].y = fl(1);
+                                if (mode == 68 && neighbour) flags[j].y = 0;
+                            } else if (mode >= 50) {
+                                bool wake = x >= 18 && x < 42 && y >= 5 && y < 13;
+                                float current = (mode == 52 && y == 7) ? .02f :
+                                                (mode == 55 && center) ? .3f : .068f;
+                                float history = current;
+                                if (mode <= 51 && wake) history = .024f + .008f * ((x + 3 * y) % 5);
+                                if ((mode >= 52 && center) || mode == 58) history = .023f;
+                                diff[j] = {current, current, current, 0};
+                                prevDiff[j] = {history, history, history, 0};
+                                meta[j].x = fl(mode == 51 ? 10 : 3);
+                                depth[j].x = .5f;
+                                prevZ[j].x = mode == 59 && !center ? 1.f : 2.f;
+                                if (x == 11 && y == 9) {
+                                    if (mode == 53) depth[j].x = .25f;
+                                    if (mode == 54) mat[j].y = fl(1);
+                                    if (mode == 56) normal[j] = {1, 1, 1, 0};
+                                }
+                                if (mode == 57 && center) rough[j].x = fl(128);
+                            } else if (mode >= 28) {
+                                // The road is still visible and has valid history. Only
+                                // its lighting changes. Motion maps current to previous.
+                                bool feedback = mode >= 41 && mode <= 43;
+                                bool truck = !feedback && x >= 5 && x <= 13 && y >= 2 && y <= 4;
+                                U row = mode == 36 ? 17 : 9;
+                                bool trail = x >= 8 && x <= 10 && y + 1 >= row && y <= row + 1;
+                                float road = .08f;
+                                float now = mode == 31 && trail ? .01f :
+                                            mode == 32 && !trail ? .01f : road;
+                                U shift = mode == 38 || mode == 40 ? 4 : mode == 37 ? 3 : mode == 39 ? 2 : 0;
+                                bool oldTrail = x >= 8 && x <= 10 && y + 1 >= row + shift && y <= row + shift + 1;
+                                float old = oldTrail || mode == 32 ? .01f : now;
+                                if (mode >= 44) {
+                                    bool patch = mode == 48 ? x == 9 : trail;
+                                    now = patch ? .035f : .08f;
+                                    old = patch ? .01f : now;
+                                    if (mode == 46) old = now;
+                                    if (mode == 47 && patch) old = .042f;
+                                    if (mode == 49 && patch) now = .30f;
+                                }
+                                diff[j] = {now, now, now, 0};
+                                prevDiff[j] = {old, old, old, 0};
+                                meta[j].x = fl(mode == 35 || mode == 45 ? 1 : 10);
+                                bool front = truck && mode != 33;
+                                depth[j].x = front ? .25f : .5f;
+                                prevZ[j].x = front ? 4.f / 3.f : 2.f;
+                                motion[j].y = truck && mode != 29 ? (mode == 30 ? -3.f : 3.f) / H : 0;
+                                if (mode == 37) motion[j].y = 3.f / H;
+                                if (mode == 38) motion[j].y = (truck ? 6.f : 4.f) / H;
+                                if (mode == 39) motion[j].y = (truck ? 5.f : 2.f) / H;
+                                if (mode == 40) motion[j].y = (truck ? 9.f : 4.f) / H;
+                                if (mode == 34 && !trail) mat[j].y = fl(1);
+                                if (feedback) {
+                                    prevDiff[j] = lastDiffuse[j];
+                                    meta[j].x = fl(10 + mode - 40);
+                                }
+                            }
                         }
                     }
                 }
@@ -385,7 +482,49 @@ int main() {
                                       x >= 8 && x <= 10 && y >= 8 && y <= 10;
                         bool isolated = (mode == 14 || mode == 20 || mode == 26 || mode == 27) &&
                                         x == 9 && y == 9;
-                        if (moving && mode == 6 && x == 4 && y == 4) {
+                        U row = mode == 36 ? 17 : 9;
+                        if (mode >= 60 && mode <= 63 && filter == 3 && x == 9 && y == 9) {
+                            float before = control[mode][y * W + x].x;
+                            float after = at(x, y);
+                            if (!(after > before + .002f && after <= .067f &&
+                                  (mode != 62 || after <= before * 1.301f))) {
+                                printf("dense shadow mode %u: %g -> %g\n", mode, before, after);
+                                failures++;
+                            }
+                        } else if (mode == 50 && filter == 3 && x >= 18 && x < 42 && y >= 5 && y < 13) {
+                            if (!(at(x, y) >= .061f && at(x, y) <= .0681f)) {
+                                if (x == 18 && y == 5) printf("young wake remains: %g\n", at(x,y));
+                                failures++;
+                            }
+                        } else if ((mode == 44 || mode == 45 || mode == 47 || mode == 49) &&
+                            x >= 8 && x <= 10 && y >= 8 && y <= 10) {
+                            float before = control[mode][y * W + x].x;
+                            float value = at(x, y);
+                            // Compare the final blend, including any spatial repair.
+                            // Old lighting must not erase a supported repair. It must
+                            // keep its native influence on darkening and bright glints.
+                            float w = mode == 45 ? .5f : 10.f / 11.f;
+                            float pull = moving && mode == 45 ? .72f : spatial ? .75f : 0;
+                            float expected = before + (1 - w) * pull * (.08f - .035f);
+                            if (mode == 49) expected = before;
+                            if (filter == 3 && mode <= 45) {
+                                if (!(value > .062f && value <= .08f)) {
+                                    printf("shadow in shade mode %u at %u,%u: %g -> %g\n", mode, x, y, before, value);
+                                    failures++;
+                                }
+                            } else if (fabsf(value - expected) > .0001f) {
+                                printf("unexpected repair mode %u at %u,%u: %g wanted %g\n", mode, x, y, value, expected);
+                                failures++;
+                            }
+                        } else if (filter == 3 && (mode == 28 || mode == 35 || mode == 36 || (mode >= 40 && mode <= 43)) &&
+                            x >= 8 && x <= 10 && y + 1 >= row && y <= row + 1) {
+                            float old = control[mode][y * W + x].x;
+                            bool relapsed = mode > 40 && at(x, y) < lastDiffuse[y * W + x].x;
+                            if (relapsed || !(old < .05f && fabsf(at(x, y) - .08f) < .25f * (.08f - old))) {
+                                printf("stale shadow mode %u at %u,%u: %g -> %g\n", mode, x, y, old, at(x, y));
+                                failures++;
+                            }
+                        } else if (moving && mode == 6 && x == 4 && y == 4) {
                             U value = bits(at(x, y)), before = bits(control[mode][y * W + x].x);
                             if ((value & 63u) < 32 || (value & ~63u) != (before & ~63u))
                                 failures++;
@@ -405,6 +544,7 @@ int main() {
                         }
                     }
             }
+            if (mode >= 40 && mode < 43) memcpy(lastDiffuse.data(), data, sizeof(Plane));
             rb->Unmap(0, nullptr);
         }
     }

@@ -19,12 +19,12 @@ The hybrid filter is on by default. Set `JAXE_MOTION_DENOISE` in the launcher's 
 variables and restart to compare modes. This works independently of frame generation and
 Radeon lighting. Extra texture reads can cost GPU time and small details can soften.
 
-| Value | Current-frame filtering in pass `34fb51b8a0312e82` |
+| Value | Filtering in pass `34fb51b8a0312e82` |
 | --- | --- |
 | `0` | Off |
 | `motion` | Original moving-vehicle filter from [#433](https://github.com/JaxeMaster/Jaxe/pull/433) |
 | `spatial` | New diffuse and specular checks alone |
-| Unset or `1` | Hybrid, with the original motion filter taking priority for diffuse light |
+| Unset or `1` | Hybrid, with motion taking priority for diffuse light and a check for stale shadows |
 
 The [motion report](https://github.com/skuza-oss/vodka/issues/1196) and
 [sanleesam's investigation](https://github.com/skuza-oss/vodka/pull/3801) point to diffuse light on
@@ -34,6 +34,29 @@ a 3 by 3 group of noisy diffuse samples and keep lines supported at two distance
 half-resolution buffer, check the surface at each even/even writer and repair a channel only if all
 accepted neighbours disagree in the same direction. Both paths reject different surface classes,
 normals and planes. No neighbour's previous lighting is carried into the gap.
+
+[Dark patches can trail moving vehicles](https://github.com/skuza-oss/vodka/issues/5029)
+even when the pavement itself has valid history. Hybrid checks the old diffuse light
+on surfaces that follow camera motion. For up to five frames of uneven history,
+four matching neighbours can confirm that the road has brightened even if the car
+has moved beyond the search area. This limits how much a dark sample can contribute.
+For older or uniform history, the filter looks for a nearer object moving away
+and requires at least six neighbours to agree with the brighter current light.
+If the current sample also needed a speckle repair, the original sample must already
+be brighter than the old shadow. The check looks beyond the affected patch for
+agreement without filtering it twice. It skips missing probes and leaves specular,
+transmission, half-resolution lighting and the history counter alone.
+Both hybrid and spatial keep small dark contacts when the previous diffuse sample
+agrees with the current one.
+
+On upward-facing surfaces with short history, hybrid also checks for dense groups
+of bright and dark samples that fool the isolated-sample tests. A 3 by 3 patch
+must share a surface, and brightness must cross the local mean at least four
+times around its edge. The check skips samples that already received a repair.
+It treats diffuse and specular light separately. For the first two samples it
+uses the local average before blending diffuse light. With more history it
+keeps the temporal result and limits any brightening to 30%. Reflections need
+at least three samples on each side of the mean and a valid lobe at every tap.
 
 [Xiaohu's GI fill and despeckle passes](https://github.com/larpxiaohu/xiaohu-launcher/blob/d19e17ee82c25038353219d004636a45b4acd735/crates/xiaohu-gpu/src/gi_fill.rs#L397-L484)
 inspired the spatial check. It looks for unusually dark samples before temporal accumulation,
