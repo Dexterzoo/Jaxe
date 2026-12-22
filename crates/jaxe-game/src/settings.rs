@@ -265,6 +265,36 @@ const QUALITY: &[Choice] = &[
     c("ultra", 3.0),
 ];
 
+// The rows with these texts are more of the game's own graphics fields, at
+// their offsets in its settings block. Added by DexterZoo. None of them was
+// tested in depth or measured on a PC. The game sets each one itself for the
+// console it is told it runs on (Series S or Series X); `default` leaves
+// that native value in place.
+const GFX_ABOUT: &str = "The game's own setting. Not tested in depth or measured. Default keeps the game's native value for Series S or X.";
+const FSR_ABOUT: &str = "Counts only where the game's own FSR runs; this layer answers with the PC's FSR. Not tested or measured. Default keeps the native value.";
+const ANISO: &[Choice] = &[
+    c("off", 0.0),
+    c("2x", 2.0),
+    c("4x", 4.0),
+    c("8x", 8.0),
+    c("16x", 16.0),
+];
+const SHARP: &[Choice] = &[
+    c("0", 0.0),
+    c("0.2", 0.2),
+    c("0.4", 0.4),
+    c("0.6", 0.6),
+    c("0.8", 0.8),
+    c("1", 1.0),
+];
+const LEVEL4: &[Choice] = &[
+    c("0", 0.0),
+    c("1", 1.0),
+    c("2", 2.0),
+    c("3", 3.0),
+    c("4", 4.0),
+];
+
 const fn field(at: usize, kind: Kind) -> Target {
     Target::Field { at, kind }
 }
@@ -680,7 +710,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "first_person",
         page: Page::Picture,
         label: "First-person view",
-        about: "The view from the character's eyes, on foot and driving (the title has it, no control of its reaches it). F7 switches it too. Game build 1.0.2.1 only.",
+        about: "Shows the live view. Edit the saved choice or confirm Off to return to third person. Game build 1.0.2.1.",
         target: Target::FirstPerson,
         choices: SWITCH,
         when: When::Now,
@@ -1538,6 +1568,114 @@ pub const SETTINGS: &[Setting] = &[
         Kind::Bool,
         SWITCH,
         When::Now,
+    ),
+    untested(
+        "ambient_lighting_quality",
+        "Ambient light quality",
+        GFX_ABOUT,
+        0x494,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "anisotropic_filtering",
+        "Game's texture filtering",
+        GFX_ABOUT,
+        0x498,
+        Kind::U32,
+        ANISO,
+        When::Reset,
+    ),
+    untested(
+        "hair_quality",
+        "Hair quality",
+        GFX_ABOUT,
+        0x4b0,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "terrain_quality",
+        "Terrain quality",
+        GFX_ABOUT,
+        0x5bc,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "terrain_shadow_quality",
+        "Terrain shadows",
+        GFX_ABOUT,
+        0x5c0,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "water_reflection_quality",
+        "Water reflections",
+        GFX_ABOUT,
+        0x5fc,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "water_refraction_quality",
+        "Water refraction",
+        GFX_ABOUT,
+        0x600,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "particle_lighting_quality",
+        "Lighting of particles",
+        GFX_ABOUT,
+        0x578,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "scattering_volume_quality",
+        "Scattering in the air",
+        GFX_ABOUT,
+        0x598,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "sharpen_enabled",
+        "Game's own sharpening",
+        GFX_ABOUT,
+        0x5b0,
+        Kind::Bool,
+        SWITCH,
+        When::Now,
+    ),
+    untested(
+        "fsr_sharpen",
+        "Game FSR's sharpening",
+        FSR_ABOUT,
+        0x510,
+        Kind::F32,
+        SHARP,
+        When::Now,
+    ),
+    untested(
+        "fsr_quality",
+        "Game FSR's quality",
+        FSR_ABOUT,
+        0x4a4,
+        Kind::U32,
+        LEVEL4,
+        When::Reset,
     ),
     untested(
         "imposter_quality",

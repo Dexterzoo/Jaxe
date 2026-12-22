@@ -787,6 +787,9 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
     }
     add(READS, 1);
     add(READ_BYTES, len);
+    // The buffer stays private until registration. Storage workers can
+    // finish earlier reads while this allocation is being zeroed.
+    let memory = Memory::zeroed(len as usize);
     with_mips(|m| {
         let mut check = None;
         let change = match mip_record(m, handle) {
@@ -848,7 +851,6 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
                 }
             }
         };
-        let memory = Memory::zeroed(len as usize);
         let at = memory.at;
         m.buffers.insert(
             at as usize,
@@ -866,6 +868,40 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
         BUFFERS.fetch_add(1, Relaxed);
         at
     })
+}
+
+#[test]
+fn a_mip_read_stays_registered_until_both_parts_land() {
+    // No texture layout or upload is needed to exercise a read's lifetime.
+    let handle = hand_out(&Range {
+        kind: Kind::Whole,
+        texinfo: 0,
+        class: 0,
+        desc: [0; 14],
+        first: 0,
+        size: 64,
+        cpu_read: true,
+        shifted: false,
+        content: None,
+    });
+    assert!(!read_into(handle, 0, 0).is_null());
+    assert!(!reads_pending(handle));
+    let at = read_into(handle, 0, 64) as usize;
+    issued(handle);
+    let first = destination(at, 32);
+    let last = destination(at + 32, 32);
+    let Destination::Buffer(hold) = &first else {
+        panic!("missing mip buffer");
+    };
+    // SAFETY: this test is the only owner issuing reads and has no writers.
+    assert_eq!(unsafe { hold.memory.bytes() }, &[0; 64]);
+    landed(last, true);
+    assert!(reads_pending(handle));
+    assert!(matches!(destination(at, 64), Destination::Buffer(_)));
+    landed(first, true);
+    assert!(!reads_pending(handle));
+    assert!(matches!(destination(at, 64), Destination::Title));
+    release(handle);
 }
 
 /// Every read of the handle's open change has been asked for

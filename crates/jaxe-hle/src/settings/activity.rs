@@ -141,6 +141,17 @@ pub(crate) fn result(frames: u64, seconds: f64, meters: f64, custom: bool) {
         }
     }
 }
+// Display, retention and replay must index the same valid, playable entries.
+fn scenes(contents: &str) -> impl Iterator<Item = (u64, &str, [f32; 3])> {
+    contents
+        .lines()
+        .filter_map(|line| {
+            let (stamp, xyz) = line.split_once(' ')?;
+            Some((stamp.parse().ok()?, xyz, crate::benchfly::scene(xyz)?[0]))
+        })
+        .take(16)
+}
+
 pub(crate) fn bookmark() -> bool {
     let Some(s) = SESSION.get().filter(|s| !s.bench) else {
         return false;
@@ -150,9 +161,11 @@ pub(crate) fn bookmark() -> bool {
     };
     let _lock = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut lines = format!("{} {} {} {}\n", now(), point[0], point[1], point[2]);
-    for line in load(&s.root, "scenes.txt").lines().take(15) {
-        lines.push_str(line);
-        lines.push('\n');
+    if scenes(&lines).next().is_none() {
+        return false;
+    }
+    for (stamp, xyz, _) in scenes(&load(&s.root, "scenes.txt")).take(15) {
+        lines.push_str(&format!("{stamp} {xyz}\n"));
     }
     super::save(&s.root.join("scenes.txt"), &lines).is_ok()
 }
@@ -161,11 +174,8 @@ pub(crate) fn replay(index: usize) -> bool {
         return false;
     };
     let _lock = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let scenes = load(&s.root, "scenes.txt");
-    let Some(line) = scenes.lines().nth(index) else {
-        return false;
-    };
-    let Some((_, xyz)) = line.split_once(' ') else {
+    let contents = load(&s.root, "scenes.txt");
+    let Some((_, xyz, _)) = scenes(&contents).nth(index) else {
         return false;
     };
     super::save(&s.root.join("next-route.txt"), xyz).is_ok()
@@ -187,30 +197,24 @@ pub(super) fn rows() -> Vec<(String, String)> {
             duration(s.previous.saturating_add(elapsed))
         ),
     )];
-    for (name, key) in [
-        ("scenes", "quick.replay"),
-        ("runs", "quick.run"),
-        ("unlocks", "quick.unlock"),
-    ] {
+    let mut add_row = |key, epoch, value| {
+        let age = now().saturating_sub(epoch);
+        rows.push((
+            format!("{} · {}d {}h", text(key), age / 86400, age / 3600 % 24),
+            value,
+        ));
+    };
+    for (stamp, _, [x, y, z]) in scenes(&load(&s.root, "scenes.txt")) {
+        add_row("quick.replay", stamp, format!("{x:.0}, {y:.0}, {z:.0}"));
+    }
+    for (name, key) in [("runs", "quick.run"), ("unlocks", "quick.unlock")] {
         let contents = load(&s.root, &format!("{name}.txt"));
         let mut add = |line: &str| {
             if let Some((stamp, body)) = line.split_once(' ')
                 && let Ok(epoch) = stamp.parse::<u64>()
             {
-                let age = now().saturating_sub(epoch);
-                let value = if name == "scenes" {
-                    body.split_whitespace()
-                        .filter_map(|v| v.parse::<f32>().ok())
-                        .map(|v| format!("{v:.0}"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                } else {
-                    body.chars().filter(|c| !c.is_control()).take(26).collect()
-                };
-                rows.push((
-                    format!("{} · {}d {}h", text(key), age / 86400, age / 3600 % 24),
-                    value,
-                ));
+                let value = body.chars().filter(|c| !c.is_control()).take(26).collect();
+                add_row(key, epoch, value);
             }
         };
         if name == "unlocks" {
@@ -224,7 +228,7 @@ pub(super) fn rows() -> Vec<(String, String)> {
 pub(super) fn scene_count() -> usize {
     SESSION
         .get()
-        .map_or(0, |s| load(&s.root, "scenes.txt").lines().count().min(16))
+        .map_or(0, |s| scenes(&load(&s.root, "scenes.txt")).count())
 }
 
 #[test]
@@ -280,6 +284,21 @@ fn persisted_activity_is_per_directory_and_ignores_duplicate_updates() {
     assert!(replay(0));
     assert!(!replay(1));
     assert_eq!(load(&root, "next-route.txt"), "5 6 7");
+    let damaged = "bad 9 8 7\n2 4 5 6\n3 1 bad 4\n4 NaN 2 3\n5 7 8 9\n";
+    std::fs::write(root.join("scenes.txt"), damaged).unwrap();
+    assert_eq!(rows()[1].1, "4, 5, 6");
+    assert!(replay(0));
+    assert_eq!(load(&root, "next-route.txt"), "4 5 6");
+    assert_eq!(scene_count(), 2);
+    assert_eq!(rows()[2].1, "7, 8, 9");
+    assert!(replay(1));
+    assert!(!replay(2));
+    assert_eq!(load(&root, "next-route.txt"), "7 8 9");
+    std::fs::write(root.join("scenes.txt"), damaged.repeat(10)).unwrap();
+    assert_eq!(scene_count(), 16);
+    assert!(replay(15));
+    assert!(!replay(16));
+    assert!(rows()[17].1.contains("60.0 FPS"));
     flush();
     assert!(load(&root, "playtime.txt").parse::<u64>().unwrap() >= 3600);
     std::fs::remove_dir_all(root).unwrap();

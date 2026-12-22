@@ -218,6 +218,73 @@ fn publish_stride_after_write(view: &View) -> bool {
 }
 
 #[test]
+#[ignore = "requires an isolated D3D12 device with destruction notifications"]
+fn returning_a_view_unlocks_the_heap_before_final_release() {
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    use windows::Win32::Graphics::Direct3D::ID3DDestructionNotifier;
+    use windows::core::Interface;
+
+    type Watch = (mpsc::Sender<()>, mpsc::Receiver<()>);
+    const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+    unsafe extern "system" fn destroyed(ptr: *mut std::ffi::c_void) {
+        // SAFETY: the successful registration passed this box exactly once.
+        let (notify, resume) = *unsafe { Box::from_raw(ptr.cast::<Watch>()) };
+        let _ = notify.send(());
+        let _ = resume.recv_timeout(TIMEOUT);
+    }
+
+    let heap = super::test_view_heap_with_records();
+    let host = heap.host().unwrap();
+    let handle = heap.handle(0).unwrap();
+    for retain in [true, false] {
+        let buffer = crate::host::host()
+            .unwrap()
+            .uav_buffer(crate::hostmem::Pool::Copies, 65536)
+            .unwrap();
+        let other_owner = retain.then(|| buffer.clone());
+        let notifier = buffer.cast::<ID3DDestructionNotifier>().unwrap();
+        let (notify, destroyed_rx) = mpsc::channel();
+        let (resume, resume_rx) = mpsc::channel();
+        let ptr: *mut Watch = Box::into_raw(Box::new((notify, resume_rx)));
+        // SAFETY: buffer is live. The callback takes ownership only on success.
+        if let Err(e) = unsafe { notifier.RegisterDestructionCallback(Some(destroyed), ptr.cast()) }
+        {
+            // SAFETY: registration failed and the callback cannot run.
+            drop(unsafe { Box::from_raw(ptr) });
+            panic!("{e}");
+        }
+        drop(notifier);
+        // A cleared title record with the previous view still held by the slot.
+        host.keep(0, Some(buffer));
+        host.made.lock().unwrap()[0] = REMADE_AWAY;
+        host.made_fast[0].store(REMADE_AWAY, Ordering::Release);
+        std::thread::scope(|scope| {
+            let made = &host.made;
+            let observer = scope.spawn(move || {
+                destroyed_rx.recv_timeout(TIMEOUT).unwrap();
+                // Check from another thread while D3D12 is still inside release.
+                let unlocked = made.try_lock().is_ok();
+                resume.send(()).unwrap();
+                unlocked
+            });
+            super::view_slot_returning(handle);
+            assert!(!host.keeps(0));
+            assert_eq!(host.made.lock().unwrap()[0], 0);
+            assert_eq!(host.made_fast[0].load(Ordering::Acquire), 0);
+            if retain {
+                assert!(!observer.is_finished());
+            }
+            drop(other_owner);
+            assert!(
+                observer.join().unwrap(),
+                "heap locked during release (retained={retain})"
+            );
+        });
+    }
+}
+
+#[test]
 fn heap_load_publication_order_follows_descriptor_kind() {
     let mut desc = [0; 10];
     desc[1] = D3D12_SRV_DIMENSION_BUFFER.0 as u32;
@@ -1255,7 +1322,9 @@ impl HostHeap {
                     .as_ref(),
             );
         }
-        self.unmake(&mut made, index);
+        let release = self.unmake(&mut made, index);
+        drop(made);
+        drop(release);
         true
     }
 
@@ -1312,8 +1381,10 @@ impl HostHeap {
                     .and_then(crate::poolheap::generation)
                     .is_some_and(|generation| generation < before);
             if superseded && view_at(key as u32, (key >> 32) as u32).is_none() {
-                self.unmake(&mut made, index as u32);
+                let release = self.unmake(&mut made, index as u32);
                 self.made_fast[index].store(0, Relaxed);
+                drop(made);
+                drop(release);
                 reclaimed += 1;
             }
         }
@@ -1322,18 +1393,16 @@ impl HostHeap {
 
     /// Makes host slot `index` null again, as it is before its view is
     /// made: a null view of the kind it held.
-    fn unmake(&self, made: &mut [u64], index: u32) {
-        let Some(key) = made.get_mut(index as usize).map(std::mem::take) else {
-            return;
-        };
+    fn unmake(&self, made: &mut [u64], index: u32) -> Option<ID3D12Resource> {
+        let key = std::mem::take(made.get_mut(index as usize)?);
         if key == 0 {
-            return;
+            return None;
         }
         match view_at(key as u32, (key >> 32) as u32) {
             Some(view) => null_for(&view, self.cpu(index)),
             None => null_view(self.cpu(index)),
         }
-        self.keep(index, None);
+        self.replace_kept(index, None)
     }
 
     /// The title slots that hold buffer views.
@@ -1577,11 +1646,12 @@ impl HostHeap {
     }
 
     /// Makes slot `index` read nothing: a null view, or a plain sampler.
-    pub(crate) fn make_null(&self, index: u32) {
-        self.clear_host_slot(index, None, false);
-    }
-
-    fn clear_host_slot(&self, index: u32, old: Option<&View>, was_buffer: bool) {
+    fn clear_host_slot(
+        &self,
+        index: u32,
+        old: Option<&View>,
+        was_buffer: bool,
+    ) -> Option<ID3D12Resource> {
         if self.sampler {
             self.null_sampler(index);
         } else if let Some(view) = old {
@@ -1594,9 +1664,10 @@ impl HostHeap {
         self.set_shift(index, 0);
         #[cfg(feature = "diagnostics")]
         self.set_null_why(index, 0);
-        if !self.held_by_lists(index) {
-            self.keep(index, None);
+        if self.held_by_lists(index) {
+            return None;
         }
+        self.replace_kept(index, None)
     }
 
     /// Whether slot `index` keeps nothing itself: a slot past the title's.
@@ -1639,23 +1710,24 @@ impl HostHeap {
 
     /// Slot `index` now views `resource` (or nothing of the host's).
     fn keep(&self, index: u32, resource: Option<ID3D12Resource>) {
+        drop(self.replace_kept(index, resource));
+    }
+
+    /// The caller holds on to any resource safe to release until it has
+    /// unlocked the heap. A final D3D12 release can block in the driver.
+    fn replace_kept(&self, index: u32, resource: Option<ID3D12Resource>) -> Option<ID3D12Resource> {
         #[cfg(feature = "diagnostics")]
         if let Some(resource) = &resource {
             crate::host::shown_after_let_go(resource, index, "kept by the slot");
         }
-        if let Some(slot) = self.kept.get(index as usize) {
-            let has = resource.is_some();
-            let old = std::mem::replace(
-                &mut *slot.lock().unwrap_or_else(|e| e.into_inner()),
-                resource,
-            );
-            self.kept_flag[index as usize].store(has, std::sync::atomic::Ordering::Relaxed);
-            // A running submission may still read the old resource through
-            // this slot.
-            if let Some(old) = old {
-                crate::host::retire(old);
-            }
-        }
+        let slot = self.kept.get(index as usize)?;
+        let has = resource.is_some();
+        let old = std::mem::replace(
+            &mut *slot.lock().unwrap_or_else(|e| e.into_inner()),
+            resource,
+        );
+        self.kept_flag[index as usize].store(has, std::sync::atomic::Ordering::Relaxed);
+        old.and_then(crate::host::retire_or_return)
     }
 
     /// Slot `index` now views `resource`. A slot that held it already is
@@ -2031,7 +2103,7 @@ impl HostHeap {
                 let old_key = made[index as usize];
                 made[index as usize] = 0;
                 self.made_fast[index as usize].store(0, std::sync::atomic::Ordering::Release);
-                if jaxe_shader::emit::host_is_amd_vendor() {
+                let release = if jaxe_shader::emit::host_is_amd_vendor() {
                     let was_buffer = !self.sampler
                         && self
                             .buffers
@@ -2042,12 +2114,15 @@ impl HostHeap {
                         .then(|| view_at(old_key as u32, (old_key >> 32) as u32))
                         .flatten();
                     self.note_buffer(index, None, by);
-                    self.clear_host_slot(index, old.as_ref(), was_buffer);
+                    self.clear_host_slot(index, old.as_ref(), was_buffer)
                 } else {
-                    self.make_null(index);
+                    let release = self.clear_host_slot(index, None, false);
                     self.note_buffer(index, None, by);
-                }
+                    release
+                };
                 crate::texevents::not_shown(handle);
+                drop(made);
+                drop(release);
             } else if for_draw || (by == By::Drain && jaxe_shader::emit::host_is_amd_vendor()) {
                 if !for_draw {
                     crate::texevents::not_held(handle);
@@ -2245,9 +2320,11 @@ impl HostHeap {
                     .filter(|&w| w != crate::nullviews::NOT_FILLED)
                     .unwrap_or(0),
             );
-            self.keep(index, kept.flatten());
+            let release = self.replace_kept(index, kept.flatten());
             // The event path can reset the key if its texture is unavailable.
             fast.store(made[index as usize], std::sync::atomic::Ordering::Release);
+            drop(made);
+            drop(release);
         }
         Some(view)
     }

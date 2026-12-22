@@ -212,6 +212,11 @@ RUNTIME_COUNTERS = ("avx512_strips", "idle", "decode", "manifest", "gpu_samples"
 
 CACHE_COUNTERS = ("rt_table_hits", "rt_table_bytes", "stage_narrowed", "refresh_deferred",
                   "ahead_upload_bytes", "packed_hits", "shader_migrated")
+FRAME_COUNTERS = ("static_blas", "async_release", "sync_fallback", "mip_hits", "mip_misses",
+                  "idle_evictions", "rebar", "pressure_credit", "urgent", "scratch", "empty",
+                  "feedback", "wire", "rt_paused")
+BARRIER_FIELDS = ("draw", "compute", "mixed", "unknown", "indirect", "other")
+BARRIER_COUNTERS = tuple("barrier_" + key for key in BARRIER_FIELDS)
 GATES = {
     "bc7_hits": ("bc7_other_format", "bc7_size", "bc7_off", "bc7_misses"),
     "gpu_decode": ("bc1_size", "bc1_off", "bc1_device", "bc1_busy", "bc1_input", "bc1_error"),
@@ -223,7 +228,19 @@ REJECTIONS = tuple(key for keys in GATES.values() for key in keys)
 def activation(text):
     """Cumulative engine work, including startup. Never infer activity from a requested setting."""
     latest, runtime, reasons, decisions = {}, {}, {}, {}
+    frame = {}
     for line in text.splitlines():
+        if "frame work activity" in line or "shader barrier producer scope" in line:
+            barrier = "shader barrier producer scope" in line
+            keys = BARRIER_FIELDS if barrier else FRAME_COUNTERS
+            plain = re.sub(r"\x1b\[[\d;]*m", "", line)
+            fields = dict(re.findall(r"\b(\w+)=(\d+)\b", plain))
+            require(all(k in fields for k in keys), "incomplete frame work sample")
+            for key in keys:
+                name = "barrier_" + key if barrier else key
+                value = int(fields[key])
+                require(value >= frame.get(name, 0), f"{name} counter reset or mixed logs")
+                frame[name] = value
         if "runtime activity" in line:
             plain = re.sub(r"\x1b\[[\d;]*m", "", line)
             fields = dict(re.findall(r"\b(\w+)=(\d+)\b", plain))
@@ -262,7 +279,12 @@ def activation(text):
             reasons["packed_hits"] = "no matching snapshot hit, check the next launch"
         if not runtime["ahead_upload_bytes"]:
             reasons["ahead_upload_bytes"] = "no ready first-use prefix overlapping unread uploads or disabled"
-    return {"totals": latest, "inactive": [k for k, n in latest.items() if not n],
+    # Extra counters include manual inspection, misses and fallback paths.
+    # Require them explicitly, never penalize a run for zero fallback events.
+    inactive = [k for k, n in latest.items() if not n]
+    if latest:
+        latest.update(frame)
+    return {"totals": latest, "inactive": inactive,
             "reasons": reasons, "decisions": decisions}
 
 
@@ -442,7 +464,8 @@ def main():
         "--inspect", action="store_true", help="diagnostics for one run, always requires review"
     )
     parser.add_argument("--activity", action="store_true", help="check execution counters in one run folder")
-    parser.add_argument("--require", action="append", choices=COUNTERS + RUNTIME_COUNTERS + CACHE_COUNTERS, default=[])
+    keys = COUNTERS + RUNTIME_COUNTERS + CACHE_COUNTERS + FRAME_COUNTERS + BARRIER_COUNTERS
+    parser.add_argument("--require", action="append", choices=keys, default=[])
     args = parser.parse_args()
     try:
         if args.activity:

@@ -12,7 +12,7 @@
 //! Enabled by default on builds with a weather hook table; set
 //! `JAXE_WEATHER_FIX=0` to disable.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -22,6 +22,8 @@ const MAX_WEATHER_TYPES: usize = 256;
 const MAX_SUBSEASONS: usize = 8;
 
 const POST_MISSION_GRACE_SEC: f32 = 15.0;
+// Match the game's normal return to the forecast for an unmapped type.
+const SCHEDULE_BLEND_SEC: f32 = 45.0;
 const POST_SAVE_GRACE_SEC: f32 = 30.0;
 const FREEROAM_TIMEOUT_SEC: f32 = 120.0;
 const RECENT_WINDOW: Duration = Duration::from_secs(600);
@@ -67,13 +69,10 @@ static SEASON_MAP: OnceLock<RuntimeSeasonMap> = OnceLock::new();
 // Diagnostic counters (logged at powers of two / milestones).
 static DAY0_WRAPS_FIXED: AtomicU32 = AtomicU32::new(0);
 
-// Game-thread state.
-static PENDING_SEASON_SYNC: AtomicBool = AtomicBool::new(true);
-
 struct WatchdogState {
     last_story_rank: i32,
-    prev_on_mission: u8,
-    prev_active_presets: u32,
+    pending_season: bool,
+    was_in_scene: bool,
     mission_ended_at: Option<Instant>,
     last_save_at: Option<Instant>,
     last_clock_sec_key: i32,
@@ -88,8 +87,8 @@ impl Default for WatchdogState {
     fn default() -> Self {
         Self {
             last_story_rank: -2,
-            prev_on_mission: 0,
-            prev_active_presets: 0,
+            pending_season: true,
+            was_in_scene: false,
             mission_ended_at: None,
             last_save_at: None,
             last_clock_sec_key: -1,
@@ -367,6 +366,85 @@ unsafe fn get_active_preset_count(t: &At) -> u32 {
     unsafe { get::<u32>(mgr + 4) }
 }
 
+// The title can drop a mission flag before it finishes handing weather
+// back. Check the remaining owners at the point of each recovery as well.
+#[derive(Clone, Copy, Default)]
+struct WeatherControl {
+    scene: bool,
+    scripted: bool,
+    override_active: bool,
+    special_cycle: bool,
+    timed: bool,
+    releasing: bool,
+    held: bool,
+}
+
+impl WeatherControl {
+    unsafe fn read(t: &At) -> Self {
+        let g = &t.w.globals;
+        unsafe {
+            Self {
+                scene: get::<u8>(t.g(g.on_mission_flag)) != 0 || get_active_preset_count(t) != 0,
+                scripted: get::<i32>(t.g(g.script_trans_prev)) != -1
+                    && get::<i32>(t.g(g.script_trans_next)) != -1,
+                override_active: get::<i32>(t.g(g.override_type_idx)) >= 0,
+                special_cycle: get::<u32>(t.g(g.active_cycle_idx)) >= 4,
+                timed: get::<i32>(t.g(g.over_type_idx)) != -1,
+                releasing: get::<u8>(t.g(g.release_pending)) != 0,
+                held: get::<i32>(t.g(g.hold_until_epoch_sec)) > 0,
+            }
+        }
+    }
+
+    fn scripted_weather(self) -> bool {
+        self.scene || self.scripted || self.override_active || self.special_cycle
+    }
+
+    fn idle(self) -> bool {
+        !self.scripted_weather() && !self.timed && !self.releasing && !self.held
+    }
+}
+
+impl WatchdogState {
+    // Keep a deferred change queued until the title finishes the whole handoff.
+    // A special cycle's index is not a story rank and cannot satisfy the request.
+    fn season_target(
+        &mut self,
+        now: Instant,
+        control: WeatherControl,
+        locked: bool,
+        story: i32,
+        current: i32,
+    ) -> Option<i32> {
+        if self.was_in_scene && !control.scene {
+            self.mission_ended_at = Some(now);
+            self.lock_accum_sec = 0.0;
+        }
+        self.was_in_scene = control.scene;
+        if story > self.last_story_rank {
+            self.pending_season = true;
+        }
+        self.last_story_rank = story;
+        // A mission may use the target rank temporarily and then return
+        // to an earlier one. Only the settled free-roam rank counts.
+        if !self.pending_season || !control.idle() || locked {
+            return None;
+        }
+        let settling = self.mission_ended_at.is_some_and(|end| {
+            now.saturating_duration_since(end).as_secs_f32() < POST_MISSION_GRACE_SEC
+        });
+        if settling {
+            return None;
+        }
+        if story <= current {
+            self.pending_season = false;
+            return None;
+        }
+        // Selecting a target doesn't guarantee ownership under the script mutex.
+        Some(story)
+    }
+}
+
 /// Builds the generic <-> seasonal weather equivalence map once from the
 /// title's loaded in-memory `DayPattern` `arr_a` / `arr_b` pairs.
 unsafe fn ensure_season_map(t: &At) -> &'static RuntimeSeasonMap {
@@ -623,14 +701,12 @@ extern "system" fn hook_handoff_to_dynamic(type_idx: i32, allow_fallback: u8) {
         let g = &t.w.globals;
         let force = get::<i32>(t.g(g.force_type_idx));
         let over = get::<i32>(t.g(g.over_type_idx));
-        if allow_fallback == 0 && force >= 0 && over == -1 {
+        if allow_fallback == 0 && force >= 0 && over == -1 && WeatherControl::read(t).idle() {
             tracing::debug!(
                 "weather: unmapped handoff for type #{type_idx}, falling back to dynamic"
             );
             orig(type_idx, 1);
-            if get::<i32>(t.g(g.force_type_idx)) >= 0 && get::<i32>(t.g(g.over_type_idx)) == -1 {
-                t.clear_forced_weather();
-            }
+            clear_residual_force(t, force);
         }
     }
 }
@@ -673,19 +749,20 @@ extern "system" fn hook_reset_weather_overrides(ctx: usize) -> i64 {
         t.lock_mutex();
         let g = &t.w.globals;
         let force = get::<i32>(t.g(g.force_type_idx));
-        let over = get::<i32>(t.g(g.over_type_idx));
         let freeze = get::<u8>(t.g(g.freeze_weather));
-        let pers_after = get::<u8>(t.g(g.persist_after_over));
-        if force >= 0 || freeze != 0 || (over != -1 && pers_after == 1) {
+        let control = WeatherControl::read(t);
+        if (force >= 0 || freeze != 0) && control.idle() {
             put::<u8>(t.g(g.freeze_weather), 0);
-            if over != -1 && pers_after == 1 {
-                put::<u8>(t.g(g.persist_after_over), 0);
-            }
-            hook_clear_weather_persist();
-            if get::<i32>(t.g(g.force_type_idx)) >= 0 && get::<i32>(t.g(g.over_type_idx)) == -1 {
-                t.clear_forced_weather();
-            }
+            release_to_schedule(t, force);
             tracing::debug!("weather: _RESET_WEATHER_OVERRIDES cleared residual lock/freeze");
+        } else if control.timed
+            && !control.scripted_weather()
+            && !control.releasing
+            && !control.held
+            && get::<u8>(t.g(g.persist_after_over)) == 1
+        {
+            // Honor an explicit reset without cutting short a free-roam blend.
+            put::<u8>(t.g(g.persist_after_over), 0);
         }
         t.unlock_mutex();
     }
@@ -779,16 +856,14 @@ extern "system" fn hook_update_overtime(allow_complete: u8) -> u8 {
                 && allow_complete != 0
                 && rel_pending_before == 0
                 && pers_before == 0
-                && get::<i32>(t.g(g.force_type_idx)) >= 0
+                && get::<i32>(t.g(g.force_type_idx)) == over_before
                 && get::<i32>(t.g(g.over_type_idx)) == -1
+                && WeatherControl::read(t).idle()
             {
                 let handoff: extern "system" fn(i32, u8) =
                     std::mem::transmute(ORIG_HANDOFF_TO_DYNAMIC.load(Ordering::Acquire));
                 handoff(over_before, 1);
-                if get::<i32>(t.g(g.force_type_idx)) >= 0 && get::<i32>(t.g(g.over_type_idx)) == -1
-                {
-                    t.clear_forced_weather();
-                }
+                clear_residual_force(t, over_before);
                 tracing::debug!(
                     "weather: released unmapped overtime handoff for type #{over_before}"
                 );
@@ -803,8 +878,11 @@ extern "system" fn hook_update_overtime(allow_complete: u8) -> u8 {
             return orig(allow_complete);
         }
 
-        // Let the title finish Stage 1 cleanly without running its mismatched Stage-2 block.
         let rel_dur = get::<f32>(t.g(g.release_dur));
+        if !rel_dur.is_finite() || rel_dur <= 0.0 || WeatherControl::read(t).scripted_weather() {
+            return orig(allow_complete);
+        }
+        // Let the title finish Stage 1 cleanly without running its mismatched Stage-2 block.
         put::<u8>(t.g(g.release_pending), 0);
         let done = orig(allow_complete);
         if done == 0 {
@@ -812,18 +890,31 @@ extern "system" fn hook_update_overtime(allow_complete: u8) -> u8 {
             return 0;
         }
 
+        // Completing Stage 1 can itself start another release. Don't overwrite
+        // the new timer or erase its release flag when handing back control.
         let cur_clock = get::<DateTime>(t.g(g.clock));
-        if !clock_is_valid(&cur_clock) {
+        if !clock_is_valid(&cur_clock) || !WeatherControl::read(t).idle() {
             return 1;
         }
 
+        transition_to_schedule(t, cur_clock, rel_dur);
+    }
+    1
+}
+
+// Use the original release calculation for late corrections too. Aim at the
+// forecast at the *end* of the transition. The title drives interpolation and
+// returns to its own cycle without a persistent weather override.
+unsafe fn transition_to_schedule(t: &At, cur_clock: DateTime, rel_dur: f32) {
+    unsafe {
+        let g = &t.w.globals;
         let mut ms_per_min = t.get_ms_per_game_min();
         if ms_per_min <= 0 {
             ms_per_min = 5000;
         }
         let base_game_sec = (rel_dur * 60_000.0) / (ms_per_min as f32);
         let mut cur_scale = get::<f32>(t.g(g.clock_time_scale));
-        if cur_scale <= 0.0 {
+        if !cur_scale.is_finite() || cur_scale <= 0.0 {
             cur_scale = 1.0;
         }
 
@@ -834,7 +925,7 @@ extern "system" fn hook_update_overtime(allow_complete: u8) -> u8 {
         let mut probe = cur_clock;
         t.add_seconds(&mut probe, (cur_scale * base_game_sec) as i32);
         let future_scale = t.get_time_scale_for_tod(time_of_day_fraction(&probe));
-        if future_scale > cur_scale {
+        if future_scale.is_finite() && future_scale > cur_scale {
             probe = cur_clock;
             t.add_seconds(&mut probe, (future_scale * base_game_sec) as i32);
         }
@@ -843,9 +934,16 @@ extern "system" fn hook_update_overtime(allow_complete: u8) -> u8 {
         t.add_seconds(&mut probe, time_off_sec);
         let mut probe_copy = probe;
         let mut sd_state = SeasonDayState::default();
-        let mut eval_out = WeatherEvalOut::default();
+        let mut eval_out = WeatherEvalOut {
+            next_type: u32::MAX,
+            ..WeatherEvalOut::default()
+        };
         t.eval_dynamic_at_date(&mut probe_copy, &mut sd_state, &mut eval_out);
-
+        if eval_out.next_type >= get::<u32>(t.g(crate::rain::WEATHER_TYPE_COUNT))
+            || eval_out.next_type >= MAX_WEATHER_TYPES as u32
+        {
+            return;
+        }
         t.start_overtime_weather(eval_out.next_type, rel_dur, 0);
         put::<u8>(t.g(g.release_pending), 0);
         put::<i32>(t.g(g.hold_until_epoch_sec), 0);
@@ -881,12 +979,11 @@ extern "system" fn hook_update_overtime(allow_complete: u8) -> u8 {
         }
 
         tracing::debug!(
-            "weather: synced Stage-2 release -> type #{} (rel={rel_dur:.0}s, hold={})",
+            "weather: returning to schedule -> type #{} (rel={rel_dur:.0}s, hold={})",
             eval_out.next_type,
             get::<i32>(t.g(g.hold_until_epoch_sec))
         );
     }
-    1
 }
 
 extern "system" fn hook_weather_clock_save(save_buf: usize) -> i64 {
@@ -903,33 +1000,52 @@ extern "system" fn hook_weather_clock_load(save_buf: usize) -> u64 {
     let orig: extern "system" fn(usize) -> u64 =
         unsafe { std::mem::transmute(ORIG_WEATHER_CLOCK_LOAD.load(Ordering::Acquire)) };
     let ret = orig(save_buf);
-    PENDING_SEASON_SYNC.store(true, Ordering::Release);
     if let Ok(mut wd) = watchdog().lock() {
-        wd.lock_accum_sec = 0.0;
-        wd.mission_ended_at = None;
+        // A load can go back to an earlier chapter. No clock samples, grace
+        // windows or lock history from the previous world belong here.
+        *wd = WatchdogState::default();
     }
     ret
 }
 
-unsafe fn release_weather_lock_on_game_thread(t: &At, reason: &str) {
+// A native fallback can start a timed transition or another script can take over.
+// Only clear a force left behind when neither happened.
+unsafe fn clear_residual_force(t: &At, expected: i32) {
+    unsafe {
+        if get::<i32>(t.g(t.w.globals.force_type_idx)) == expected && WeatherControl::read(t).idle()
+        {
+            t.clear_forced_weather();
+        }
+    }
+}
+
+unsafe fn release_to_schedule(t: &At, force: i32) {
+    unsafe {
+        if force >= 0 {
+            hook_clear_weather_persist();
+            if get::<i32>(t.g(t.w.globals.force_type_idx)) < 0 {
+                // A successful native handoff already aligned the calendar.
+                return;
+            }
+            clear_residual_force(t, force);
+        }
+        blend_if_visible(t);
+    }
+}
+
+unsafe fn release_weather_lock_on_game_thread(t: &At, force: i32, freeze: u8, reason: &str) {
     unsafe {
         t.lock_mutex();
         let g = &t.w.globals;
         let old_force = get::<i32>(t.g(g.force_type_idx));
         let old_freeze = get::<u8>(t.g(g.freeze_weather));
+        if old_force != force || old_freeze != freeze || !WeatherControl::read(t).idle() {
+            t.unlock_mutex();
+            return;
+        }
 
         put::<u8>(t.g(g.freeze_weather), 0);
-        put::<i32>(t.g(g.override_type_idx), -1);
-        put::<u8>(t.g(g.release_pending), 0);
-        if get::<i32>(t.g(g.over_type_idx)) != -1 && get::<u8>(t.g(g.persist_after_over)) == 1 {
-            put::<u8>(t.g(g.persist_after_over), 0);
-        }
-        if get::<i32>(t.g(g.force_type_idx)) >= 0 {
-            hook_clear_weather_persist();
-            if get::<i32>(t.g(g.force_type_idx)) >= 0 && get::<i32>(t.g(g.over_type_idx)) == -1 {
-                t.clear_forced_weather();
-            }
-        }
+        release_to_schedule(t, old_force);
         t.unlock_mutex();
         tracing::info!(
             "weather: released orphaned lock (force=#{old_force}, frozen={old_freeze}) — {reason}"
@@ -937,9 +1053,31 @@ unsafe fn release_weather_lock_on_game_thread(t: &At, reason: &str) {
     }
 }
 
-unsafe fn sync_season_on_game_thread(t: &At, target_rank: i32) {
+// Called with the script mutex held, following a Jaxe-initiated correction.
+// A second release would restart the game's own blend, so check again here.
+unsafe fn blend_if_visible(t: &At) {
+    unsafe {
+        let g = &t.w.globals;
+        if jaxe_gpu::capture::first_world_frame().is_none()
+            || !WeatherControl::read(t).idle()
+            || get::<i32>(t.g(g.force_type_idx)) >= 0
+            || get::<u8>(t.g(g.freeze_weather)) != 0
+            || !weather_tables_ready(t)
+        {
+            return;
+        }
+        let clk = get::<DateTime>(t.g(g.clock));
+        if clock_is_valid(&clk) {
+            transition_to_schedule(t, clk, SCHEDULE_BLEND_SEC);
+        }
+    }
+}
+
+// Return true only if we actually issued the native request. Do not retry
+// a rejected setter every frame, or consume a request preempted by a script.
+unsafe fn sync_season_on_game_thread(t: &At, target_rank: i32) -> bool {
     if !(0..MAX_SUBSEASONS as i32).contains(&target_rank) {
-        return;
+        return false;
     }
     let dst_ci = (target_rank as usize) / 2;
     let dst_si = (target_rank as usize) % 2;
@@ -948,23 +1086,44 @@ unsafe fn sync_season_on_game_thread(t: &At, target_rank: i32) {
         let set_count = usize::from(get::<u16>(t.g(g.weather_set_count)));
         let sets = get::<*const SetEntry>(t.g(g.weather_sets_ptr));
         if sets.is_null() || dst_ci >= set_count {
-            return;
+            return false;
         }
         let set = *sets.add(dst_ci);
         if set.cycles.is_null() || dst_si >= usize::from(set.count) {
-            return;
+            return false;
         }
         let cyc = *set.cycles.add(dst_si);
+        if cyc.days.is_null() || cyc.count == 0 {
+            return false;
+        }
+        t.lock_mutex();
         let cur_ci = get::<u32>(t.g(g.active_cycle_idx));
         let cur_si = get::<u32>(t.g(g.active_season_idx));
-
-        t.lock_mutex();
+        if !WeatherControl::read(t).idle()
+            || get::<i32>(t.g(g.force_type_idx)) >= 0
+            || get::<u8>(t.g(g.freeze_weather)) != 0
+            || (cur_ci, cur_si) >= (dst_ci as u32, dst_si as u32)
+        {
+            t.unlock_mutex();
+            return false;
+        }
         t.set_weather_cycle_season(set.hash, cyc.hash);
+        let applied = get::<u32>(t.g(g.active_cycle_idx)) == dst_ci as u32
+            && get::<u32>(t.g(g.active_season_idx)) == dst_si as u32;
+        if !applied {
+            t.unlock_mutex();
+            return true;
+        }
+        // The first valid update after loading can precede the city view by
+        // several seconds. Let the first scene start in the correct season.
+        // Once visible, use the title's timed blend instead of a hard cut.
+        blend_if_visible(t);
         t.unlock_mutex();
         tracing::info!(
             "weather: synced season ({cur_ci}, {cur_si}) -> ({dst_ci}, {dst_si}) (DOY {})",
             cyc.day_of_year
         );
+        true
     }
 }
 
@@ -1018,23 +1177,14 @@ extern "system" fn hook_update_dynamic() {
         let _ = ensure_season_map(t);
 
         let now = Instant::now();
-        let on_mission = get::<u8>(t.g(g.on_mission_flag));
-        let active_presets = get_active_preset_count(t);
+        let control = WeatherControl::read(t);
         let clock_paused = get::<u8>(t.g(g.clock_paused_flag));
         let force_type = get::<i32>(t.g(g.force_type_idx));
-        let over_type = get::<i32>(t.g(g.over_type_idx));
-        let pers_after = get::<u8>(t.g(g.persist_after_over));
-        let rel_pending = get::<u8>(t.g(g.release_pending));
         let frozen = get::<u8>(t.g(g.freeze_weather));
-        let script_prev = get::<i32>(t.g(g.script_trans_prev));
-        let script_next = get::<i32>(t.g(g.script_trans_next));
         let cur_ci = get::<u32>(t.g(g.active_cycle_idx));
         let cur_si = get::<u32>(t.g(g.active_season_idx));
         let cur_rank = (cur_ci * 2 + cur_si) as i32;
         let story_min_rank = query_story_min_rank(t);
-
-        let release_in_flight = rel_pending != 0 || (over_type != -1 && pers_after == 0);
-        let script_trans_active = script_prev != -1 && script_next != -1;
 
         let mut release_reason: Option<&'static str> = None;
         let mut sync_target: Option<i32> = None;
@@ -1056,45 +1206,11 @@ extern "system" fn hook_update_dynamic() {
                     .last_clock_adv_at
                     .is_some_and(|t0| now.saturating_duration_since(t0) < CLOCK_RUNNING_WINDOW);
 
-            if (wd.prev_on_mission != 0 && on_mission == 0)
-                || (wd.prev_active_presets > 0 && active_presets == 0)
-            {
-                wd.mission_ended_at = Some(now);
-                wd.lock_accum_sec = 0.0;
-            }
-            wd.prev_on_mission = on_mission;
-            wd.prev_active_presets = active_presets;
-
-            if story_min_rank != wd.last_story_rank {
-                if wd.last_story_rank >= 0 && story_min_rank > wd.last_story_rank {
-                    PENDING_SEASON_SYNC.store(true, Ordering::Release);
-                }
-                wd.last_story_rank = story_min_rank;
-            }
-
-            // Fix 6: Monotonic season reconciliation (never demotes subseasons).
-            if PENDING_SEASON_SYNC.load(Ordering::Acquire) {
-                if story_min_rank <= cur_rank {
-                    PENDING_SEASON_SYNC.store(false, Ordering::Release);
-                } else if on_mission == 0
-                    && active_presets == 0
-                    && force_type < 0
-                    && frozen == 0
-                    && over_type == -1
-                    && !script_trans_active
-                {
-                    PENDING_SEASON_SYNC.store(false, Ordering::Release);
-                    sync_target = Some(story_min_rank);
-                }
-            }
+            let has_lock = force_type >= 0 || frozen != 0;
+            sync_target = wd.season_target(now, control, has_lock, story_min_rank, cur_rank);
 
             // Fix 7: Free-roam orphaned-lock / freeze watchdog.
-            let has_lock = force_type >= 0 || frozen != 0;
-            let in_freeroam = on_mission == 0
-                && active_presets == 0
-                && !release_in_flight
-                && !script_trans_active;
-            if has_lock && in_freeroam {
+            if has_lock && control.idle() {
                 if force_type != wd.tracked_lock_type || frozen != wd.tracked_frozen {
                     wd.tracked_lock_type = force_type;
                     wd.tracked_frozen = frozen;
@@ -1130,11 +1246,15 @@ extern "system" fn hook_update_dynamic() {
             }
         }
 
-        if let Some(target_rank) = sync_target {
-            sync_season_on_game_thread(t, target_rank);
+        if let Some(target_rank) = sync_target
+            && sync_season_on_game_thread(t, target_rank)
+            && let Ok(mut wd) = watchdog().lock()
+            && wd.last_story_rank == target_rank
+        {
+            wd.pending_season = false;
         }
         if let Some(why) = release_reason {
-            release_weather_lock_on_game_thread(t, why);
+            release_weather_lock_on_game_thread(t, force_type, frozen, why);
         }
     }
 }
@@ -1308,7 +1428,80 @@ pub fn install(blake3_hex: &str, base: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{AT, AtomicUsize, Ordering, install_all_atomic};
+    use super::{
+        AT, AtomicUsize, Duration, Instant, Ordering, POST_MISSION_GRACE_SEC, WatchdogState,
+        WeatherControl, install_all_atomic,
+    };
+
+    #[test]
+    fn load_syncs_a_missing_season_once_and_never_demotes_a_later_season() {
+        let now = Instant::now();
+        let idle = WeatherControl::default();
+        let mut wd = WatchdogState::default();
+        assert_eq!(wd.season_target(now, idle, false, 3, 2), Some(3));
+        assert_eq!(wd.season_target(now, idle, false, 3, 3), None);
+        assert_eq!(wd.season_target(now, idle, false, 3, 2), None);
+        assert_eq!(wd.season_target(now, idle, false, 4, 5), None);
+        assert_eq!(wd.season_target(now, idle, false, 6, 5), Some(6));
+    }
+
+    #[test]
+    fn scene_exit_keeps_the_correction_queued_through_grace_and_release() {
+        let now = Instant::now();
+        let idle = WeatherControl::default();
+        let scene = WeatherControl {
+            scene: true,
+            ..idle
+        };
+        let releasing = WeatherControl {
+            releasing: true,
+            ..idle
+        };
+        let mut wd = WatchdogState::default();
+        let end = now + Duration::from_secs_f32(POST_MISSION_GRACE_SEC);
+        // A new scene preempts the proposed sync and temporarily sets rank 3.
+        assert_eq!(wd.season_target(now, idle, false, 3, 2), Some(3));
+        assert_eq!(wd.season_target(now, scene, false, 3, 3), None);
+        assert_eq!(wd.season_target(now, idle, false, 3, 3), None);
+        assert_eq!(
+            wd.season_target(end - Duration::from_millis(1), idle, false, 3, 2),
+            None
+        );
+        assert_eq!(wd.season_target(end, releasing, false, 3, 2), None);
+        assert_eq!(wd.season_target(end, idle, false, 3, 2), Some(3));
+    }
+
+    #[test]
+    fn protected_weather_defers_both_recovery_and_season_changes() {
+        let now = Instant::now();
+        let idle = WeatherControl::default();
+        for owner in [
+            WeatherControl {
+                scripted: true,
+                ..idle
+            },
+            WeatherControl { held: true, ..idle },
+            WeatherControl {
+                timed: true,
+                ..idle
+            },
+            WeatherControl {
+                override_active: true,
+                ..idle
+            },
+            WeatherControl {
+                special_cycle: true,
+                ..idle
+            },
+        ] {
+            let mut wd = WatchdogState::default();
+            let rank = if owner.special_cycle { 8 } else { 1 };
+            assert!(!owner.idle());
+            assert_eq!(wd.season_target(now, owner, false, 2, rank), None);
+            assert_eq!(wd.season_target(now, idle, true, 2, 1), None);
+            assert_eq!(wd.season_target(now, idle, false, 2, 1), Some(2));
+        }
+    }
 
     #[test]
     fn partial_detour_failure_rolls_back_all_sites_and_leaves_at_unset() {

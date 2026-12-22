@@ -361,12 +361,8 @@ fn main() -> Result<()> {
             jaxe_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
             let n = jaxe_hle::modules::d3d12x::precompile().map_err(anyhow::Error::msg)?;
             jaxe_gpu::shader_cache::audit_result()?;
-            if n > 0
-                && jaxe_gpu::shader_cache::packing_enabled()
-                && let Err(e) = jaxe_gpu::shader_cache::pack_shaders(&cfg.cache_subdir("shaders")?)
-            {
-                tracing::warn!("shader snapshot skipped: {e}");
-            }
+            // The cache builds its first snapshot as shaders are read. Only
+            // `pack-shaders` should walk every past translation and rebuild it.
             if n == 0 {
                 println!(
                     "No pipeline jobs were queued. Play to record pipelines for later preparation."

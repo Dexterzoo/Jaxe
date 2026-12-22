@@ -13,12 +13,18 @@ names another. The mechanism, the folder's lookup and what it checks: `crates/ja
   `main`).
 - Nothing derived from the title's files goes in this folder beyond what the HLSL itself states.
 
-## Dots under moving vehicles
+## Dots under vehicles and in shade
 
-The motion filter is on by default. To disable it, set `JAXE_MOTION_DENOISE=0` in the launcher's
-Advanced variables and restart. Remove the entry or set it to `1` and restart to enable it again.
-The filter costs extra texture reads and can soften small details. It works independently of
-frame generation and Radeon lighting.
+The hybrid filter is on by default. Set `JAXE_MOTION_DENOISE` in the launcher's Advanced
+variables and restart to compare modes. This works independently of frame generation and
+Radeon lighting. Extra texture reads can cost GPU time and small details can soften.
+
+| Value | Vehicle shadow filtering |
+| --- | --- |
+| `0` | Off |
+| `motion` | Original moving-vehicle filter from [#433](https://github.com/JaxeMaster/Jaxe/pull/433) |
+| `spatial` | New diffuse and specular checks alone |
+| Unset or `1` | Hybrid, including motion, stale shadow checks and final indirect light filtering |
 
 The [motion report](https://github.com/skuza-oss/vodka/issues/1196) and
 [sanleesam's investigation](https://github.com/skuza-oss/vodka/pull/3801) point to diffuse light on
@@ -27,13 +33,71 @@ moves away, the camera moves, or stationary ground lies near a moving foreground
 a 3 by 3 group of noisy diffuse samples and keep lines supported at two distances. For the packed
 half-resolution buffer, check the surface at each even/even writer and repair a channel only if all
 accepted neighbours disagree in the same direction. Both paths reject different surface classes,
-normals and planes. Settled history and specular light stay unchanged. No neighbour's previous
-lighting is carried into the gap.
+normals and planes. No neighbour's previous lighting is carried into the gap.
 
-Compare the same road, time of day, camera, speed and upscaler with the switch off and on. Check
-under the wheels and behind the car, then stop and check tire edges and painted lines. Look for
-`motion denoise selected` and the replacement path under `motion-denoise` in the shader log. A missing
-variant or a custom temporal override leaves the previous selection in place.
+[Dark patches can trail moving vehicles](https://github.com/skuza-oss/vodka/issues/5029)
+even when the pavement itself has valid history. Hybrid checks the old diffuse light
+on surfaces that follow camera motion. For up to five frames of uneven history,
+four matching neighbours can confirm that the road has brightened even if the car
+has moved beyond the search area. This limits how much a dark sample can contribute.
+
+On open, upward-facing pavement with two to five previous samples, hybrid also
+checks for a large drop in the old light relative to the current frame. The
+four taps two pixels away must share the surface. One may disagree in brightness
+if it is isolated in all eight directions. At least three more taps six pixels
+away must agree before the filter reconstructs the current diffuse light from
+the supporting samples. This replaces the 3 by 3 correction at that pixel.
+It never borrows a neighbour's history. A confirmed recovery lets reflections
+reduce their own history weight only if the previous reflection would dim
+the result substantially and nearby samples with valid reflections agree.
+
+For older or uniform history, the filter looks for a nearer object moving away
+and requires at least six neighbours to agree with the brighter current light.
+If the current sample also needed a speckle repair, the original sample must already
+be brighter than the old shadow. The check looks beyond the affected patch for
+agreement without filtering it twice. The trail checks skip missing probes
+and leave transmission, half-resolution lighting and the history counter alone.
+Both hybrid and spatial keep small dark contacts when the previous diffuse sample
+agrees with the current one.
+
+On upward-facing surfaces with short history, hybrid also checks for dense groups
+of bright and dark samples that fool the isolated-sample tests. A 3 by 3 patch
+must share a surface, and brightness must cross the local mean at least four
+times around its edge. The check skips samples that already received a repair.
+It treats diffuse and specular light separately. For the first two samples it
+uses the local average before blending diffuse light. With more history it
+keeps the temporal result and limits any brightening to 30%. Reflections need
+at least three samples on each side of the mean and a valid lobe at every tap.
+
+[Xiaohu's GI fill and despeckle passes](https://github.com/larpxiaohu/xiaohu-launcher/blob/d19e17ee82c25038353219d004636a45b4acd735/crates/xiaohu-gpu/src/gi_fill.rs#L397-L484)
+inspired the spatial check. It looks for unusually dark samples before temporal accumulation,
+even with settled history. Diffuse and specular use separate brightness thresholds. Specular
+neighbours must also have a specular lobe. At least six compatible samples must agree, with
+no support for the dark value on the outer ring. A short line along one axis vetoes repair.
+A black sample is eligible only when the gather pass marked a missing probe. Larger patches,
+bright speckles and noise from other passes may remain.
+
+Hybrid also adapts the strong 7 by 7 filter from
+[@larpxiaohu's Xiaohu v3.4.3](https://github.com/larpxiaohu/xiaohu-launcher/blob/d19e17ee82c25038353219d004636a45b4acd735/crates/xiaohu-gpu/src/gi_fill.rs#L374-L484),
+credited upstream to the VIctory contributors. It runs after spatial filtering
+(`ff6fdf23ce0b9048`) and before the opaque resolve (`71883e40620a567a`).
+At least six lit samples within 5% of the center depth must support the
+estimate. It preserves empty pixels and the dark checkerboard pattern.
+This filter can also affect stationary detail. It writes a separate image
+before copying the result back so adjacent groups read the same input.
+
+The two passes must share the same packed light image, guide and scene depth
+on a direct command list. Missing resources or incompatible views skip the
+extra pass. The optional Radeon reflection filter takes precedence when
+active. Look for `hybrid final-light despeckle recorded` in the log. This
+confirms recording only. The GPU skips the work for empty indirect dispatches.
+
+Keep the road, time, camera, speed and upscaler fixed. Check under the wheels, behind moving
+vehicles, around feet in shade and across the transition into sunlight. Stop and check tire
+edges, painted lines and night reflections. Look for `motion denoise selected` and the actual
+path in `shader replaced` in the shader log. The default falls back to `motion-denoise` on
+older packs. A custom temporal override takes priority. A guarded variant must have its
+matching companion.
 
 To compare the normal, fast and guarded shader pairs on D3D12, run these from the repository root
 in an x64 Visual Studio developer shell with a Shader Model 6.6 device.
