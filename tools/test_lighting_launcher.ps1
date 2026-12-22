@@ -320,6 +320,35 @@ $water = $script:fixRows | Where-Object { $_.Fix.K -eq 'waterTint' }
 Update-FixRows
 if ($row.State.Label.Text -ne 'Not applied' -or $row.Apply.Label.Text -ne 'Apply' -or $row.Reset.Visibility -ne 'Collapsed' -or
     $water.State.Label.Text -ne 'Auto (on)' -or $water.Reset.Visibility -ne 'Collapsed') { throw 'Wrong default fix states' }
+& {
+    $hw = $hw.Clone()
+    $s = @{} + $Defaults
+    $s.Engine = 'Newest'
+    $s.WaveWidth = 'Auto'
+    $sight = $script:fixRows | Where-Object { $_.Fix.K -eq 'reticle9000' }
+    foreach ($gen in 'RDNA2','RDNA4','RDNA3') {
+        $hw.Gen = $gen
+        Update-FixRows
+        if ($sight.State.Label.Text -ne 'Auto (on)' -or $sight.Reset.Visibility -ne 'Collapsed') { throw "Missing automatic reticle on $gen" }
+    }
+    foreach ($value in '0','standard','1','extended') {
+        Add-ExtraSwitch 'JAXE_ASTRA_RETICLE_RELAY' $value
+        Update-FixRows
+        $expected = if ($value -in '1','extended') { 'Applied' } else { 'Not applied' }
+        if ($sight.State.Label.Text -ne $expected -or $sight.Reset.Visibility -ne 'Visible') { throw "Reticle override $value" }
+    }
+    Remove-ExtraSwitch 'JAXE_ASTRA_RETICLE_RELAY' '1'
+    Update-FixRows
+    if ($sight.State.Label.Text -ne 'Auto (on)' -or $s.Extra) { throw 'Reticle reset lost Auto' }
+    foreach ($change in @(@{Extra='JAXE_AMD_LEAVE_OUT=06a8af4c912176a2,d36148c34da53e8c'}, @{WaveWidth='32'}, @{Engine='RX 6000 build'}, @{Gen='Other'})) {
+        $s.Extra = [string]$change.Extra
+        $s.WaveWidth = $change.WaveWidth
+        $s.Engine = $change.Engine
+        if ($change.Gen) { $hw.Gen = $change.Gen }
+        Update-FixRows
+        if ($sight.State.Label.Text -ne 'Unavailable' -or $sight.Apply.Visibility -ne 'Collapsed') { throw 'Incompatible reticle offered' }
+    }
+}
 Add-ExtraSwitch 'JAXE_RADEON_LIGHTING' '0'
 Update-FixRows
 if ($row.State.Label.Text -ne 'Not applied' -or $row.Reset.Visibility -ne 'Visible') { throw 'Opt-out is not resettable' }

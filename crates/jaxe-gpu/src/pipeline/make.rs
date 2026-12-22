@@ -1224,11 +1224,8 @@ fn bump(p: &Arc<Pending>) {
 /// it did.
 fn claim(p: &Pending) -> bool {
     // make_here() publishes the native refusal without building a relay.
-    // In extended mode leave these exact requests queued for their worker.
-    if ret_b_profile(&p.key).is_some()
-        && ret_b_setting() == RetBMode::Extended
-        && left_out(&p.shaders) == Some(AMD_OMISSION)
-    {
+    // Leave only the profiles selected for this adapter queued for their worker.
+    if ret_b_selected(&p.key).is_some() && left_out(&p.shaders) == Some(AMD_OMISSION) {
         return false;
     }
     let _queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
@@ -2941,7 +2938,9 @@ fn ret_b_mode(switch: Option<&str>, amd: Option<&std::ffi::OsStr>) -> RetBMode {
         .as_str()
     {
         "0" | "off" | "false" | "no" => RetBMode::Off,
-        "extended" => RetBMode::Extended,
+        // The launcher's previous Fixes button persisted "1" for the default.
+        "" | "auto" | "1" | "on" | "true" | "yes" | "extended" => RetBMode::Extended,
+        // "standard" and unrecognized values retain the original RX 9000 pair.
         _ => RetBMode::Standard,
     }
 }
@@ -2963,6 +2962,26 @@ fn ret_b_profile(key: &str) -> Option<usize> {
     RET_B_PROFILES.iter().position(|entry| entry.key == key)
 }
 
+fn ret_b_supported(
+    mode: RetBMode,
+    ids: Option<(u32, u32)>,
+    name: &str,
+    wine: bool,
+    wave32: bool,
+) -> RetBMode {
+    let Some((0x1002, device)) = ids else {
+        return RetBMode::Off;
+    };
+    if wine || wave32 {
+        return RetBMode::Off;
+    }
+    if amd_rx9000(device) || (mode == RetBMode::Extended && ret_b_older_rx(name)) {
+        mode
+    } else {
+        RetBMode::Off
+    }
+}
+
 // Each color variant needs the mask for its own mesh. A missing or refused
 // variant must never disable a working pair or borrow another mesh's mask.
 fn ret_b_paired(index: usize, built: usize) -> bool {
@@ -2973,25 +2992,43 @@ fn ret_b_paired(index: usize, built: usize) -> bool {
         })
 }
 
-fn ret_b_setting() -> RetBMode {
-    let switch = std::env::var_os("JAXE_ASTRA_RETICLE_RELAY")
-        .or_else(|| std::env::var_os("LARP_ASTRA_RETICLE_RELAY"));
-    ret_b_mode(
-        switch.as_deref().and_then(|v| v.to_str()),
-        std::env::var_os("JAXE_AMD_LEAVE_OUT").as_deref(),
-    )
+// Decide once, after device creation. The queue and the worker must agree even
+// when the launcher's preferred adapter differs from the one D3D12 selected.
+fn ret_b_selected(key: &str) -> Option<usize> {
+    static MODE: OnceLock<RetBMode> = OnceLock::new();
+    let index = ret_b_profile(key)?;
+    let mode = *MODE.get_or_init(|| {
+        let Some(host) = crate::host::host() else {
+            return RetBMode::Off;
+        };
+        let switch = std::env::var_os("JAXE_ASTRA_RETICLE_RELAY")
+            .or_else(|| std::env::var_os("LARP_ASTRA_RETICLE_RELAY"));
+        let requested = ret_b_mode(
+            switch.as_deref().and_then(|v| v.to_str()),
+            std::env::var_os("JAXE_AMD_LEAVE_OUT").as_deref(),
+        );
+        let mode = ret_b_supported(
+            requested,
+            host.adapter_ids(),
+            &host.adapter_name(),
+            crate::host::on_wine(),
+            jaxe_shader::emit::host_uses_wave32(),
+        );
+        tracing::info!(?requested, ?mode, "RET-B: reticle relay selection");
+        mode
+    });
+    match mode {
+        RetBMode::Off => None,
+        RetBMode::Standard if RET_B_PROFILES[index].extended_only => None,
+        _ => Some(index),
+    }
 }
 
 fn ret_b_worker(p: &Arc<Pending>, reason: &str) {
-    let Some(index) = ret_b_profile(&p.key) else {
+    let Some(index) = ret_b_selected(&p.key) else {
         return;
     };
-    let mode = ret_b_setting();
-    if mode == RetBMode::Off || (mode == RetBMode::Standard && RET_B_PROFILES[index].extended_only)
-    {
-        return;
-    }
-    if let Err(why) = ret_b_compile(p, reason, index, mode) {
+    if let Err(why) = ret_b_compile(p, reason, index) {
         tracing::warn!(
             pipeline = %p.key,
             why,
@@ -3000,12 +3037,7 @@ fn ret_b_worker(p: &Arc<Pending>, reason: &str) {
     }
 }
 
-fn ret_b_compile(
-    p: &Arc<Pending>,
-    reason: &str,
-    index: usize,
-    mode: RetBMode,
-) -> Result<(), &'static str> {
+fn ret_b_compile(p: &Arc<Pending>, reason: &str, index: usize) -> Result<(), &'static str> {
     if PREWARMING.load(Ordering::Relaxed) {
         return Err("not an active gameplay worker");
     }
@@ -3019,13 +3051,6 @@ fn ret_b_compile(
         || amd_leave_out() != amd_leave_out_list(None, true).as_slice()
     {
         return Err("not a sole default AMD omission");
-    }
-    let host = crate::host::host().ok_or("no current host")?;
-    if crate::host::on_wine()
-        || !host.is_amd()
-        || !(host.is_rdna4() || mode == RetBMode::Extended && ret_b_older_rx(&host.adapter_name()))
-    {
-        return Err("wrong hardware scope");
     }
     let g = p
         .graphics
@@ -3151,10 +3176,12 @@ mod tests {
     }
 
     #[test]
-    fn reticle_extended_requires_opt_in_and_default_amd_omissions() {
+    fn reticle_defaults_to_both_meshes_and_respects_overrides() {
         use RetBMode::*;
-        assert_eq!(ret_b_mode(None, None), Standard);
-        assert_eq!(ret_b_mode(Some("1"), None), Standard);
+        for switch in [None, Some(""), Some(" Auto "), Some("1"), Some("extended")] {
+            assert_eq!(ret_b_mode(switch, None), Extended);
+        }
+        assert_eq!(ret_b_mode(Some("standard"), None), Standard);
         assert_eq!(ret_b_mode(Some("unknown"), None), Standard);
         assert_eq!(
             ret_b_mode(Some(" Extended "), Some("default".as_ref())),
@@ -3168,7 +3195,9 @@ mod tests {
             "default,06a8af4c912176a2",
             "06a8af4c912176a2,d36148c34da53e8c",
         ] {
-            assert_eq!(ret_b_mode(Some("extended"), Some(custom.as_ref())), Off);
+            for switch in [None, Some("1"), Some("extended")] {
+                assert_eq!(ret_b_mode(switch, Some(custom.as_ref())), Off);
+            }
         }
         let standard: Vec<_> = RET_B_PROFILES
             .iter()
@@ -3182,13 +3211,40 @@ mod tests {
                 "ece0eb43e4bfacb0961ac6859b9b097b"
             ]
         );
-        assert!(ret_b_older_rx("AMD Radeon RX 6800 XT"));
-        assert!(ret_b_older_rx("AMD Radeon RX 7900 XTX"));
-        assert!(!ret_b_older_rx("AMD Radeon RX 5700 XT"));
-        assert!(!ret_b_older_rx("AMD Radeon 680M"));
+    }
+
+    #[test]
+    fn reticle_auto_uses_the_selected_windows_radeon_with_wave64() {
+        use RetBMode::*;
+        let auto = ret_b_mode(None, None);
+        for (device, name) in [
+            (0x73bf, "AMD Radeon RX 6800 XT"),
+            (0x73f0, "Radeon RX7600M XT"),
+            (0x744c, "AMD Radeon RX 7900 XTX"),
+            (0x7550, "AMD Radeon RX 9070 XT"),
+            (0x7590, "AMD Radeon RX 9060 XT"),
+        ] {
+            let ids = Some((0x1002, device));
+            assert_eq!(ret_b_supported(auto, ids, name, false, false), Extended);
+            assert_eq!(ret_b_supported(auto, ids, name, true, false), Off);
+            assert_eq!(ret_b_supported(auto, ids, name, false, true), Off);
+            assert_eq!(ret_b_supported(Off, ids, name, false, false), Off);
+            let legacy = if device >= 0x7500 { Standard } else { Off };
+            assert_eq!(ret_b_supported(Standard, ids, name, false, false), legacy);
+        }
+        for (ids, name) in [
+            (None, "RX 7900 XT"),
+            (Some((0x10de, 0x7550)), "RX 6800 XT"),
+            (Some((0x1002, 0x731f)), "AMD Radeon RX 5700 XT"),
+            (Some((0x1002, 0x1681)), "AMD Radeon 680M"),
+            (Some((0x1002, 0)), "RX 70000"),
+        ] {
+            assert_eq!(ret_b_supported(auto, ids, name, false, false), Off);
+        }
     }
 
     // Run alone. Uses two copied created-*.bin files and never dispatches a mesh.
+    // Repeat with JAXE_MESH_COUNTS=exact and JAXE_HEAP_FIRST_LANE=1 (RX 6000 Auto).
     #[test]
     #[ignore = "requires an isolated AMD D3D12 host and copied lists in JAXE_TEST_RETICLE_CACHE"]
     fn reticle_device_accepts_paired_alternatives_and_keeps_native_draws_excluded() {
@@ -3202,9 +3258,21 @@ mod tests {
         let h = crate::host::host().expect("D3D12 host");
         eprintln!("RET-B on {}", h.adapter_name());
         assert!(h.is_amd());
-        let relay = std::env::var("JAXE_ASTRA_RETICLE_RELAY").unwrap_or_default();
-        assert!(matches!(relay.as_str(), "" | "0" | "1" | "extended"));
-        let extended = relay == "extended";
+        let relay = std::env::var("JAXE_ASTRA_RETICLE_RELAY")
+            .or_else(|_| std::env::var("LARP_ASTRA_RETICLE_RELAY"))
+            .unwrap_or_default();
+        assert!(matches!(
+            relay.as_str(),
+            "" | "auto" | "0" | "1" | "extended" | "standard"
+        ));
+        let enabled =
+            relay != "0" && !jaxe_shader::emit::host_uses_wave32() && !crate::host::on_wine();
+        let extended = enabled
+            && relay != "standard"
+            && (h.is_rdna4() || ret_b_older_rx(&h.adapter_name()));
+        let standard_color = "72e1239a2ae1e2d154d70f61968d01a4";
+        let standard_mask = "ece0eb43e4bfacb0961ac6859b9b097b";
+        let standard = enabled && h.is_rdna4() && relay == "standard";
         assert_eq!(amd_leave_out(), amd_leave_out_list(None, true));
         let bytes = created::container_bytes();
         let mut stored = created::ListedShaders::new(&bytes);
@@ -3241,12 +3309,14 @@ mod tests {
                 assert!(left_out(&p.shaders).is_some());
                 let mut queue = Queue::new();
                 assert_eq!(queue.push(&p, REQUESTED), Some(true));
-                if extended && ret_b_profile(&p.key).is_some() {
+                if (extended && ret_b_profile(&p.key).is_some())
+                    || (standard && [standard_color, standard_mask].contains(&p.key.as_str()))
+                {
                     // A first draw can race the worker. An inline refusal
                     // would leave made = Some(None) with no relay for this run.
                     assert!(!claim(&p), "title thread took reticle {}", p.key);
                 } else {
-                    // The title can still claim unrelated work and standard-mode requests.
+                    // The title can still claim unrelated work and disabled profiles.
                     let control = Pending::with_key(p.shaders.clone(), None, p.key.clone());
                     control.queue_state.store(REQUESTED, Ordering::Relaxed);
                     assert!(claim(&control));
@@ -3273,16 +3343,11 @@ mod tests {
         }
         assert!(excluded > 0);
         assert_eq!(candidates.len(), 6 + promoted);
-        let standard_color = "72e1239a2ae1e2d154d70f61968d01a4";
-        let standard_mask = "ece0eb43e4bfacb0961ac6859b9b097b";
-        let standard_pair = relay != "0"
-            && h.is_rdna4()
-            && candidates.iter().any(|p| p.key == standard_color);
+        let standard_pair = standard && candidates.iter().any(|p| p.key == standard_color);
         let mut accepted = 0;
         for p in candidates {
-            let expected = !jaxe_shader::emit::host_uses_wave32()
-                && (extended
-                    || (standard_pair && [standard_color, standard_mask].contains(&p.key.as_str())));
+            let expected = extended
+                || (standard_pair && [standard_color, standard_mask].contains(&p.key.as_str()));
             if !expected {
                 assert!(ret_b_ready_at(&p, u64::MAX).is_none());
                 continue;

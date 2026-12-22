@@ -1,8 +1,10 @@
 """Compare Jaxe translations on a local shader corpus without launching gameplay."""
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -31,6 +33,23 @@ def coverage(log):
                      "complete" if total and total == emitted and not int(errors) else "missing")
             rows.append(dict(input=key, programs=total, emitted=emitted, state=state))
     return sorted(rows, key=lambda row: (row["input"], row["state"]))
+
+
+def input_audit(rows, output):
+    # Jobs can finish in any order. Several containers can share a DXIL
+    # program and only one of them wins the translator's duplicate check.
+    counts = {side: Counter(row["input"] for row in data) for side, data in rows.items()}
+    incomplete = []
+    for side, data in rows.items():
+        log = (output / (side + ".log")).read_text(encoding="utf-8", errors="replace")
+        totals = re.findall(r"^containers\s+(\d+) \((\d+) duplicates skipped\)", log, re.M)
+        # A pair of equally truncated logs can still have matching input keys.
+        observed = len(data), sum(r["state"] == "duplicate" for r in data)
+        if len(totals) != 1 or tuple(map(int, totals[0])) != observed:
+            incomplete.append(side)
+    return dict(missing_inputs=dict(counts["a"] - counts["b"]),
+                added_inputs=dict(counts["b"] - counts["a"]),
+                incomplete_summaries=incomplete)
 
 
 def inventory(left, right, expected):
@@ -70,17 +89,21 @@ def main():
             expected = set(args.inventory.read_text(encoding="utf-8-sig").split())
             if not expected or any(Path(x).name != x or not x.endswith(".dxil") for x in expected):
                 raise ValueError("Provide one DXIL filename per line")
-        audit = dict(inputs=rows, **inventory(a, b, expected))
+        inputs = input_audit(rows, args.output)
+        audit = dict(inputs=rows, **inputs, **inventory(a, b, expected))
         (args.output / "coverage.json").write_text(json.dumps(audit, indent=2), encoding="utf-8")
         result = compare(a, b, args.expected)
     (args.output / "comparison.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print("Identical DXIL files", result["identical"])
     print("Candidate input records", len(rows["b"]), "Missing from both", len(audit["missing_both"]))
-    if not rows["b"]:
-        print("No candidate input accounting available")
+    if not all(rows.values()):
+        print("Both builds must report input coverage")
         return 2
+    if any(inputs.values()):
+        print("Input identities, multiplicities or translator totals differ. See coverage.json")
+        return 1
     if (audit["missing_candidate"] or audit["missing_baseline"] or
-            any(r["state"] == "missing" for r in rows["b"])):
+            any(r["state"] == "missing" for data in rows.values() for r in data)):
         return 1
     return int(any(result[k] for k in ("missing", "added", "changed")))
 

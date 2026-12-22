@@ -15383,6 +15383,7 @@ impl HostList {
             && !repeat.worked
             && self.hudless() == 0
             && self.dirty.load(Ordering::Relaxed) == 0
+            && !self.zones.has_timestamps()
     }
 
     /// Whether nothing recorded since the list was opened does any work:
@@ -20000,7 +20001,8 @@ impl Host {
             let enabled = !cfg!(feature = "diagnostics")
                 && !dred_on()
                 && !crate::pix::capturing()
-                && !crate::cardzones::on()
+                && !jaxe_tracy::ON
+                && !crate::cardzones::times()
                 && match std::env::var("JAXE_SKIP_EMPTY_LISTS").as_deref() {
                     Ok("0") => false,
                     Ok("1") => true,
@@ -20854,6 +20856,18 @@ mod empty_list_tests {
         host.execute(&[&list]);
         assert!(HOST_ECL_CALLS.load(Ordering::Relaxed) > calls);
 
+        // The first frame is sampled. A timestamp is real GPU work even on an
+        // otherwise empty list and must survive until the query is read back.
+        if crate::cardzones::on() {
+            list.reset();
+            crate::cardzones::own(&list, "empty list timing test");
+            list.close_title();
+            assert!(!list.can_skip_empty(plain, false));
+            host.execute(&[&list]);
+            list.reset();
+            list.close_title();
+            assert!(list.can_skip_empty(plain, false));
+        }
         list.reset();
         list.mark_hudless(1);
         list.close_title();

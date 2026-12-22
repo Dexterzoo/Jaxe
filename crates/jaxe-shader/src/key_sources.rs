@@ -81,6 +81,14 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
+    // Only the private RET-B compute producer skips exact mesh counts. It is
+    // built in memory and never uses the normal shader translation cache.
+    Kept {
+        path: "emit/lower.rs",
+        ours: 0x519c3daa38faf7ab,
+        upstream: include_str!("../key-sources/v2026.12.22.3/emit/lower.rs.txt"),
+        upstream_fnv: 0x0a889a00ccaeb94f,
+    },
     // The Radeon fixes key only their selected programs in rules_for.
     // lib.rs adds per-program switches to the test allowlist.
     Kept {
