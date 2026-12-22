@@ -24,6 +24,8 @@
 //! omit it if the copy failed. The SDK has no backend source, so whether
 //! the runtime records additional barriers is unknown.
 
+mod highlights;
+
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -187,6 +189,7 @@ struct Runtime {
     /// upscale sizes and the headers' version. A cached runtime is adopted
     /// again only for the same.
     identity: Identity,
+    highlights: Option<highlights::Pass>,
     /// Whether the next dispatch asks the runtime to reset: the temporal
     /// history is gone after context reuse or a missed dispatch.
     reset_next: AtomicBool,
@@ -441,12 +444,14 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         runs = running.as_deref().unwrap_or("?"),
         "FSR: the title's upscaler context made"
     );
+    let highlights = highlights::Pass::for_provider(running.as_deref(), title.flags);
     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = running;
     (
         Context {
             runtime: Some(Arc::new(Runtime {
                 context: Mutex::new(context),
                 identity,
+                highlights,
                 reset_next: AtomicBool::new(false),
             })),
         },
@@ -906,6 +911,9 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             if result == Some(ffx::OK) && let Some(output) = host[OUTPUT] {
                 if let Some(mode) = mode.filter(|m| !m.before) {
                     neural(mode);
+                }
+                if let Some(pass) = &runtime.highlights {
+                    pass.record(list, output, d.upscale);
                 }
                 crate::lighting_probe::output(list, output, d.upscale);
             }
