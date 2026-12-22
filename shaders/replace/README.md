@@ -40,12 +40,23 @@ even when the pavement itself has valid history. Hybrid checks the old diffuse l
 on surfaces that follow camera motion. For up to five frames of uneven history,
 four matching neighbours can confirm that the road has brightened even if the car
 has moved beyond the search area. This limits how much a dark sample can contribute.
+
+On open, upward-facing pavement with two to five previous samples, hybrid also
+checks for a large drop in the old light relative to the current frame. The
+four taps two pixels away must share the surface. One may disagree in brightness
+if it is isolated in all eight directions. At least three more taps six pixels
+away must agree before the filter reconstructs the current diffuse light from
+the supporting samples. This replaces the 3 by 3 correction at that pixel.
+It never borrows a neighbour's history. A confirmed recovery lets reflections
+reduce their own history weight only if the previous reflection would dim
+the result substantially and nearby samples with valid reflections agree.
+
 For older or uniform history, the filter looks for a nearer object moving away
 and requires at least six neighbours to agree with the brighter current light.
 If the current sample also needed a speckle repair, the original sample must already
 be brighter than the old shadow. The check looks beyond the affected patch for
-agreement without filtering it twice. It skips missing probes and leaves specular,
-transmission, half-resolution lighting and the history counter alone.
+agreement without filtering it twice. The trail checks skip missing probes
+and leave transmission, half-resolution lighting and the history counter alone.
 Both hybrid and spatial keep small dark contacts when the previous diffuse sample
 agrees with the current one.
 

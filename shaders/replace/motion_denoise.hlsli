@@ -236,6 +236,37 @@ float3 limit_scattered_shadow(float3 resolved, float3 average)
     return lerp(resolved, average, saturate(0.3f * y / gap));
 }
 
+// Only a confirmed diffuse recovery can open the specular check. The four
+// axial taps have already passed the geometry checks. Reflections can change
+// independently, so require a valid lobe and their own brightness consensus.
+float specular_trail_weight(float weight, float3 raw, float3 current, float3 previous,
+                            uint2 pixel, float exposure, Texture2D<float4> light,
+                            Texture2D<float4> flags)
+{
+    const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
+    float y = dot(raw, luma);
+    float old = dot(previous, luma);
+    float loss = weight * (y - old);
+    [branch] if (!(y > 0.0001f && isfinite(y) && old >= 0 &&
+                   loss > 0.25f * y && all(current == raw))) return weight;
+    float support = y;
+    uint votes = 0;
+    [loop] for (uint j = 0; j < 4; ++j)
+    {
+        int2 q = int2(pixel) + motionDirs[j] * 2;
+        if (!(asuint(flags.Load(int3(q, 0)).y) & 4u)) return weight;
+        float s = dot(light.Load(int3(q, 0)).xyz, luma) * exposure;
+        if (!(s >= 0 && isfinite(s))) return weight;
+        support += min(s, y);
+        votes += uint(abs(s - y) <= 0.25f * y);
+    }
+    // Keep more history when the current reflection is brighter than
+    // its surroundings. A single bright neighbour cannot raise the floor.
+    if (votes < 3) return weight;
+    float limit = (y - 0.94f * (support / 5)) / (y - old);
+    return lerp(weight, min(weight, limit), smoothstep(0.25f, 0.5f, loss / y));
+}
+
 // Road geometry can reproject perfectly even when the object casting the
 // shadow has left. Test for recovered light on the receiver itself.
 float diffuse_trail_weight(float weight, float age, float4 historyGreen, bool4 validHistory,
@@ -247,8 +278,10 @@ float diffuse_trail_weight(float weight, float age, float4 historyGreen, bool4 v
                            Texture2D<float4> depth, Texture2D<float4> motion,
                            SamplerState pointSampler, Texture2D<float4> normals,
                            Texture2D<float4> material, Texture2D<float4> light,
-                           Texture2D<float4> tileMask, bool useMask)
+                           Texture2D<float4> tileMask, bool useMask,
+                           bool openRoad, out float3 recovered)
 {
+    recovered = 0;
     const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
     float inputY = dot(raw, luma);
     float now = dot(current, luma);
@@ -261,8 +294,8 @@ float diffuse_trail_weight(float weight, float age, float4 historyGreen, bool4 v
 
     // The vehicle can already be beyond the search radius while the
     // pavement still has only a few frames of noisy history. Bound the
-    // old contribution by the dimmest supported current sample. Never
-    // use a spatial repair, a glint or an edge to establish that bound.
+    // old contribution using fresh samples on the same road. Keep the
+    // conservative minimum when wider reconstruction is unavailable.
     // Reuse the green gather to distinguish noisy history from a uniform
     // lighting change. No adjacent history colour enters the new estimate.
     float4 lows = select(validHistory, historyGreen, 1e30f);
@@ -271,15 +304,71 @@ float diffuse_trail_weight(float weight, float age, float4 historyGreen, bool4 v
     float oldMax = max(max(highs.x, highs.y), max(highs.z, highs.w));
     [branch] if (age <= 5 && now == inputY && oldMin < 0.9f * oldMax)
     {
+        // A single previous observation often belongs to a wheel contact.
+        // Require two observations and a substantial gain in raw light.
+        bool wide = openRoad && age >= 1.5f && old < 0.65f * inputY && all(current == raw);
         float low = inputY;
-        [unroll] for (uint j = 0; j < 4; ++j)
+        uint rejected = 4;
+        float3 sum = raw;
+        [loop] for (uint j = 0; j < 4; ++j)
         {
             int2 q = int2(pixel) + motionDirs[j] * 2;
             if (!motion_tap(pixel, q, screen.xy, z, plane, normal, surface, cam8.xy,
                             depth, normals, material, tileMask, useMask)) return weight;
-            float y = dot(light.Load(int3(q, 0)).xyz, luma) * exposure;
-            if (!(abs(y - inputY) <= 0.2f * inputY)) return weight;
-            low = min(low, y);
+            float3 c = light.Load(int3(q, 0)).xyz;
+            float y = dot(c, luma) * exposure;
+            if (abs(y - inputY) <= 0.2f * inputY)
+            {
+                low = min(low, y);
+                sum += c * exposure;
+            }
+            else
+            {
+                if (!wide || rejected != 4 || !(y > 0 && isfinite(y))) return weight;
+                rejected = j;
+            }
+        }
+
+        [branch] if (wide)
+        {
+            // Only overrule an isolated tap. A tire line can continue
+            // towards the wheel, across the road or along a diagonal.
+            if (rejected != 4)
+            {
+                int2 outlier = int2(pixel) + motionDirs[rejected] * 2;
+                [loop] for (uint j = 0; j < 8; ++j)
+                {
+                    int2 q = outlier + motionDirs[j];
+                    if (!motion_tap(pixel, q, screen.xy, z, plane, normal, surface, cam8.xy,
+                                    depth, normals, material, tileMask, useMask)) return weight;
+                    float y = dot(light.Load(int3(q, 0)).xyz, luma) * exposure;
+                    if (!(abs(y - inputY) <= 0.2f * inputY)) return weight;
+                }
+            }
+
+            // As in VODKA #3801, reconstruct from this frame only. Stay
+            // within the depth tolerance on a receding road and exclude
+            // outliers before averaging. A single bright point gets no vote.
+            uint accepted = 0;
+            [loop] for (uint k = 0; k < 4; ++k)
+            {
+                int2 q = int2(pixel) + motionDirs[k] * 6;
+                if (!motion_tap(pixel, q, screen.xy, z, plane, normal, surface, cam8.xy,
+                                depth, normals, material, tileMask, useMask)) continue;
+                float3 c = light.Load(int3(q, 0)).xyz * exposure;
+                if (!(abs(dot(c, luma) - inputY) <= 0.2f * inputY)) continue;
+                sum += c;
+                accepted++;
+            }
+            if (accepted >= 3)
+            {
+                float3 mean = sum / float(accepted + (rejected == 4 ? 5 : 4));
+                recovered = lerp(raw, mean, 0.8f);
+                float estimate = dot(recovered, luma);
+                float floorY = 0.94f * min(inputY, estimate);
+                return min(weight, (estimate - floorY) / (estimate - old));
+            }
+            if (rejected != 4) return weight;
         }
         return min(weight, (inputY - 0.94f * low) / (inputY - old));
     }

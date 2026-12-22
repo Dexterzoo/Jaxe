@@ -277,6 +277,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float motionStrength = 0;
 #if defined(JAXE_MOTION_DENOISE) && defined(JAXE_SHADE_DENOISE)
     bool youngSurface = false;
+    bool recoveredRoad = false;
 #endif
     float3 motionPlane = motion_plane(N, rayDir, screenParams.zw, cam8, cam24, cam40);
 #endif
@@ -486,11 +487,21 @@ void main(uint3 dtid : SV_DispatchThreadID)
             // a real lighting change. Limit the correction to static geometry.
             float2 receiverMotion = float2(du, dv) * screenParams.xy;
             if (!roughBit7 && dot(receiverMotion, receiverMotion) <= 1)
+            {
+                float3 recovered;
                 diffuseBlend = diffuse_trail_weight(diffuseBlend, histSum, gDiffG,
                     tapValid & (disocc < 1), rawDiffuse, curDiff, prevDiff,
                     pix, screenParams, (prevUV - uv) * screenParams.xy, linearZ, motionPlane,
                     N, surfaceClass, expCur.x, mvScale, cam8, cam24, cam40, r0, r1, r2, r3,
-                    depthTex, mvTex, s0, gbufNormTex, gbufMatTex, curDiffTex, tileMaskTex, useTileMask);
+                    depthTex, mvTex, s0, gbufNormTex, gbufMatTex, curDiffTex, tileMaskTex, useTileMask,
+                    youngSurface, recovered);
+                recoveredRoad = any(recovered > 0);
+                if (recoveredRoad)
+                {
+                    curComp = select(recovered > 1.0f, sqrt(recovered), recovered);
+                    scattered = false;
+                }
+            }
 #endif
             float3 blended  = lerp(curComp, prevComp, diffuseBlend);
             diffOut = select(blended > 1.0f, blended * blended, blended);
@@ -586,7 +597,13 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float4 gSpecB = prevSpecTex.GatherBlue(s1, gatherUV);
             float3 prevSpec = weighted_gather_rgb(reprojW, gSpecR, gSpecG, gSpecB) * prevExp;
             float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
-            tmSpec = lerp(tmSpec, tmPrevSpec, (blendFactor * specHistFactor) * viewAlign);
+            float specBlend = (blendFactor * specHistFactor) * viewAlign;
+#if defined(JAXE_MOTION_DENOISE) && defined(JAXE_SHADE_DENOISE)
+            [branch] if (recoveredRoad)
+                specBlend = specular_trail_weight(specBlend, rawSpec, curSpec, prevSpec,
+                    pix, expCur.x, curSpecTex, giFlagsTex);
+#endif
+            tmSpec = lerp(tmSpec, tmPrevSpec, specBlend);
         }
 
         float3 specFinal = tonemap_inv(tmSpec, tonemapScale) * expCur.y;

@@ -110,7 +110,7 @@ int main() {
     const char *plain[] = {"fast-cs", "radeon-lighting/lighting-history",
                            "radeon-lighting/lighting-history/stability"};
     const char *filters[] = {"", "motion-denoise", "spatial-denoise", "hybrid-denoise"};
-    constexpr U modes = 78;
+    constexpr U modes = 95;
     std::vector<Plane> control(modes);
     Plane motionOnly{};
     for (U arg = 0; arg < 12; arg++) {
@@ -160,12 +160,19 @@ int main() {
         // 64-75: age, normal, class, depth, specular mask, glint, line, edge,
         // missing probe, black specular, low visibility and bright history.
         // 76-77: confirmed dark contact and just two dim reflection samples.
+        // 78-80: one noisy tap, one dim but accepted tap, and a stale reflection.
+        // 81-90: a line through the noisy tap, occlusion, a broad edge, a seam,
+        // stale-only specular, stable specular, a mask edge, a glint, an old
+        // surface and a new patch surrounded by a different lighting level.
+        // 91-94: one previous observation, a short line along the sampling
+        // direction, a diagonal contact and a weak reflection change.
         Plane lastDiffuse{};
         for (U mode = 0; mode < modes; mode++) {
             bool packed = mode >= 6 && mode <= 9;
             bool spec = mode == 11 || mode == 13 || mode == 16 || mode == 20 ||
                         mode == 21 || mode == 23 || mode == 27 || mode == 61 ||
-                        mode == 63 || mode == 68 || mode == 69 || mode == 73 || mode == 77;
+                        mode == 63 || mode == 68 || mode == 69 || mode == 73 || mode == 77 ||
+                        mode == 80 || (mode >= 85 && mode <= 88) || mode == 94;
             keep.clear();
             ComPtr<ID3D12CommandAllocator> ca;
             check(d->CreateCommandAllocator(qd.Type, IID_PPV_ARGS(&ca)));
@@ -305,7 +312,23 @@ int main() {
                                 prevZ[j].x *= -1;
                             }
                             if (mode == 12 || mode == 13) meta[j].x = fl(10);
-                            if (mode >= 60) {
+                            if (mode >= 78) {
+                                bool dim = x == 9 && y == 7;
+                                if (mode == 81) dim = y == 7;
+                                if (mode == 83) dim = y <= 7;
+                                if (mode == 90 && (x < 6 || x > 12 || y < 6 || y > 12)) dim = true;
+                                if (mode == 92) dim = x == 9 && y >= 5 && y <= 7;
+                                if (mode == 93) dim = x == y + 2 && y >= 5 && y <= 7;
+                                float now = dim ? (mode == 79 ? .056f : .044f) : .068f;
+                                float old = center && mode != 85 ? .02f : now;
+                                diff[j] = {now, now, now, 0};
+                                prevDiff[j] = {old, old, old, 0};
+                                prevZ[j].x = spec ? -2.f : 2.f;
+                                meta[j].x = fl(mode == 89 ? 10 : mode == 91 ? 1 : 3);
+                                rough[j].x = fl(mode == 82 ? 63 : 127);
+                                if (mode == 84 && dim) mat[j].y = fl(1);
+                                flags[j].y = fl(spec && !(mode == 87 && dim) ? 4 : 0);
+                            } else if (mode >= 60) {
                                 bool neighbour = x == 10 && y == 9;
                                 bool low = center || neighbour || (x == 9 && y == 10) ||
                                            (x == 8 && y == 8);
@@ -403,6 +426,10 @@ int main() {
             tex(b[3], {});
             tex(b[8], flags);
             if (spec) {
+                if (mode == 85) prevDiff[9 * W + 9] = {.02f, .02f, .02f, 0};
+                if (mode == 86) prevDiff[9 * W + 9] = {.068f, .068f, .068f, 0};
+                if (mode == 88) diff[9 * W + 9] = {.8f, .8f, .8f, 0};
+                if (mode == 94) prevDiff[9 * W + 9] = {.05f, .05f, .05f, 0};
                 tex(b[5], prevDiff);
                 tex(b[11], diff);
             }
@@ -483,7 +510,13 @@ int main() {
                         bool isolated = (mode == 14 || mode == 20 || mode == 26 || mode == 27) &&
                                         x == 9 && y == 9;
                         U row = mode == 36 ? 17 : 9;
-                        if (mode >= 60 && mode <= 63 && filter == 3 && x == 9 && y == 9) {
+                        if (mode >= 78 && mode <= 80 && filter == 3 && x == 9 && y == 9) {
+                            float before = control[mode][y * W + x].x;
+                            if (!(before < .04f && at(x, y) > .059f && at(x, y) <= .0681f)) {
+                                printf("uncovered pavement mode %u: %g -> %g\n", mode, before, at(x, y));
+                                failures++;
+                            }
+                        } else if (mode >= 60 && mode <= 63 && filter == 3 && x == 9 && y == 9) {
                             float before = control[mode][y * W + x].x;
                             float after = at(x, y);
                             if (!(after > before + .002f && after <= .067f &&
