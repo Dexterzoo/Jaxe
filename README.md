@@ -112,6 +112,8 @@ For Steam Link, run Steam and select **Steam Controller Support**. Look for **Ga
 
 If a mission uses driving controls when you need to shoot on foot, open **F10 → Controls** and bind **On-foot controls (hold)** to an unused key. Hold it to aim and fire with your on-foot bindings. Release it to drive again. This only changes keyboard and mouse controls in a driver seat. It starts unbound. Before switching to an older build, clear it with Delete while rebinding so the older build can read `bindings.ini`.
 
+For the mechanic's rev gauge, release **W** and hold the letter **O** for half throttle in the driver's seat. Keep holding **O** and tap **9** to lower the throttle or **0** to raise it by two percentage points. Hold either number for a gradual change. Release the number to keep the current pressure. Pressing **O** again starts at 50%. **W** alone still gives full throttle. You can rebind these keys under **F10 → Controls → Light RT**.
+
 In the door snap gun and in the garage door, safe and truck trunk break-ins, the mouse steers the puzzle's stick by itself, with no key held. The prompt shows a mouse in place of the keys. WASD still works in the snap gun, and holding the **Mouse -> Right stick** key (Alt by default) still works in the others. This follows the game's own controls and is not a setting.
 
 Jaxe keeps up to eight short keyboard presses for 100 ms so a tap between input polls can still reach the game. A held key keeps its usual behavior. Switching focus clears the pending taps. System shortcuts, modifiers and function keys use their regular input path.

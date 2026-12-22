@@ -321,7 +321,7 @@ g.On foot|\u6b65\u884c
 g.In a vehicle|\u9a7e\u9a76\u8f7d\u5177
 g.Everywhere|\u901a\u7528
 g.Safe drilling and light revs|\u94bb\u4fdd\u9669\u7bb1\u4e0e\u8f7b\u8e29\u6cb9\u95e8
-g.On foot, release the accelerator. Hold the letter O for 50% RT.|\u6b65\u884c\u65f6\u677e\u5f00\u6cb9\u95e8\u3002\u6309\u4f4f\u5b57\u6bcd O \u5c06 RT \u6309\u5230 50%\u3002
+g.Hold the letter O for half throttle while driving or 50% RT on foot.|\u6309\u4f4f\u5b57\u6bcd O\uff0c\u9a7e\u9a76\u65f6\u6cb9\u95e8\u4e3a 50%\uff0c\u6b65\u884c\u65f6 RT \u6309\u4e0b 50%\u3002
 g.Keep holding O. Press 9 for less or 0 for more.|\u6309\u4f4f O \u4e0d\u653e\u3002\u6309 9 \u51cf\u5c0f\u529b\u5ea6\uff0c\u6309 0 \u589e\u5927\u529b\u5ea6\u3002
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|\u6309\u4f4f U \u5c06 LT \u6309\u5230 50%\u3002\u6309 7 \u51cf\u5c0f\u529b\u5ea6\uff0c\u6309 8 \u589e\u5927\u529b\u5ea6\u3002
 g.Full RT to hook the cable when the drill is detected.|\u68c0\u6d4b\u5230\u7535\u94bb\u65f6\uff0c\u5c06 RT \u6309\u5230\u5e95\u4ee5\u6302\u4e0a\u7f06\u7ef3\u3002

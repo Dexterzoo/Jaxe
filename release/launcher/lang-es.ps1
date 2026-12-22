@@ -340,7 +340,7 @@ g.On foot|A pie
 g.In a vehicle|En veh\u00edculo
 g.Everywhere|En todas partes
 g.Safe drilling and light revs|Taladrar cajas fuertes y acelerar suavemente
-g.On foot, release the accelerator. Hold the letter O for 50% RT.|A pie, suelta el acelerador. Mant\u00e9n pulsada la letra O para usar RT al 50 %.
+g.Hold the letter O for half throttle while driving or 50% RT on foot.|Mant\u00e9n pulsada la letra O para acelerar al 50 % al conducir o usar RT al 50 % a pie.
 g.Keep holding O. Press 9 for less or 0 for more.|Sin soltar O, pulsa 9 para reducir o 0 para aumentar la presi\u00f3n.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|Mant\u00e9n U para usar LT al 50 %. Pulsa 7 para reducir o 8 para aumentar la presi\u00f3n.
 g.Full RT to hook the cable when the drill is detected.|RT al m\u00e1ximo para enganchar el cable cuando se detecta el taladro.

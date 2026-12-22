@@ -9059,7 +9059,7 @@ function Show-ControlsGuide {
         @('Z', 'Radio (Left Arrow or 3 too)'), @('Left / Right Mouse', 'Vehicle weapons (bumpers)'), @('Shift / Ctrl', 'Lean forward / back'),
         @('Backspace', 'B button (vehicle action)'), @('Aircraft', 'W / S throttle, A / D yaw, Num8 / Num5 nose, Num4 / Num6 roll, G gear, Mouse1 or Space fire'))
     $triggers = @(
-        @('O', 'On foot, release the accelerator. Hold the letter O for 50% RT.'),
+        @('O', 'Hold the letter O for half throttle while driving or 50% RT on foot.'),
         @('O + 9 / 0', 'Keep holding O. Press 9 for less or 0 for more.'),
         @('U + 7 / 8', 'Hold U for 50% LT. Press 7 for less or 8 for more.'),
         @('G', 'Full RT to hook the cable when the drill is detected.'),

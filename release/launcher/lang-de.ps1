@@ -340,7 +340,7 @@ g.On foot|Zu Fu\u00df
 g.In a vehicle|Im Fahrzeug
 g.Everywhere|\u00dcberall
 g.Safe drilling and light revs|Tresorbohren und leichtes Gasgeben
-g.On foot, release the accelerator. Hold the letter O for 50% RT.|Lass zu Fu\u00df die Gastaste los. Halte den Buchstaben O f\u00fcr 50 % RT gedr\u00fcckt.
+g.Hold the letter O for half throttle while driving or 50% RT on foot.|Halte den Buchstaben O f\u00fcr Halbgas am Steuer oder 50 % RT zu Fu\u00df.
 g.Keep holding O. Press 9 for less or 0 for more.|Halte O gedr\u00fcckt. Mit 9 verringerst du den Druck, mit 0 erh\u00f6hst du ihn.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|Halte U f\u00fcr 50 % LT gedr\u00fcckt. Mit 7 verringerst du den Druck, mit 8 erh\u00f6hst du ihn.
 g.Full RT to hook the cable when the drill is detected.|Volles RT zum Einhaken des Kabels, wenn der Bohrer erkannt wird.

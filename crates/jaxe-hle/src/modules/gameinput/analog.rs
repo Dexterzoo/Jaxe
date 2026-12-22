@@ -4,6 +4,8 @@
 //!   trigger gradually and letting go lowers it.
 //! - Holding a light-trigger key (`LightLT`, `LightRT`) holds its trigger at half,
 //!   moved by the trim keys. This needs no detection.
+//! - In the driver's seat only LightRT applies. A tap changes the throttle by
+//!   a fixed amount so a short press cannot cut the revs to zero.
 //! - `FullRT` is a full right trigger at once, during the drill only: hooking the
 //!   cable reports the same controls as drilling, so a click there would ramp.
 //!
@@ -26,6 +28,14 @@ pub(super) struct Keys {
     pub full_rt: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mode {
+    Off,
+    OnFoot,
+    Drill,
+    Throttle,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct AnalogTriggers {
     /// The ramp's level while a trigger is scripted.
@@ -33,23 +43,69 @@ pub(super) struct AnalogTriggers {
     scripted: [bool; 2],
     /// The light pull while its key is held.
     light: [Option<f32>; 2],
+    throttle: Option<Throttle>,
+}
+
+/// The repair gauge needs finer control than a drill. Allow one small step
+/// per tap, then a slow continuous adjustment if the key stays down.
+#[derive(Clone, Copy, Debug)]
+struct Throttle {
+    level: f32,
+    direction: i8,
+    delay_s: f32,
+}
+
+impl Throttle {
+    fn adjust(&mut self, dt: f32, less: bool, more: bool) -> f32 {
+        const TAP: f32 = 0.02;
+        const HOLD_DELAY_S: f32 = 0.2;
+        const SWEEP_S: f32 = 3.2;
+        let direction = i8::from(more) - i8::from(less);
+        if direction == 0 {
+            self.direction = 0;
+            return self.level;
+        }
+        let change = if direction != self.direction {
+            self.direction = direction;
+            self.delay_s = HOLD_DELAY_S;
+            TAP
+        } else {
+            let dt = dt.clamp(0.0, MAX_STEP_S);
+            let wait = self.delay_s.min(dt);
+            self.delay_s -= wait;
+            (dt - wait) / SWEEP_S
+        };
+        self.level = (self.level + f32::from(direction) * change).clamp(0.0, 1.0);
+        self.level
+    }
 }
 
 impl AnalogTriggers {
-    /// `digital` is what mouse and keyboard ask of LT and RT by their ordinary
-    /// bindings; the result is what the title gets instead.
+    /// Keep driver trim separate from the on-foot ramp. Releasing LightRT,
+    /// losing focus or changing seats drops the previous throttle setting.
     pub(super) fn step(
         &mut self,
         dt: f32,
-        active: bool,
-        drill: bool,
+        mode: Mode,
         digital: [f32; 2],
         keys: Keys,
     ) -> [f32; 2] {
-        if !active {
+        if mode == Mode::Off {
             *self = Self::default();
             return digital;
         }
+        if mode == Mode::Throttle {
+            let throttle = self.throttle.get_or_insert(Throttle {
+                level: LIGHT_START,
+                direction: 0,
+                delay_s: 0.0,
+            });
+            return [digital[0], throttle.adjust(dt, keys.less[1], keys.more[1])];
+        }
+        if self.throttle.is_some() {
+            *self = Self::default();
+        }
+        let drill = mode == Mode::Drill;
         let dt = dt.clamp(0.0, MAX_STEP_S);
         let mut out: [f32; 2] = std::array::from_fn(|i| {
             let held = digital[i] > 0.0;
@@ -94,14 +150,64 @@ mod tests {
 
     fn run(a: &mut AnalogTriggers, frames: u32, drill: bool, digital: [f32; 2], keys: Keys) -> [f32; 2] {
         let mut out = [0.0; 2];
+        let mode = if drill { Mode::Drill } else { Mode::OnFoot };
         for _ in 0..frames {
-            out = a.step(0.01, true, drill, digital, keys);
+            out = a.step(0.01, mode, digital, keys);
         }
         out
     }
 
     fn near(a: f32, b: f32) {
         assert!((a - b).abs() < 0.001, "{a} is not {b}");
+    }
+
+    #[test]
+    fn driver_trim_has_one_step_per_tap_then_sweeps_slowly_and_clamps() {
+        let mut a = AnalogTriggers::default();
+        let mut sample = |dt, less, more| {
+            let keys = Keys {
+                light: [false, true],
+                less: [false, less],
+                more: [false, more],
+                ..NONE
+            };
+            a.step(dt, Mode::Throttle, UP, keys)[1]
+        };
+        near(sample(0.01, false, false), 0.5);
+        near(sample(0.01, true, false), 0.48);
+        for _ in 0..20 {
+            near(sample(0.01, true, false), 0.48);
+        }
+        near(sample(5.0, true, false), 0.44875);
+        near(sample(0.1, true, true), 0.44875);
+        for _ in 0..40 {
+            sample(0.1, true, false);
+        }
+        near(sample(0.1, false, false), 0.0);
+        for _ in 0..40 {
+            sample(0.1, false, true);
+        }
+        near(sample(0.1, false, false), 1.0);
+    }
+
+    #[test]
+    fn losing_focus_or_switching_to_on_foot_controls_clears_driver_trim() {
+        let mut a = AnalogTriggers::default();
+        let hold = Keys {
+            light: [false, true],
+            ..NONE
+        };
+        let less = Keys {
+            less: [false, true],
+            ..hold
+        };
+        near(a.step(0.01, Mode::Throttle, UP, less)[1], 0.48);
+        assert_eq!(a.step(0.01, Mode::Off, UP, hold), UP);
+        near(a.step(0.01, Mode::Throttle, UP, hold)[1], 0.5);
+        near(a.step(0.01, Mode::Throttle, UP, less)[1], 0.48);
+        near(a.step(0.01, Mode::OnFoot, UP, hold)[1], 0.5);
+        near(a.step(0.01, Mode::OnFoot, UP, less)[1], 0.4875);
+        near(a.step(0.01, Mode::Throttle, UP, hold)[1], 0.5);
     }
 
     #[test]
@@ -135,7 +241,7 @@ mod tests {
     #[test]
     fn a_long_frame_is_capped() {
         let mut a = AnalogTriggers::default();
-        near(a.step(5.0, true, true, RT_DOWN, NONE)[1], 0.08);
+        near(a.step(5.0, Mode::Drill, RT_DOWN, NONE)[1], 0.08);
     }
 
     #[test]
@@ -152,7 +258,7 @@ mod tests {
     fn going_inactive_resets() {
         let mut a = AnalogTriggers::default();
         run(&mut a, 100, true, RT_DOWN, NONE);
-        assert_eq!(a.step(0.01, false, true, UP, NONE), UP);
+        assert_eq!(a.step(0.01, Mode::Off, UP, NONE), UP);
         near(run(&mut a, 1, true, RT_DOWN, NONE)[1], 0.008);
     }
 

@@ -342,7 +342,7 @@ g.On foot|Y\u00fcr\u00fcyerek
 g.In a vehicle|Ara\u00e7ta
 g.Everywhere|Her yerde
 g.Safe drilling and light revs|Kasa delme ve hafif gaz verme
-g.On foot, release the accelerator. Hold the letter O for 50% RT.|Yayayken gaz tu\u015funu b\u0131rak\u0131n. RT i\u00e7in O harfini bas\u0131l\u0131 tutarak %50 bas\u0131n\u00e7 uygulay\u0131n.
+g.Hold the letter O for half throttle while driving or 50% RT on foot.|S\u00fcr\u00fc\u015fte yar\u0131m gaz vermek veya yayayken RT\u2019ye %50 basmak i\u00e7in O harfini bas\u0131l\u0131 tutun.
 g.Keep holding O. Press 9 for less or 0 for more.|O tu\u015funu bas\u0131l\u0131 tutun. Bas\u0131nc\u0131 azaltmak i\u00e7in 9, art\u0131rmak i\u00e7in 0 tu\u015funa bas\u0131n.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|LT i\u00e7in U tu\u015funu bas\u0131l\u0131 tutarak %50 bas\u0131n\u00e7 uygulay\u0131n. 7 ile azalt\u0131n, 8 ile art\u0131r\u0131n.
 g.Full RT to hook the cable when the drill is detected.|Matkap alg\u0131land\u0131\u011f\u0131nda kabloyu takmak i\u00e7in RT sonuna kadar bas\u0131l\u0131r.

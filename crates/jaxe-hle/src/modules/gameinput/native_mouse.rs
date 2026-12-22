@@ -8,7 +8,7 @@ use std::sync::{LazyLock, Mutex};
 
 use crate::mousehook::VehicleSeat;
 
-use super::mnk;
+use super::{analog, mnk};
 use super::{
     A, B, DOWN, KeyState, LEFT_SHOULDER, LEFT_STICK, PADS, PadState, RIGHT_SHOULDER, RIGHT_STICK,
     UP, X, lock, now,
@@ -2194,24 +2194,7 @@ pub(super) fn merged(a: PadState, b: PadState) -> PadState {
     }
 }
 
-/// Makes the triggers mouse and keyboard ask for (`typed`, `mouse`) gradual while the
-/// safe drill runs or a light-trigger key is held ([`super::analog`]). Call once a poll.
-pub(super) fn analog_triggers(
-    keys: &[KeyState],
-    seat: VehicleSeat,
-    typed: &mut PadState,
-    mouse: &mut PadState,
-) {
-    static STATE: Mutex<Option<(super::analog::AnalogTriggers, std::time::Instant)>> =
-        Mutex::new(None);
-    let active = native_mouse_enabled()
-        && seat == VehicleSeat::None
-        && !crate::settings::menu_open()
-        && !jaxe_gpu::pipeline::holding_input()
-        && !cached_radial_wheel_active()
-        && focused_window().is_some()
-        && !crate::mousehook::is_menu_or_paused();
-    let b = mnk::current();
+fn trigger_keys(b: &mnk::Bindings, keys: &[KeyState]) -> analog::Keys {
     let held = |i: usize| {
         b.analog[i].iter().any(|&vk| {
             if mnk::is_mouse_button(vk) {
@@ -2221,23 +2204,66 @@ pub(super) fn analog_triggers(
             }
         })
     };
-    let pressed = super::analog::Keys {
+    analog::Keys {
         light: [held(0), held(1)],
         less: [held(2), held(4)],
         more: [held(3), held(5)],
         full_rt: held(6),
-    };
+    }
+}
+
+/// Apply keyboard and mouse pressure before merging any physical controller.
+pub(super) fn analog_triggers(
+    keys: &[KeyState],
+    seat: VehicleSeat,
+    typed: &mut PadState,
+    mouse: &mut PadState,
+) {
+    static STATE: Mutex<Option<(analog::AnalogTriggers, std::time::Instant)>> = Mutex::new(None);
+    let pressed = trigger_keys(&mnk::current(), keys);
+    let drill = crate::drillhook::context() == crate::drillhook::TriggerContext::Drill;
+    let mode = trigger_mode(seat, drill, pressed);
+    let active = mode != analog::Mode::Off
+        && native_mouse_enabled()
+        && !crate::settings::menu_open()
+        && !jaxe_gpu::pipeline::holding_input()
+        && !cached_radial_wheel_active()
+        && focused_window().is_some()
+        && !crate::mousehook::is_menu_or_paused();
     let now = std::time::Instant::now();
     let mut state = lock(&STATE);
     let (triggers, last) = state.get_or_insert_with(|| (Default::default(), now));
-    let dt = now.duration_since(std::mem::replace(last, now)).as_secs_f32();
-    let drill = crate::drillhook::context() == crate::drillhook::TriggerContext::Drill;
+    let dt = now
+        .duration_since(std::mem::replace(last, now))
+        .as_secs_f32();
+    let mode = if active { mode } else { analog::Mode::Off };
+    apply_pressure(triggers, dt, mode, pressed, typed, mouse);
+}
+
+fn trigger_mode(seat: VehicleSeat, drill: bool, pressed: analog::Keys) -> analog::Mode {
+    use analog::Mode;
+    match seat {
+        VehicleSeat::Driver if pressed.light[1] => Mode::Throttle,
+        VehicleSeat::None if drill => Mode::Drill,
+        VehicleSeat::None => Mode::OnFoot,
+        _ => Mode::Off,
+    }
+}
+
+fn apply_pressure(
+    triggers: &mut analog::AnalogTriggers,
+    dt: f32,
+    mode: analog::Mode,
+    pressed: analog::Keys,
+    typed: &mut PadState,
+    mouse: &mut PadState,
+) {
     let digital = [
         typed.left_trigger.max(mouse.left_trigger),
         typed.right_trigger.max(mouse.right_trigger),
     ];
-    let out = triggers.step(dt, active, drill, digital, pressed);
-    if active {
+    let out = triggers.step(dt, mode, digital, pressed);
+    if mode != analog::Mode::Off {
         [typed.left_trigger, typed.right_trigger] = out;
         [mouse.left_trigger, mouse.right_trigger] = out;
     }
@@ -2628,6 +2654,82 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn driver_can_hold_and_trim_revs_without_switching_to_on_foot_controls() {
+        let b = mnk::parse(include_str!("../../../../../bindings.ini")).unwrap();
+        let mut triggers = analog::AnalogTriggers::default();
+        let mut sample = |seat, down: &[u8]| {
+            let keys: Vec<_> = down
+                .iter()
+                .map(|&virtual_key| KeyState {
+                    virtual_key,
+                    ..Default::default()
+                })
+                .collect();
+            let mut typed = fallback_with_bindings(&b, &keys, seat, false, false, None);
+            let mut mouse = PadState::default();
+            let pressed = trigger_keys(&b, &keys);
+            let mode = trigger_mode(seat, false, pressed);
+            apply_pressure(&mut triggers, 0.01, mode, pressed, &mut typed, &mut mouse);
+            let pad = merged(typed, mouse);
+            [pad.left_trigger, pad.right_trigger]
+        };
+        use VehicleSeat::{AircraftPilot, Driver, Passenger};
+        assert_eq!(sample(Driver, b"W"), [0.0, 1.0]);
+        assert_eq!(sample(Driver, b"O"), [0.0, 0.5]);
+        assert_eq!(sample(Driver, b"O9"), [0.0, 0.48]);
+        for _ in 0..500 {
+            assert_eq!(sample(Driver, b"O"), [0.0, 0.48]);
+        }
+        assert_eq!(sample(Driver, b"WO0"), [0.0, 0.5]);
+        assert_eq!(sample(Driver, b"SO"), [1.0, 0.5]);
+        assert_eq!(sample(Driver, b"OU"), [0.0, 0.5]);
+        assert_eq!(sample(Driver, b"9"), [0.0, 0.0]);
+        assert_eq!(sample(Driver, b"W"), [0.0, 1.0]);
+        assert_eq!(sample(Driver, b"O9"), [0.0, 0.48]);
+        assert_eq!(sample(Passenger, b"O"), [0.0, 0.0]);
+        assert_eq!(sample(AircraftPilot, b"O"), [0.0, 0.0]);
+        assert_eq!(sample(AircraftPilot, b"WO"), [0.0, 1.0]);
+        assert_eq!(sample(Driver, b"O"), [0.0, 0.5]);
+    }
+
+    #[test]
+    fn remapped_driver_throttle_survives_restart_and_leaves_the_host_pad_alone() {
+        let mut b = mnk::Bindings::default();
+        assert!(b.set_keys_for("LightRT", vec![b'P']));
+        assert!(b.set_keys_for("RTMore", vec![b'6']));
+        let b = mnk::parse(&b.to_ini()).unwrap();
+        let key = |virtual_key| KeyState {
+            virtual_key,
+            ..Default::default()
+        };
+        let driver =
+            |keys: &[KeyState]| trigger_mode(VehicleSeat::Driver, true, trigger_keys(&b, keys));
+        assert_eq!(driver(&[key(b'O')]), analog::Mode::Off);
+        assert_eq!(driver(&[key(b'P')]), analog::Mode::Throttle);
+        let mut triggers = analog::AnalogTriggers::default();
+        let mut typed = PadState::default();
+        let mut mouse = PadState {
+            right_trigger: 1.0,
+            ..Default::default()
+        };
+        let keys = [key(b'P'), key(b'6')];
+        apply_pressure(
+            &mut triggers,
+            0.01,
+            driver(&keys),
+            trigger_keys(&b, &keys),
+            &mut typed,
+            &mut mouse,
+        );
+        let host = PadState {
+            right_trigger: 0.8,
+            ..Default::default()
+        };
+        assert_eq!(merged(typed, mouse).right_trigger, 0.52);
+        assert_eq!(merged(merged(host, typed), mouse).right_trigger, 0.8);
+    }
 
     #[test]
     fn quick_space_tap_maps_to_one_pad_press() {
