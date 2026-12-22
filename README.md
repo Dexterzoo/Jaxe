@@ -239,7 +239,7 @@ Native Mochi uses the [vodka-rdna D3D12 wrapper](https://github.com/VGLALALA/vod
 **Compile Shaders and Play share one cache.**
 
 - **Tools → Compile Shaders** prepares known shaders and pipelines before you play. You can skip this step. You can keep changing settings while it runs. They apply to the next launch.
-- **Play** shows progress while loading cached pipelines. New scenes can still require compilation.
+- **Play** shows progress while loading cached pipelines. The menu accepts input once the startup queue settles, after 60 seconds without progress, or after two minutes of preparation. If work remains, it continues in the background. New scenes can still require compilation.
 - **System → Shader compiles in play** defaults to **Smooth**. Some objects can appear late while a pipeline builds. One-time effects can still pause the game. **Complete** waits for each missing pipeline, which can cause a hitch.
 
 Both use **System → [Shader build threads](docs/shader-workers.md)**. Leave it on **Auto**, or try **Few** if builds crash.

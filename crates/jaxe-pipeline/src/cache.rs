@@ -62,7 +62,15 @@ impl Cache {
         let output = converter
             .convert(input)
             .with_context(|| format!("converter {} v{}", converter.id(), converter.version()))?;
+        self.store(&key, &output)?;
+        Ok(path)
+    }
+
+    /// Atomically publish an already converted entry. Callers that can use the
+    /// in-memory result can handle a storage error separately from conversion.
+    pub fn store(&self, key: &CacheKey, output: &[u8]) -> Result<()> {
         let _zone = jaxe_tracy::zone!("cache: write");
+        let path = self.path_for(key);
         let dir = path.parent().expect("hashed path has a parent");
         std::fs::create_dir_all(dir)?;
         // Write-then-rename so readers never see partial output.
@@ -71,14 +79,14 @@ impl Cache {
             .write(true)
             .create_new(true)
             .open(&tmp)?;
-        let written = file.write_all(&output);
+        let written = file.write_all(output);
         drop(file);
         let published = written.and_then(|()| std::fs::rename(&tmp, &path));
         if published.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
         published?;
-        Ok(path)
+        Ok(())
     }
 }
 

@@ -30,6 +30,14 @@ For a cross-build comparison of emitted DXIL, give each executable its matching 
 python -B tools/shader_corpus.py $oldEngine $newEngine $shaderArchive --output $privateReport --expected 25692
 ```
 
+## Shader preparation in Play
+
+The menu wait and the later world-loading wait each honor `JAXE_HOLD_MAX_S` (120 seconds by default). Normal Play also releases either wait after 60 seconds without a completed pipeline or translation. Work continues on the same queue. A first draw or dispatch can still wait for a required pipeline. Neither limit interrupts a driver call. Benchmarks and `JAXE_STRICT_SHADERS=1` keep waiting for the queue to drain.
+
+During the opening four seconds the game can submit several batches. Play checks for a quiet queue between batches. Once that opening window has passed, 250 ms with no new jobs is enough to confirm completion. With lazy compute enabled, an unused compute pipeline skipped by the preload filter can translate its shader at first use. Eager preparation and standalone compilation keep their existing coverage.
+
+If a loose cache write fails, the renderer still uses the successful translation. Check free space and folder permissions if the warning repeats across launches. Play keeps a structurally damaged snapshot beside the cache as a `.damaged` file and builds a new one as shaders load. The replacement becomes readable on restart. A busy snapshot falls back to loose entries.
+
 ## Replacement shader packs
 
 Use a complete, trusted, extracted `shader-replace` folder. Close the game first. An update does not require replacing the launcher. The commands operate beside the selected executable. The regular bundle stays intact. The active pointer changes only after staging and validation. Explicit `JAXE_SHADER_REPLACE` settings such as a custom profile or separate RX 6000 package take precedence.
