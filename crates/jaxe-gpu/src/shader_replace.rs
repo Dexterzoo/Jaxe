@@ -550,7 +550,7 @@ fn rx6000_package_3_uses_only_the_ray_and_shadow_fixes_from_the_main_pack() {
     let rx = root.join("shader-replace-rx6000");
     let main = root.join("shader-replace");
     // Isolate the original ray and shadow overlays from the temporal filter.
-    let (files, lit_atlas) = read_with_motion(&rx, false).unwrap();
+    let (files, lit_atlas) = read_with_filter(&rx, None).unwrap();
     assert!(lit_atlas);
     assert_eq!(files.len(), 86);
     for hash in [
@@ -652,8 +652,19 @@ fn rx6000_incomplete_or_custom_shadows_keep_the_entire_original_set() {
 // Only replace the temporal pass. Keep the selected variant (including its
 // guarded companion) intact on missing files, custom overrides or old packs.
 const MOTION_DIR: &str = "motion-denoise";
+const SPATIAL_DIR: &str = "spatial-denoise";
+const HYBRID_DIR: &str = "hybrid-denoise";
 
-fn motion_denoise(dir: &Path, files: &mut Files, guard: bool) -> Result<(), String> {
+fn denoise_folder(value: Option<&str>) -> Option<&'static str> {
+    match value {
+        Some("0") => None,
+        Some("motion") => Some(MOTION_DIR),
+        Some("spatial") => Some(SPATIAL_DIR),
+        _ => Some(HYBRID_DIR),
+    }
+}
+
+fn motion_denoise(dir: &Path, files: &mut Files, guard: bool, mode: &str) -> Result<(), String> {
     let hash = crate::lighting_probe::guard::TEMPORAL;
     let key = (hash.to_owned(), "compute");
     let name = format!("{hash}.compute.dxil");
@@ -667,13 +678,13 @@ fn motion_denoise(dir: &Path, files: &mut Files, guard: bool) -> Result<(), Stri
             return Err("custom temporal shader or diagnostic counters selected".into());
         }
     }
-    let mut folder = dir.join(MOTION_DIR);
+    let mut folder = dir.join(mode);
     // Package 3 normally translates this pass. Its standard sibling supplies
     // the same bindless interface, without changing any RX ray shaders.
     if dir.file_name().is_some_and(|n| n == "shader-replace-rx6000")
         && selected.is_none() && !folder.exists()
     {
-        folder = dir.with_file_name("shader-replace").join(MOTION_DIR);
+        folder = dir.with_file_name("shader-replace").join(mode);
     }
     if fast && !guard {
         folder.push("fast");
@@ -683,9 +694,18 @@ fn motion_denoise(dir: &Path, files: &mut Files, guard: bool) -> Result<(), Stri
         let (_, guarded) = load(&folder.join("stability").join(&name))?;
         filter.measured = Some(Box::new(guarded));
     }
-    tracing::info!(hash, guard, file = %filter.path.display(), "motion denoise selected");
+    tracing::info!(hash, guard, mode, file = %filter.path.display(), "motion denoise selected");
     files.insert(key, filter);
     Ok(())
+}
+
+#[test]
+fn denoise_defaults_to_hybrid_and_preserves_opt_out() {
+    assert_eq!(denoise_folder(None), Some(HYBRID_DIR));
+    assert_eq!(denoise_folder(Some("1")), Some(HYBRID_DIR));
+    assert_eq!(denoise_folder(Some("motion")), Some(MOTION_DIR));
+    assert_eq!(denoise_folder(Some("spatial")), Some(SPATIAL_DIR));
+    assert_eq!(denoise_folder(Some("0")), None);
 }
 
 #[test]
@@ -706,57 +726,84 @@ fn motion_denoise_keeps_the_selected_temporal_path_and_falls_back_atomically() {
     };
     let default = copy(MOTION_DIR);
     let stability = copy("motion-denoise/stability");
-    let (enabled, _) = read_with_motion(&dir, true).unwrap();
+    let (enabled, _) = read_with_filter(&dir, Some(MOTION_DIR)).unwrap();
     assert_eq!(enabled[&key].path, default);
-    let (disabled, _) = read_with_motion(&dir, false).unwrap();
+    let (disabled, _) = read_with_filter(&dir, None).unwrap();
     assert!(!disabled.contains_key(&key));
+    let (old, _) = read_with_filter(&dir, denoise_folder(None)).unwrap();
+    assert_eq!(old[&key].path, default);
+    for mode in [SPATIAL_DIR, HYBRID_DIR] {
+        let shader = copy(mode);
+        let (active, _) = read_with_filter(&dir, Some(mode)).unwrap();
+        assert_eq!(active[&key].path, shader);
+        assert_ne!(active[&key].bytes, old[&key].bytes);
+        let mut guarded = Files::new();
+        assert!(motion_denoise(&dir, &mut guarded, true, mode).is_err());
+        assert!(guarded.is_empty());
+        let companion = copy(&format!("{mode}/stability"));
+        motion_denoise(&dir, &mut guarded, true, mode).unwrap();
+        assert_eq!(guarded[&key].measured.as_ref().unwrap().path, companion);
+    }
     std::fs::remove_file(stability).unwrap();
 
     let fast = copy("motion-denoise/fast");
     let original = copy("fast-cs");
     let base = copy("radeon-lighting/lighting-history");
     let mut files = Files::new();
-    motion_denoise(&dir, &mut files, false).unwrap();
+    motion_denoise(&dir, &mut files, false, MOTION_DIR).unwrap();
     assert_eq!(files[&key].path, default);
     assert_eq!(files[&key].bindings, load(&base).unwrap().1.bindings);
 
     files.clear();
     let rx = temp.join("shader-replace-rx6000");
-    motion_denoise(&rx, &mut files, false).unwrap();
+    motion_denoise(&rx, &mut files, false, MOTION_DIR).unwrap();
     assert_eq!(files[&key].path, default);
 
     files.insert(key.clone(), load(&original).unwrap().1);
-    motion_denoise(&dir, &mut files, false).unwrap();
+    motion_denoise(&dir, &mut files, false, MOTION_DIR).unwrap();
     assert_eq!(files[&key].path, fast);
+    for mode in [SPATIAL_DIR, HYBRID_DIR] {
+        let path = copy(&format!("{mode}/fast"));
+        let mut selected = Files::new();
+        selected.insert(key.clone(), load(&original).unwrap().1);
+        motion_denoise(&dir, &mut selected, false, mode).unwrap();
+        assert_eq!(selected[&key].path, path);
+        assert_eq!(selected[&key].bindings, files[&key].bindings);
+        assert_ne!(selected[&key].bytes, files[&key].bytes);
+        selected.clear();
+        motion_denoise(&rx, &mut selected, false, mode).unwrap();
+        assert_eq!(selected[&key].path, dir.join(mode).join(name));
+    }
     assert_eq!(files[&key].bindings, load(&original).unwrap().1.bindings);
     assert_ne!(files[&key].bytes, load(&original).unwrap().1.bytes);
 
     files.insert(key.clone(), load(&base).unwrap().1);
-    assert!(motion_denoise(&dir, &mut files, true).is_err());
+    assert!(motion_denoise(&dir, &mut files, true, MOTION_DIR).is_err());
     assert_eq!(files[&key].path, base);
     let guarded = copy("motion-denoise/stability");
-    motion_denoise(&dir, &mut files, true).unwrap();
+    motion_denoise(&dir, &mut files, true, MOTION_DIR).unwrap();
     assert_eq!(files[&key].path, default);
     assert_eq!(files[&key].measured.as_ref().unwrap().path, guarded);
 
     let mut custom = load(&base).unwrap().1;
     custom.path = dir.join(name);
     files.insert(key.clone(), custom);
-    assert!(motion_denoise(&dir, &mut files, false).is_err());
+    assert!(motion_denoise(&dir, &mut files, false, MOTION_DIR).is_err());
     assert_eq!(files[&key].path, dir.join(name));
 
     files.insert(key.clone(), load(&original).unwrap().1);
     std::fs::write(&fast, b"broken").unwrap();
-    assert!(motion_denoise(&dir, &mut files, false).is_err());
+    assert!(motion_denoise(&dir, &mut files, false, MOTION_DIR).is_err());
     assert_eq!(files[&key].path, original);
     std::fs::remove_dir_all(temp).unwrap();
 }
 
 fn read(dir: &Path) -> Result<(Files, bool), String> {
-    read_with_motion(dir, std::env::var("JAXE_MOTION_DENOISE").as_deref() != Ok("0"))
+    let setting = std::env::var("JAXE_MOTION_DENOISE").ok();
+    read_with_filter(dir, denoise_folder(setting.as_deref()))
 }
 
-fn read_with_motion(dir: &Path, motion: bool) -> Result<(Files, bool), String> {
+fn read_with_filter(dir: &Path, filter: Option<&str>) -> Result<(Files, bool), String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
     let entries = std::fs::read_dir(dir).map_err(|e| {
@@ -1056,10 +1103,17 @@ fn read_with_motion(dir: &Path, motion: bool) -> Result<(Files, bool), String> {
             }
         }
     }
-    if motion
-        && let Err(why) = motion_denoise(dir, &mut files, crate::lighting_probe::guard::enabled())
-    {
-        tracing::warn!(%why, "motion denoise unavailable, keeping previous temporal shader");
+    if let Some(mode) = filter {
+        let guard = crate::lighting_probe::guard::enabled();
+        if let Err(why) = motion_denoise(dir, &mut files, guard, mode) {
+            // Old packs still contain the original moving-vehicle filter.
+            // Never mix a new shader with another mode's guarded companion.
+            if mode == HYBRID_DIR && motion_denoise(dir, &mut files, guard, MOTION_DIR).is_ok() {
+                tracing::warn!(%why, "hybrid denoise unavailable, using motion only");
+            } else {
+                tracing::warn!(%why, mode, "motion denoise unavailable, keeping previous temporal shader");
+            }
+        }
     }
     if radeon {
         let guarded = files
@@ -1455,7 +1509,9 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
     let file = file(hash, stage)?;
     if hash == crate::lighting_probe::guard::TEMPORAL
-        && file.path.ancestors().take(3).any(|p| p.file_name().is_some_and(|n| n == MOTION_DIR))
+        && file.path.ancestors().take(3).any(|p| {
+            matches!(p.file_name().and_then(|n| n.to_str()), Some(MOTION_DIR | SPATIAL_DIR | HYBRID_DIR))
+        })
     {
         use jaxe_shader::emit::{view_heap_limit, view_title_limit};
         if view_heap_limit() != 999999 || view_title_limit() != 606782 {

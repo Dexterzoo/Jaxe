@@ -105,19 +105,21 @@ int main() {
         return loc;
     };
     int failures = 0;
-    // Even entries are the shipped controls. The following entry differs
-    // only by JAXE_MOTION_DENOISE. Exercise the guard with zeroed records.
-    const char *folders[] = {"fast-cs",
-                             "motion-denoise/fast",
-                             "radeon-lighting/lighting-history",
-                             "motion-denoise",
-                             "radeon-lighting/lighting-history/stability",
-                             "motion-denoise/stability"};
-    constexpr U modes = 10;
+    // Compare each optional path to the same unfiltered temporal shader.
+    const char *variants[] = {"fast", "", "stability"};
+    const char *plain[] = {"fast-cs", "radeon-lighting/lighting-history",
+                           "radeon-lighting/lighting-history/stability"};
+    const char *filters[] = {"", "motion-denoise", "spatial-denoise", "hybrid-denoise"};
+    constexpr U modes = 28;
     std::vector<Plane> control(modes);
-    for (U arg = 0; arg < 6; arg++) {
-        std::string file =
-            std::string("target/shader-replace/") + folders[arg] + "/34fb51b8a0312e82.compute.dxil";
+    Plane motionOnly{};
+    for (U arg = 0; arg < 12; arg++) {
+        U variant = arg / 4, filter = arg % 4;
+        bool spatial = (filter & 2) != 0, moving = (filter & 1) != 0;
+        std::string folder = filter ? filters[filter] : plain[variant];
+        if (filter && *variants[variant])
+            folder += std::string("/") + variants[variant];
+        std::string file = "target/shader-replace/" + folder + "/34fb51b8a0312e82.compute.dxil";
         std::ifstream f(file, std::ios::binary);
         if (!f) {
             printf("Build jaxe first. Missing %s\n", file.c_str());
@@ -129,14 +131,22 @@ int main() {
         pd.CS = {bytes.data(), bytes.size()};
         ComPtr<ID3D12PipelineState> pso;
         check(d->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pso)));
-        printf("%s (%zu bytes)\n", folders[arg], bytes.size());
+        printf("%s (%zu bytes)\n", folder.c_str(), bytes.size());
         // 0: a foreground object moved away from the top half, the camera
         // moves over fresh history below. 1: stationary with no foreground.
         // 2: history disabled. 3: long valid history even while moving.
         // 4/5: a moving/parked foreground over stationary road with young, valid history.
         // 6/7/8/9: a half-resolution outlier, stationary control, class mismatch and line.
+        // 10/11: parked diffuse/specular. 12/13: same with long history.
+        // 14: a missing probe. 15: a material seam. 16: a specular mask edge.
+        // 17/18: long and short contact lines. 19: moving nonzero cluster.
+        // 20: missing specular probe. 21: intentional black specular sample.
+        // 22/23: broad body shadow and darker tire contacts in diffuse/specular.
+        // 24/25: isolated normal/depth breaks. 26/27: single real outliers.
         for (U mode = 0; mode < modes; mode++) {
-            bool packed = mode >= 6;
+            bool packed = mode >= 6 && mode <= 9;
+            bool spec = mode == 11 || mode == 13 || mode == 16 || mode == 20 ||
+                        mode == 21 || mode == 23 || mode == 27;
             keep.clear();
             ComPtr<ID3D12CommandAllocator> ca;
             check(d->CreateCommandAllocator(qd.Type, IID_PPV_ARGS(&ca)));
@@ -189,6 +199,7 @@ int main() {
             mainCB[31] = mainCB[66] = bits(100);
             mainCB[33] = mainCB[34] = 15;
             mainCB[35] = bits(1);
+            mainCB[84] = mainCB[89] = mainCB[94] = bits(1);
             mainCB[122] = bits(1);
             cam[2] = bits(1);
             cam[4] = cam[8] = cam[12] = bits(1);
@@ -204,7 +215,7 @@ int main() {
             buf(a[23], exp);
             buf(a[38], exp);
             Plane depth{}, normal{}, motion{}, mat{}, diff{}, prevZ{}, prevNorm{}, meta{}, prevDiff{},
-                rough{}, mask{}, halfLight{};
+                rough{}, mask{}, halfLight{}, flags{};
             for (U y = 0; y < H; y++)
                 for (U x = 0; x < W; x++) {
                     U j = y * W + x;
@@ -245,11 +256,36 @@ int main() {
                         float c = !packed && (cluster || remote) ? 0.f : .4f;
                         diff[j] = {c, c, c, 0};
                         depth[j].x = car ? .25f : .5f;
-                        motion[j].x = car && mode == 4 ? 3.f / W : 0;
+                        motion[j].x = car && (mode == 4 || mode == 19) ? 3.f / W : 0;
                         prevZ[j].x = packed ? (mode == 7 ? 0.f : 1.f) : car ? 4.f / 3.f : 2.f;
                         mat[j].y = fl(mode == 8 && x == 8 && y == 8 ? 1 : 0);
                         bool line = mode == 9 && x >= 3 && x <= 8;
                         halfLight[j].x = fl((x == 4 || line) && y == 4 ? 0xffc0u : 0xffffu);
+                        if (mode >= 10) {
+                            bool center = x == 9 && y == 9;
+                            bool stripe = x == 9 || x == y || y == 20;
+                            bool shortLine = (y == 9 && x >= 7 && x <= 11) ||
+                                             (x == y + 24 && x >= 30 && x <= 34);
+                            bool hole = (mode == 14 || mode == 20) && center;
+                            bool dark = mode == 17 ? stripe : mode == 18 ? shortLine :
+                                        (mode <= 13 || mode == 19) ? cluster : center;
+                            float value = (hole || (mode == 21 && center)) ? 0.f : dark ? .05f : .4f;
+                            if (mode == 22 || mode == 23) {
+                                bool body = x >= 5 && x <= 14 && y >= 7 && y <= 13;
+                                bool tire = (x == 6 || x == 13) && (y == 8 || y == 12);
+                                value = tire ? 0.f : body ? .05f : .4f;
+                            }
+                            if (mode == 24 && center) normal[j] = {1, 1, 1, 0};
+                            if (mode == 25 && center) depth[j].x = .75f;
+                            diff[j] = {value, value, value, 0};
+                            if (hole) rough[j].x = fl(128);
+                            if (mode == 15 && center) mat[j].y = fl(1);
+                            if (spec) {
+                                flags[j].y = fl(mode != 16 || center ? 4 : 0);
+                                prevZ[j].x *= -1;
+                            }
+                            if (mode == 12 || mode == 13) meta[j].x = fl(10);
+                        }
                     }
                 }
             mask[0].x = 0;
@@ -268,6 +304,11 @@ int main() {
             tex(b[14], prevNorm);
             tex(b[15], diff);
             tex(b[3], {});
+            tex(b[8], flags);
+            if (spec) {
+                tex(b[5], prevDiff);
+                tex(b[11], diff);
+            }
             for (U n = 5; n <= 13; n++)
                 if (!b[n])
                     tex(b[n], {});
@@ -276,7 +317,7 @@ int main() {
                 auto r = alloc(D3D12_HEAP_TYPE_DEFAULT, true, true);
                 b[i] = next++;
                 d->CreateUnorderedAccessView(r, nullptr, nullptr, slot(b[i]));
-                if (i == (packed ? 26 : 22))
+                if (i == (packed ? 26 : spec ? 24 : 22))
                     out = r;
             }
             // D3D12 committed resources are zero initialized unless CREATE_NOT_ZEROED is used.
@@ -321,7 +362,13 @@ int main() {
                    "skip %.4f\n",
                    mode, at(7, 7), at(17, 7), at(10, 21), at(31, 7), at(32, 7), at(43, 12), at(53, 12),
                    at(60, 12), at(24, 20));
-            if (arg % 2 == 0) {
+            if (mode == 19 && filter == 1)
+                memcpy(motionOnly.data(), data, sizeof(Plane));
+            if (mode == 19 && filter == 3 && memcmp(motionOnly.data(), data, sizeof(Plane)) != 0) {
+                printf("hybrid filtered the moving cluster twice\n");
+                failures++;
+            }
+            if (filter == 0) {
                 memcpy(control[mode].data(), data, sizeof(Plane));
                 if (mode == 0 && (at(7, 7) != 0 || at(17, 7) != 1 || fabsf(at(10, 21) - .2f) > .001f))
                     failures++;
@@ -333,14 +380,24 @@ int main() {
                     for (U x = 0; x < (packed ? W / 2 : W); x++) {
                         bool single = mode == 0 && ((x == 7 && y == 7) || (x == 10 && y == 21));
                         bool block = mode == 0 && x >= 17 && x <= 18 && y >= 7 && y <= 8;
-                        bool cluster = mode == 4 && x >= 8 && x <= 10 && y >= 8 && y <= 10;
-                        if (mode == 6 && x == 4 && y == 4) {
+                        bool cluster = (mode == 4 || mode == 19) && x >= 8 && x <= 10 && y >= 8 && y <= 10;
+                        bool parked = ((mode >= 10 && mode <= 13) || mode == 19) &&
+                                      x >= 8 && x <= 10 && y >= 8 && y <= 10;
+                        bool isolated = (mode == 14 || mode == 20 || mode == 26 || mode == 27) &&
+                                        x == 9 && y == 9;
+                        if (moving && mode == 6 && x == 4 && y == 4) {
                             U value = bits(at(x, y)), before = bits(control[mode][y * W + x].x);
                             if ((value & 63u) < 32 || (value & ~63u) != (before & ~63u))
                                 failures++;
-                        } else if (single || block || cluster) {
+                        } else if (moving && (single || block || cluster)) {
                             if (!(fabsf(at(x, y) - .4f) < (block ? .3f : .10f)))
                                 failures++;
+                        } else if (spatial && (parked || isolated)) {
+                            float old = control[mode][y * W + x].x;
+                            if (!(old < .39f && fabsf(at(x, y) - .4f) < .5f * (.4f - old))) {
+                                printf("missed mode %u at %u,%u: %g -> %g\n", mode, x, y, old, at(x, y));
+                                failures++;
+                            }
                         } else if (memcmp(&data[y * W + x], &control[mode][y * W + x], sizeof(Pixel)) != 0) {
                             printf("control changed at %u,%u: %g -> %g\n", x, y, control[mode][y * W + x].x,
                                    at(x, y));

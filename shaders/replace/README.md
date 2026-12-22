@@ -13,12 +13,18 @@ names another. The mechanism, the folder's lookup and what it checks: `crates/ja
   `main`).
 - Nothing derived from the title's files goes in this folder beyond what the HLSL itself states.
 
-## Dots under moving vehicles
+## Dots under vehicles and in shade
 
-The motion filter is on by default. To disable it, set `JAXE_MOTION_DENOISE=0` in the launcher's
-Advanced variables and restart. Remove the entry or set it to `1` and restart to enable it again.
-The filter costs extra texture reads and can soften small details. It works independently of
-frame generation and Radeon lighting.
+The hybrid filter is on by default. Set `JAXE_MOTION_DENOISE` in the launcher's Advanced
+variables and restart to compare modes. This works independently of frame generation and
+Radeon lighting. Extra texture reads can cost GPU time and small details can soften.
+
+| Value | Current-frame filtering in pass `34fb51b8a0312e82` |
+| --- | --- |
+| `0` | Off |
+| `motion` | Original moving-vehicle filter from [#433](https://github.com/JaxeMaster/Jaxe/pull/433) |
+| `spatial` | New diffuse and specular checks alone |
+| Unset or `1` | Hybrid, with the original motion filter taking priority for diffuse light |
 
 The [motion report](https://github.com/skuza-oss/vodka/issues/1196) and
 [sanleesam's investigation](https://github.com/skuza-oss/vodka/pull/3801) point to diffuse light on
@@ -27,13 +33,22 @@ moves away, the camera moves, or stationary ground lies near a moving foreground
 a 3 by 3 group of noisy diffuse samples and keep lines supported at two distances. For the packed
 half-resolution buffer, check the surface at each even/even writer and repair a channel only if all
 accepted neighbours disagree in the same direction. Both paths reject different surface classes,
-normals and planes. Settled history and specular light stay unchanged. No neighbour's previous
-lighting is carried into the gap.
+normals and planes. No neighbour's previous lighting is carried into the gap.
 
-Compare the same road, time of day, camera, speed and upscaler with the switch off and on. Check
-under the wheels and behind the car, then stop and check tire edges and painted lines. Look for
-`motion denoise selected` and the replacement path under `motion-denoise` in the shader log. A missing
-variant or a custom temporal override leaves the previous selection in place.
+[Xiaohu's GI fill and despeckle passes](https://github.com/larpxiaohu/xiaohu-launcher/blob/d19e17ee82c25038353219d004636a45b4acd735/crates/xiaohu-gpu/src/gi_fill.rs#L397-L484)
+inspired the spatial check. It looks for unusually dark samples before temporal accumulation,
+even with settled history. Diffuse and specular use separate brightness thresholds. Specular
+neighbours must also have a specular lobe. At least six compatible samples must agree, with
+no support for the dark value on the outer ring. A short line along one axis vetoes repair.
+A black sample is eligible only when the gather pass marked a missing probe. Larger patches,
+bright speckles and noise from other passes may remain.
+
+Keep the road, time, camera, speed and upscaler fixed. Check under the wheels, behind moving
+vehicles, around feet in shade and across the transition into sunlight. Stop and check tire
+edges, painted lines and night reflections. Look for `motion denoise selected` and the actual
+path in `shader replaced` in the shader log. The default falls back to `motion-denoise` on
+older packs. A custom temporal override takes priority. A guarded variant must have its
+matching companion.
 
 To compare the normal, fast and guarded shader pairs on D3D12, run these from the repository root
 in an x64 Visual Studio developer shell with a Shader Model 6.6 device.

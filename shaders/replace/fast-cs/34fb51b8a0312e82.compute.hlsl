@@ -115,7 +115,7 @@ float3 weighted_gather_rgb(float4 w, float4 gR, float4 gG, float4 gB)
         dot(select(pos, gB, 0.0f), w));
 }
 
-#ifdef JAXE_MOTION_DENOISE
+#if defined(JAXE_MOTION_DENOISE) || defined(JAXE_SHADE_DENOISE)
 #include "../motion_denoise.hlsli"
 #endif
 
@@ -149,7 +149,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     Texture2D<float4> depthTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 2752u), NULL_VIEW_SLOT)];
     float depth = depthTex.Load(int3(pix, 0)).x;
     bool doClear = (depth == 0.0f);
-#ifdef JAXE_MOTION_DENOISE
+#if defined(JAXE_MOTION_DENOISE) || defined(JAXE_SHADE_DENOISE)
     bool useTileMask = false;
 #endif
     if (!doClear)
@@ -160,7 +160,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
         if ((tileEnable.x != 0u) & (tileEnable.y != 0u))
         {
             Texture2D<float4> tileMaskTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 1792u), NULL_VIEW_SLOT)];
-#ifdef JAXE_MOTION_DENOISE
+#if defined(JAXE_MOTION_DENOISE) || defined(JAXE_SHADE_DENOISE)
             useTileMask = true;
 #endif
             doClear = (asuint(tileMaskTex.Load(int3(pix >> 4u, 0)).x) != 0u);
@@ -272,7 +272,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float  negMaxPrevDepth = asfloat(0x80000000u);
     float  prevExp = 0.0f;
 
-#ifdef JAXE_MOTION_DENOISE
+#if defined(JAXE_MOTION_DENOISE) || defined(JAXE_SHADE_DENOISE)
     Texture2D<float4> tileMaskTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 1792u), NULL_VIEW_SLOT)];
     float motionStrength = 0;
     float3 motionPlane = motion_plane(N, rayDir, screenParams.zw, cam8, cam24, cam40);
@@ -371,8 +371,15 @@ void main(uint3 dtid : SV_DispatchThreadID)
         curDiff = denoise_motion(curDiff, pix, screenParams.xy, motionStrength,
             linearZ, motionPlane, N, surfaceClass, expCur.x, cam8.xy,
             depthTex, gbufNormTex, gbufMatTex, curDiffTex, tileMaskTex, useTileMask);
-        diffOut = curDiff;
 #endif
+#ifdef JAXE_SHADE_DENOISE
+        Texture2D<float4> shadeFlags = ResourceDescriptorHeap[min(tab1_256.x, NULL_VIEW_SLOT)];
+        [branch] if (motionStrength == 0)
+            curDiff = denoise_shade(curDiff, pix, screenParams.xy, linearZ, motionPlane,
+                N, surfaceClass, expCur, cam8.xy, false, roughBit7, depthTex, gbufNormTex,
+                gbufMatTex, curDiffTex, shadeFlags, tileMaskTex, useTileMask);
+#endif
+        diffOut = curDiff;
         if (wSum > 0.0f)
         {
             float invWSum = 1.0f / wSum;
@@ -512,6 +519,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
     {
         Texture2D<float4> curSpecTex = ResourceDescriptorHeap[min(tab1_256.w, NULL_VIEW_SLOT)];
         float3 curSpec = curSpecTex.Load(int3(pix, 0)).xyz * expCur.x;
+#ifdef JAXE_SHADE_DENOISE
+        [branch] if (reprojInBounds)
+            curSpec = denoise_shade(curSpec, pix, screenParams.xy, linearZ, motionPlane,
+                N, surfaceClass, expCur, cam8.xy, true, roughBit7, depthTex, gbufNormTex,
+                gbufMatTex, curSpecTex, giFlagsTex, tileMaskTex, useTileMask);
+#endif
         float3 tmSpec  = tonemap_fwd(curSpec, tonemapScale);
 
         if (blendFactor > 0.0f)

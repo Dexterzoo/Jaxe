@@ -153,3 +153,65 @@ float3 denoise_motion_half(float3 center, uint2 pixel, float2 extent, float stre
     bool3 isolated = (center < low - 0.125f) | (center > high + 0.125f);
     return select(isolated, lerp(center, (sum - low - high) / float(count - 2), strength), center);
 }
+
+#ifdef JAXE_SHADE_DENOISE
+// Xiaohu's GI fill and despeckle passes inspired this test for dark outliers.
+// Work on the current resolve inputs, before accumulation. A black texel can
+// be a real contact shadow. Only repair it when FinalGather marked no probe.
+float3 denoise_shade(float3 center, uint2 pixel, float2 extent, float z, float3 plane,
+                     float3 normal, uint surface, float2 exposure, float2 camera,
+                     bool specular, bool missing, Texture2D<float4> depth,
+                     Texture2D<float4> normals, Texture2D<float4> material,
+                     Texture2D<float4> light, Texture2D<float4> flags,
+                     Texture2D<float4> tileMask, bool useMask)
+{
+    const float3 luma = float3(0.2126f, 0.7152f, 0.0722f);
+    float y = dot(center, luma);
+    [branch] if (!(z > 0) || !isfinite(z) || !all(isfinite(exposure)) || any(exposure <= 0) ||
+                 !all(isfinite(center)) || any(center < 0) || (!missing && y == 0) ||
+                 any(pixel < 3) || any(pixel + 3 >= extent))
+        return center;
+
+    // Opposite samples reject flat areas and edges before reading geometry.
+    // Probe beyond a 3x3 cluster. Both sides must be substantially brighter.
+    float limit = max(y * (specular ? 2.0f : 1.65f), 0.0001f);
+    float3 left = light.Load(int3(pixel - uint2(3, 0), 0)).xyz * exposure.x;
+    float3 right = light.Load(int3(pixel + uint2(3, 0), 0)).xyz * exposure.x;
+    [branch] if (!(dot(left, luma) > limit && dot(right, luma) > limit)) return center;
+
+    float3 sum = 0, darkest = 0, brightest = 0;
+    float low = 1e30f, high = 0;
+    uint count = 0;
+    [loop] for (uint i = 0; i < 8; ++i)
+    {
+        int2 q = int2(pixel) + motionDirs[i] * 3;
+        if (!motion_tap(pixel, q, extent, z, plane, normal, surface, camera,
+                        depth, normals, material, tileMask, useMask)) continue;
+        // A zero in a specular slot with no specular lobe is intentional.
+        if (specular && !(asuint(flags.Load(int3(q, 0)).y) & 4u)) continue;
+        float3 c = i == 0 ? right : i == 1 ? left : light.Load(int3(q, 0)).xyz * exposure.x;
+        if (!all(isfinite(c)) || any(c < 0)) return center;
+        float v = dot(c, luma);
+        // Any supported direction vetoes the repair, including thin lines.
+        if (!(v > limit)) return center;
+        if (v < low) { low = v; darkest = c; }
+        if (v > high) { high = v; brightest = c; }
+        sum += c;
+        count++;
+    }
+    if (count < 6 || high > 2.5f * low || !all(isfinite(sum))) return center;
+    // A short contact line can end inside the outer ring. Keep it when
+    // the nearby dark samples all lie on one axis, including its endpoints.
+    // These taps only veto corrections. Never blend their light.
+    uint axes = 0;
+    [unroll] for (uint j = 0; j < 8; ++j)
+    {
+        int2 nearQ = int2(pixel) + motionDirs[j];
+        float3 c = light.Load(int3(nearQ, 0)).xyz * exposure.x;
+        if (dot(c, luma) <= limit) axes |= 1u << (j / 2);
+    }
+    if (countbits(axes) == 1) return center;
+    float3 mean = max(0, (sum - brightest - darkest) / float(count - 2));
+    return lerp(center, mean, missing ? 0.875f : specular ? 0.625f : 0.75f);
+}
+#endif
