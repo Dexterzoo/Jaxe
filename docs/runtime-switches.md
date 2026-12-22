@@ -466,6 +466,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_SHADER_OPT` | [host.rs](../crates/jaxe-gpu/src/host.rs), [minmax_watch.rs](../crates/jaxe-gpu/src/minmax_watch.rs), [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [amd_lod.rs](../crates/jaxe-shader/tests/amd_lod.rs), [probe.rs](../crates/jaxe-shader/tests/probe.rs), [road.rs](../crates/jaxe-shader/tests/road.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_SHADER_REPLACE` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_SHADER_SAVE` | [pipeline.rs](../crates/jaxe-gpu/src/pipeline.rs) |
+| `JAXE_SHADE_DENOISE` | [build.rs](../apps/jaxe/build.rs) |
 | `JAXE_SHADOW_AVX512` | [shadow.rs](../crates/jaxe-gpu/src/shadow.rs) |
 | `JAXE_SHADOW_CASCADES` | [shadows.rs](../apps/jaxe/src/run/shadows.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_SHADOW_DISTANCE` | [shadows.rs](../apps/jaxe/src/run/shadows.rs), [jaxe.ps1](../release/jaxe.ps1) |

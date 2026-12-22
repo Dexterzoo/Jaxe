@@ -183,6 +183,10 @@ if ($defaultLaunch.Env.Contains('JAXE_MOTION_DENOISE')) { throw 'Launcher must i
 $Defaults.Extra = 'JAXE_MOTION_DENOISE=0'
 $motion = Get-Launch $hw $Defaults
 if ($motion.Env.JAXE_MOTION_DENOISE -ne '0') { throw 'Motion filter opt-out lost' }
+foreach ($mode in 'motion','spatial') {
+    $Defaults.Extra = "JAXE_MOTION_DENOISE=$mode"
+    if ((Get-Launch $hw $Defaults).Env.JAXE_MOTION_DENOISE -ne $mode) { throw "Denoise mode $mode lost" }
+}
 $Defaults.Extra = 'JAXE_MOTION_DENOISE=1'
 $motion = Get-Launch $hw $Defaults
 if ($motion.Env.JAXE_MOTION_DENOISE -ne '1' -or $motion.Env.JAXE_RADEON_LIGHTING) {

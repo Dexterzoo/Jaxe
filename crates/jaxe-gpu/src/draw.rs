@@ -5497,13 +5497,24 @@ impl State {
         work: crate::reflection::Work<'_>,
         prior: Option<Box<(u64, crate::reflection::Pair)>>,
     ) -> bool {
-        if !crate::reflection::enabled() || list.kind != crate::allocators::DIRECT {
+        // Both filters consume the same radiance. An explicit Radeon filter
+        // keeps its previous path and never stacks with hybrid despeckling.
+        let reflection = crate::reflection::enabled();
+        if list.kind != crate::allocators::DIRECT
+            || (!reflection && !crate::shader_replace::final_light_active())
+        {
             return true;
         }
         let Some(stage) = p.stages.first() else {
             return true;
         };
-        if stage.shader.hash == "71883e40620a567a" && prior.as_ref().is_none_or(|pair|pair.0!=list.id()) {
+        let hash = stage.shader.hash.as_str();
+        if !reflection && !matches!(hash, "ff6fdf23ce0b9048" | "71883e40620a567a") {
+            return true;
+        }
+        if reflection && hash == "71883e40620a567a"
+            && prior.as_ref().is_none_or(|pair| pair.0 != list.id())
+        {
             static UNPAIRED: std::sync::Once = std::sync::Once::new();
             UNPAIRED.call_once(|| tracing::info!("AMD reflection filter skipped: no eligible spatial resources on this list"));
         }
@@ -5553,6 +5564,19 @@ impl State {
         if translated.replaced {
             return true;
         }
+        let depth = if reflection {
+            None
+        } else {
+            let Some(&Root::Table(table)) = self.roots_ref(true).first() else {
+                return true;
+            };
+            let Some(depth) = crate::reflection::scene_depth(table, &translated.used) else {
+                static SKIP: std::sync::Once = std::sync::Once::new();
+                SKIP.call_once(|| tracing::info!(hash, "hybrid final-light pass skipped, no compatible scene depth"));
+                return true;
+            };
+            Some(depth)
+        };
         let resources = translated.used.iter().filter_map(|u| {
             if u.root != RootType::Table || u.kind != kind {
                 return None;
@@ -5577,22 +5601,23 @@ impl State {
                 }
                 Some([u32::try_from(d.Width).ok()?, d.Height])
             });
-            self.reflection = crate::reflection::Pair::from_outputs(resources, radiance)
-                .and_then(|pair| pair.snapshot(list, args, false))
-                .map(|pair| Box::new((list.id(), pair)));
+            self.reflection =
+                crate::reflection::Pair::from_outputs(resources, radiance, depth.as_ref())
+                    .and_then(|pair| pair.snapshot(list, args, false))
+                    .map(|pair| Box::new((list.id(), pair)));
             if self.reflection.is_none() {
                 static SKIP: std::sync::Once = std::sync::Once::new();
-                SKIP.call_once(|| tracing::info!("AMD reflection filter skipped: missing compatible outputs or indirect snapshot"));
+                SKIP.call_once(|| tracing::info!("radiance filter skipped: missing compatible outputs or indirect snapshot"));
             }
         } else if let Some((_, pair)) = prior.map(|b| *b)
             && let Some(pair) = pair.snapshot(list, args, true)
-            && pair.resolve(list, resources)
+            && pair.resolve(list, resources, depth.as_ref())
         {
             self.after_foreign(list);
             return self.bind(list, p, true);
         } else {
             static SKIP: std::sync::Once = std::sync::Once::new();
-            SKIP.call_once(|| tracing::info!("AMD reflection filter skipped: incompatible resolve inputs, layout, or snapshot"));
+            SKIP.call_once(|| tracing::info!("radiance filter skipped: incompatible resolve inputs, layout, or snapshot"));
         }
         true
     }

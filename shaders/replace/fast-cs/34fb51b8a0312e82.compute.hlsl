@@ -115,7 +115,7 @@ float3 weighted_gather_rgb(float4 w, float4 gR, float4 gG, float4 gB)
         dot(select(pos, gB, 0.0f), w));
 }
 
-#ifdef JAXE_MOTION_DENOISE
+#if defined(JAXE_MOTION_DENOISE) || defined(JAXE_SHADE_DENOISE)
 #include "../motion_denoise.hlsli"
 #endif
 
@@ -149,7 +149,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
     Texture2D<float4> depthTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 2752u), NULL_VIEW_SLOT)];
     float depth = depthTex.Load(int3(pix, 0)).x;
     bool doClear = (depth == 0.0f);
-#ifdef JAXE_MOTION_DENOISE
+#if defined(JAXE_MOTION_DENOISE) || defined(JAXE_SHADE_DENOISE)
     bool useTileMask = false;
 #endif
     if (!doClear)
@@ -160,7 +160,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
         if ((tileEnable.x != 0u) & (tileEnable.y != 0u))
         {
             Texture2D<float4> tileMaskTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 1792u), NULL_VIEW_SLOT)];
-#ifdef JAXE_MOTION_DENOISE
+#if defined(JAXE_MOTION_DENOISE) || defined(JAXE_SHADE_DENOISE)
             useTileMask = true;
 #endif
             doClear = (asuint(tileMaskTex.Load(int3(pix >> 4u, 0)).x) != 0u);
@@ -272,9 +272,13 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float  negMaxPrevDepth = asfloat(0x80000000u);
     float  prevExp = 0.0f;
 
-#ifdef JAXE_MOTION_DENOISE
+#if defined(JAXE_MOTION_DENOISE) || defined(JAXE_SHADE_DENOISE)
     Texture2D<float4> tileMaskTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 1792u), NULL_VIEW_SLOT)];
     float motionStrength = 0;
+#if defined(JAXE_MOTION_DENOISE) && defined(JAXE_SHADE_DENOISE)
+    bool youngSurface = false;
+    bool recoveredRoad = false;
+#endif
     float3 motionPlane = motion_plane(N, rayDir, screenParams.zw, cam8, cam24, cam40);
 #endif
     bool reprojInBounds = (enableReproj != 0u) &
@@ -364,6 +368,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
         reprojW = select(tapValid, bilinW * (1.0f - disocc), 0.0f);
 
         float wSum = reprojW.x + reprojW.y + reprojW.z + reprojW.w;
+#ifdef JAXE_SHADE_DENOISE
+        float3 rawDiffuse = curDiff;
+#endif
 #ifdef JAXE_MOTION_DENOISE
         motionStrength = motion_strength(pix, screenParams, (prevUV - uv) * screenParams.xy,
             linearZ, expCur, cam8.xy, gPrevDepth, bilinW, reprojW, tapHist, wSum,
@@ -371,7 +378,26 @@ void main(uint3 dtid : SV_DispatchThreadID)
         curDiff = denoise_motion(curDiff, pix, screenParams.xy, motionStrength,
             linearZ, motionPlane, N, surfaceClass, expCur.x, cam8.xy,
             depthTex, gbufNormTex, gbufMatTex, curDiffTex, tileMaskTex, useTileMask);
+#endif
+#ifdef JAXE_SHADE_DENOISE
+        Texture2D<float4> shadeFlags = ResourceDescriptorHeap[min(tab1_256.x, NULL_VIEW_SLOT)];
+        [branch] if (motionStrength == 0)
+            curDiff = denoise_shade(curDiff, pix, screenParams.xy, linearZ, motionPlane,
+                N, surfaceClass, expCur, cam8.xy, false, roughBit7, depthTex, gbufNormTex,
+                gbufMatTex, curDiffTex, shadeFlags, tileMaskTex, useTileMask);
+#endif
         diffOut = curDiff;
+#if defined(JAXE_MOTION_DENOISE) && defined(JAXE_SHADE_DENOISE)
+        // FinalGather packs bentDotN into bits 4..6. Restrict the extra
+        // taps to open, upward-facing surfaces with short incoming history.
+        youngSurface = !roughBit7 && N.z > 0.75f && roughBits3 >= 5 &&
+                       dot(reprojW, tapHist) <= 6 * wSum;
+        [branch] if (youngSurface && all(curDiff == rawDiffuse))
+            diffOut = denoise_scatter(curDiff, pix, screenParams.xy, linearZ, motionPlane,
+                N, surfaceClass, expCur, cam8.xy, false, depthTex, gbufNormTex,
+                gbufMatTex, curDiffTex, shadeFlags, tileMaskTex, useTileMask);
+        float3 scatter = diffOut;
+        bool scattered = any(scatter != curDiff);
 #endif
         if (wSum > 0.0f)
         {
@@ -443,10 +469,46 @@ void main(uint3 dtid : SV_DispatchThreadID)
             blendFactor = 1.0f - (1.0f / (float)clampedHist);
 
             // Perceptually compressed HDR temporal blend for diffuse GI.
+#ifdef JAXE_SHADE_DENOISE
+            if (blendFactor > 0)
+                curDiff = keep_diffuse_contact(rawDiffuse, curDiff, prevDiff, roughBit7);
+#endif
             float3 prevComp = select(prevDiff > 1.0f, sqrt(prevDiff), prevDiff);
-            float3 curComp  = select(curDiff  > 1.0f, sqrt(curDiff),  curDiff);
-            float3 blended  = lerp(curComp, prevComp, blendFactor);
+            float3 current = curDiff;
+#if defined(JAXE_MOTION_DENOISE) && defined(JAXE_SHADE_DENOISE)
+            if (scattered && blendFactor > 0)
+                scattered = any(keep_diffuse_contact(rawDiffuse, scatter, prevDiff, false) != rawDiffuse);
+            if (scattered && effHistCount <= 2) current = scatter;
+#endif
+            float3 curComp = select(current > 1.0f, sqrt(current), current);
+            float diffuseBlend = blendFactor;
+#if defined(JAXE_MOTION_DENOISE) && defined(JAXE_SHADE_DENOISE)
+            // A moving receiver (for example the vehicle itself) can have
+            // a real lighting change. Limit the correction to static geometry.
+            float2 receiverMotion = float2(du, dv) * screenParams.xy;
+            if (!roughBit7 && dot(receiverMotion, receiverMotion) <= 1)
+            {
+                float3 recovered;
+                diffuseBlend = diffuse_trail_weight(diffuseBlend, histSum, gDiffG,
+                    tapValid & (disocc < 1), rawDiffuse, curDiff, prevDiff,
+                    pix, screenParams, (prevUV - uv) * screenParams.xy, linearZ, motionPlane,
+                    N, surfaceClass, expCur.x, mvScale, cam8, cam24, cam40, r0, r1, r2, r3,
+                    depthTex, mvTex, s0, gbufNormTex, gbufMatTex, curDiffTex, tileMaskTex, useTileMask,
+                    youngSurface, recovered);
+                recoveredRoad = any(recovered > 0);
+                if (recoveredRoad)
+                {
+                    curComp = select(recovered > 1.0f, sqrt(recovered), recovered);
+                    scattered = false;
+                }
+            }
+#endif
+            float3 blended  = lerp(curComp, prevComp, diffuseBlend);
             diffOut = select(blended > 1.0f, blended * blended, blended);
+#if defined(JAXE_MOTION_DENOISE) && defined(JAXE_SHADE_DENOISE)
+            if (scattered && effHistCount > 2)
+                diffOut = limit_scattered_shadow(diffOut, scatter);
+#endif
         }
     }
 
@@ -512,6 +574,19 @@ void main(uint3 dtid : SV_DispatchThreadID)
     {
         Texture2D<float4> curSpecTex = ResourceDescriptorHeap[min(tab1_256.w, NULL_VIEW_SLOT)];
         float3 curSpec = curSpecTex.Load(int3(pix, 0)).xyz * expCur.x;
+#ifdef JAXE_SHADE_DENOISE
+        float3 rawSpec = curSpec;
+        [branch] if (reprojInBounds)
+            curSpec = denoise_shade(curSpec, pix, screenParams.xy, linearZ, motionPlane,
+                N, surfaceClass, expCur, cam8.xy, true, roughBit7, depthTex, gbufNormTex,
+                gbufMatTex, curSpecTex, giFlagsTex, tileMaskTex, useTileMask);
+#ifdef JAXE_MOTION_DENOISE
+        [branch] if (youngSurface && all(curSpec == rawSpec))
+            curSpec = denoise_scatter(curSpec, pix, screenParams.xy, linearZ, motionPlane,
+                N, surfaceClass, expCur, cam8.xy, true, depthTex, gbufNormTex,
+                gbufMatTex, curSpecTex, giFlagsTex, tileMaskTex, useTileMask);
+#endif
+#endif
         float3 tmSpec  = tonemap_fwd(curSpec, tonemapScale);
 
         if (blendFactor > 0.0f)
@@ -522,7 +597,13 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float4 gSpecB = prevSpecTex.GatherBlue(s1, gatherUV);
             float3 prevSpec = weighted_gather_rgb(reprojW, gSpecR, gSpecG, gSpecB) * prevExp;
             float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
-            tmSpec = lerp(tmSpec, tmPrevSpec, (blendFactor * specHistFactor) * viewAlign);
+            float specBlend = (blendFactor * specHistFactor) * viewAlign;
+#if defined(JAXE_MOTION_DENOISE) && defined(JAXE_SHADE_DENOISE)
+            [branch] if (recoveredRoad)
+                specBlend = specular_trail_weight(specBlend, rawSpec, curSpec, prevSpec,
+                    pix, expCur.x, curSpecTex, giFlagsTex);
+#endif
+            tmSpec = lerp(tmSpec, tmPrevSpec, specBlend);
         }
 
         float3 specFinal = tonemap_inv(tmSpec, tonemapScale) * expCur.y;
