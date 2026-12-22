@@ -167,8 +167,7 @@ pub fn bc1(source: &[u8], out: &mut [u8], tables: &jaxe_formats::bcpack::Tables)
         crate::work::BC1_SIZE.fetch_add(1, Ordering::Relaxed);
         return false;
     }
-    let policy = std::env::var("JAXE_GPU_BCPACK");
-    if policy.as_deref() == Ok("0")
+    if !jaxe_core::config::frame_feature("JAXE_GPU_BCPACK")
         || std::env::var("JAXE_BCPACK_SCALAR").as_deref() == Ok("1")
     {
         crate::work::BC1_OFF.fetch_add(1, Ordering::Relaxed);
@@ -187,9 +186,7 @@ pub fn bc1(source: &[u8], out: &mut [u8], tables: &jaxe_formats::bcpack::Tables)
         return false;
     }
     use jaxe_formats::bcpack::{bc1_gpu_records, Bc1Fallback};
-    let (input, checkpoints) = match bc1_gpu_records(
-        source, out.len() / 8, tables, policy.as_deref() == Ok("1"),
-    ) {
+    let (input, checkpoints) = match bc1_gpu_records(source, out.len() / 8, tables, true) {
         Ok(records) => records,
         Err(Bc1Fallback::Invalid) => {
             crate::work::BC1_INPUT.fetch_add(1, Ordering::Relaxed);
