@@ -1,4 +1,4 @@
-"""Check optimized replacement DXIL for record reads on the status path."""
+"""Check optimized replacement DXIL for ray input and committed-hit guards."""
 
 import argparse
 import re
@@ -16,6 +16,30 @@ PROGRAMS = (
 QUERY = re.compile(
     r"@dx\.op\.rayQuery_State\w+\.\w+\(i32 \d+, i32 (%\d+).*?; RayQuery_Committed(\w+)\("
 )
+BINNING = "6d7fe7745ab9c6d8.compute.dxil"
+
+
+def check_binning(assembly, guarded):
+    """Check the inputs DXC actually passes to each inline query in this shader."""
+    traces = list(re.finditer(r"call void @dx\.op\.rayQuery_TraceRayInline\((.*?)\)", assembly))
+    if (len(traces) != 7
+            or assembly.count("RayQuery_Abort(") != 7
+            or assembly.count("RayQuery_CommittedStatus(") != 7):
+        raise ValueError("expected seven bounded ray queries with status checks")
+    check_kind = "IsFinite" if guarded else "IsNaN"
+    start = 0
+    for site, trace in enumerate(traces, 1):
+        # TMin is literal zero. TMax can be a constant or a register.
+        components = re.findall(r"float (%\d+)", trace[1])[:6]
+        before = assembly[start:trace.start()]
+        checked = re.findall(r"float (%\d+)\)\s*; " + check_kind + r"\(", before)
+        if len(components) != 6 or sorted(checked) != sorted(components):
+            raise ValueError(f"ray {site} missing {check_kind} on origin or direction")
+        if guarded:
+            compared = re.findall(r"fcmp (?:fast )?une float (%\d+), 0\.000000e\+00", before)
+            if not set(components[3:]).issubset(compared):
+                raise ValueError(f"ray {site} missing zero-direction check")
+        start = trace.end()
 
 
 def check(assembly):
@@ -47,9 +71,16 @@ def main():
     files = [f"{key}.compute.dxil" for key in PROGRAMS]
     files.extend(f"gather-verify/{key}.compute.dxil" for key in ("3592426e3e9142d8", "b58eb3ca6ee46427"))
     files.append("radeon-lighting/f22a76fcb967ee59.compute.dxil")
+    files.append(BINNING)
+    variants = sorted(args.folder.glob(f"ray-binning-guard/*/{BINNING}"))
+    if not variants:
+        raise SystemExit("missing guarded ray binning shader")
+    files.extend(path.relative_to(args.folder).as_posix() for path in variants)
     failures = []
     for name in files:
         asm = subprocess.check_output([args.dxc, "-dumpbin", args.folder / name], text=True)
+        if name.endswith(BINNING):
+            check_binning(asm, guarded=name != BINNING)
         total, bad = check(asm)
         print(f"{name}  {bad} of {total} reads in the status block")
         if bad:

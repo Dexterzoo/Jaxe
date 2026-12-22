@@ -284,6 +284,18 @@ fn lighting_variants(src: &Path, root: &Path) {
         }
         compile(dxc, src, &path, &to, "cs_6_6", flags).unwrap_or_else(|e| panic!("{e}"));
     };
+    // Pair this optional variant with the exact base DXIL. A custom shader
+    // dropped into the pack must never pick up an unrelated guard.
+    let binning = "6d7fe7745ab9c6d8";
+    let base = std::fs::read(root.join(format!("{binning}.compute.dxil"))).expect("ray binning DXIL");
+    let key = blake3::hash(&base).to_hex();
+    compile_variant(
+        &compiler,
+        "",
+        binning,
+        &root.join("ray-binning-guard").join(&key[..16]),
+        &["JAXE_RAY_BINNING_GUARD=1"],
+    );
     let temporal = "34fb51b8a0312e82";
     let motion = "JAXE_MOTION_DENOISE=1";
     let shade = "JAXE_SHADE_DENOISE=1";

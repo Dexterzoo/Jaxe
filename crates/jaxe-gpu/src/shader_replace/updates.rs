@@ -74,6 +74,8 @@ fn validate(root: &Path, bundle: &Path) -> Result<String> {
     files(root, Path::new(""), &mut list)?;
     let mut required = Vec::new();
     files(bundle, Path::new(""), &mut required)?;
+    // The guard is optional and its directory depends on the pack's own base DXIL.
+    required.retain(|file| !file.starts_with(super::RAY_BINNING_DIR));
     ensure!(
         !required.is_empty() && required.iter().all(|f| list.contains(f)),
         "pack incomplete for this installation"
