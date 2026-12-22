@@ -9646,7 +9646,10 @@ impl State {
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
             if let Some(((param, dword), signature)) = &parts {
-                for part in 0..crate::indirect::SPLIT {
+                let count = p.stages.first().map_or(crate::indirect::SPLIT, |stage| {
+                    crate::indirect::parts(&stage.shader.hash)
+                });
+                for part in 0..count {
                     list.list.SetComputeRoot32BitConstant(
                         *param,
                         part * crate::indirect::PART,
