@@ -419,7 +419,7 @@ trait Source: Send {
     fn rumbler(&self) -> Rumbler;
 }
 
-type Rumbler = Box<dyn FnMut(usize, u16, u16) + Send>;
+type Rumbler = Box<dyn FnMut(usize, u16, u16, [u16; 2]) + Send>;
 
 fn fallback(keys: &[KeyState]) -> PadState {
     if mouse::mnk_enabled() {
@@ -557,7 +557,7 @@ mod joined_tests {
 
     #[test]
     fn vibration_follows_the_first_connected_slot_and_stops_the_old_one() {
-        static SENT: Mutex<Vec<(usize, u16, u16)>> = Mutex::new(Vec::new());
+        static SENT: Mutex<Vec<(usize, u16, u16, [u16; 2])>> = Mutex::new(Vec::new());
         struct Host;
         impl Source for Host {
             fn playstation(&self, _: usize) -> bool {
@@ -570,26 +570,36 @@ mod joined_tests {
                 Vec::new()
             }
             fn rumbler(&self) -> Rumbler {
-                Box::new(|slot, low, high| lock(&SENT).push((slot, low, high)))
+                Box::new(|slot, low, high, triggers| {
+                    lock(&SENT).push((slot, low, high, triggers))
+                })
             }
         }
         let hub = Hub::new(Box::new(Host));
         let pad = Some(PadState::default());
         hub.route_rumble(&[None, None, pad, None]);
         let old = hub.active_motors().unwrap();
-        old.store(RUMBLE_SET | 1 << 16 | 2, Ordering::Relaxed);
+        old.store(packed(1, 2, [10, 20]), Ordering::Relaxed);
         hub.rumble();
         hub.route_rumble(&[pad, None, pad, None]);
         // Simulate an in-flight write that arrives after the automatic stop.
-        old.store(RUMBLE_SET | 3, Ordering::Relaxed);
+        old.store(packed(0, 3, [30, 40]), Ordering::Relaxed);
         hub.active_motors()
             .unwrap()
-            .store(RUMBLE_SET | 4, Ordering::Relaxed);
+            .store(packed(0, 4, [0; 2]), Ordering::Relaxed);
         hub.rumble();
         hub.route_rumble(&[None; PADS]);
         assert!(hub.active_motors().is_none());
         hub.rumble();
-        assert_eq!(*lock(&SENT), [(2, 1, 2), (0, 0, 4), (2, 0, 0), (0, 0, 0)]);
+        assert_eq!(
+            *lock(&SENT),
+            [
+                (2, 1, 2, [10, 20]),
+                (0, 0, 4, [0; 2]),
+                (2, 0, 0, [0; 2]),
+                (0, 0, 0, [0; 2]),
+            ]
+        );
     }
 }
 
@@ -1164,8 +1174,7 @@ pub struct Hub {
     /// Physical recipient of the joined gamepad's feedback. PADS means none.
     rumble_slot: AtomicUsize,
     /// The motor levels the title asked for last on each pad and the rumble
-    /// thread has not set yet: [`RUMBLE_SET`], the low motor's level << 16,
-    /// the high's.
+    /// thread has not set yet, including both triggers (see [`packed`]).
     rumble: [AtomicU64; PADS],
     state: Mutex<State>,
     /// A device callback returned.
@@ -1272,7 +1281,8 @@ impl Hub {
                 } else {
                     0
                 };
-                (lock(&self.rumbler))(slot, (wanted >> 16) as u16, wanted as u16);
+                let (low, high, triggers) = unpacked(wanted);
+                (lock(&self.rumbler))(slot, low, high, triggers);
             }
         }
     }
@@ -1948,8 +1958,9 @@ extern "system" fn device_status(this: *const Device) -> u32 {
         0
     }
 }
-// shortcut: trigger motors are dropped. XInput has none; SDL drives them
-// (`SDL_RumbleGamepadTriggers`) on pads that have them, and is not asked to.
+// The triggers' own motors: SDL drives them on the pads that have them
+// (`SDL_RumbleGamepadTriggers`: Xbox One and Series). XInput has no call for
+// them. Off with `JAXE_TRIGGER_RUMBLE=0`. By DexterZoo.
 // The title sends trigger levels in slot 0x50.
 extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // SAFETY: one of our devices.
@@ -1972,23 +1983,85 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // this from its input update; the host's call can block, and under the
     // source's lock it held up the readings as well.
     let asked = Instant::now();
-    let wanted = RUMBLE_SET | u64::from(speed(low)) << 16 | u64::from(speed(high));
+    let triggers = if trigger_rumble() {
+        [speed(left_trigger), speed(right_trigger)]
+    } else {
+        [0; 2]
+    };
+    let wanted = packed(speed(low), speed(high), triggers);
     if let Some(motors) = device.hub().active_motors() {
         motors.store(wanted, Ordering::Relaxed);
     }
     stats::rumble(asked.elapsed());
 }
 
-const RUMBLE_SET: u64 = 1 << 32;
+/// Levels are asked for (the other bits: [`packed`]).
+const RUMBLE_SET: u64 = 1 << 63;
+
+/// A pad's levels as one word, so the newest replaces the last whole: the
+/// high motor's in the low 16 bits, the low motor's above it, then the two
+/// triggers' in 15 bits each.
+fn packed(low: u16, high: u16, triggers: [u16; 2]) -> u64 {
+    RUMBLE_SET
+        | u64::from(high)
+        | u64::from(low) << 16
+        | u64::from(triggers[0] >> 1) << 32
+        | u64::from(triggers[1] >> 1) << 47
+}
+
+fn unpacked(word: u64) -> (u16, u16, [u16; 2]) {
+    let trigger = |at: u32| {
+        let level = (word >> at & 0x7FFF) as u16;
+        // (full stays full)
+        level << 1 | level >> 14
+    };
+    ((word >> 16) as u16, word as u16, [trigger(32), trigger(47)])
+}
+
+/// `JAXE_TRIGGER_RUMBLE`, on unless `0` or `off`.
+fn trigger_rumble() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("JAXE_TRIGGER_RUMBLE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off"))
+    })
+}
+
+#[cfg(test)]
+mod trigger_rumble_tests {
+    use super::{RUMBLE_SET, packed, unpacked};
+
+    #[test]
+    fn the_levels_come_back_and_none_is_mistaken_for_another() {
+        for (low, high, triggers) in [
+            (0, 0, [0, 0]),
+            (u16::MAX, 0, [0, 0]),
+            (0, u16::MAX, [0, 0]),
+            (0, 0, [u16::MAX, 0]),
+            (0, 0, [0, u16::MAX]),
+            (1, 2, [u16::MAX, u16::MAX]),
+        ] {
+            let word = packed(low, high, triggers);
+            assert_ne!(word & RUMBLE_SET, 0);
+            assert_eq!(unpacked(word), (low, high, triggers));
+        }
+        let (_, _, [left, right]) = unpacked(packed(0, 0, [30_000, 12_345]));
+        assert!(left.abs_diff(30_000) <= 1 && right.abs_diff(12_345) <= 1);
+    }
+}
 
 /// F10 > Pad's vibration test: half a second on the first pad at the strength picked, then still.
 pub fn test_rumble() {
-    let hub: &'static Hub = *HUB;
+    test_rumble_on(*HUB);
+}
+
+fn test_rumble_on(hub: &'static Hub) {
     let Some(motors) = hub.active_motors() else {
         return;
     };
-    let speed = u64::from((padcfg::scaled(0.6).clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16);
-    motors.store(RUMBLE_SET | speed << 16 | speed, Ordering::Relaxed);
+    let speed = (padcfg::scaled(0.6).clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
+    let triggers = if trigger_rumble() { [speed; 2] } else { [0; 2] };
+    motors.store(packed(speed, speed, triggers), Ordering::Relaxed);
     let _ = std::thread::Builder::new()
         .name("gameinput: rumble test".to_owned())
         .spawn(move || {
@@ -2297,7 +2370,7 @@ mod host {
         }
 
         fn rumbler(&self) -> Rumbler {
-            Box::new(|slot, low, high| {
+            Box::new(|slot, low, high, _| {
                 let ps_id = PS_SLOT_IDS[slot].load(Ordering::Relaxed);
                 if ps_id != u64::MAX {
                     super::playstation::rumble(ps_id, low, high);

@@ -50,13 +50,14 @@ const EFFECT_ROWS: usize = 2;
 
 mod quick;
 pub const QUICK: u32 = 0x400;
-const PAGE_COUNT: usize = 6;
+const PAGE_COUNT: usize = 7;
 const TAB_QUICK: usize = 5;
 const TAB_PICTURE: usize = 0;
 const TAB_CONTROLS: usize = 1;
 const TAB_UNTESTED: usize = 2;
 const TAB_HUD: usize = 3;
 const TAB_PAD: usize = 4;
+const TAB_GAME: usize = 6;
 /// The pages' names in the title row, as translation keys.
 const TAB_NAMES: [&str; PAGE_COUNT] = [
     "menu.tab.picture",
@@ -65,6 +66,7 @@ const TAB_NAMES: [&str; PAGE_COUNT] = [
     "menu.tab.hud",
     "menu.tab.pad",
     "quick.tab",
+    "menu.tab.game",
 ];
 
 /// Rows of the `HUD` tab: the F1 panel's state, each of its parts, and all of them back on.
@@ -173,11 +175,12 @@ pub(super) struct Menu {
     note: Option<String>,
 }
 
-/// The options of a settings page (`TAB_PICTURE` or `TAB_UNTESTED`), by index.
+/// The options of a settings page (`TAB_PICTURE`, `TAB_UNTESTED` or `TAB_GAME`), by index.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     let target = match page {
         TAB_PICTURE => Page::Picture,
         TAB_UNTESTED => Page::Untested,
+        TAB_GAME => Page::Game,
         _ => return Vec::new(),
     };
     (0..s.opts.len())
@@ -476,7 +479,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     // The frame rate, the card's memory and the shaders on the settings pages, once a second.
     if s.menu.open
         && s.menu.rebind.is_none()
-        && matches!(s.menu.page, TAB_PICTURE | TAB_UNTESTED)
+        && matches!(s.menu.page, TAB_PICTURE | TAB_UNTESTED | TAB_GAME)
         && refresh_live()
     {
         show(s);
@@ -1480,9 +1483,12 @@ fn title_row(page: usize) -> Row {
     // whatever the language's words.
     let width = |text: &str| jaxe_core::i18n::display_width(text) as u16;
     let total: u16 = names.iter().map(|t| width(t) + 3).sum();
-    if total + width(heading) + 4 > COLUMNS {
+    // All tabs are widened by laid_out. Reserve room for the FPS counter
+    // and keep the same title height even when the translation needs paging.
+    const FPS_COLUMNS: u16 = 12;
+    if total + width(heading) + 4 > SETTINGS_COLUMNS - FPS_COLUMNS {
         return row(
-            Band::Plain,
+            Band::Title,
             vec![
                 span(1, heading, Tone::Heading),
                 span(
@@ -2146,6 +2152,7 @@ fn settings_panel(s: &State) -> Panel {
     }
     let about_page = match page {
         TAB_PICTURE => "Read in the title's code.",
+        TAB_GAME => "The game's own options.",
         _ => "Read by the title; their effect on this host is not known.",
     };
     let room = list_rows.len();
@@ -3010,8 +3017,10 @@ mod reflection_tests {
             opts: jaxe_game::settings::SETTINGS
                 .iter()
                 .filter(|d| {
-                    matches!(d.key, "reflection_quality" | "global_illumination_quality")
-                        || d.target == Target::FullSizeReflections
+                    matches!(
+                        d.key,
+                        "reflection_quality" | "global_illumination_quality" | "game_player_vitals"
+                    ) || d.target == Target::FullSizeReflections
                 })
                 .map(|def| Opt {
                     def,
@@ -3047,7 +3056,11 @@ mod reflection_tests {
         act_on(&mut s, CONFIRM);
         assert_eq!(s.opts[p].wanted, Some(0));
         act_on(&mut s, NEXT_PAGE);
+        assert_eq!(s.menu.page, TAB_GAME);
+        act_on(&mut s, NEXT_PAGE);
         assert_eq!(s.menu.page, TAB_PICTURE);
+        act_on(&mut s, PREV_PAGE);
+        assert_eq!(s.menu.page, TAB_GAME);
         act_on(&mut s, PREV_PAGE);
         assert_eq!(s.menu.page, TAB_QUICK);
         std::fs::remove_dir_all(dir).unwrap();
@@ -3676,7 +3689,7 @@ mod layout_tests {
     fn every_page_is_laid_out_at_the_same_size() {
         let mut s = every_setting("size");
         let mut pages = Vec::new();
-        for page in [TAB_PICTURE, TAB_UNTESTED] {
+        for page in [TAB_PICTURE, TAB_UNTESTED, TAB_GAME] {
             s.menu.page = page;
             pages.push(settings_panel(&s));
         }
@@ -3699,6 +3712,89 @@ mod layout_tests {
             // The hints stay the last row, under the room added.
             assert!(page.rows.last().unwrap().spans.iter().any(|s| s.tone == Tone::Key));
         }
+    }
+
+    #[test]
+    fn every_tab_keeps_the_title_band_and_space_for_fps() {
+        for page in 0..PAGE_COUNT {
+            let title = title_row(page);
+            assert!(title.band == Band::Title);
+            for item in &title.spans {
+                let end = usize::from(item.column) + jaxe_core::i18n::display_width(&item.text);
+                assert!(end <= usize::from(SETTINGS_COLUMNS) - 12, "tab {page}");
+            }
+        }
+    }
+
+    #[test]
+    fn game_tab_is_reachable_in_both_directions_and_search_resets_only_game_rows() {
+        let mut s = every_setting("game-search");
+        for step in 1..=PAGE_COUNT {
+            act_on(&mut s, NEXT_PAGE);
+            assert_eq!(s.menu.page, step % PAGE_COUNT);
+        }
+        for step in 1..=PAGE_COUNT {
+            act_on(&mut s, PREV_PAGE);
+            assert_eq!(s.menu.page, PAGE_COUNT - step);
+        }
+        let find = |key| s.opts.iter().position(|o| o.def.key == key).unwrap();
+        let music = find("game_volume_music");
+        let traffic = find("game_vehicle_density");
+        let graphics = find("fsr_quality");
+        let key = |s: &mut State, keys: &[u8]| {
+            assert!(shortcuts::handle(s, keys));
+            shortcuts::handle(s, &[]);
+        };
+        key(&mut s, &[0x11, b'F']);
+        for k in b"MUSIC" {
+            key(&mut s, &[*k]);
+        }
+        key(&mut s, &[0x72]); // F3
+        key(&mut s, &[13]);
+        assert_eq!(s.menu.page, TAB_GAME);
+        assert_eq!(on_page(&s, TAB_GAME)[s.menu.cursor[TAB_GAME]], music);
+        change(&mut s, graphics, Some(2));
+        change(&mut s, music, Some(0));
+        s.live = true;
+        change(&mut s, traffic, Some(1));
+        assert_eq!(s.opts[traffic].queued, None);
+        s.live = false;
+        key(&mut s, &[0x11, 8]);
+        key(&mut s, &[13]);
+        assert_eq!(s.opts[music].wanted, None);
+        assert_eq!(s.opts[traffic].wanted, None);
+        assert_eq!(s.opts[graphics].wanted, Some(2));
+        std::fs::remove_file(s.path).unwrap();
+    }
+
+    #[test]
+    fn game_tab_delete_keeps_the_untested_graphics_choice() {
+        let mut s = every_setting("game-delete");
+        let fsr = s
+            .opts
+            .iter()
+            .position(|o| o.def.key == "fsr_quality")
+            .unwrap();
+        let aim = s
+            .opts
+            .iter()
+            .position(|o| o.def.key == "game_aim_assist")
+            .unwrap();
+        change(&mut s, fsr, Some(4));
+        change(&mut s, aim, Some(3));
+        s.menu.page = TAB_GAME;
+        s.menu.cursor[TAB_GAME] = on_page(&s, TAB_GAME)
+            .iter()
+            .position(|&i| i == aim)
+            .unwrap();
+        assert!(shortcuts::handle(&mut s, &[0x2e]));
+        assert_eq!(s.opts[aim].wanted, None);
+        assert_eq!(s.opts[fsr].wanted, Some(4));
+        let saved = std::fs::read_to_string(&s.path).unwrap();
+        let (graphics, game) = saved.split_once("[game]").unwrap();
+        assert!(graphics.contains("fsr_quality = 4"));
+        assert!(game.contains("game_aim_assist = default"));
+        std::fs::remove_file(s.path).unwrap();
     }
 
     #[test]

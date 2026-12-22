@@ -73,7 +73,7 @@ impl Source for SteamInput {
     // ISteamInput's high-level Rust binding does not currently expose its
     // vibration methods. Do not send vibration to a different XInput device.
     fn rumbler(&self) -> Rumbler {
-        Box::new(|_, _, _| {})
+        Box::new(|_, _, _, _| {})
     }
 }
 
