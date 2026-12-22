@@ -303,9 +303,297 @@ fn navi2x(vendor: u32, device: u32) -> bool {
 pub(crate) fn adapter(vendor: u32, device: u32) {
     let enabled = navi2x(vendor, device) && std::env::var("JAXE_RDNA2_RT_GUARD").as_deref() != Ok("0");
     RDNA2_GUARD.store(enabled, Ordering::Relaxed);
+    let radeon = radeon_builds(vendor, std::env::var("JAXE_RT_FULL_TLAS").ok().as_deref());
+    RADEON_BUILDS.store(radeon, Ordering::Relaxed);
+    if radeon {
+        tracing::info!("Radeon ray tracing: rebuild top levels and check bottom-level refits");
+    }
     if enabled {
         tracing::info!("RDNA2 ray tracing: order position copies, group up to four builds and stage sizes locally");
     }
+}
+
+// Adapted from skuza-oss/vodka v0.9.0, larp-gpu/rt.rs (#1160, larp #5464,
+// iceboerg00 and VGLALALA, GPL-3.0-or-later). Independent of the Navi 2x batch guard.
+static RADEON_BUILDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const PERFORM_UPDATE: u32 = 0x20;
+const ALLOW_UPDATE: u32 = 1;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct BuildLayout {
+    flags: u32,
+    geometry: u64,
+}
+
+fn can_refit(
+    radeon: bool,
+    top: bool,
+    layout: BuildLayout,
+    prior_top: bool,
+    prior: BuildLayout,
+) -> bool {
+    // Radeon needs compaction to match in both directions. Compare the
+    // effective full-build flags, including any fast-trace override.
+    prior_top == top && prior.flags & ALLOW_UPDATE != 0 && (!radeon || (!top && layout == prior))
+}
+
+fn update_scratch(full_tlas: bool, full: u64, update: u64) -> u64 {
+    if full_tlas { update.max(full) } else { update }
+}
+
+fn private_scratch(full_tlas: bool, gpu: u64, range: u64, need: u64) -> bool {
+    full_tlas && gpu != 0 && gpu.is_multiple_of(256) && range < need
+}
+
+fn build_flags(full_tlas: bool, flags: u32) -> u32 {
+    if full_tlas {
+        flags & !PERFORM_UPDATE
+    } else {
+        flags
+    }
+}
+
+/// Stable signature of an RT structure's geometry/instance layout for validating in-place
+/// `PERFORM_UPDATE` compatibility (larp #5464).
+fn geom_signature(top: bool, count: u32, geometries: &[D3D12_RAYTRACING_GEOMETRY_DESC]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    top.hash(&mut h);
+    count.hash(&mut h);
+    if !top {
+        geometries.len().hash(&mut h);
+        for d in geometries {
+            d.Type.0.hash(&mut h);
+            d.Flags.0.hash(&mut h);
+            if d.Type == D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES {
+                // SAFETY: `d.Type` is `D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES`.
+                let t = unsafe { d.Anonymous.Triangles };
+                t.VertexFormat.0.hash(&mut h);
+                t.VertexCount.hash(&mut h);
+                t.VertexBuffer.StrideInBytes.hash(&mut h);
+                t.IndexFormat.0.hash(&mut h);
+                t.IndexCount.hash(&mut h);
+                (t.Transform3x4 != 0).hash(&mut h);
+            } else if d.Type == D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS {
+                // SAFETY: `d.Type` is `D3D12_RAYTRACING_GEOMETRY_TYPE_PROCEDURAL_PRIMITIVE_AABBS`.
+                let a = unsafe { d.Anonymous.AABBs };
+                a.AABBCount.hash(&mut h);
+                a.AABBs.StrideInBytes.hash(&mut h);
+            }
+        }
+    }
+    h.finish()
+}
+
+#[cfg(test)]
+mod radeon_build_tests {
+    use super::*;
+
+    #[test]
+    fn only_radeon_defaults_to_rebuilds_and_zero_opts_out() {
+        for setting in [None, Some("auto"), Some("1")] {
+            assert!(radeon_builds(0x1002, setting));
+            assert!(!radeon_builds(0x10de, setting));
+            assert!(!radeon_builds(0x8086, setting));
+            assert!(!radeon_builds(0, setting));
+        }
+        assert!(!radeon_builds(0x1002, Some(" 0 ")));
+    }
+
+    #[test]
+    fn only_compatible_bottom_levels_refit_under_the_radeon_policy() {
+        let base = BuildLayout {
+            flags: 7,
+            geometry: 3,
+        };
+        assert!(!can_refit(true, true, base, true, base));
+        assert!(can_refit(false, true, base, true, base));
+        assert!(can_refit(true, false, base, false, base));
+        assert!(!can_refit(true, false, base, true, base));
+        for other in [
+            BuildLayout { flags: 6, ..base },
+            BuildLayout { flags: 5, ..base },
+            BuildLayout { flags: 11, ..base },
+            BuildLayout {
+                geometry: 4,
+                ..base
+            },
+        ] {
+            assert!(!can_refit(true, false, base, false, other));
+            assert!(!can_refit(true, false, other, false, base));
+        }
+    }
+
+    #[test]
+    fn geometry_checks_layout_but_accepts_relocated_buffers_and_transforms() {
+        let make_tri = |vcount, icount, ifmt, transform, flags| D3D12_RAYTRACING_GEOMETRY_DESC {
+            Type: D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+            Flags: flags,
+            Anonymous: D3D12_RAYTRACING_GEOMETRY_DESC_0 {
+                Triangles: D3D12_RAYTRACING_GEOMETRY_TRIANGLES_DESC {
+                    Transform3x4: transform,
+                    IndexFormat: ifmt,
+                    VertexFormat: DXGI_FORMAT_R32G32B32_FLOAT,
+                    IndexCount: icount,
+                    VertexCount: vcount,
+                    IndexBuffer: 0,
+                    VertexBuffer: Default::default(),
+                },
+            },
+        };
+
+        let base_geom = [make_tri(
+            100,
+            300,
+            DXGI_FORMAT_R16_UINT,
+            0,
+            D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        )];
+        let sig_base = geom_signature(false, 1, &base_geom);
+        let diff_vcount = [make_tri(
+            101,
+            300,
+            DXGI_FORMAT_R16_UINT,
+            0,
+            D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        )];
+        let diff_icount = [make_tri(
+            100,
+            303,
+            DXGI_FORMAT_R16_UINT,
+            0,
+            D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        )];
+        let diff_ifmt = [make_tri(
+            100,
+            300,
+            DXGI_FORMAT_R32_UINT,
+            0,
+            D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        )];
+        let diff_xform = [make_tri(
+            100,
+            300,
+            DXGI_FORMAT_R16_UINT,
+            0x1000,
+            D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        )];
+        let uploaded = [make_tri(
+            100,
+            300,
+            DXGI_FORMAT_R16_UINT,
+            0x8000,
+            D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        )];
+        assert_eq!(
+            geom_signature(false, 1, &diff_xform),
+            geom_signature(false, 1, &uploaded)
+        );
+        let diff_gflag = [make_tri(
+            100,
+            300,
+            DXGI_FORMAT_R16_UINT,
+            0,
+            D3D12_RAYTRACING_GEOMETRY_FLAG_NONE,
+        )];
+        for alt in [
+            &diff_vcount,
+            &diff_icount,
+            &diff_ifmt,
+            &diff_xform,
+            &diff_gflag,
+        ] {
+            assert_ne!(sig_base, geom_signature(false, 1, alt));
+        }
+
+        let mut moved = base_geom;
+        moved[0].Anonymous.Triangles.VertexBuffer.StartAddress = 0x1000;
+        assert_eq!(sig_base, geom_signature(false, 1, &moved));
+        moved[0].Anonymous.Triangles.VertexBuffer.StrideInBytes = 16;
+        assert_ne!(sig_base, geom_signature(false, 1, &moved));
+        assert_ne!(sig_base, geom_signature(false, 2, &[base_geom[0]; 2]));
+    }
+
+    #[test]
+    #[ignore = "requires a Radeon DXR 1.1 device with the default build policy"]
+    fn radeon_records_a_full_tlas_over_an_existing_source_with_short_scratch() {
+        let host = host().unwrap();
+        assert!(RADEON_BUILDS.load(Ordering::Relaxed));
+        let ready = make_ready().unwrap();
+        let inputs = BuildInputs {
+            flags: ALLOW_UPDATE,
+            ..Default::default()
+        };
+        let mut first = job(1, (&raw const inputs) as u64).unwrap();
+        size_job(&ready, &mut first);
+        let full = first.info.ResultDataMaxSizeInBytes;
+        let need = first.info.ScratchDataSizeInBytes;
+        assert!(full > 0);
+        let block = buffer(
+            full,
+            D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+            "test TLAS",
+        )
+        .unwrap();
+        let scratch = buffer(
+            need.max(256),
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+            "test scratch",
+        )
+        .unwrap();
+        // SAFETY: both resources remain live through both submissions.
+        let (dest, at) = unsafe { (block.GetGPUVirtualAddress(), scratch.GetGPUVirtualAddress()) };
+        let submit = |mut build: Job, range| {
+            build.dest = dest;
+            build.block = Some(block.clone());
+            build.scratch = Some((at, range));
+            let list = host.new_list().unwrap();
+            list.note_gpu_work();
+            record_jobs(&ready, &list, vec![build], false);
+            list.close();
+            host.execute(&[&list]);
+            // SAFETY: status query on the device that owns the command list.
+            unsafe { ready.device.GetDeviceRemovedReason() }.unwrap();
+            let m = map();
+            let stored = m.as_ref().unwrap().get(&dest).unwrap();
+            assert!(stored.top && stored.layout.flags & ALLOW_UPDATE != 0);
+            assert_eq!(stored.size, full);
+        };
+        submit(first, need.max(256));
+        let update = BuildInputs {
+            flags: ALLOW_UPDATE | PERFORM_UPDATE,
+            ..inputs
+        };
+        let mut next = job(dest, (&raw const update) as u64).unwrap();
+        assert_ne!(next.flags & PERFORM_UPDATE, 0);
+        size_job(&ready, &mut next);
+        assert_eq!(next.flags & PERFORM_UPDATE, 0);
+        assert_eq!(next.info.ResultDataMaxSizeInBytes, full);
+        submit(next, need.saturating_sub(1));
+        if need != 0 {
+            assert!(SCRATCH_MOST.load(Ordering::Relaxed) >= need);
+        }
+        gone(map().as_mut().unwrap(), dest);
+        println!("TLAS result {full} bytes, full scratch {need} bytes");
+    }
+
+    #[test]
+    fn full_tlas_reserves_enough_scratch_and_only_replaces_short_valid_ranges() {
+        assert_eq!(build_flags(true, 0x27), 7);
+        assert_eq!(build_flags(false, 0x27), 0x27);
+        assert_eq!(update_scratch(true, 512, 256), 512);
+        assert_eq!(update_scratch(true, 256, 512), 512);
+        assert_eq!(update_scratch(false, 512, 256), 256);
+        assert!(private_scratch(true, 0x100, 256, 512));
+        assert!(!private_scratch(true, 0x100, 512, 512));
+        assert!(!private_scratch(false, 0x100, 256, 512));
+        assert!(!private_scratch(true, 0, 256, 512));
+        assert!(!private_scratch(true, 0x101, 256, 512));
+    }
+}
+
+fn radeon_builds(vendor: u32, setting: Option<&str>) -> bool {
+    vendor == 0x1002 && setting.map(str::trim) != Some("0")
 }
 
 fn batch_full(guard: bool, builds: usize) -> bool {
@@ -971,8 +1259,8 @@ struct Structure {
     /// names it. `None` in a slab or a block made whole.
     span: Option<Arc<Span>>,
     top: bool,
-    /// Built with `ALLOW_UPDATE`.
-    updatable: bool,
+    /// Full build layout retained through clones and compaction.
+    layout: BuildLayout,
     /// A top level: the bottom levels alive when it was built (what its instances may name).
     holds: Option<Arc<Holds>>,
     /// A bottom level's copy of its positions, a top level's instance
@@ -2464,6 +2752,7 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
 
 /// One structure of a call, as the host builds it.
 struct Job {
+    layout: BuildLayout,
     dest: u64,
     top: bool,
     flags: u32,
@@ -2495,7 +2784,8 @@ struct Job {
     /// taken for ([`placed`]).
     span: Option<(Arc<Span>, u64)>,
     /// A build's: its range of the title's scratch buffer, the host address and the bytes
-    /// ([`title_scratch`]). `None` for a rehydrate's: the title gives a rehydrate no scratch,
+    /// ([`title_scratch`]). A short Radeon TLAS range falls back to private scratch.
+    /// `None` for a rehydrate: the title gives a rehydrate no scratch,
     /// and the layer's own is used.
     scratch: Option<(u64, u64)>,
     /// Where the title asks for the structure's compacted size (its post-build
@@ -2527,6 +2817,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
         .map(|i| read::<u64>(descs as u64 + i * 80 + 0x28).unwrap_or(0))
         .collect();
     let mut jobs = Vec::new();
+    let radeon = RADEON_BUILDS.load(Ordering::Relaxed);
     for i in 0..count {
         let d = descs as u64 + i * 80;
         let Some(dest) = read::<u64>(d).filter(|&a| a != 0) else {
@@ -2541,20 +2832,20 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             // input"), not a full build's: the title updates a compacted structure in the range
             // it allocated at the compacted size. An update with no structure to update is made
             // a full build ([`record_jobs`]) and needs a full build's.
-            let standing = (job.flags & 0x20 != 0)
+            let standing = (job.flags & PERFORM_UPDATE != 0)
                 .then(|| {
                     map()
                         .as_ref()
                         .and_then(|m| m.get(&dest))
-                        .filter(|s| s.top == job.top && s.updatable)
+                        .filter(|s| can_refit(radeon, job.top, job.layout, s.top, s.layout))
                         .map(|s| s.size)
                 })
                 .flatten();
             let (need, what) = match standing {
                 Some(size) => (size, "an update"),
-                None if job.flags & 0x20 != 0 => (
+                None if job.flags & PERFORM_UPDATE != 0 => (
                     job.info.ResultDataMaxSizeInBytes,
-                    "an update with no structure, a full build",
+                    "an update with no compatible source, a full build",
                 ),
                 None => (job.info.ResultDataMaxSizeInBytes, "a build"),
             };
@@ -2614,7 +2905,7 @@ fn title_scratch(dest: u64, at: u64, all: &[u64]) -> Option<(u64, u64)> {
     let gpu = copy.gpu(at);
     // D3D12 wants a build's scratch on 256 bytes; the title's are (its cursor steps by 256 from
     // its buffer's start), so the host's are when the copy begins where the title's buffer does.
-    if !gpu.is_multiple_of(256) {
+    if gpu == 0 || !gpu.is_multiple_of(256) {
         return refuse(C_SCRATCH_UNALIGNED);
     }
     COPIES.with(|c| c.borrow_mut().push((copy, at, range)));
@@ -2731,7 +3022,7 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
                 crate::frame_work::note(crate::frame_work::Rehydrate);
                 continue;
             }
-            job.flags &= !0x20;
+            job.flags &= !PERFORM_UPDATE;
             size_job(ready, &mut job);
             #[cfg(feature = "diagnostics")]
             leaf_flags(&job, d, cpu as u64, i);
@@ -2814,10 +3105,10 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         // update needs while ALLOW_UPDATE is set, and an update's output needs its input's
         // bytes: the title updates it in place, in the range of the compacted size) and is not
         // compacted again; a clone keeps the source's flags and compacted size.
-        let (updatable, compactable, compacted, updated) = match compact {
-            Some(_) => (from.updatable, false, None, None),
+        let (layout, compactable, compacted, updated) = match compact {
+            Some(_) => (from.layout, false, None, None),
             None => (
-                from.updatable,
+                from.layout,
                 from.compactable,
                 from.compacted.clone(),
                 from.updated.clone(),
@@ -2906,7 +3197,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 lease: None,
                 span,
                 top,
-                updatable,
+                layout,
                 holds,
                 range,
                 ranges,
@@ -2962,6 +3253,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         Err(r) => return refuse(r),
     };
     let mut job = Job {
+        layout: BuildLayout::default(),
         dest,
         top,
         flags,
@@ -3047,6 +3339,10 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
 /// [`Job::info`]: the prebuild of the inputs the build will take, with the addresses the
 /// build sets later (transforms, decoded indices and positions, the instances) present.
 fn size_job(ready: &Ready, job: &mut Job) {
+    let radeon = RADEON_BUILDS.load(Ordering::Relaxed);
+    // Resolve TLAS updates before both placement and recording. A rebuild
+    // needs the full destination, even if a compacted source already exists.
+    job.flags = build_flags(radeon && job.top, job.flags);
     // SAFETY: a live buffer of ours; its address is only compared with null by the prebuild.
     let stand_in = unsafe { ready.empty.GetGPUVirtualAddress() };
     thread_local! {
@@ -3092,11 +3388,22 @@ fn size_job(ready: &Ready, job: &mut Job) {
             };
             let inputs = host_inputs(
                 job.top,
-                job.flags & !0x20,
+                job.flags & !PERFORM_UPDATE,
                 job.count,
                 &job.geometries,
                 instances,
             );
+            // The stand-ins above preserve presence of transforms and
+            // decoded inputs before the list allocates their final addresses.
+            let flags = inputs.Flags.0 as u32;
+            job.layout = BuildLayout {
+                flags,
+                geometry: if radeon && !job.top && flags & ALLOW_UPDATE != 0 {
+                    geom_signature(false, job.count, &job.geometries)
+                } else {
+                    0
+                },
+            };
             // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
             unsafe {
                 ready
@@ -3409,7 +3716,8 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
             }
         }
         let instances = if h.top && h.count > 0 { stand_in } else { 0 };
-        let inputs = host_inputs(h.top, h.flags, h.count, &geometries, instances);
+        let flags = build_flags(h.top && RADEON_BUILDS.load(Ordering::Relaxed), h.flags);
+        let inputs = host_inputs(h.top, flags, h.count, &geometries, instances);
         let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
         // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
         unsafe {
@@ -3441,7 +3749,12 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
             } else {
                 info.ScratchDataSizeInBytes
             };
-            Some([result, scratch, info.UpdateScratchDataSizeInBytes])
+            let update = update_scratch(
+                top && RADEON_BUILDS.load(Ordering::Relaxed),
+                scratch,
+                info.UpdateScratchDataSizeInBytes,
+            );
+            Some([result, scratch, update])
         }
         Err(r) => {
             r.zero();
@@ -4088,32 +4401,43 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 map().as_mut().and_then(|m| gone(m, job.dest));
                 continue;
             }
-            // The structure mapped there now (its level, whether it takes updates, its size,
-            // buffer and address, its range of a slab): the map is not locked over the host's
+            // The structure mapped there now (its level, update layout, size,
+            // buffer, address, slab range and compaction eligibility). The map is unlocked over the host's
             // calls below.
             let mapped = map().as_ref().and_then(|m| m.get(&job.dest)).map(|s| {
                 (
                     s.top,
-                    s.updatable,
+                    s.layout,
                     s.size,
                     s.resource.clone(),
                     s.gpu,
                     s.lease.clone(),
+                    s.compactable,
                 )
             });
+            let radeon = RADEON_BUILDS.load(Ordering::Relaxed);
             let mut flags = job.flags;
-            let update = flags & 0x20 != 0;
-            if update && !mapped.as_ref().is_some_and(|s| s.0 == job.top && s.1) {
+            let update = flags & PERFORM_UPDATE != 0;
+            if update
+                && !mapped.as_ref().is_some_and(|s| {
+                    can_refit(radeon, job.top, job.layout, s.0, s.1)
+                })
+            {
                 C[C_UPDATE_WITHOUT].fetch_add(1, Ordering::Relaxed);
-                flags &= !0x20;
+                flags &= !PERFORM_UPDATE;
             }
             // SAFETY: a live buffer.
             let instance_descs = instances.map_or(0, |t| unsafe { t.0.GetGPUVirtualAddress() });
             let inputs = host_inputs(job.top, flags, job.count, &job.geometries, instance_descs);
             crate::rtfast::built(job.top, flags); // `JAXE_RT_FAST_TRACE` (counts)
             let info = job.info;
-            let updating = flags & 0x20 != 0;
-            let compactable = flags & ALLOW_COMPACTION != 0;
+            let updating = flags & PERFORM_UPDATE != 0;
+            // A compacted copy can be updated, but must not be compacted again.
+            let compactable = if radeon && updating {
+                mapped.as_ref().is_some_and(|s| s.6)
+            } else {
+                flags & ALLOW_COMPACTION != 0
+            };
             // (buffer, address, the structure's range of a slab) it is built into. One the
             // title allocated: at its destination, in its block ([`placed`]), the console's
             // structure the same bytes; an update is in place there. A rehydrate's (a prebuilt
@@ -4161,7 +4485,11 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             } else {
                 info.ScratchDataSizeInBytes
             };
-            match job.scratch {
+            // Older reservations can still be sized for a refit. Use a
+            // distinct aligned slice of the list's private scratch for those.
+            match job.scratch.filter(|&(at, range)| {
+                !private_scratch(radeon && job.top, at, range, need)
+            }) {
                 // (an update the layer makes a full build needs the full build's scratch, more
                 // than the title gave it)
                 Some((_, range)) if need > range => {
@@ -4261,7 +4589,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     lease,
                     span,
                     top: job.top,
-                    updatable: flags & 0x1 != 0,
+                    layout: job.layout,
                     holds,
                     range,
                     ranges,
@@ -4301,10 +4629,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     builds.truncate(KEPT_BUILDS);
                 });
             } else {
-                let how = match (rehydrate, updating, job.flags & 0x20 != 0) {
+                let how = match (rehydrate, updating, job.flags & PERFORM_UPDATE != 0) {
                     (true, ..) => "rehydrated",
                     (_, true, _) => "updated",
-                    (_, false, true) => "built (an update without a structure)",
+                    (_, false, true) => "built (an update without a compatible source)",
                     _ => "built",
                 };
                 let geometries = job
@@ -6844,6 +7172,7 @@ mod hazard_tests {
 #[test]
 fn static_rehydrate_requires_same_inputs_and_immutable_recipe() {
     let make = || Job {
+        layout: BuildLayout::default(),
         dest: 123,
         top: false,
         flags: 0,
