@@ -81,6 +81,13 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
+    // A plain jump keeps the lanes known ([`crate::structure`]): only programs refused before change. (By DexterZoo.)
+    Kept {
+        path: "structure.rs",
+        ours: 0x745f2e7df43f3ceb,
+        upstream: include_str!("../key-sources/v2026.12.22.2/structure.rs.txt"),
+        upstream_fnv: 0xf00508108f8f8273,
+    },
     // Compute wave selection changes emitted DXIL. Use current lower.rs and lib.rs.
 ];
 

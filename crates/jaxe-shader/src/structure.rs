@@ -974,6 +974,8 @@ impl<'a> Lanes<'a> {
         }
         let mut execs: Vec<Vec<Option<Bool>>> =
             p.blocks.iter().map(|b| vec![None; b.insts.len()]).collect();
+        // Per block: EXEC at its end, where known.
+        let mut ends = vec![None; p.blocks.len()];
         for n in 0..self.order.len() {
             let b = self.order[n];
             let mut c = if n == 0 { Bool::TRUE } else { Bool::FALSE };
@@ -991,8 +993,15 @@ impl<'a> Lanes<'a> {
                     self.active.insert(phi.value);
                 }
             }
-            // EXEC where known in this block (read or written so far).
-            let mut now = None;
+            // EXEC where known in this block (read or written so far), or at the end of the
+            // one block that only goes on to this one: a jump in straight code (the wide
+            // render's rewrites put some there) changes no lane.
+            let mut now = match self.incoming[b][..] {
+                [(q, _)] if self.index[q] < n && matches!(p.blocks[q].exit, Exit::Jump(_)) => {
+                    ends[q]
+                }
+                _ => None,
+            };
             for (i, inst) in p.blocks[b].insts.iter().enumerate() {
                 if inst.read(Reg::S(EXEC)).is_some() {
                     let e = self.exec(inst);
@@ -1004,6 +1013,7 @@ impl<'a> Lanes<'a> {
                     now = self.masks.get(&k).or(self.other.get(&k)).copied();
                 }
             }
+            ends[b] = now;
             if let Exit::Branch { .. } = p.blocks[b].exit
                 && let Some(last) = p.blocks[b].insts.last()
             {
@@ -1869,5 +1879,32 @@ fn check_reducible(p: &Program, order: &[usize], index: &[usize]) -> Result<(), 
             what: "irreducible control flow",
         }),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether the mask `s_and_b32 s9` writes is one of [`Structured::active`].
+    fn mask_is_active(between: &[u32]) -> bool {
+        let mut words = vec![0x7D84_0003]; // v_cmp_eq_u32 vcc_lo, s3, v0
+        words.extend(between);
+        words.push(0x8709_6A6A); // s_and_b32 s9, vcc_lo, vcc_lo
+        words.push(0xBF81_0000); // s_endpgm
+        let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let p = crate::ir::build(&code, false, 1).expect("ir::build");
+        let st = structure(&p).expect("structure");
+        let mut insts = p.blocks.iter().flat_map(|b| &b.insts);
+        let and = insts.find(|i| i.name() == "s_and_b32").expect("the and");
+        st.active.contains(&and.write(Reg::S(9)).expect("its mask"))
+    }
+
+    #[test]
+    fn a_jump_in_straight_code_keeps_the_lanes_that_run() {
+        assert!(mask_is_active(&[]));
+        // s_branch to the next instruction: a block of its own, which reads no EXEC.
+        assert!(mask_is_active(&[0xBF82_0000]));
+        assert!(mask_is_active(&[0xBF82_0000, 0xBF82_0000]));
     }
 }
