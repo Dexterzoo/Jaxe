@@ -85,6 +85,29 @@ def fixture(root, mode="flat", *, cli=False, switch=False, runs=8):
 
 
 class ActivationTests(unittest.TestCase):
+    def test_partial_interval_and_exclusions_do_not_inflate_unexpected_skips(self):
+        def row(second, data):
+            return f"2026-01-01T00:00:{second:02d}.000Z  INFO jaxe_gpu::work: {data}"
+        skip = "pipeline skips in interval excluded=17 other=2 overflow_keys=0"
+        text = "\n".join([
+            row(0, "runtime activity groups=14"),
+            row(5, skip), row(5, "runtime activity groups=23"),
+            row(10, skip),
+            row(10, 'top skipped pipeline count=17 reason="refused" pipeline=abc exclusion="lamp"'),
+            row(10, "runtime activity groups=27"),
+            row(15, "runtime activity groups=27"), row(20, skip),
+        ])
+        result = gate.lap_activity(text, 1767225601000, 1767225616000)
+        self.assertEqual(result["skips"]["excluded"], 17)
+        self.assertEqual(result["skips"]["other"], 2)
+        self.assertEqual(result["skips"]["boundary_other"], 2)
+        self.assertEqual(result["skips"]["top_exclusions"], {"lamp": 17})
+        self.assertEqual(result["deltas"]["groups"], 4)
+        self.assertNotIn("lighting", result["deltas"])
+        self.assertIsNone(gate.lap_activity("", 0, 1000)["skips"])
+        with self.assertRaisesRegex(ValueError, "reset"):
+            gate.lap_activity(text.replace("groups=27", "groups=22"), 1767225601000, 1767225616000)
+
     def test_frame_work_requires_streamed_hits_and_distinguishes_barrier_producers(self):
         base = "optimization work " + " ".join(f"{k}=1" for k in gate.COUNTERS)
         base += "\nruntime activity " + " ".join(f"{k}=4" for k in gate.RUNTIME_COUNTERS)
@@ -125,6 +148,27 @@ class ActivationTests(unittest.TestCase):
             gate.activation(old + " packed_hits=1")
         with self.assertRaises(ValueError):
             gate.activation(sample + "\n" + old + " " + extra)
+
+    def test_runtime_detail_distinguishes_checks_from_hits_and_preserves_older_logs(self):
+        base = "optimization work " + " ".join(f"{k}=1" for k in gate.COUNTERS)
+        keys = gate.RUNTIME_COUNTERS + gate.CACHE_COUNTERS + gate.REJECTIONS
+        old = "runtime activity " + " ".join(f"{k}=0" for k in keys)
+        fields = dict.fromkeys(gate.DETAIL_FIELDS, 0)
+        fields.update(static_checks=2, static_dirty=2, ahead_single=4, bc1_depth=7)
+        sample = old + " " + " ".join(f"{k}={v}" for k, v in fields.items())
+        work = gate.activation(base + "\n" + sample)
+        self.assertNotIn("static_reuse", gate.activation(base + "\n" + old)["totals"])
+        self.assertEqual(work["totals"]["static_reuse"], 0)
+        self.assertNotIn("static_dirty", work["inactive"])
+        self.assertEqual(work["reasons"]["static_reuse"], "static_dirty=2")
+        self.assertEqual(work["reasons"]["ahead_upload_bytes"], "ahead_single=4")
+        self.assertEqual(work["reasons"]["gpu_decode"], "bc1_depth=7")
+        for later in (old, sample.replace("static_checks=2", "static_checks=1"),
+                      sample.replace("static_dirty=2", "static_dirty=0")):
+            with self.assertRaises(ValueError):
+                gate.activation("\n".join([base, sample, later]))
+        with self.assertRaises(ValueError):
+            gate.activation("\n".join([base, old, sample]))
 
     def test_inactive_reason_expires_after_real_work(self):
         base = "optimization work " + " ".join(f"{k}=1" for k in gate.COUNTERS)

@@ -1749,6 +1749,19 @@ pub(crate) fn idle_tick() {
 }
 
 #[test]
+fn requested_pipeline_overtakes_speculation_and_leaves_no_duplicate() {
+    let mut queue = Queue::new();
+    let warm = Arc::new(Pending::with_key(vec![], None, "warm".into()));
+    let urgent = Arc::new(Pending::with_key(vec![], None, "urgent".into()));
+    assert_eq!(queue.push(&warm, QUEUED), Some(true));
+    assert_eq!(queue.push(&urgent, QUEUED), Some(true));
+    assert_eq!(queue.push(&urgent, REQUESTED), Some(false));
+    assert!(matches!(queue.pop(23), Some(Work::Pipeline(p)) if Arc::ptr_eq(&p, &urgent)));
+    assert!(matches!(queue.pop(0), Some(Work::Pipeline(p)) if Arc::ptr_eq(&p, &warm)));
+    assert!(queue.pop(0).is_none());
+}
+
+#[test]
 fn idle_prewarm_requires_consecutive_quiet_samples_and_stops_at_budget() {
     let mut idle = Idle {
         candidates: Vec::new(),

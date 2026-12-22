@@ -230,12 +230,46 @@ struct Piece {
     kind: Kind,
     /// A program was declared to write it.
     written: bool,
+    // Eligibility for immutable geometry ends permanently on the first refill.
+    initial_upload: bool,
+    refilled: bool,
     /// The chunks of its buffer it lies on, where the buffer is a reserved
     /// one: they keep their memory while this is held.
     span: Option<crate::sparse::Span>,
     /// A bind was answered from it (diagnostics).
     #[cfg(feature = "diagnostics")]
     bound: bool,
+}
+
+// Only a single, fully uploaded, immutable piece qualifies. Padding belongs
+// to the allocator and the whole slot can contain many unrelated meshes.
+pub(crate) fn static_input(at: u64, len: u64) -> Option<u64> {
+    let g = STATE.try_lock().ok()?;
+    let (&base, p) = g.as_ref()?.at(at)?;
+    (p.kind == Kind::Placed && p.initial_upload && !p.written && !p.refilled
+        && len > 0 && (at - base).checked_add(len)? <= p.used as u64)
+        .then_some(p.id)
+}
+
+#[cfg(test)]
+pub(crate) fn test_static_piece(at: u64, id: u64) {
+    state().get_or_insert_with(State::default).pieces.insert(at, Piece {
+        id,
+        slot: 0,
+        offset: 0,
+        len: UNIT,
+        system: 0,
+        used: 36,
+        object: 0,
+        bind: 0,
+        kind: Kind::Placed,
+        written: false,
+        initial_upload: true,
+        refilled: false,
+        span: None,
+        #[cfg(feature = "diagnostics")]
+        bound: false,
+    });
 }
 
 impl Piece {
@@ -817,6 +851,8 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
                 bind,
                 kind,
                 written: false,
+                initial_upload: false,
+                refilled: false,
                 span,
                 #[cfg(feature = "diagnostics")]
                 bound: false,
@@ -831,7 +867,14 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
     add(MADE + kind as usize, 1);
     #[cfg(feature = "diagnostics")]
     made_bind(bind, kind, vtable);
-    go_up(address, id, system, len, 0, true);
+    if go_up(address, id, system, len, 0, true)
+        && kind == Kind::Placed
+        && crate::rt::retaining_statics()
+        && let Some(s) = state().as_mut()
+        && let Some(p) = s.pieces.get_mut(&address).filter(|p| p.id == id)
+    {
+        p.initial_upload = true;
+    }
     add(MADE_BYTES, len as u64);
     #[cfg(feature = "diagnostics")]
     add(MADE_US, began.elapsed().as_micros() as u64);
@@ -870,9 +913,9 @@ pub fn ended(object: usize, system: usize) {
 /// `len` bytes of the system copy at `system` go up to `at` bytes into the
 /// piece `id` at `address`, queued for the next submission; dropped if the
 /// piece is gone by then.
-fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64, making: bool) {
+fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64, making: bool) -> bool {
     if len == 0 {
-        return;
+        return false;
     }
     // A making into a buffer the CPU writes ([`direct`]): the bytes go there
     // now. Its space is fresh (free again only once the submissions started
@@ -893,11 +936,12 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64, making: bool
             // SAFETY: the piece's `len` bytes of the mapping, which only this
             // making writes.
             let into = unsafe { std::slice::from_raw_parts_mut(into, len) };
-            if !crate::host::read_title(system as *const u8, into) {
+            let ok = crate::host::read_title(system as *const u8, into);
+            if !ok {
                 add(UNREADABLE, 1);
             }
             add(DIRECT_MADE, 1);
-            return;
+            return ok;
         }
     }
     wait_for_room(len as u64);
@@ -909,11 +953,12 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64, making: bool
             "pieces: no upload memory; a piece's bytes did not go up (said once; counted)",
         );
         release_room(len as u64);
-        return;
+        return false;
     };
     // SAFETY: the upload memory cut for these `len` bytes.
     let into = unsafe { std::slice::from_raw_parts_mut(data, len) };
-    if !crate::host::read_title(system as *const u8, into) {
+    let ok = crate::host::read_title(system as *const u8, into);
+    if !ok {
         add(UNREADABLE, 1);
     }
     let mut g = state();
@@ -925,7 +970,7 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64, making: bool
         .and_then(|p| Some((s.buffers.get(&p.slot)?.resource.clone(), p.offset)))
     else {
         s.bytes = s.bytes.saturating_sub(len as u64);
-        return;
+        return false;
     };
     let (to, offset_in) = to;
     s.copies.push(crate::host::CopyUp {
@@ -936,6 +981,7 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64, making: bool
         at: offset_in + at,
         len: len as u64,
     });
+    ok
 }
 
 /// Waits, if upload bytes over the bound wait for a submission, until one
@@ -1206,6 +1252,7 @@ pub(crate) fn filled(system: usize, len: usize) {
             .into_iter()
             .filter_map(|address| {
                 let p = s.pieces.get_mut(&address)?;
+                p.refilled = true;
                 #[cfg(feature = "diagnostics")]
                 if p.bound {
                     add(FILLED_BOUND, 1);

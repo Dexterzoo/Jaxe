@@ -360,6 +360,48 @@ pub(crate) fn asked(start: usize, end: usize) -> Option<(u64, Vec<(usize, u64)>)
         })
 }
 
+// Reuse must not reset write-watch or install protection on the record thread.
+pub(crate) fn static_epoch() -> Option<u64> {
+    Some(JOURNAL.try_lock().ok()?.asked)
+}
+
+pub(crate) fn static_unchanged(since: u64, sources: &[(u64, u64, u64)]) -> bool {
+    let (Ok(j), Ok(g)) = (JOURNAL.try_lock(), GUARDS.try_lock()) else {
+        return false;
+    };
+    static_clean(since, sources, &j.written, &g.clean, &g.protected)
+}
+
+fn static_clean(
+    since: u64,
+    sources: &[(u64, u64, u64)],
+    written: &BTreeMap<usize, u64>,
+    clean: &BTreeSet<usize>,
+    protected: &BTreeSet<usize>,
+) -> bool {
+    !sources.is_empty() && sources.iter().all(|&(_, at, len)| {
+        let Some(end) = at.checked_add(len) else { return false };
+        if len == 0 || end > usize::MAX as u64 { return false }
+        let pages = (at as usize / PAGE)..(end as usize).div_ceil(PAGE);
+        // Reject new writes even if a later copy protected the block again.
+        written.range(pages.clone()).all(|(_, &mark)| mark <= since)
+            && pages.into_iter().all(|p| clean.contains(&p) && protected.contains(&p))
+    })
+}
+
+#[test]
+fn retained_inputs_require_clean_protected_pages_and_no_new_write() {
+    let sources = [(9, PAGE as u64 - 1, 2)];
+    let both = BTreeSet::from([0, 1]);
+    let first = BTreeSet::from([0]);
+    let written = BTreeMap::from([(1, 7)]);
+    assert!(static_clean(7, &sources, &written, &both, &both));
+    assert!(!static_clean(6, &sources, &written, &both, &both));
+    assert!(!static_clean(7, &sources, &written, &first, &both));
+    assert!(!static_clean(7, &sources, &written, &both, &first));
+    assert!(!static_clean(7, &[(9, u64::MAX, 1)], &written, &both, &both));
+}
+
 /// The chunk marks of `[start, end)` (page range) for
 /// [`crate::shadow::cold_skip`]: `(chunk number, asking)` in chunk order.
 pub(crate) fn chunk_marks_for(first: usize, last: usize) -> Vec<(usize, u64)> {

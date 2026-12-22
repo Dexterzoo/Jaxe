@@ -1247,6 +1247,11 @@ struct LocalScratch {
 }
 
 impl LocalScratch {
+    fn existing_group(&self, list: u64, heap: usize, words: &[u32]) -> Option<(usize, u64)> {
+        let (id, key, last, place) = self.group.as_ref()?;
+        (*id == list && *key == heap && last == words).then_some(*place)
+    }
+
     fn clear(&mut self) {
         self.group = None;
         self.list_id = 0;
@@ -2671,6 +2676,48 @@ fn meets(joined: &[(u64, u64)], (start, end): (u64, u64)) -> bool {
     joined.get(k).is_some_and(|r| r.0 < end)
 }
 use crate::work::Miss;
+fn inspection_state<T>(wire: Option<&T>, enabled: impl FnOnce() -> bool) -> Option<&T> {
+    wire.filter(|_| enabled())
+}
+
+// Empty grids execute no groups. An unarmed ray query would otherwise
+// fail at structure binding after resolving the pipeline.
+fn empty_pass(groups: [u32; 3], rays_found: bool, missing_structure: impl FnOnce() -> bool) -> bool {
+    !rays_found && (groups.contains(&0) || missing_structure())
+}
+
+#[test]
+fn inspection_requires_a_wire_pipeline_and_an_active_toggle() {
+    assert_eq!(inspection_state(None::<&u8>, || unreachable!()), None);
+    assert_eq!(inspection_state(Some(&5), || false), None);
+    assert_eq!(inspection_state(Some(&5), || true), Some(&5));
+}
+
+#[test]
+fn no_rt_culling_keeps_nonempty_compute_and_rt_work() {
+    for groups in [[0, 1, 1], [1, 0, 1], [1, 1, 0]] {
+        assert!(empty_pass(groups, false, || unreachable!()));
+        assert!(!empty_pass(groups, true, || unreachable!()));
+    }
+    assert!(empty_pass([1; 3], false, || true));
+    assert!(!empty_pass([1; 3], false, || false));
+    assert!(!empty_pass([1; 3], true, || unreachable!()));
+}
+
+#[test]
+fn descriptor_group_requires_same_list_heap_and_contents() {
+    let mut scratch = LocalScratch {
+        group: Some((7, 9, vec![2, 1], (8, 24))),
+        ..Default::default()
+    };
+    assert_eq!(scratch.existing_group(7, 9, &[2, 1]), Some((8, 24)));
+    assert_eq!(scratch.existing_group(6, 9, &[2, 1]), None);
+    assert_eq!(scratch.existing_group(7, 8, &[2, 1]), None);
+    assert_eq!(scratch.existing_group(7, 9, &[2, 0]), None);
+    scratch.clear();
+    assert_eq!(scratch.existing_group(7, 9, &[2, 1]), None);
+}
+
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 fn lost_draw(pipeline: usize, why: Miss) {
     crate::pipeline::attribute(pipeline as This, why);
@@ -4351,7 +4398,7 @@ impl State {
         }
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
-        let active = if let Some(wire) = p.wire.as_ref().filter(|_| crate::frame_work::wire()) {
+        let active = if let Some(wire) = inspection_state(p.wire.as_ref(), crate::frame_work::wire) {
             crate::frame_work::note(crate::frame_work::Wire);
             wire
         } else {
@@ -5712,16 +5759,12 @@ impl State {
             return;
         }
         if crate::frame_work::enabled()
-            && !crate::rt::rays_found()
-            && (x == 0
-                || y == 0
-                || z == 0
-                || p.stages
+            && empty_pass([x, y, z], crate::rt::rays_found(), || {
+                p.stages
                     .iter()
-                    .any(|s| (s.heap_structures || s.plan.structures) && !crate::rt::armed()))
+                    .any(|s| (s.heap_structures || s.plan.structures) && !crate::rt::armed())
+            })
         {
-            // Zero-sized dispatches do no work. An unarmed ray query would
-            // otherwise fail at structure binding after resolving the pipeline.
             crate::frame_work::note(crate::frame_work::Empty);
             if x != 0 && y != 0 && z != 0 {
                 lost_draw(self.pipeline, Miss::Bind);
@@ -7451,13 +7494,9 @@ impl State {
             let t_put = rec_tsc();
             // The words already encode the final slots after residency and view
             // checks. Only share immutable stage lists within this recording.
-            let got = if let Some((id, key, last, place)) = &self.local_scratch.group
-                && *id == list.id()
-                && *key == heap_key
-                && last == words
-            {
+            let got = if let Some(place) = self.local_scratch.existing_group(list.id(), heap_key, words) {
                 crate::work::GROUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                Some(*place)
+                Some(place)
             } else {
                 let put = self.put(list, heap_key, host, words);
                 if let Some(place) = put

@@ -8730,7 +8730,14 @@ impl Host {
             let mesh = ok
                 && options.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED
                 && model.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0;
-            tracing::info!(supported = mesh, "host device: mesh shaders");
+            tracing::info!(
+                supported = mesh,
+                sampler_feedback_tier = options.SamplerFeedbackTier.0,
+                descriptor_feedback = crate::frame_work::feedback(),
+                hardware_feedback_in_game = false,
+                physical_mips = mip_tiles::enabled(),
+                "host device: mesh shaders"
+            );
             mesh
         })
     }
@@ -10704,14 +10711,14 @@ impl Host {
             let t0 = std::time::Instant::now();
             crate::mips::submission();
             crate::mips::take_into(&mut sc.ops);
-            let mips_take_us = t0.elapsed().as_micros() as u64;
+            let mut mips_take_us = t0.elapsed().as_micros() as u64;
             // Same graphics queue and submission lifetime. A ready prefix can
             // execute while take() finishes the remaining CPU detiles.
-            if sc.ops.is_empty()
-                && crate::perf_flags::upload_ahead()
-                && let Some(prefix) = crate::texevents::ready_prefix()
+            if crate::perf_flags::upload_ahead()
+                && let Some(prefix) = crate::texevents::ready_prefix(&sc.ops)
             {
-                send(sc, Some(prefix), 0);
+                send(sc, Some(prefix), mips_take_us);
+                mips_take_us = 0;
             }
             let t1 = std::time::Instant::now();
             let drained = crate::texevents::take();

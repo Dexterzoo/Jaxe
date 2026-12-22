@@ -2060,11 +2060,50 @@ pub static WIDE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 
 /// BC1 history residuals for parallel reconstruction. The dictionary
 /// precedes the stream in reverse order so a reference is always a subtraction.
-/// Reject deep chains instead of letting untrusted data set shader loop bounds.
+/// The original path still declines long chains.
 pub fn bc1_residuals(source: &[u8], blocks: usize, t: &Tables) -> Option<Vec<[u32; 4]>> {
-    if blocks == 0 || blocks > 262144 {
-        return None;
+    bc1_gpu_records(source, blocks, t, false).ok().map(|x| x.0)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Bc1Fallback {
+    Invalid,
+    LongChain,
+}
+
+/// A 64-load shader can read at most 63 links and a terminal value.
+/// Fold only the exhausted component. The other reference stays independent.
+fn checkpoint(records: &[[u32; 4]], row: &mut [u32; 4], component: usize) {
+    let shift = component * 8;
+    let mut distance = (row[3] >> shift) & 255;
+    let mut at = records.len();
+    for _ in 0..64 {
+        if distance == 0 { break; }
+        at -= distance as usize;
+        let parent = records[at];
+        if component == 0 {
+            for j in 0..2 {
+                let low = (row[j] & 0x00ff00ff) + (parent[j] & 0x00ff00ff);
+                let green = (row[j] & 0xff00) + (parent[j] & 0xff00);
+                row[j] = (low & 0x001f001f) | (green & 0x3f00);
+            }
+        } else {
+            row[2] = swar_add2(row[2], parent[2]);
+        }
+        distance = (parent[3] >> shift) & 255;
     }
+    debug_assert_eq!(distance, 0);
+    row[3] &= !(255 << shift);
+}
+
+/// Returns upload records and the number of bounded CPU checkpoints.
+pub fn bc1_gpu_records(source: &[u8], blocks: usize, t: &Tables, allow_long: bool)
+    -> Result<(Vec<[u32; 4]>, usize), Bc1Fallback>
+{
+    if blocks == 0 || blocks > 262144 {
+        return Err(Bc1Fallback::Invalid);
+    }
+    let mut checkpoints = 0;
     let mut records = Vec::with_capacity(blocks + 256);
     let pack = |ep: [u8; 6], ix: u32, refs: u32| {
         [
@@ -2084,11 +2123,12 @@ pub fn bc1_residuals(source: &[u8], blocks: usize, t: &Tables) -> Option<Vec<[u3
     let mut buf = [[0u8; 12]; STRIP];
     for start in (0..blocks).step_by(STRIP) {
         let recs = &mut buf[..(blocks - start).min(STRIP)];
-        lanes_strip::<12, 1, 12>(t, &BC1_WIDTHS, &mut lanes, source, &mut pos, recs).ok()?;
+        lanes_strip::<12, 1, 12>(t, &BC1_WIDTHS, &mut lanes, source, &mut pos, recs)
+            .map_err(|_| Bc1Fallback::Invalid)?;
         for s in recs {
             let i = records.len();
             let (ep, ix) = references_unpaired(s);
-            let d = std::array::from_fn(|j| {
+            let mut d: [u8; 2] = std::array::from_fn(|j| {
                 let r = [ep, ix][j];
                 if r == 0 {
                     0
@@ -2096,19 +2136,54 @@ pub fn bc1_residuals(source: &[u8], blocks: usize, t: &Tables) -> Option<Vec<[u3
                     depths[(i - r) & 255][j] + 1
                 }
             });
-            if d[0] > 63 || d[1] > 63 {
-                return None;
-            }
-            depths[i & 255] = d;
             let indices = quads_packed(&t.rank1_quad, s[8], s[9], s[10], s[11]);
-            records.push(pack(
+            let mut row = pack(
                 std::array::from_fn(|j| zz_u8(s[j + 2])),
                 indices,
                 (ep | (ix << 8)) as u32,
-            ));
+            );
+            for (component, depth) in d.iter_mut().enumerate() {
+                if *depth > 63 {
+                    if !allow_long {
+                        return Err(Bc1Fallback::LongChain);
+                    }
+                    checkpoint(&records, &mut row, component);
+                    *depth = 0;
+                    checkpoints += 1;
+                }
+            }
+            depths[i & 255] = d;
+            records.push(row);
         }
     }
-    Some(records)
+    Ok((records, checkpoints))
+}
+
+#[test]
+fn bc1_checkpoint_preserves_independent_lanes_with_wraparound() {
+    let mut records = vec![[0u32; 4]; 256];
+    let mut expected = [0u8; 6];
+    let mut ix = 0;
+    for i in 0..=64u32 {
+        let residual = i.wrapping_mul(0x71928ef3);
+        let mut row = [residual, !residual, residual, if i == 0 { 0 } else { 0x101 }];
+        for (n, v) in expected.iter_mut().enumerate() {
+            *v = v.wrapping_add((row[n / 3] >> (8 * (n % 3))) as u8) & [31, 63, 31][n % 3];
+        }
+        ix = swar_add2(ix, residual);
+        if i == 64 {
+            checkpoint(&records, &mut row, 0);
+            assert_eq!(row[3], 0x100);
+            assert_eq!(row[2], residual);
+            checkpoint(&records, &mut row, 1);
+            assert_eq!(row[3], 0);
+            for (n, &value) in expected.iter().enumerate() {
+                assert_eq!((row[n / 3] >> (8 * (n % 3))) as u8, value);
+            }
+            assert_eq!(row[2], ix);
+        }
+        records.push(row);
+    }
 }
 
 #[test]
