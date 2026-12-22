@@ -321,14 +321,30 @@ fn detail() {
         ("bc1_device", &BC1_DEVICE),
         ("bc1_busy", &BC1_BUSY),
         ("bc1_input", &BC1_INPUT),
+        ("bc1_depth", &BC1_DEPTH),
+        ("bc1_checkpoints", &BC1_CHECKPOINTS),
         ("bc1_error", &BC1_ERROR),
         ("lighting_direct_list", &DIRECT_LIST),
         ("lighting_queue_off", &QUEUE_OFF),
         ("lighting_unrecognized", &OTHER_COMPUTE),
+        ("static_source", &STATIC_SOURCE),
+        ("static_ineligible", &STATIC_INELIGIBLE),
+        ("static_cold", &STATIC_COLD),
+        ("static_inflight", &STATIC_INFLIGHT),
+        ("static_changed", &STATIC_CHANGED),
+        ("static_dirty", &STATIC_DIRTY),
+        ("static_checks", &STATIC_CHECKS),
+        ("static_reuse", &STATIC_HITS),
         ("rt_table_hits", &TABLE_REUSE),
         ("rt_table_bytes", &TABLE_BYTES),
         ("stage_narrowed", &STAGE_NARROWED),
         ("refresh_deferred", &DEFERRED),
+        ("ahead_blocked", &AHEAD_BLOCKED),
+        ("ahead_single", &AHEAD_SINGLE),
+        ("ahead_no_wait", &AHEAD_NO_WAIT),
+        ("ahead_conflict", &AHEAD_CONFLICT),
+        ("ahead_mip_only", &AHEAD_MIP_ONLY),
+        ("ahead_mixed", &AHEAD_MIXED),
         ("ahead_upload_bytes", &AHEAD_BYTES),
         ("packed_hits", &PACKED_HITS),
         ("shader_migrated", &MIGRATED),
@@ -341,6 +357,8 @@ fn detail() {
 pub(crate) static ROW_FORMAT: AtomicU64 = AtomicU64::new(0);
 pub(crate) static ROW_SIZE: AtomicU64 = AtomicU64::new(0);
 pub(crate) static ROW_OFF: AtomicU64 = AtomicU64::new(0);
+pub(crate) static BC1_DEPTH: AtomicU64 = AtomicU64::new(0);
+pub(crate) static BC1_CHECKPOINTS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static BC1_SIZE: AtomicU64 = AtomicU64::new(0);
 pub(crate) static BC1_OFF: AtomicU64 = AtomicU64::new(0);
 pub(crate) static BC1_DEVICE: AtomicU64 = AtomicU64::new(0);
@@ -350,10 +368,24 @@ pub(crate) static BC1_ERROR: AtomicU64 = AtomicU64::new(0);
 pub(crate) static DIRECT_LIST: AtomicU64 = AtomicU64::new(0);
 pub(crate) static QUEUE_OFF: AtomicU64 = AtomicU64::new(0);
 pub(crate) static OTHER_COMPUTE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static STATIC_SOURCE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static STATIC_INELIGIBLE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static STATIC_COLD: AtomicU64 = AtomicU64::new(0);
+pub(crate) static STATIC_INFLIGHT: AtomicU64 = AtomicU64::new(0);
+pub(crate) static STATIC_CHANGED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static STATIC_DIRTY: AtomicU64 = AtomicU64::new(0);
+pub(crate) static STATIC_CHECKS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static STATIC_HITS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static TABLE_REUSE: AtomicU64 = AtomicU64::new(0);
 pub(crate) static TABLE_BYTES: AtomicU64 = AtomicU64::new(0);
 pub(crate) static STAGE_NARROWED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static DEFERRED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static AHEAD_BLOCKED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static AHEAD_SINGLE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static AHEAD_NO_WAIT: AtomicU64 = AtomicU64::new(0);
+pub(crate) static AHEAD_CONFLICT: AtomicU64 = AtomicU64::new(0);
+pub(crate) static AHEAD_MIP_ONLY: AtomicU64 = AtomicU64::new(0);
+pub(crate) static AHEAD_MIXED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static AHEAD_BYTES: AtomicU64 = AtomicU64::new(0);
 pub(crate) static MIGRATED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static PACKED_HITS: AtomicU64 = AtomicU64::new(0);

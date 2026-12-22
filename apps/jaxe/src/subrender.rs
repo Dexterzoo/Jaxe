@@ -738,6 +738,48 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
     stub
 }
 
+#[test]
+fn persisted_worker_choice_reaches_startup_and_respects_title_limit() {
+    const CASE: &str = "SUBRENDER_CHOICE_CHILD";
+    if let Ok(value) = std::env::var(CASE) {
+        let dir = jaxe_core::config::Config::load().unwrap().data_dir;
+        assert_eq!(dir.parent(), Some(std::env::temp_dir().as_path()));
+        assert!(dir.file_name().unwrap().to_string_lossy().starts_with("jaxe-workers-"));
+        let expected = match value.as_str() {
+            "5" => None,
+            "6" => Some(6),
+            "7" => Some(7),
+            "8" => Some(8),
+            "0" | "99" => Some(7), // fallback to the explicit launch setting
+            _ => unreachable!(),
+        };
+        assert_eq!(asked(8), expected);
+        if expected == Some(8) {
+            assert_eq!(asked(7), None);
+        }
+        jaxe_core::config::next_recording_choice().unwrap();
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("jaxe-workers-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("recording-workers.txt");
+    std::fs::write(&path, "99").unwrap();
+    for (saved, next) in [("99", "5"), ("5", "6"), ("6", "7"), ("7", "8"), ("8", "0"), ("0", "5")] {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "subrender::persisted_worker_choice_reaches_startup_and_respects_title_limit"])
+            .env(CASE, saved)
+            .env("JAXE_DATA_DIR", &dir)
+            .env("JAXE_CACHE_DIR", dir.with_extension("cache"))
+            .env("JAXE_SUBRENDER_WORKERS", "7")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), next);
+    }
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
 /// The recording threads to run, if more than the build's: what
 /// `JAXE_SUBRENDER_WORKERS` asks for, else `most` on CPUs with > 12 logical
 /// processors. On <= 12 logical processors (e.g. 6C/12T), keep the title's

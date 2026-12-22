@@ -110,20 +110,39 @@ pub(crate) fn reflection_role(hash: &str, bytes: &[u8]) -> Option<&'static str> 
 fn sync_role(role: &str) -> bool {
     !matches!(role, "reflection_history" | "reflection_blur")
 }
-pub(crate) fn after_dispatch(list: &HostList, p: &crate::pipeline::host::HostPipeline) {
-    if list.kind != crate::allocators::COMPUTE {
-        crate::work::DIRECT_LIST.fetch_add(1, Relaxed);
-    } else if !crate::queues::hw_compute() {
-        crate::work::QUEUE_OFF.fetch_add(1, Relaxed);
-    } else if p.stages.first().is_some_and(|s| {
-        chain_role(&s.shader.hash).is_some()
-            || s.shader.reflection.is_some()
-            || pass(&s.shader.hash).is_some()
-    }) {
-        crate::work::LIGHTS.fetch_add(1, Relaxed);
+// Classify once when constructing the pipeline. A graphics command list may
+// contain unrelated dispatches, so the queue type alone is not a rejection.
+pub(crate) fn recognized(hash: &str, reflection: bool) -> bool {
+    chain_role(hash).is_some() || reflection || pass(hash).is_some()
+}
+
+fn activity(known: bool, compute: bool, queue: impl FnOnce() -> bool) -> &'static AtomicU64 {
+    if !known {
+        &crate::work::OTHER_COMPUTE
+    } else if !compute {
+        &crate::work::DIRECT_LIST
+    } else if !queue() {
+        &crate::work::QUEUE_OFF
     } else {
-        crate::work::OTHER_COMPUTE.fetch_add(1, Relaxed);
+        &crate::work::LIGHTS
     }
+}
+
+#[test]
+fn lighting_counters_require_a_recognized_pass_and_matching_queue() {
+    use crate::work::*;
+    assert!(recognized("34fb51b8a0312e82", false));
+    assert!(!recognized("unrelated", false));
+    assert!(recognized("reflection", true));
+    assert!(std::ptr::eq(activity(false, false, || unreachable!()), &OTHER_COMPUTE));
+    assert!(std::ptr::eq(activity(true, false, || unreachable!()), &DIRECT_LIST));
+    assert!(std::ptr::eq(activity(true, true, || false), &QUEUE_OFF));
+    assert!(std::ptr::eq(activity(true, true, || true), &LIGHTS));
+}
+
+pub(crate) fn after_dispatch(list: &HostList, p: &crate::pipeline::host::HostPipeline) {
+    activity(p.lighting, list.kind == crate::allocators::COMPUTE, crate::queues::hw_compute)
+        .fetch_add(1, Relaxed);
     if (gather_sync() || reflection_sync() || chain_sync())
         && jaxe_shader::emit::host_is_amd_vendor()
         && p.stages.first().is_some_and(|s| {

@@ -774,6 +774,30 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
+fn menu_chord(buttons: u32) -> u32 {
+    use crate::settings::{QUICK, TOGGLE};
+    const QUICK_CHORD: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
+    if buttons & QUICK_CHORD == QUICK_CHORD {
+        TOGGLE | QUICK
+    } else if buttons & (VIEW | MENU) == (VIEW | MENU) {
+        TOGGLE
+    } else {
+        0
+    }
+}
+
+#[test]
+fn quick_menu_needs_both_bumpers_and_view_on_one_pad() {
+    use crate::settings::{QUICK, TOGGLE};
+    for buttons in [LEFT_SHOULDER | VIEW, RIGHT_SHOULDER | VIEW, LEFT_SHOULDER | RIGHT_SHOULDER] {
+        assert_eq!(menu_chord(buttons), 0);
+    }
+    assert_eq!(menu_chord(MENU | VIEW), TOGGLE);
+    let quick = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
+    assert_eq!(menu_chord(quick), TOGGLE | QUICK);
+    assert_eq!(menu_chord(quick | MENU), TOGGLE | QUICK);
+}
+
 /// The settings menu's share of a poll (`crate::settings`): the actions
 /// held on the host's pads and keyboard. While the menu takes the input
 /// the title gets pads at rest and no keys.
@@ -813,16 +837,7 @@ fn menu_input(
     for pad in pads.iter().flatten() {
         // Controller toggle for the F10 settings menu (Issue #32):
         // View + Menu (Back+Start / Create+Options) or LB + RB + View.
-        const CHORD_VIEW_MENU: u32 = VIEW | MENU;
-        const CHORD_BUMPERS_VIEW: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
-        if (pad.buttons & CHORD_VIEW_MENU) == CHORD_VIEW_MENU
-            || (pad.buttons & CHORD_BUMPERS_VIEW) == CHORD_BUMPERS_VIEW
-        {
-            held |= menu::TOGGLE;
-            if pad.buttons & CHORD_BUMPERS_VIEW == CHORD_BUMPERS_VIEW {
-                held |= menu::QUICK;
-            }
-        }
+        held |= menu_chord(pad.buttons);
         held |= BUTTONS
             .iter()
             .filter(|(bit, _)| pad.buttons & bit != 0)

@@ -98,6 +98,8 @@
 //! instance array).
 
 pub(crate) mod current;
+mod static_reuse;
+pub(crate) use static_reuse::enabled as retaining_statics;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1244,6 +1246,7 @@ impl Refusal {
 
 /// The layer's record of a host structure, by its name in [`MAP`].
 struct Structure {
+    retained: Option<Arc<static_reuse::Built>>,
     /// The buffer it lies in: the [`Block`] of the title's structure memory its name lies in, or
     /// its [`Slab`]'s ([`lease`](Structure::lease)).
     resource: ID3D12Resource,
@@ -2752,6 +2755,7 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
 
 /// One structure of a call, as the host builds it.
 struct Job {
+    retained: Option<Arc<static_reuse::Built>>,
     layout: BuildLayout,
     dest: u64,
     top: bool,
@@ -2953,8 +2957,8 @@ fn post_asks(d: u64) -> Vec<u64> {
 /// In place of the DLL's `RehydrateRaytracingAccelerationStructureBatched2X(list, count, descs,
 /// cpu)`: full builds from the descriptions' inputs. Diagnostics builds also count the opaque
 /// bits of the dehydrated leaves against the geometries' flags ([`leaf_flags`]).
-// The source snapshot is stable across one rehydrate call only. Never reuse
-// across lists or rely on a destination address surviving a new allocation.
+// Adjacent duplicates share a call snapshot. Cross-call reuse must additionally
+// prove allocation identity, completion and input freshness (static_reuse).
 fn duplicate_static(a: &Job, b: &Job) -> bool {
     if a.top
         || b.top
@@ -3012,7 +3016,13 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         .as_ref()
         .map_or(0, |m| dests.iter().filter(|e| m.contains_key(&e.2)).count());
     C[C_REHYDRATE_OVER].fetch_add(over as u64, Ordering::Relaxed);
+    let epoch = static_reuse::epoch();
+    let mut seen = BTreeSet::new();
     for (i, d, dest) in dests {
+        // Once the batch has targeted a destination the map may describe its
+        // old contents. Never eliminate the final A in A -> B -> A.
+        let candidate = epoch.filter(|_| seen.insert(dest));
+        let first = candidate.map(|_| COPIES.with_borrow(Vec::len));
         #[cfg(not(feature = "diagnostics"))]
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
@@ -3020,6 +3030,11 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
                 && jobs.last().is_some_and(|prev| duplicate_static(prev, &job))
             {
                 crate::frame_work::note(crate::frame_work::Rehydrate);
+                continue;
+            }
+            if let (Some(since), Some(first)) = (candidate, first)
+                && static_reuse::reuse_or_track(&mut job, first, since)
+            {
                 continue;
             }
             job.flags &= !PERFORM_UPDATE;
@@ -3191,6 +3206,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             m,
             dest,
             Structure {
+                retained: None,
                 resource,
                 gpu,
                 size,
@@ -3253,6 +3269,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         Err(r) => return refuse(r),
     };
     let mut job = Job {
+        retained: None,
         layout: BuildLayout::default(),
         dest,
         top,
@@ -4583,6 +4600,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 m,
                 job.dest,
                 Structure {
+                    retained: job.retained.clone(),
                     resource,
                     gpu,
                     size,
@@ -4792,6 +4810,18 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
         }
         l4.ResourceBarrier(&[uav_barrier()]);
+    }
+    if rehydrate && jobs.iter().any(|j| j.retained.is_some()) {
+        // Only recorded builds can become reusable. An abandoned list never
+        // runs the deferred step and a replay advances its submission stamp.
+        let built: Vec<_> = descs.iter()
+            .filter_map(|(_, k, _)| jobs[*k].retained.clone()).collect();
+        l.defer_host(move || {
+            let number = crate::host::started();
+            for entry in &built {
+                entry.submitted.fetch_max(number, Ordering::Release);
+            }
+        });
     }
     for (dest, resource, gpu, span, holds, index, ranges) in &tops {
         current::build(l, *gpu, jobs[*index].array.as_ref(), holds, ranges, None);
@@ -7169,9 +7199,10 @@ mod hazard_tests {
     }
 }
 
-#[test]
-fn static_rehydrate_requires_same_inputs_and_immutable_recipe() {
-    let make = || Job {
+#[cfg(test)]
+fn static_job() -> Job {
+    Job {
+        retained: None,
         layout: BuildLayout::default(),
         dest: 123,
         top: false,
@@ -7195,7 +7226,12 @@ fn static_rehydrate_requires_same_inputs_and_immutable_recipe() {
         described: Vec::new(),
         #[cfg(feature = "diagnostics")]
         sources: Vec::new(),
-    };
+    }
+}
+
+#[test]
+fn static_rehydrate_requires_same_inputs_and_immutable_recipe() {
+    let make = static_job;
     let a = make();
     let mut other = make();
     assert!(duplicate_static(&a, &other));

@@ -656,6 +656,7 @@ fn shadow_pipeline(
 }
 
 pub(crate) struct HostPipeline {
+    pub(crate) lighting: bool,
     pub(crate) corona: bool,
     pub(crate) coarse_geometry: bool,
     pub(crate) depth_bias: Option<[f32; 3]>,
@@ -1012,6 +1013,9 @@ impl HostPipeline {
                 depth_bias: None,
                 _shared_shadow: None,
                 compute: true,
+                lighting: bound.first().is_some_and(|s| {
+                    crate::lighting::recognized(&s.shader.hash, s.shader.reflection.is_some())
+                }),
                 mesh: false,
                 pso,
                 root,
@@ -1103,6 +1107,7 @@ impl HostPipeline {
                 depth_bias,
                 _shared_shadow: shared,
                 compute: false,
+                lighting: false,
                 mesh: true,
                 pso,
                 root,
@@ -1279,6 +1284,7 @@ impl HostPipeline {
             depth_bias,
             _shared_shadow: shared,
             compute: false,
+            lighting: false,
             mesh: false,
             pso,
             root,

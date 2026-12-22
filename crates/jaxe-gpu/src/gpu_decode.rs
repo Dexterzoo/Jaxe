@@ -167,7 +167,8 @@ pub fn bc1(source: &[u8], out: &mut [u8], tables: &jaxe_formats::bcpack::Tables)
         crate::work::BC1_SIZE.fetch_add(1, Ordering::Relaxed);
         return false;
     }
-    if std::env::var("JAXE_GPU_BCPACK").as_deref() == Ok("0")
+    let policy = std::env::var("JAXE_GPU_BCPACK");
+    if policy.as_deref() == Ok("0")
         || std::env::var("JAXE_BCPACK_SCALAR").as_deref() == Ok("1")
     {
         crate::work::BC1_OFF.fetch_add(1, Ordering::Relaxed);
@@ -185,15 +186,26 @@ pub fn bc1(source: &[u8], out: &mut [u8], tables: &jaxe_formats::bcpack::Tables)
         crate::work::BC1_DEVICE.fetch_add(1, Ordering::Relaxed);
         return false;
     }
-    let Some(input) = jaxe_formats::bcpack::bc1_residuals(source, out.len() / 8, tables) else {
-        crate::work::BC1_INPUT.fetch_add(1, Ordering::Relaxed);
-        return false;
+    use jaxe_formats::bcpack::{bc1_gpu_records, Bc1Fallback};
+    let (input, checkpoints) = match bc1_gpu_records(
+        source, out.len() / 8, tables, policy.as_deref() == Ok("1"),
+    ) {
+        Ok(records) => records,
+        Err(Bc1Fallback::Invalid) => {
+            crate::work::BC1_INPUT.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        Err(Bc1Fallback::LongChain) => {
+            crate::work::BC1_DEPTH.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
     };
     if e.execute(&input, out).is_none() {
         crate::work::BC1_ERROR.fetch_add(1, Ordering::Relaxed);
         tracing::warn!("GPU texture decode failed, returning to CPU");
         return false;
     }
+    crate::work::BC1_CHECKPOINTS.fetch_add(checkpoints as u64, Ordering::Relaxed);
     crate::work::GPU_DECODE.fetch_add(out.len() as u64, Ordering::Relaxed);
     true
 }

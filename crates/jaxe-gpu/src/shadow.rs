@@ -2297,6 +2297,14 @@ impl Shadow {
         self.watched.load(Ordering::Relaxed) == NOT_WATCHED
     }
 
+    // A GPU write need not dirty a CPU page. Only use ordinary CPU-authored mirrors.
+    pub(crate) fn static_rt_source(&self) -> bool {
+        !self.owned && !self.taken && !self.fed && !self.pieces
+            && self.uploaded.is_none() && self.readback.is_none()
+            && !self.unwatched() && !self.gpu_written.load(Ordering::Acquire)
+            && !self.writes_pending()
+    }
+
     /// The copy's own number (see the field).
     pub(crate) fn id(&self) -> u64 {
         self.id

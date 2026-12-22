@@ -1332,22 +1332,54 @@ struct ReadyKey {
     parts: Vec<(u64, [u32; 8])>,
 }
 
+// The digest is already uniformly distributed. Compare the entire layout,
+// run list and footprints on lookup, including for equal digests.
+impl std::hash::Hash for ReadyKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::hash::Hash::hash(&self.digest, state);
+    }
+}
+
 #[derive(Default)]
 struct ReadyRows {
-    entries: std::collections::VecDeque<(ReadyKey, Arc<Vec<u8>>)>,
+    entries: std::collections::HashMap<Arc<ReadyKey>, (Arc<Vec<u8>>, bool)>,
+    clock: std::collections::VecDeque<Arc<ReadyKey>>,
     bytes: usize,
 }
 
 impl ReadyRows {
+    fn lookup(&mut self, key: &ReadyKey, total: usize) -> Option<Arc<Vec<u8>>> {
+        let (data, recent) = self.entries.get_mut(key)?;
+        if data.len() != total {
+            return None;
+        }
+        *recent = true;
+        Some(Arc::clone(data))
+    }
+
     fn insert(&mut self, key: ReadyKey, bytes: Arc<Vec<u8>>) {
-        if self.entries.iter().any(|(k, _)| *k == key) {
+        self.admit(key, bytes, 64 << 20, 512);
+    }
+
+    fn admit(&mut self, key: ReadyKey, bytes: Arc<Vec<u8>>, budget: usize, limit: usize) {
+        if bytes.len() > budget || limit == 0 || self.entries.contains_key(&key) {
             return;
         }
-        self.bytes += bytes.len();
-        self.entries.push_front((key, bytes));
-        while self.bytes > 64 * 1024 * 1024 || self.entries.len() > 512 {
-            self.bytes -= self.entries.pop_back().unwrap().1.len();
+        // Give a reused row one extra rotation ahead of a stream of one-off
+        // misses. A lookup never grows the queue and eviction is bounded.
+        while self.bytes + bytes.len() > budget || self.entries.len() >= limit {
+            let victim = self.clock.pop_front().unwrap();
+            let (_, recent) = self.entries.get_mut(&victim).unwrap();
+            if std::mem::take(recent) {
+                self.clock.push_back(victim);
+            } else {
+                self.bytes -= self.entries.remove(&victim).unwrap().0.len();
+            }
         }
+        self.bytes += bytes.len();
+        let key = Arc::new(key);
+        self.clock.push_back(key.clone());
+        self.entries.insert(key, (bytes, false));
     }
 }
 
@@ -1501,11 +1533,7 @@ fn cached_rows(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
     };
-    let hit = lock()
-        .entries
-        .iter()
-        .find(|(k, b)| *k == key && b.len() == total as usize)
-        .map(|(_, b)| Arc::clone(b));
+    let hit = lock().lookup(&key, total as usize);
     let bytes = if let Some(b) = hit {
         if mip {
             crate::frame_work::note(crate::frame_work::RowsHit);
@@ -4823,41 +4851,97 @@ pub(crate) struct Drained {
     pub(crate) mirrors: Vec<u64>,
 }
 
-// Only publish an already detiled prefix of first-use textures. Keep event
-// order and defer mirrors and unbinds until the normal drain. Never wait here.
-pub(crate) fn ready_prefix() -> Option<Drained> {
+// A ready event may only pass a CPU read, never another GPU upload. Keep
+// publication, mirrors and unbinds in the normal drain. In a mixed batch the
+// existing send path records all mip operations before the event prefix.
+#[derive(Clone, Copy)]
+enum Ahead {
+    Ready(u64),
+    Busy,
+    Blocked,
+}
+
+fn prefix_plan(mut work: impl Iterator<Item = Ahead>) -> Result<(usize, u64), &'static AtomicU64> {
+    let (mut count, mut bytes) = (0, 0u64);
+    let mut overlap = false;
+    while count < 8 {
+        match work.next() {
+            Some(Ahead::Ready(n)) if n > 0 && n <= (8 << 20) - bytes => {
+                count += 1;
+                bytes += n;
+            }
+            Some(Ahead::Busy) => {
+                overlap = true;
+                break;
+            }
+            Some(Ahead::Blocked | Ahead::Ready(_)) | None => break,
+        }
+    }
+    if count == 0 {
+        return Err(&crate::work::AHEAD_BLOCKED);
+    }
+    if !overlap && !work.take(16).any(|p| matches!(p, Ahead::Busy)) {
+        return Err(&crate::work::AHEAD_NO_WAIT);
+    }
+    Ok((count, bytes))
+}
+
+fn independent_mips(ops: &[crate::mips::Op], uploads: &[Pending]) -> bool {
+    use crate::mips::Op;
+    // Do not turn a rare early send into an unbounded scan under the queue lock.
+    if ops.len().saturating_mul(uploads.len()) > 1024 {
+        return false;
+    }
+    ops.iter().all(|op| {
+        let overlaps = |h: &Arc<Hosted>| uploads.iter().any(|u| Arc::ptr_eq(h, &u.late.hosted));
+        match op {
+            Op::Upload { into, .. } => !overlaps(into),
+            Op::Copy { from, into, .. } => !overlaps(from) && !overlaps(into),
+            Op::Shows { hosted, .. } => !overlaps(hosted),
+        }
+    })
+}
+
+pub(crate) fn ready_prefix(ops: &[crate::mips::Op]) -> Option<Drained> {
     let (pending, bytes) = with_queue(|q| {
-        if q.uploads.len() < 2 {
+        // An independent mip upload is already ready to record even when the
+        // only texture event is still being detiled. Keep these separate from
+        // the byte count for early event textures.
+        let mip_only = !ops.is_empty() && q.uploads.first().is_some_and(|p| {
+            p.late.state.try_lock().is_ok_and(|s| matches!(*s, Bytes::Waiting | Bytes::Reading(_)))
+        }) && ops.iter().any(|op| matches!(op, crate::mips::Op::Upload { .. }));
+        if !mip_only && q.uploads.len() < 2 {
+            if !q.uploads.is_empty() {
+                crate::work::AHEAD_SINGLE.fetch_add(1, Relaxed);
+            }
             return None;
         }
-        let mut bytes = 0;
-        let mut count = 0;
-        for p in q.uploads.iter().take(8) {
-            if p.late.hosted.ready() || p.late.hosted.queued.load(Relaxed) != 1 {
-                break;
+        let state = q.uploads.iter().map(|p| {
+            let Ok(state) = p.late.state.try_lock() else { return Ahead::Blocked };
+            match &*state {
+                Bytes::Waiting | Bytes::Reading(_) => Ahead::Busy,
+                Bytes::Read(Some(_), n) if !p.late.hosted.ready()
+                    && p.late.hosted.queued.load(Relaxed) == 1 => Ahead::Ready(*n),
+                _ => Ahead::Blocked,
             }
-            let state = p.late.state.try_lock().ok()?;
-            let Bytes::Read(Some(_), n) = &*state else {
-                break;
-            };
-            if *n == 0 || bytes + *n > 8 << 20 {
-                break;
+        });
+        let (count, bytes) = if mip_only {
+            (0, 0)
+        } else {
+            prefix_plan(state).map_err(|counter| counter.fetch_add(1, Relaxed)).ok()?
+        };
+        if !ops.is_empty() {
+            if !independent_mips(ops, &q.uploads) {
+                crate::work::AHEAD_CONFLICT.fetch_add(1, Relaxed);
+                return None;
             }
-            bytes += *n;
-            count += 1;
+            if mip_only {
+                crate::work::AHEAD_MIP_ONLY.fetch_add(1, Relaxed);
+            } else {
+                crate::work::AHEAD_MIXED.fetch_add(1, Relaxed);
+            }
         }
-        // Extra submission is useful only if we can overlap outstanding CPU reads.
-        if count == 0
-            || !q.uploads.iter().skip(count).take(16).any(|p| {
-                p.late
-                    .state
-                    .try_lock()
-                    .is_ok_and(|s| matches!(*s, Bytes::Waiting | Bytes::Reading(_)))
-            })
-        {
-            return None;
-        }
-        q.bytes = q.bytes.saturating_sub(bytes);
+        q.bytes = q.bytes.checked_sub(bytes)?;
         Some((q.uploads.drain(..count).collect::<Vec<_>>(), bytes))
     })?;
     crate::work::AHEAD_BYTES.fetch_add(bytes, Relaxed);
@@ -4868,9 +4952,79 @@ pub(crate) fn ready_prefix() -> Option<Drained> {
     })
 }
 
-/// What waits for the submission about to start (`Host::texture_send`):
-/// the uploads in event order, those that waited without bytes read and
-/// detiled now. None if nothing waits.
+#[test]
+#[ignore = "isolated D3D12 buffers and texture event queue"]
+fn mixed_prefix_rejects_mip_aliases_on_either_end_of_a_copy() {
+    use crate::mips::Op;
+    let shape = Arc::new(bc7_handle_shape(0, 0));
+    let a = Hosted::for_handle(&shape).unwrap();
+    let b = Hosted::for_handle(&shape).unwrap();
+    let c = Hosted::for_handle(&shape).unwrap();
+    let uploads = [Pending {
+        late: Late::new(a.clone(), shape, 0),
+        frame: 1,
+    }];
+    let copy = |from: &Arc<Hosted>, into: &Arc<Hosted>| Op::Copy {
+        from: from.clone(),
+        into: into.clone(),
+        subresources: vec![(1, 1)],
+    };
+    assert!(independent_mips(&[copy(&b, &c)], &uploads));
+    assert!(!independent_mips(&[copy(&a, &b)], &uploads));
+    assert!(!independent_mips(&[copy(&b, &a)], &uploads));
+    assert!(!independent_mips(&[Op::Shows { handle: 1, hosted: a.clone() }], &uploads));
+
+    let h = crate::host::host().unwrap();
+    let (buffer, _) = h.upload_buffer(crate::hostmem::Pool::RayTracing, 256).unwrap();
+    let upload = |into: &Arc<Hosted>| Op::Upload {
+        into: into.clone(),
+        buffer: buffer.clone(),
+        copies: vec![(0, Default::default())],
+    };
+    a.queued.store(1, Relaxed);
+    with_queue(|q| q.uploads.extend(uploads));
+    assert!(ready_prefix(&[upload(&a)]).is_none());
+    assert!(ready_prefix(&[upload(&b)]).unwrap().uploads.is_empty());
+    assert_eq!(crate::work::AHEAD_MIP_ONLY.load(Relaxed), 1);
+    assert_eq!(crate::work::AHEAD_BYTES.load(Relaxed), 0);
+    // Insert a ready event before the unread one. The prefix must leave
+    // the unread event queued and debit exactly the ready reservation.
+    let ready = Late::new(c.clone(), Arc::new(bc7_handle_shape(0, 0)), 1);
+    *ready.state() = Bytes::Read(Some((buffer.clone(), 0)), 256);
+    c.queued.store(1, Relaxed);
+    with_queue(|q| {
+        q.bytes = 256;
+        q.uploads.insert(0, Pending { late: ready, frame: 1 });
+    });
+    assert!(ready_prefix(&[copy(&c, &b)]).is_none());
+    assert_eq!(pending_bytes(), Some(256));
+    let out = ready_prefix(&[upload(&b)]).unwrap();
+    assert_eq!(out.uploads.len(), 1);
+    assert!(Arc::ptr_eq(&out.uploads[0].hosted, &c));
+    assert_eq!(c.queued.load(Relaxed), 0);
+    assert_eq!(a.queued.load(Relaxed), 1);
+    assert_eq!(crate::work::AHEAD_BYTES.load(Relaxed), 256);
+    assert_eq!(pending_bytes(), Some(0));
+    with_queue(|q| {
+        assert_eq!(q.uploads.len(), 1);
+        assert!(Arc::ptr_eq(&q.uploads[0].late.hosted, &a));
+        q.uploads.clear();
+    });
+}
+
+#[test]
+fn ready_prefix_never_overtakes_a_blocked_head_or_exceeds_the_budget() {
+    use Ahead::*;
+    assert_eq!(prefix_plan([Ready(5), Ready(7), Busy].into_iter()).ok(), Some((2, 12)));
+    assert!(prefix_plan([Blocked, Ready(1), Busy].into_iter()).is_err());
+    assert!(prefix_plan([Busy, Ready(1)].into_iter()).is_err());
+    assert!(prefix_plan([Ready(7), Ready(9)].into_iter()).is_err());
+    assert!(prefix_plan([Ready(0), Busy].into_iter()).is_err());
+    assert!(prefix_plan([Ready(u64::MAX), Busy].into_iter()).is_err());
+    assert_eq!(prefix_plan([Ready(8 << 20), Ready(7), Busy].into_iter()).ok(), Some((1, 8 << 20)));
+    assert_eq!(prefix_plan([Ready(2); 10].into_iter().chain([Busy])).ok(), Some((8, 16)));
+}
+
 pub(crate) fn take() -> Option<Drained> {
     let _zone = jaxe_tracy::zone!("texture events: take for a submission");
     #[cfg(feature = "diagnostics")]
@@ -6353,6 +6507,24 @@ mod tests {
             subresources: vec![0],
             total: 65536,
         };
+        // Same digest and layout but different first mips must never alias.
+        let make = |base| ReadyKey::new(
+            blake3::hash(&[8; 8]), &shape.layout, key, base, 0, 1, vec![], &f.parts,
+        );
+        let mut rows = ReadyRows::default();
+        for base in [0, 1] {
+            rows.admit(make(base), Arc::new(vec![base as u8; 4]), 8, 2);
+        }
+        assert!(rows.lookup(&make(0), 5).is_none());
+        let inflight = rows.lookup(&make(0), 4).unwrap();
+        rows.admit(make(2), Arc::new(vec![2; 4]), 8, 2);
+        assert!(rows.lookup(&make(1), 4).is_none());
+        assert_eq!(&**rows.lookup(&make(0), 4).unwrap(), &[0; 4]);
+        rows.admit(make(2), Arc::new(vec![9; 4]), 8, 2);
+        assert_eq!(&**rows.lookup(&make(2), 4).unwrap(), &[2; 4]);
+        rows.admit(make(3), Arc::new(vec![3; 8]), 8, 2);
+        assert_eq!((rows.bytes, rows.entries.len(), rows.clock.len()), (8, 1, 1));
+        assert_eq!(&**inflight, &[0; 4]);
         let hits = crate::work::ROW_HITS.load(Relaxed);
         for value in [31u8, 31, 45] {
             let mut out = vec![0; 65536];

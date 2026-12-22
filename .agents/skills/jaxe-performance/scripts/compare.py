@@ -7,6 +7,8 @@ import io
 import json
 import math
 import re
+from collections import Counter
+from datetime import datetime
 from pathlib import Path
 from statistics import median
 
@@ -223,12 +225,23 @@ GATES = {
     "lighting": ("lighting_direct_list", "lighting_queue_off", "lighting_unrecognized"),
 }
 REJECTIONS = tuple(key for keys in GATES.values() for key in keys)
+DETAIL_GATES = {
+    "static_reuse": ("static_source", "static_ineligible", "static_cold", "static_inflight",
+                     "static_changed", "static_dirty"),
+    "gpu_decode": ("bc1_depth",),
+    "ahead_upload_bytes": ("ahead_single", "ahead_blocked", "ahead_no_wait", "ahead_conflict"),
+}
+DETAIL_REJECTIONS = tuple(key for keys in DETAIL_GATES.values() for key in keys)
+DETAIL_COUNTERS = ("static_checks", "static_reuse", "bc1_checkpoints", "ahead_mixed", "ahead_mip_only")
+DETAIL_FIELDS = DETAIL_REJECTIONS + DETAIL_COUNTERS
+LAP_FIELDS = frozenset(COUNTERS + RUNTIME_COUNTERS + CACHE_COUNTERS + REJECTIONS
+                       + DETAIL_FIELDS + FRAME_COUNTERS)
 
 
 def activation(text):
     """Cumulative engine work, including startup. Never infer activity from a requested setting."""
     latest, runtime, reasons, decisions = {}, {}, {}, {}
-    frame = {}
+    frame, detail = {}, {}
     for line in text.splitlines():
         if "frame work activity" in line or "shader barrier producer scope" in line:
             barrier = "shader barrier producer scope" in line
@@ -246,11 +259,18 @@ def activation(text):
             fields = dict(re.findall(r"\b(\w+)=(\d+)\b", plain))
             require(all(k in fields for k in RUNTIME_COUNTERS), "incomplete runtime sample")
             extended = CACHE_COUNTERS + REJECTIONS
+            if any(k in fields for k in DETAIL_FIELDS) or detail:
+                require(all(k in fields for k in DETAIL_FIELDS + extended), "incomplete runtime detail")
+                require(not runtime or detail, "mixed runtime detail versions")
+                update = {k: int(fields[k]) for k in DETAIL_COUNTERS}
+                require(all(update[k] >= detail.get(k, 0) for k in update), "runtime detail reset")
+                detail = update
             current = {k: int(fields[k]) for k in RUNTIME_COUNTERS}
             if any(k in fields for k in extended):
                 require(all(k in fields for k in extended), "incomplete cache counters")
                 current.update({k: int(fields[k]) for k in CACHE_COUNTERS})
-                new = {k: int(fields[k]) for k in REJECTIONS}
+                keys = REJECTIONS + (DETAIL_REJECTIONS if detail else ())
+                new = {k: int(fields[k]) for k in keys}
                 require(all(new[k] >= decisions.get(k, 0) for k in new), "decision counters reset")
                 decisions = new
             if runtime:
@@ -271,24 +291,76 @@ def activation(text):
     if latest and runtime:
         latest.update(runtime)
     if decisions:
-        for path, keys in GATES.items():
-            if runtime[path] == 0:
+        for path in GATES.keys() | (DETAIL_GATES.keys() if detail else set()):
+            if latest.get(path, detail.get(path)) == 0:
+                keys = GATES.get(path, ()) + (DETAIL_GATES.get(path, ()) if detail else ())
                 observed = [f"{k}={decisions[k]}" for k in keys if decisions[k]]
                 reasons[path] = ", ".join(observed) if observed else "no calls reached this check"
         if not runtime["packed_hits"]:
             reasons["packed_hits"] = "no matching snapshot hit, check the next launch"
-        if not runtime["ahead_upload_bytes"]:
+        if not detail and not runtime["ahead_upload_bytes"]:
             reasons["ahead_upload_bytes"] = "no ready first-use prefix overlapping unread uploads or disabled"
     # Extra counters include manual inspection, misses and fallback paths.
     # Require them explicitly, never penalize a run for zero fallback events.
     inactive = [k for k, n in latest.items() if not n]
     if latest:
         latest.update(frame)
+        latest.update(detail)
     return {"totals": latest, "inactive": inactive,
             "reasons": reasons, "decisions": decisions}
 
 
-def activity_log(folder, hashes):
+def lap_activity(text, start, end):
+    """Report only observed changes inside the lap. Keep the opening partial report separate."""
+    first, last, samples = {}, {}, Counter()
+    excluded = other = boundary_other = overflow = reports = 0
+    labels = Counter()
+    include_rows = False
+    for line in text.splitlines():
+        if not any(s in line for s in ("pipeline skips in interval", "top skipped pipeline",
+                                       "runtime activity", "frame work activity", "optimization work")):
+            continue
+        plain = re.sub(r"\x1b\[[\d;]*m", "", line)
+        try:
+            date = datetime.fromisoformat(plain.split()[0].replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if date.tzinfo is None or not start < date.timestamp() * 1000 <= end:
+            continue
+        fields = {k: int(v) for k, v in re.findall(r"\b(\w+)=(\d+)(?=\s|$)", plain)}
+        if "pipeline skips in interval" in plain:
+            require({"excluded", "other", "overflow_keys"} <= fields.keys(), "incomplete skip report")
+            include_rows = reports > 0
+            reports += 1
+            overflow = max(overflow, fields["overflow_keys"])
+            if include_rows:
+                excluded += fields["excluded"]
+                other += fields["other"]
+            else:
+                boundary_other = fields["other"]
+        elif "top skipped pipeline" in plain:
+            # Only the top eight are printed. Never use their sum as the interval total.
+            match = re.search(r'exclusion="([^"]+)"', plain)
+            if include_rows and match and match[1] != "none" and 'reason="refused"' in plain:
+                require("count" in fields, "missing excluded pipeline count")
+                labels[match[1]] += fields["count"]
+        else:
+            for name, value in fields.items():
+                if name not in LAP_FIELDS:
+                    continue
+                require(value >= last.get(name, 0), f"{name} counter reset inside lap")
+                first.setdefault(name, value)
+                last[name] = value
+                samples[name] += 1
+    skips = None
+    if reports > 1:
+        skips = dict(intervals=reports - 1, excluded=excluded, other=other,
+                     boundary_other=boundary_other, overflow_keys=overflow,
+                     top_exclusions=dict(labels.most_common(8)))
+    return {"skips": skips, "deltas": {k: last[k] - v for k, v in first.items() if samples[k] > 1}}
+
+
+def activity_log(folder, hashes, window=None):
     paths = [p for p in (folder / "stderr.log", folder / "stdout.log") if p.is_file()]
     paths.extend(folder.glob("run-*.log"))
     paths.extend(folder.glob("run-*.log.err"))
@@ -297,7 +369,11 @@ def activity_log(folder, hashes):
         data = path.read_bytes()
         if b"optimization work" in data:
             hashes[path.name] = hashlib.sha256(data).hexdigest()
-            found.append(activation(data.decode("utf-8-sig", errors="replace")))
+            text = data.decode("utf-8-sig", errors="replace")
+            work = activation(text)
+            if window:
+                work["lap"] = lap_activity(text, *window)
+            found.append(work)
     require(len(found) <= 1, "ambiguous optimization logs")
     return found[0] if found else activation("")
 
@@ -318,7 +394,7 @@ def load_run(folder):
     )
     perf_dir = folder / "logs" if cli and (folder / "logs").is_dir() else folder
     result = score(read_one(perf_dir, "perf*.csv", hashes), start, end)
-    work = activity_log(folder, hashes)
+    work = activity_log(folder, hashes, (start, end))
     blockers = [
         key
         for key in (
@@ -464,7 +540,7 @@ def main():
         "--inspect", action="store_true", help="diagnostics for one run, always requires review"
     )
     parser.add_argument("--activity", action="store_true", help="check execution counters in one run folder")
-    keys = COUNTERS + RUNTIME_COUNTERS + CACHE_COUNTERS + FRAME_COUNTERS + BARRIER_COUNTERS
+    keys = COUNTERS + RUNTIME_COUNTERS + CACHE_COUNTERS + FRAME_COUNTERS + BARRIER_COUNTERS + DETAIL_COUNTERS
     parser.add_argument("--require", action="append", choices=keys, default=[])
     args = parser.parse_args()
     try:
