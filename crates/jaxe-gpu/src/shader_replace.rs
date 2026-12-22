@@ -1,12 +1,10 @@
 //! Our own compiled shaders in place of the translator's output, chosen by
 //! the title program's hash (the binding contract: `shaders/replace/README.md`).
 //!
-//! The folder ([`folder`]) is `JAXE_SHADER_REPLACE=<folder>` when that is
-//! set, else the first with a `.dxil` in it of `shader-replace` in the
-//! executable's folder (a distribution's layout) and, in the build tree
-//! only, `..\..\shader-replace` from it (the executable is
-//! `target\<target>\<profile>\jaxe.exe`, and the build compiles the
-//! replacements into `target\shader-replace`).
+//! An explicit `JAXE_SHADER_REPLACE` folder takes precedence. Automatic
+//! discovery tries the selected installed pack first, then usable bundled
+//! shaders next to the executable. Cargo builds also look in
+//! `target/shader-replace` for both native and target-specific profiles.
 //! `jaxe run` and `translate` stop at their start, with the folders
 //! they looked for, when none is found or it cannot be read ([`open`]):
 //! the programs the layer runs are those with their replacements.
@@ -203,26 +201,14 @@ pub use updates::update_pack;
 pub fn open() -> Result<(), String> {
     FOLDER
         .get_or_init(|| {
-            let folder = folder()?;
-            let active = if std::env::var_os("JAXE_SHADER_REPLACE").is_none() {
-                folder.parent().and_then(updates::selected)
+            let (files, lit_atlas) = if let Some(dir) = std::env::var_os("JAXE_SHADER_REPLACE") {
+                read(Path::new(&dir))?
             } else {
-                None
-            };
-            let (files, lit_atlas) = if let Some(dir) = active {
-                let before = REFUSED.load(Relaxed);
-                match read(&dir) {
-                    Ok(pack) if !pack.0.is_empty() && REFUSED.load(Relaxed) == before => {
-                        tracing::info!("using independently installed shader pack");
-                        pack
-                    }
-                    _ => {
-                        tracing::warn!("installed shaders unavailable, using bundled pack");
-                        read(&folder)?
-                    }
-                }
-            } else {
-                read(&folder)?
+                let exe = std::env::current_exe().map_err(|e| {
+                    format!("no replacement shaders: the executable's folder is not known ({e})")
+                })?;
+                let at = exe.parent().unwrap_or(Path::new("."));
+                read_candidates(&candidates(at))?
             };
             // Both the translated stores and their cache keys must agree with the selected pack.
             jaxe_shader::native::set_lit_shadow_atlas(lit_atlas);
@@ -241,42 +227,39 @@ fn files() -> &'static HashMap<(String, &'static str), File> {
         .expect("shader_replace::open succeeded at the start")
 }
 
-/// The replacements' folder: `JAXE_SHADER_REPLACE` when set, else the
-/// first of [`candidates`] that holds at least one `.dxil`.
-///
-/// Two guards, by DexterZoo: an empty or emptied `shader-replace` left beside
-/// the executable no longer wins (every program then ran translated, without
-/// its replaced ray-traced shadows and reflections), and the folder two levels
-/// up is only looked at in the build tree (an executable two folders below an
-/// older package's `shader-replace` took that old set).
-fn folder() -> Result<PathBuf, String> {
-    if let Some(dir) = std::env::var_os("JAXE_SHADER_REPLACE") {
-        return Ok(PathBuf::from(dir));
+/// Check the user's installed pack before the bundle, even if the bundled
+/// directory is empty. A stray file or a rejected DXIL must not count as a
+/// usable bundle. Keep explicit overrides separate from automatic discovery.
+fn read_candidates(looked: &[PathBuf]) -> Result<(Files, bool), String> {
+    for folder in looked {
+        if let Some(dir) = folder.parent().and_then(updates::selected) {
+            let before = REFUSED.load(Relaxed);
+            match read(&dir) {
+                Ok(pack) if !pack.0.is_empty() && REFUSED.load(Relaxed) == before => {
+                    tracing::info!("using independently installed shader pack");
+                    return Ok(pack);
+                }
+                _ => tracing::warn!("installed shaders unavailable, trying bundled pack"),
+            }
+        }
+        if folder.is_dir() {
+            let pack = read(folder)?;
+            if !pack.0.is_empty() {
+                return Ok(pack);
+            }
+        }
     }
-    let exe = std::env::current_exe().map_err(|e| {
-        format!("no replacement shaders: the executable's folder is not known ({e})")
-    })?;
-    let looked = candidates(exe.parent().unwrap_or(Path::new(".")));
-    looked
-        .iter()
-        .find(|d| holds_compiled(d))
-        .cloned()
-        .ok_or_else(|| {
-            let looked: Vec<String> = looked.iter().map(|d| d.display().to_string()).collect();
-            format!(
-                "no replacement shaders: none of these folders exists with a .dxil in it: {} \
-             (JAXE_SHADER_REPLACE=<folder> names another)",
-                looked.join(", ")
-            )
-        })
+    let names: Vec<_> = looked.iter().map(|d| d.display().to_string()).collect();
+    Err(format!(
+        "no replacement shaders: no usable DXIL in {} (JAXE_SHADER_REPLACE=<folder> names another)",
+        names.join(", ")
+    ))
 }
 
-/// The folders [`folder`] looks in, from the executable's folder `at`:
-/// `at\shader-replace` (a distribution's layout), then
-/// `at\..\..\shader-replace` only when `at\..\..` is a build tree's `target`
-/// (`target\<target>\<profile>\jaxe.exe`).
+/// Limit ancestor discovery to Cargo's target/<profile> and
+/// target/<triple>/<profile> layouts (build-tree guard by DexterZoo).
 fn candidates(at: &Path) -> Vec<PathBuf> {
-    let build_tree = at.parent().and_then(Path::parent).filter(|d| {
+    let build_tree = at.ancestors().skip(1).take(2).find(|d| {
         d.file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.eq_ignore_ascii_case("target"))
@@ -286,17 +269,6 @@ fn candidates(at: &Path) -> Vec<PathBuf> {
         .flatten()
         .map(|d| d.join("shader-replace"))
         .collect()
-}
-
-/// Whether `dir` is a folder with at least one `.dxil` file in it.
-fn holds_compiled(dir: &Path) -> bool {
-    std::fs::read_dir(dir).is_ok_and(|entries| {
-        entries.flatten().map(|e| e.path()).any(|p| {
-            p.is_file()
-                && p.extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("dxil"))
-        })
-    })
 }
 
 // These earlier translations override the current ray-query sites in
@@ -1965,7 +1937,7 @@ pub(crate) fn measured(hash: &str) -> bool {
 
 #[cfg(test)]
 mod folder_tests {
-    use super::{candidates, holds_compiled};
+    use super::{candidates, read_candidates};
     use std::path::Path;
 
     #[test]
@@ -1978,20 +1950,30 @@ mod folder_tests {
                 Path::new(r"C:\src\jaxe\target\shader-replace").to_path_buf()
             ]
         );
+        let native = Path::new(r"C:\src\jaxe\target\release");
+        assert_eq!(
+            candidates(native),
+            [
+                native.join("shader-replace"),
+                Path::new(r"C:\src\jaxe\target\shader-replace").to_path_buf()
+            ]
+        );
         let shipped = Path::new(r"C:\Games\jaxe\old\new\bin");
         assert_eq!(candidates(shipped), [shipped.join("shader-replace")]);
     }
 
     #[test]
-    fn an_empty_folder_holds_nothing_compiled() {
-        let dir = std::env::temp_dir().join(format!("jaxe-replace-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert!(!holds_compiled(&dir));
+    fn empty_or_unusable_bundles_cannot_silently_disable_replacements() {
+        let root = std::env::temp_dir().join(format!("jaxe-replace-{}", std::process::id()));
+        let dir = root.join("shader-replace");
+        let choices = std::slice::from_ref(&dir);
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        assert!(read_candidates(choices).is_err());
         std::fs::write(dir.join("readme.txt"), "").unwrap();
-        assert!(!holds_compiled(&dir));
         std::fs::write(dir.join("0123456789abcdef.compute.dxil"), "").unwrap();
-        assert!(holds_compiled(&dir));
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert!(!holds_compiled(&dir));
+        let err = read_candidates(choices).err().unwrap();
+        assert!(err.contains(&dir.display().to_string()));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
