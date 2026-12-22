@@ -191,6 +191,7 @@
     "menu.status.restart_hint": "Contrôles > Redémarrer l'applique.",
     "menu.status.this_run": "Cette session : {0}.",
     "menu.tab.controls": "Contrôles",
+    "menu.tab.game": "Options du jeu",
     "menu.tab.hud": "HUD",
     "quick.tab": "Rapide",
     "quick.time": "Session / total",

@@ -190,6 +190,7 @@
     "menu.status.restart_hint": "控制 > 重新啟動遊戲即可套用。",
     "menu.status.this_run": "本次執行：{0}。",
     "menu.tab.controls": "控制",
+    "menu.tab.game": "遊戲選項",
     "menu.tab.hud": "HUD",
     "quick.tab": "快捷",
     "quick.time": "本次 / 總計",

@@ -50,13 +50,14 @@ const EFFECT_ROWS: usize = 2;
 
 mod quick;
 pub const QUICK: u32 = 0x400;
-const PAGE_COUNT: usize = 6;
+const PAGE_COUNT: usize = 7;
 const TAB_QUICK: usize = 5;
 const TAB_PICTURE: usize = 0;
 const TAB_CONTROLS: usize = 1;
 const TAB_UNTESTED: usize = 2;
 const TAB_HUD: usize = 3;
 const TAB_PAD: usize = 4;
+const TAB_GAME: usize = 6;
 /// The pages' names in the title row, as translation keys.
 const TAB_NAMES: [&str; PAGE_COUNT] = [
     "menu.tab.picture",
@@ -65,6 +66,7 @@ const TAB_NAMES: [&str; PAGE_COUNT] = [
     "menu.tab.hud",
     "menu.tab.pad",
     "quick.tab",
+    "menu.tab.game",
 ];
 
 /// Rows of the `HUD` tab: the F1 panel's state, each of its parts, and all of them back on.
@@ -173,11 +175,12 @@ pub(super) struct Menu {
     note: Option<String>,
 }
 
-/// The options of a settings page (`TAB_PICTURE` or `TAB_UNTESTED`), by index.
+/// The options of a settings page (`TAB_PICTURE`, `TAB_UNTESTED` or `TAB_GAME`), by index.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     let target = match page {
         TAB_PICTURE => Page::Picture,
         TAB_UNTESTED => Page::Untested,
+        TAB_GAME => Page::Game,
         _ => return Vec::new(),
     };
     (0..s.opts.len())
@@ -476,7 +479,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     // The frame rate, the card's memory and the shaders on the settings pages, once a second.
     if s.menu.open
         && s.menu.rebind.is_none()
-        && matches!(s.menu.page, TAB_PICTURE | TAB_UNTESTED)
+        && matches!(s.menu.page, TAB_PICTURE | TAB_UNTESTED | TAB_GAME)
         && refresh_live()
     {
         show(s);
@@ -2131,6 +2134,7 @@ fn settings_panel(s: &State) -> Panel {
     }
     let about_page = match page {
         TAB_PICTURE => "Read in the title's code.",
+        TAB_GAME => "The game's own options.",
         _ => "Read by the title; their effect on this host is not known.",
     };
     let room = list_rows.len();
@@ -3513,7 +3517,7 @@ mod layout_tests {
     fn every_page_is_laid_out_at_the_same_size() {
         let mut s = every_setting("size");
         let mut pages = Vec::new();
-        for page in [TAB_PICTURE, TAB_UNTESTED] {
+        for page in [TAB_PICTURE, TAB_UNTESTED, TAB_GAME] {
             s.menu.page = page;
             pages.push(settings_panel(&s));
         }

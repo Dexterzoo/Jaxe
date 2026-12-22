@@ -188,6 +188,7 @@
     "menu.status.restart_hint": "Kontroller > Yeniden başlat uygular.",
     "menu.status.this_run": "Bu oturum: {0}.",
     "menu.tab.controls": "Kontroller",
+    "menu.tab.game": "Oyun seçenekleri",
     "menu.tab.hud": "HUD",
     "quick.tab": "Hızlı",
     "quick.time": "Oturum / toplam",

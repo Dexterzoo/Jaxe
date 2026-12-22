@@ -188,6 +188,7 @@
     "menu.status.restart_hint": "Controls > Restart applies it now.",
     "menu.status.this_run": "This run: {0}.",
     "menu.tab.controls": "Controls",
+    "menu.tab.game": "Game options",
     "menu.tab.hud": "HUD",
     "quick.tab": "Quick",
     "quick.time": "Session / lifetime",
