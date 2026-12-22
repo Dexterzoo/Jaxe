@@ -529,6 +529,8 @@ struct Lanes {
 #[derive(Default)]
 struct Stage {
     commands: Vec<Command>,
+    // Own each range from enqueue to completion or cancellation. A submit
+    // moves commands, never the index. Only unstaged queues use Lanes' index.
     destinations: destinations::Destinations,
     credits: usize,
     texture_batch: bool,
@@ -1101,7 +1103,17 @@ impl Lanes {
         self.decoding -= usize::from(job.request.options & BCPACK != 0);
         if let Some(lane) = self.lanes.get_mut(&job.lane) {
             if let Some(dest) = lane.running.remove(&job.seq) {
-                self.destinations.remove(dest);
+                if let Some(stage) = &lane.stage {
+                    if dest.is_some() {
+                        stage
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .destinations
+                            .remove(dest);
+                    }
+                } else {
+                    self.destinations.remove(dest);
+                }
             }
             if let Err(hr) = result {
                 lane.failures.insert(job.seq, hr);
@@ -1142,16 +1154,13 @@ impl Lanes {
             } else {
                 lane.unsubmitted.append(&mut stage.commands);
             }
-            stage.destinations = Default::default();
         }
+        tracing::trace!(commands = lane.unsubmitted.len(), "dstorage: submit");
         for command in lane.unsubmitted.drain(..) {
             let seq = self.next_seq;
             self.next_seq += 1;
             match command {
                 Command::Read(request, into) => {
-                    if lane.stage.is_some() {
-                        self.destinations.add(request.address_destination());
-                    }
                     lane.reads.push_back((seq, request, now, into));
                 }
                 Command::Status(mut status) => {
@@ -1249,26 +1258,30 @@ fn close_lane(id: u64) {
         return;
     };
     lane.closed = true;
-    if let Some(stage) = &lane.stage {
-        let mut stage = stage.lock().unwrap_or_else(|e| e.into_inner());
-        stage.closed = true;
-        stage.destinations = Default::default();
-        lane.unsubmitted.append(&mut stage.commands);
-    }
-    // Requests never started: their file references are let go once the lock is (below).
+    let mut stage = lane
+        .stage
+        .as_ref()
+        .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()));
+    let index = if let Some(local) = stage.as_mut() {
+        local.closed = true;
+        lane.unsubmitted.append(&mut local.commands);
+        &mut local.destinations
+    } else {
+        destinations
+    };
+    // A worker can still own an overlapping destination while close waits.
     let mut dropped = Vec::new();
     for command in lane.unsubmitted.drain(..) {
         if let Command::Read(r, _) = command {
-            if lane.stage.is_none() {
-                destinations.remove(r.address_destination());
-            }
+            index.remove(r.address_destination());
             dropped.push(r);
         }
     }
     for (_, r, _, _) in lane.reads.drain(..) {
-        destinations.remove(r.address_destination());
+        index.remove(r.address_destination());
         dropped.push(r);
     }
+    drop(stage);
     lane.statuses.clear(); // releases their arrays
     while lanes.lanes.get(&id).is_some_and(|l| !l.running.is_empty()) {
         lanes = scheduler.wait_completion(lanes);
@@ -1568,14 +1581,7 @@ extern "system" fn submit(this: QueueRef) {
     let started = Stamp::now();
     let lanes = scheduler.lock();
     let acquired = Stamp::now();
-    let pending = lanes.lanes.get(&id).map_or(0, |l| {
-        l.unsubmitted.len()
-            + l.stage.as_ref().map_or(0, |s| {
-                s.lock().unwrap_or_else(|e| e.into_inner()).commands.len()
-            })
-    });
     scheduler.publish(lanes, id, Some((started, acquired)));
-    tracing::trace!(commands = pending, "dstorage: submit");
 }
 
 /// Ends the queue whatever its reference count: what was not started never
@@ -2357,7 +2363,12 @@ mod queue_tests {
             // SAFETY: the test holds its newly created queue until `release`.
             let id = unsafe { (*a).state.id };
             lanes.submit(id);
-            assert!(lanes.destinations.meets(at, 32));
+            if let Some(stage) = &lanes.lanes[&id].stage {
+                assert!(stage.lock().unwrap().destinations.meets(at, 32));
+                assert!(!lanes.destinations.meets(at, 32));
+            } else {
+                assert!(lanes.destinations.meets(at, 32));
+            }
             let job = lanes.start().expect("the submitted read");
             assert_eq!(job.lane, id);
             job
