@@ -15,7 +15,7 @@ To disable the group, set `JAXE_STREAM_WORK=0` and restart. A specific switch ov
 | `JAXE_PAGE_SHARDS` and `JAXE_BATCH_ALIASES` | GPU page lookups use 16 shards with an epoch check during remaps. OS mapping changes keep their existing writer lock. Contiguous aliases share a protection call with individual retries on failure. The two switches are independent. |
 | `JAXE_FRAME_GATE` | The first nonempty title submission after a native frame signal checks the oldest frame allowed by the existing flight depth. The normal presenter wait remains available. Requires native frame fences. |
 | `JAXE_OVERLAP_OVERLAY` | While recording an eligible native frame copy, a worker prepares uploads for visible panels. The presenter joins it, rechecks the panel generation and records GPU commands in order. Readbacks, frame warp, composed output and unavailable workers use the existing path. |
-| `JAXE_WC_AVX2` | Guarded, nonoverlapping copies of at least 64 KiB to a single 64-byte-aligned write-combined region can use streaming stores. A short tail and ineligible buffers use the existing guarded copy. |
+| `JAXE_WC_AVX2` | The direct graphics feed checks its permanent GPU upload mapping once for write combining. On AVX2 CPUs, nonoverlapping writes of at least 64 KiB aligned to 64 bytes within that mapping use streaming stores. Temporary buffers, unverified mappings and short tails use the guarded scalar path. The first successful streaming write is logged. |
 | `JAXE_BC7_PACKED` | On BMI2 and AVX2 CPUs the BC7 decoder can extract packed index bits and reconstruct 16 deltas together. `JAXE_BCPACK_SCALAR=1` disables the vector path and an explicit `JAXE_BCPACK_FAST=1` keeps library-first dispatch. |
 
 ## Validation before merging
