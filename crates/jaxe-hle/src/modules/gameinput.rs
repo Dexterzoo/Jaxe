@@ -557,7 +557,7 @@ mod joined_tests {
 
     #[test]
     fn vibration_follows_the_first_connected_slot_and_stops_the_old_one() {
-        static SENT: Mutex<Vec<(usize, u16, u16)>> = Mutex::new(Vec::new());
+        static SENT: Mutex<Vec<(usize, u16, u16, [u16; 2])>> = Mutex::new(Vec::new());
         struct Host;
         impl Source for Host {
             fn playstation(&self, _: usize) -> bool {
@@ -570,18 +570,20 @@ mod joined_tests {
                 Vec::new()
             }
             fn rumbler(&self) -> Rumbler {
-                Box::new(|slot, low, high, _| lock(&SENT).push((slot, low, high)))
+                Box::new(|slot, low, high, triggers| {
+                    lock(&SENT).push((slot, low, high, triggers))
+                })
             }
         }
         let hub = Hub::new(Box::new(Host));
         let pad = Some(PadState::default());
         hub.route_rumble(&[None, None, pad, None]);
         let old = hub.active_motors().unwrap();
-        old.store(packed(1, 2, [0; 2]), Ordering::Relaxed);
+        old.store(packed(1, 2, [10, 20]), Ordering::Relaxed);
         hub.rumble();
         hub.route_rumble(&[pad, None, pad, None]);
         // Simulate an in-flight write that arrives after the automatic stop.
-        old.store(packed(0, 3, [0; 2]), Ordering::Relaxed);
+        old.store(packed(0, 3, [30, 40]), Ordering::Relaxed);
         hub.active_motors()
             .unwrap()
             .store(packed(0, 4, [0; 2]), Ordering::Relaxed);
@@ -589,7 +591,15 @@ mod joined_tests {
         hub.route_rumble(&[None; PADS]);
         assert!(hub.active_motors().is_none());
         hub.rumble();
-        assert_eq!(*lock(&SENT), [(2, 1, 2), (0, 0, 4), (2, 0, 0), (0, 0, 0)]);
+        assert_eq!(
+            *lock(&SENT),
+            [
+                (2, 1, 2, [10, 20]),
+                (0, 0, 4, [0; 2]),
+                (2, 0, 0, [0; 2]),
+                (0, 0, 0, [0; 2]),
+            ]
+        );
     }
 }
 
@@ -1164,8 +1174,7 @@ pub struct Hub {
     /// Physical recipient of the joined gamepad's feedback. PADS means none.
     rumble_slot: AtomicUsize,
     /// The motor levels the title asked for last on each pad and the rumble
-    /// thread has not set yet: [`RUMBLE_SET`], the low motor's level << 16,
-    /// the high's.
+    /// thread has not set yet, including both triggers (see [`packed`]).
     rumble: [AtomicU64; PADS],
     state: Mutex<State>,
     /// A device callback returned.
@@ -2043,7 +2052,10 @@ mod trigger_rumble_tests {
 
 /// F10 > Pad's vibration test: half a second on the first pad at the strength picked, then still.
 pub fn test_rumble() {
-    let hub: &'static Hub = *HUB;
+    test_rumble_on(*HUB);
+}
+
+fn test_rumble_on(hub: &'static Hub) {
     let Some(motors) = hub.active_motors() else {
         return;
     };
