@@ -403,15 +403,23 @@ fn unrelated_submission_leaves_copy_pending_until_a_reader() {
     let h = host().unwrap();
     assert!(crate::stream_work::copy_waits() && super::super::stream_copy::enabled());
     let image = crate::texevents::queued_bc7_fixture(0x71);
+    let graphics_calls = || crate::host::HOST_ECL_CALLS.load(Ordering::Relaxed);
+    let initial = graphics_calls();
     let next = || STARTED.fetch_add(1, Ordering::AcqRel) + 1;
     h.texture_send(next(), Some(&[]));
     assert!(!image.ready());
     let other = crate::texevents::queued_bc7_fixture(0x33);
     h.texture_send(next(), Some(&[]));
     assert!(!image.ready() && !other.ready());
+    assert_eq!(
+        graphics_calls(),
+        initial,
+        "unrelated uploads sent a graphics list"
+    );
     let first = image.made().unwrap().as_raw() as usize;
     h.texture_send(next(), Some(&[first]));
     assert!(image.ready() && !other.ready());
+    assert!(graphics_calls() > initial);
     // Unknown bindless coverage must publish the second pending image.
     h.texture_send(next(), None);
     assert!(other.ready());

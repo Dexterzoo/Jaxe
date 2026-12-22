@@ -195,29 +195,53 @@ fn arm(fence: &ID3D12Fence, value: u64) {
     ARMED.store(true, Ordering::Release);
 }
 
+thread_local! {
+    // Successful waits consume the auto-reset event. Never reuse an event
+    // with an outstanding notification after a timeout or failed wait.
+    static READY: std::cell::RefCell<Option<Latency>> = const { std::cell::RefCell::new(None) };
+}
+
+fn wait_for_admission(gate: &Admission, timeout_ms: u32) -> bool {
+    // SAFETY: the armed fence stays alive through registration and the wait.
+    unsafe {
+        if gate.fence.GetCompletedValue() >= gate.target {
+            return true;
+        }
+        READY.with_borrow_mut(|ready| {
+            let Some(event) = ready
+                .take()
+                .or_else(|| CreateEventW(None, false, false, None).ok().map(Latency))
+            else {
+                return false;
+            };
+            if gate
+                .fence
+                .SetEventOnCompletion(gate.target, event.0)
+                .is_err()
+                || WaitForSingleObject(event.0, timeout_ms)
+                    != windows::Win32::Foundation::WAIT_OBJECT_0
+            {
+                return false;
+            }
+            *ready = Some(event);
+            true
+        })
+    }
+}
+
 pub(super) fn first_submission() {
     if !ARMED.load(Ordering::Acquire) {
         return;
     }
-    // A racing second submission must also stay behind the gate.
+    // Serialize the first admission with competing submissions and rearming.
     let mut slot = GATE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(gate) = slot.take() {
-        // SAFETY: this value has already been submitted and the owned event
-        // lives through the bounded wait. Present keeps its normal fallback.
-        unsafe {
-            if gate.fence.GetCompletedValue() < gate.target
-                && let Ok(event) = CreateEventW(None, false, false, None)
-            {
-                let event = Latency(event);
-                if gate
-                    .fence
-                    .SetEventOnCompletion(gate.target, event.0)
-                    .is_ok()
-                {
-                    let _ = WaitForSingleObject(event.0, 100);
-                }
-            }
-        }
+    if let Some(gate) = slot.take()
+        && !wait_for_admission(&gate, 100)
+    {
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| {
+            tracing::warn!("frame admission wait unavailable, using presenter fallback")
+        });
     }
     ARMED.store(false, Ordering::Release);
 }
@@ -229,6 +253,11 @@ fn admission_waits_for_a_native_fence_only_once() {
     let h = host().unwrap();
     // SAFETY: private, CPU-signalled fence for an isolated gate.
     let fence: ID3D12Fence = unsafe { h.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
+    // Seed a known auto-reset handle to check reuse even if the signaling
+    // thread wins the race and the first call needs no wait.
+    // SAFETY: the thread-local wrapper owns the new event.
+    let handle = unsafe { CreateEventW(None, false, false, None) }.unwrap();
+    READY.with_borrow_mut(|event| *event = Some(Latency(handle)));
     arm(&fence, 1);
     let signal = fence.clone();
     let t = std::thread::spawn(move || {
@@ -242,4 +271,12 @@ fn admission_waits_for_a_native_fence_only_once() {
     assert!(!ARMED.load(Ordering::Acquire));
     first_submission();
     t.join().unwrap();
+    let gate = Admission { fence, target: 2 };
+    READY.with_borrow(|event| assert_eq!(event.as_ref().unwrap().0, handle));
+    assert!(!wait_for_admission(&gate, 0));
+    READY.with_borrow(|event| assert!(event.is_none()));
+    // SAFETY: this test is the sole signaler and owns the fence.
+    unsafe { gate.fence.Signal(2).unwrap() };
+    assert!(wait_for_admission(&gate, 0));
+    READY.with_borrow(|event| assert!(event.is_none()));
 }

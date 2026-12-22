@@ -3732,10 +3732,33 @@ static RESOURCE_FUNCTIONS: Table<32> = {
     Table(f)
 };
 
+// Pause after an idle sweep, but keep polling for releases that do not
+// pass through the title remap hook (including a descriptor being dropped).
+static NEXT_SWEEP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn mapping_changed() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if NEXT_SWEEP.load(Relaxed) != 0 {
+        NEXT_SWEEP.store(0, Relaxed);
+    }
+}
+
+pub(crate) fn reclaim_frame(frame: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if frame < NEXT_SWEEP.load(Relaxed) {
+        return;
+    }
+    NEXT_SWEEP.store(0, Relaxed);
+    if reclaim_unmapped() {
+        NEXT_SWEEP.store(frame.saturating_add(8), Relaxed);
+    }
+}
+
 // A bounded sweep of the permanent placed-object registry, without holding
 // its lock over VirtualQuery, COM or fence retirement. A remap is allowed
 // to win and will be rechecked on the next pass.
-pub(crate) fn reclaim_unmapped() {
+// Return true only at an idle end of the registry.
+fn reclaim_unmapped() -> bool {
     use std::ops::Bound::{Excluded, Unbounded};
     use std::sync::atomic::Ordering::Acquire;
     type Key = (u64, [u32; 14]);
@@ -3744,10 +3767,10 @@ pub(crate) fn reclaim_unmapped() {
     let mut n = 0;
     {
         let Ok(mut cursor) = CURSOR.try_lock() else {
-            return;
+            return false;
         };
         let Ok(all) = PLACED_TEXTURES.try_lock() else {
-            return;
+            return false;
         };
         let start = cursor.map_or(Unbounded, Excluded);
         for (&key, &object) in all.range((start, Unbounded)).take(candidates.len()) {
@@ -3759,6 +3782,7 @@ pub(crate) fn reclaim_unmapped() {
             *cursor = None;
         }
     }
+    let mut retired = false;
     for &(at, object) in &candidates[..n] {
         let r = resource(object as This);
         if at == 0
@@ -3805,10 +3829,12 @@ pub(crate) fn reclaim_unmapped() {
         drop(_read);
         // Keep the title object and its address key. The next use will
         // recreate the host copy through hosted() and refresh descriptors.
+        retired = true;
         crate::host::retire(old);
         static FIRST: std::sync::Once = std::sync::Once::new();
         FIRST.call_once(|| tracing::info!(bytes, "first unmapped placed texture retired"));
     }
+    !retired && n < candidates.len()
 }
 
 fn fully_unmapped(at: usize, len: usize) -> bool {
@@ -3882,21 +3908,26 @@ fn unmap_retires_unique_copy_and_pins_live_descriptor_and_borrow() {
     // the paging tracker prune its completed reference as on queue execute.
     crate::paging::settle(&view);
     crate::paging::settle(&view);
-    reclaim_unmapped();
+    reclaim_frame(1);
+    assert_eq!(NEXT_SWEEP.load(std::sync::atomic::Ordering::Relaxed), 9);
     assert!(host_copy_made(id).is_some());
     // SAFETY: private allocation, detached from all title inputs.
     assert_ne!(unsafe { VirtualFree(at, n, MEM_DECOMMIT) }, 0);
-    reclaim_unmapped();
+    crate::watch::title_memory_remapped(at as usize, n);
+    assert_eq!(NEXT_SWEEP.load(std::sync::atomic::Ordering::Relaxed), 0);
+    reclaim_frame(2);
     assert!(host_copy_made(id).is_some());
     drop(view);
-    reclaim_unmapped();
+    reclaim_frame(3);
+    assert!(host_copy_made(id).is_some());
+    reclaim_frame(10);
     assert!(host_copy_made(id).is_none());
     // SAFETY: same reservation, committed for a fresh use.
     assert!(!unsafe { VirtualAlloc(at, n, MEM_COMMIT, PAGE_READWRITE) }.is_null());
     let pin = host_resource(id).unwrap();
     // SAFETY: the title mapping and the host texture are distinct.
     assert_ne!(unsafe { VirtualFree(at, 0, MEM_RELEASE) }, 0);
-    reclaim_unmapped();
+    reclaim_frame(11);
     assert!(host_copy_made(id).is_some());
     // SAFETY: the legacy reference remains valid while the object exists.
     assert_eq!(unsafe { pin.GetDesc() }.Width, 2048);

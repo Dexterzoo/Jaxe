@@ -1880,36 +1880,47 @@ impl Batch {
         self.textures.iter().map(|t| t.resource as usize)
     }
 
+    // Check eligibility before allocating a batch on recording workers.
+    // The pair is checked again after deferred commands and prelude fills.
+    pub(crate) fn candidate(globals: &[Global], textures: &[Texture]) -> bool {
+        (textures.is_empty() && globals == [FULL]) || Self::edge(globals, textures).is_some()
+    }
+
+    fn edge(globals: &[Global], textures: &[Texture]) -> Option<Texture> {
+        let [t] = textures else { return None };
+        (globals.is_empty()
+            && !t.resource.is_null()
+            && t.flags == 0
+            && t.layout[0] != t.layout[1]
+            && !t.layout.contains(&LAYOUT_UNDEFINED)
+            && t.sync == [SYNC_ALL; 2]
+            && (0..2).any(|i| t.layout[i] == LAYOUT_COMMON && t.access[i] == ACCESS_COMMON))
+        .then_some(*t)
+    }
+
+    pub(crate) fn single(&self) -> Option<Texture> {
+        Self::edge(&self.globals, &self.textures)
+    }
+
+    pub(crate) fn compatible(a: Texture, b: Texture) -> bool {
+        a.resource == b.resource
+            && a.sub == b.sub
+            && a.layout[1] == LAYOUT_COMMON
+            && b.layout[0] == LAYOUT_COMMON
+            && a.layout[0] != b.layout[1]
+    }
+
     // Only collapse across the boundary of two barrier-only lists. Keep
     // both global scopes, discard/split barriers and UAV ordering intact.
     pub(crate) fn join_texture(&mut self, next: &Self) -> bool {
-        if !self.globals.is_empty() || !next.globals.is_empty() {
-            return false;
-        }
-        let ([a], [b]) = (self.textures.as_mut_slice(), next.textures.as_slice()) else {
+        let (Some(a), Some(b)) = (self.single(), next.single()) else {
             return false;
         };
-        if a.resource.is_null()
-            || a.resource != b.resource
-            || a.sub != b.sub
-            || a.flags != 0
-            || b.flags != 0
-            || a.layout[1] != LAYOUT_COMMON
-            || a.layout[1] != b.layout[0]
-            || a.layout[0] == b.layout[1]
-            || a.layout.contains(&LAYOUT_UNDEFINED)
-            || b.layout.contains(&LAYOUT_UNDEFINED)
-            || a.layout[0] == a.layout[1]
-            || b.layout[0] == b.layout[1]
-            || a.sync != [SYNC_ALL; 2]
-            || b.sync != a.sync
-            || a.access[1] != b.access[0]
-            || a.access[1] != ACCESS_COMMON
-        {
+        if !Self::compatible(a, b) {
             return false;
         }
-        a.layout[1] = b.layout[1];
-        a.access[1] = b.access[1];
+        self.textures[0].layout[1] = b.layout[1];
+        self.textures[0].access[1] = b.access[1];
         true
     }
 
@@ -3499,6 +3510,12 @@ mod tests {
             layout: [LAYOUT_COMMON, LAYOUT_SHADER_RESOURCE],
             ..a
         };
+        assert!(Batch::candidate(&[], &[a]));
+        assert!(Batch::candidate(&[], &[b]));
+        assert!(Batch::candidate(&[FULL], &[]));
+        assert!(!Batch::candidate(&[], &[a, b]));
+        assert!(!Batch::candidate(&[FULL], &[a]));
+        assert!(!Batch::candidate(&[], &[Texture { sync: [0; 2], ..a }]));
         let mut batch = Batch::new(&[], &[a]);
         for bad in [
             Texture { flags: 1, ..b },

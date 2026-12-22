@@ -1583,45 +1583,88 @@ mod copy {
     // Only the upload preparation runs on this worker. In particular it
     // never records, submits or writes to the back buffer. Dropping the
     // ticket also joins the job on early return before a resize or Present.
-    pub(crate) struct Preparation(std::sync::mpsc::Receiver<()>);
+    pub(crate) struct Preparation(std::sync::MutexGuard<'static, std::sync::mpsc::Receiver<()>>);
     impl Drop for Preparation {
         fn drop(&mut self) {
             let _ = self.0.recv();
         }
     }
 
-    type Work = Box<dyn FnOnce() + Send>;
+    struct Work {
+        back: ID3D12Resource,
+        format: DXGI_FORMAT,
+        width: u32,
+        height: u32,
+    }
+
+    struct Worker {
+        send: std::sync::mpsc::SyncSender<Work>,
+        done: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
     pub(crate) fn prepare(
         back: &ID3D12Resource,
         format: DXGI_FORMAT,
         width: u32,
         height: u32,
     ) -> Option<Preparation> {
-        static WORKER: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<Work>>> =
-            std::sync::OnceLock::new();
+        // The presenter still checks output, glass and generation on record.
+        // Skip the round trip for panels already uploaded at this size.
+        if !SLOTS.iter().enumerate().any(|(index, slot)| {
+            if !slot.shown.load(std::sync::atomic::Ordering::Acquire) {
+                return false;
+            }
+            let Ok(drawn) = DRAWN[index].try_lock() else {
+                return false;
+            };
+            let Ok(panel) = slot.panel.try_lock() else {
+                return false;
+            };
+            panel.as_ref().is_some_and(|(number, _)| {
+                !drawn
+                    .as_ref()
+                    .is_some_and(|d| d.number == *number && d.output == (width, height, format.0))
+            })
+        }) {
+            return None;
+        }
+        static WORKER: std::sync::OnceLock<Option<Worker>> = std::sync::OnceLock::new();
         let host = crate::host::host()?;
-        let tx = WORKER
+        let worker = WORKER
             .get_or_init(|| {
-                let (tx, rx) = std::sync::mpsc::sync_channel::<Work>(1);
+                let (send, rx) = std::sync::mpsc::sync_channel::<Work>(1);
+                let (tx, done) = std::sync::mpsc::sync_channel(1);
                 std::thread::Builder::new()
                     .name("overlay-upload".into())
                     .spawn(move || {
                         while let Ok(job) = rx.recv() {
-                            job();
+                            let _ =
+                                panels(host, None, &job.back, job.format, job.width, job.height);
+                            drop(job);
+                            if tx.send(()).is_err() {
+                                break;
+                            }
                         }
                     })
                     .ok()?;
-                Some(tx)
+                Some(Worker {
+                    send,
+                    done: Mutex::new(done),
+                })
             })
             .as_ref()?;
-        let (done, ready) = std::sync::mpsc::channel();
-        let back = back.clone();
-        tx.try_send(Box::new(move || {
-            let _ = panels(host, None, &back, format, width, height);
-            drop(back);
-            let _ = done.send(());
-        }))
-        .ok()?;
+        // Reserve the matching acknowledgement until this presenter joins.
+        // A concurrent presenter or disconnected worker falls back inline.
+        let ready = worker.done.try_lock().ok()?;
+        worker
+            .send
+            .try_send(Work {
+                back: back.clone(),
+                format,
+                width,
+                height,
+            })
+            .ok()?;
         Some(Preparation(ready))
     }
 
@@ -1662,6 +1705,10 @@ mod copy {
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
         }
+        assert!(prepare(&image.texture, DXGI_FORMAT_R8G8B8A8_UNORM, 1280, 720).is_none());
+        let next = prepare(&image.texture, DXGI_FORMAT_R8G8B8A8_UNORM, 1024, 720).unwrap();
+        assert!(prepare(&image.texture, DXGI_FORMAT_R8G8B8A8_UNORM, 800, 600).is_none());
+        drop(next);
         super::hide_top();
         assert!(!super::shown());
     }
