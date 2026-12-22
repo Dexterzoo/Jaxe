@@ -2214,6 +2214,17 @@ fn record_transitions(list: &HostList, records: &[TextureRecord]) {
     title_groups(list, 1, std::ptr::from_ref(&group).cast());
 }
 
+/// Make the writes to FSR's separate format views visible to compute.
+/// The staging buffer transitions in texture::alias cover only that buffer.
+pub(crate) fn upscale_copy_wait(list: &HostList) {
+    let order = Global {
+        sync: [SYNC_COPY, SYNC_COMPUTE_SHADING],
+        access: [ACCESS_COPY_DEST, ACCESS_SHADER_RESOURCE],
+    };
+    list.note_gpu_work();
+    record(&list.list7, &[order], &[]);
+}
+
 /// FSR's seven slots. Preserve the title path's layout tracking, alias
 /// initialization and depth twins in both directions around the SDK call.
 pub(crate) fn upscale_transitions(
