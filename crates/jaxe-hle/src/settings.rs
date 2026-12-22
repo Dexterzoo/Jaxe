@@ -836,7 +836,9 @@ pub fn load(path: PathBuf) {
             o.env = None;
         }
         o.running = o.wanted;
-        if o.def.target != Target::Language || o.written().is_some() {
+        if o.def.target == Target::FirstPerson {
+            crate::firstperson::start(o.written() == Some(1.0));
+        } else if o.def.target != Target::Language || o.written().is_some() {
             ours(o.def.target, o.written());
         }
     }
