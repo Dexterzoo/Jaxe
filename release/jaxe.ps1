@@ -18484,6 +18484,11 @@ function Update-GameRunning {
     $on = [bool]$p
     $changed = ($on -ne $script:gameRunning)
     $script:gameRunning = $on
+    # The launcher steps aside while the game runs and comes back when it ends, whoever started the game (Play, a
+    # restart from F10). By DexterZoo.
+    if ($changed -and $script:uiWin) {
+        try { if ($on) { $script:uiWin.Hide() } else { $script:uiWin.Show(); [void]$script:uiWin.Activate() } } catch { Write-Verbose $_ }
+    }
     if ($changed -and $script:IdentityHome) {
         # A separate -NoGui restart from F10 may have switched profiles.
         try { Set-SaveIdentity (Get-ActiveIdentity); Set-StatusLine } catch { Write-Warning $_ }
