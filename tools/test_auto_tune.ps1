@@ -13,6 +13,7 @@ $functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-
     'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets','Set-StoryQuicksave','Read-ViseMenuProfile'
 $functions += 'Get-FlickerPlan','Set-FlickerPlan','Get-ViseInfo','Get-ViseMenuKey','Get-Sha256','Write-PlayHistory'
 $functions += 'Get-PlayRecovery','Complete-PlayRecovery','Save-PlayRecovery'
+$functions += 'Get-CrashContext','Protect-ReportText'
 $functions += 'Get-RecipeId','Get-RecipeKeys','Save-PlayRecipe','Restore-PlayRecipe','Get-LaunchPreview',
     'Get-SaveIdentities','Get-ActiveIdentity','Set-SaveIdentity','Get-IdentityList','New-SaveIdentity','Copy-IdentityFolder','Write-ProfileRecord'
 $functions += 'Set-Vise','Initialize-ViseMenuKey','Test-ViseLoader','Remove-ViseLoaders'
@@ -101,6 +102,7 @@ try {
     $env:TEMP = $Root
     [void][IO.Directory]::CreateDirectory("$Root\mods")
     [IO.File]::WriteAllText("$Root\mods\quicksave.dll", 'fixture')
+    [IO.File]::WriteAllText("$Root\version.txt", '2026.12.22.1')
     Read-Form
     $s.SmoothOnce = '6'
     $marker = Join-Path $Root 'logs\dred-once'
@@ -121,6 +123,9 @@ try {
     if ($runs.Count -ne 2) { throw 'Expected two Tune launches' }
     if ((Test-Path -LiteralPath $marker) -or $env:JAXE_D3D12_DRED) { throw 'Tune used the first AMD capture' }
     foreach ($run in $runs) {
+        if (!($run -match '^release=2026\.12\.22\.1 mode=tune startedUtc=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')) {
+            throw 'Tune did not record its launch release, mode and UTC time'
+        }
         if (!$inputPath -or "JAXE_INPUT_SCRIPT=$inputPath" -notin $run) { throw 'Missing Tune input script' }
         foreach ($line in 'game: frame_rate = 0','game: frame_gen = off','game: resolution = 1920x1080','JAXE_DS_TRIGGERS=0') {
             if ($line -notin $run) { throw "Missing Tune setting $line" }
@@ -186,9 +191,17 @@ try {
     $history = "$Root\logs\launcher\play-history.csv"
     $failed = @(Import-Csv -LiteralPath $history)
     if ($failed.Count -ne 1 -or $failed[0].State -ne 'failed') { throw 'Lost failed launch or recorded a Tune step' }
-    $xt.Text += ';JAXE_D3D12_DRED=0;JAXE_FRAME_TRACE=1'
+    $xt.Text += ';JAXE_D3D12_DRED=0;JAXE_FRAME_TRACE=1;JAXE_RELEASE=2026.01.01.1'
     Read-Form
-    Start-Game $s $hw | Out-Null
+    $launched = Start-Game $s $hw
+    [IO.File]::WriteAllText("$Root\version.txt", '2026.12.22.2')
+    $reported = Get-CrashContext @{Path=$launched.JaxeRunLog}
+    if ($reported.Version -ne '2026.12.22.1' -or $reported.Mode -ne 'play' -or $reported.Profile -ne 'RX 7000' -or
+        $env:JAXE_RELEASE -ne '2026.01.01.1' -or 'JAXE_RELEASE=<redacted>' -notin $runs[-1]) {
+        throw 'Play report used an override or the updated release, or lost its resolved profile'
+    }
+    $xt.Text = $xt.Text.Replace(';JAXE_RELEASE=2026.01.01.1','')
+    'PASS Play report survives a package update and ignores Advanced release overrides'
     if ((Test-Path Env:JAXE_D3D12_DRED) -or (Test-Path -LiteralPath $marker)) { throw 'Advanced DRED opt-out ignored' }
     if ($env:JAXE_FRAME_TRACE -ne '1') { throw 'Advanced trace switch did not reach Play' }
     $xt.Text = $xt.Text.Replace(';JAXE_FRAME_TRACE=1',';JAXE_FRAME_TRACE=0')
@@ -313,6 +326,7 @@ try {
     $beforeBench = [IO.File]::ReadAllText("$dir\settings.ini")
     $beforePicks = [IO.File]::ReadAllText("$dir\launcher-wrote.ini")
     Start-Benchmark $s $hw | Out-Null
+    if (!($runs[-1] -match '^release=2026\.12\.22\.2 mode=benchmark startedUtc=')) { throw 'Benchmark mislabeled as Play' }
     if ([IO.File]::ReadAllText("$dir\settings.ini") -cne $beforeBench -or
         [IO.File]::ReadAllText("$dir\launcher-wrote.ini") -cne $beforePicks -or
         ![IO.File]::Exists("$env:JAXE_DATA_DIR\$TitleId\settings.ini")) { throw 'Benchmark modified normal settings' }
@@ -342,6 +356,9 @@ try {
     if ($env:JAXE_DATA_DIR -ne $DataRoot -or $env:JAXE_DRIVE_BENCH) { throw 'Play inherited the benchmark environment' }
     if ($p.JaxeRunLog -notmatch 'run-(\d{8}-\d{6})\.log\.err$') { throw 'Game handle missing' }
     $stamp = $Matches[1]
+    if (!([IO.File]::ReadAllLines("$Root\logs\settings-$stamp.txt") -match '^release=2026\.12\.22\.2 mode=play startedUtc=')) {
+        throw 'Play did not record the launch release and mode'
+    }
     if ($script:flickerTrial -or 'rt_dynamic_shadows = off' -notin [IO.File]::ReadAllLines("$dir\settings.ini") -or
         "shadowTest=$($experiment.Key) trial" -notin [IO.File]::ReadAllLines("$Root\logs\settings-$stamp.txt") -or
         $s.D_rt_dynamic_shadows -ne 'Profile') { throw 'Play did not deliver the one-game test' }

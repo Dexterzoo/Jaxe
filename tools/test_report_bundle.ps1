@@ -5,7 +5,7 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 $functions = 'New-LogBundle','Optimize-ReportZip','Protect-ReportSecrets','Protect-ReportText','Read-ReportTail','Copy-LocalReportLog','Get-CrashHeadline',
-    'Add-ReportEvents','Write-LauncherSettings','Export-LogFiles','Save-Logs','Invoke-Background','Get-LastSession'
+    'Add-ReportEvents','Write-LauncherSettings','Export-LogFiles','Save-Logs','Invoke-Background','Get-LastSession','Select-CrashHistory','Get-CrashContext'
 $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true) |
     ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 
@@ -68,7 +68,7 @@ try {
     $redacted = Read-ReportTail $legacy 30000
     if ($redacted -match 'synthetic-secret' -or $redacted -notlike '*jaxe: host abort') { throw 'Dense redaction lost the crash' }
     $path = "$Root\logs\run-test.log.err"
-    $tail = " device removed ExampleTester 192.0.2.1 $env:COMPUTERNAME"
+    $tail = "jaxe: host GPU failure: device removed ExampleTester 192.0.2.1 $env:COMPUTERNAME"
     [IO.File]::WriteAllText($path, $tail, [Text.Encoding]::Unicode)
     $small = Read-ReportTail $path 30000
     if ($small -notlike '*device removed user <ip> pc*') { throw 'UTF-16 or redaction failed' }
@@ -79,7 +79,7 @@ try {
         $bytes = [Text.Encoding]::UTF8.GetBytes("`n" + $tail)
         $stream.Write($bytes, 0, $bytes.Length)
     } finally { $stream.Dispose() }
-    if ((Get-CrashHeadline).Summary -notlike 'device removed user <ip> pc*') { throw 'Headline failed' }
+    if ((Get-CrashHeadline).Summary -notlike 'jaxe: host GPU failure: device removed user <ip> pc*') { throw 'Headline failed' }
     # Unsupported zip entries cause the relay to reject the whole report.
     [IO.File]::WriteAllText("$Root\logs\extra.json", '{}')
     [IO.File]::WriteAllText("$Root\logs\run-[copy].log", 'extra')
