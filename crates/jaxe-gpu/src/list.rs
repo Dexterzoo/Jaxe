@@ -1678,6 +1678,11 @@ extern "system" fn copy_buffer_region(
         }
         && let Some(to) = buffer_range(dst, dst_offset, len)
         && let Some(from) = buffer_range(src, src_offset, len)
+        // Onto itself: the bytes stay as they are.
+        && (to != from || {
+            guarded(Guard::CopyOntoItself);
+            false
+        })
         && !crate::rt::size_copied(list, to as usize, from as usize, len)
         && !copy_owned(list, to as u64, from as u64, len)
     {
@@ -1705,6 +1710,12 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
         return;
     };
     crate::cardzones::title(list, crate::cardzones::TITLE_COPIES);
+    // A resource copied onto itself: nothing changes, and D3D12 refuses the
+    // same resource as source and destination.
+    if dst == src {
+        guarded(Guard::CopyOntoItself);
+        return;
+    }
     if let (Some(to), Some(from)) = (
         crate::resource::host_resource(dst),
         crate::resource::host_resource(src),
@@ -2361,6 +2372,12 @@ extern "system" fn clear_dsv(
 ) {
     let _zone = jaxe_tracy::zone_fine!("list: clear");
     use windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_FLAGS;
+    // Neither depth nor stencil: nothing to clear, and D3D12 refuses a
+    // clear without a flag.
+    if flags & 3 == 0 {
+        guarded(Guard::ClearWithoutFlags);
+        return;
+    }
     let (Some(list), Some(record)) = (host_list(this), crate::descriptor::dsv_record(handle))
     else {
         return;
@@ -2543,7 +2560,8 @@ extern "system" fn resolve_queries(
         return;
     };
     if let Some((answers, at)) = crate::query::resolved(heap, kind, first, count) {
-        if offset + at.len() as u64 * 8 > size {
+        if !fits(offset, at.len() as u64, 8, size) {
+            guarded(Guard::ResolvePastBuffer);
             return;
         }
         if let Some(list) = host_list(this) {
@@ -2563,7 +2581,8 @@ extern "system" fn resolve_queries(
         PIPELINE_STATISTICS => (Written::Value(0), 88),
         _ => (Written::Value(0), 16),
     };
-    if offset + u64::from(count) * bytes > size {
+    if !fits(offset, u64::from(count), bytes, size) {
+        guarded(Guard::ResolvePastBuffer);
         return;
     }
     for i in 0..u64::from(count) {
@@ -2574,6 +2593,50 @@ extern "system" fn resolve_queries(
             let what = if piece == 0 { what } else { Written::Value(0) };
             defer_write(this, at as u64, what, 8);
         }
+    }
+}
+
+/// Whether `n` results of `each` bytes from `offset` end inside a buffer of
+/// `size` bytes, with no sum or product wrapping (a huge offset would wrap
+/// past a plain `offset + n * each > size`).
+fn fits(offset: u64, n: u64, each: u64, size: u64) -> bool {
+    n.checked_mul(each)
+        .and_then(|b| b.checked_add(offset))
+        .is_some_and(|end| end <= size)
+}
+
+/// Title calls turned away before they reach D3D12, by DexterZoo: each
+/// would be refused by the runtime (an error with the debug layer) or
+/// write past a buffer. Counted, and each kind said once in the log.
+#[derive(Clone, Copy, Debug)]
+enum Guard {
+    ClearWithoutFlags,
+    ResolvePastBuffer,
+    CopyOntoItself,
+}
+
+static GUARDED: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+
+fn guarded(g: Guard) {
+    if GUARDED[g as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+        tracing::warn!(
+            guard = ?g,
+            "a title call was turned away (D3D12 would refuse it, or it would write past a buffer); said once"
+        );
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::fits;
+
+    #[test]
+    fn fits_never_wraps() {
+        assert!(fits(0, 4, 8, 32));
+        assert!(!fits(8, 4, 8, 32));
+        assert!(!fits(u64::MAX - 7, 2, 8, u64::MAX));
+        assert!(!fits(0, u64::MAX, 88, u64::MAX));
     }
 }
 
