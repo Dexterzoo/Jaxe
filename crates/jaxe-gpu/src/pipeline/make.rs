@@ -39,6 +39,9 @@ use super::estimate::{Batch, Estimate};
 use super::host::ret_b::{PROFILES as RET_B_PROFILES, RetBHost};
 use super::host::{GraphicsState, HostPipeline};
 
+#[cfg(test)]
+mod startup_tests;
+
 /// Previously drawn graphics PSOs stay live on the next startup.
 static PREWARMING: AtomicBool = AtomicBool::new(false);
 static DRAWN_COMMIT_LOW: AtomicBool = AtomicBool::new(false);
@@ -1417,10 +1420,8 @@ fn queue(p: &Arc<Pending>) -> bool {
 
 /// `JAXE_COMPUTE_ALL=1`: every listed compute pipeline is made ahead, used or not.
 ///
-/// Eager `JAXE_LAZY_COMPUTE=0` does not do this: it still makes only the compute pipelines
-/// an earlier run used. Making the whole list at load (the community port of 12-14) cost the
-/// drive bench 2 fps and one run that died during its settle on an RX 9070 XT, so the usage
-/// filter stays; a cold key is still made ahead once its blob has no history (below).
+/// With `JAXE_LAZY_COMPUTE=0` previously unused pipelines are warmed and
+/// released. The override above treats them as used instead.
 fn compute_all() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("JAXE_COMPUTE_ALL").is_some_and(|v| v == "1"))
@@ -1555,10 +1556,9 @@ fn listed() {
                 HashSet::new()
             };
             let [mut queued, mut variants, mut without_shader] = [0u64; 3];
-            // The shaders of the listed pipelines, each one once: they are
-            // translated ahead of the pipelines that use them ([`Queue::pretranslate`]),
-            // so that the driver's own compile of a shader happens at a pipeline
-            // that already has the code.
+            // Prioritize translation for the pipelines we actually schedule in Play.
+            // Standalone precompilation still prepares the full shader catalog.
+            let offline = PREWARMING.load(Ordering::Relaxed);
             let mut seen_shaders: HashSet<usize> = HashSet::new();
             let mut unique_shaders: Vec<Arc<Shader>> = Vec::new();
             let listed_count = list.len();
@@ -1582,12 +1582,15 @@ fn listed() {
                     p.preload_resident.store(true, Ordering::Relaxed);
                     hot_marked += 1;
                 }
-                for shader in &p.shaders {
-                    if seen_shaders.insert(Arc::as_ptr(shader) as usize) {
-                        unique_shaders.push(Arc::clone(shader));
+                let scheduled = queue(&p);
+                if offline || scheduled {
+                    for shader in &p.shaders {
+                        if seen_shaders.insert(Arc::as_ptr(shader) as usize) {
+                            unique_shaders.push(Arc::clone(shader));
+                        }
                     }
                 }
-                if queue(&p) {
+                if scheduled {
                     queued += 1;
                     if ranked.contains(p.key())
                         && p.queue_state.load(Ordering::Relaxed) != NOT_QUEUED
@@ -1626,8 +1629,7 @@ fn listed() {
                     }
                 }
             }
-            // Translate the shaders of every listed pipeline before workers make the
-            // pipelines that use them (the ones made later still find theirs done).
+            // Live creations can already be in flight. They share the same OnceLock.
             let pretranslate = unique_shaders.len();
             if pretranslate > 0 && WORKERS.load(Ordering::Relaxed) != 0 {
                 let mut queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
@@ -1782,15 +1784,8 @@ static LISTED_QUEUED: AtomicBool = AtomicBool::new(false);
 /// Whether the title is kept at its menu ([`holding_input`]).
 static HOLD: AtomicBool = AtomicBool::new(false);
 
-/// Whether the title gets no input yet: from its first creation of a
-/// pipeline until the workers' queue has been empty for [`HOLD_EMPTY`]
-/// with the listed pipelines queued. The title's menu shows and its world
-/// does not start; the menu's own first batch is created within 4 s of
-/// the first creation (58,003 graphics pipelines), far
-/// faster than the workers make it, so a queue that long empty has no
-/// more coming before a button is pressed. Held once: the pipelines the title creates
-/// later (the second batch of a first run, with no list; tens in play)
-/// are made beside the title.
+/// Hold input once while discovering and preparing the menu batch.
+/// Releasing the hold never cancels a job or marks it complete.
 pub fn holding_input() -> bool {
     HOLD.load(Ordering::Acquire)
 }
@@ -1810,7 +1805,41 @@ pub(super) fn ready_for_benchmark() -> bool {
     !holding_input() && current_progress(0).active.complete()
 }
 
-const HOLD_EMPTY: Duration = Duration::from_secs(3);
+fn hold_limit() -> Duration {
+    std::env::var("JAXE_HOLD_MAX_S")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(Duration::from_secs(120))
+}
+
+const STALLED: Duration = Duration::from_secs(60);
+
+// The title creates its menu pipelines over the first four seconds. Let
+// discovery overlap actual work. After that, confirm the queue stayed
+// drained across polls, including jobs started and finished between them.
+#[derive(Default)]
+struct MenuDrain {
+    empty: Option<(u64, Duration)>,
+}
+
+impl MenuDrain {
+    fn settled(&mut self, elapsed: Duration, batch: Batch) -> bool {
+        if !batch.active.complete() {
+            self.empty = None;
+            return false;
+        }
+        let total = batch.active.total;
+        let (last, since) = *self.empty.get_or_insert((total, elapsed));
+        if last != total {
+            self.empty = Some((total, elapsed));
+            return false;
+        }
+        let quiet = elapsed - since;
+        quiet >= Duration::from_secs(3)
+            || (elapsed >= Duration::from_secs(4) && quiet >= Duration::from_millis(250))
+    }
+}
 
 /// Whether the title stands in [`wait_until_all_made`] (its watchdog is
 /// fed meanwhile, [`feeder`]).
@@ -1839,20 +1868,13 @@ pub fn wait_until_all_made() {
     // After 60 s without a pipeline or translation finishing, the title goes on: the remaining pipelines are made
     // when drawn.
     let mut moved = (preload_progress(), Instant::now());
-    // Hard cap: after this long, let the game start regardless. Pipelines that are
-    // still missing will be compiled on-demand at first draw (a hitch, or pop-in
-    // with smooth compiles). This prevents the multi-hour menu hold on cold caches.
-    let hard_cap = std::env::var("JAXE_HOLD_MAX_S")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(Duration::from_secs)
-        .unwrap_or(Duration::from_secs(120));
+    let hard_cap = hold_limit();
     while WAITING.load(Ordering::Relaxed) > 0 || translations_pending() {
         std::thread::sleep(Duration::from_millis(50));
         let progress = preload_progress();
         if progress != moved.0 {
             moved = (progress, Instant::now());
-        } else if !strict_start() && moved.1.elapsed() > Duration::from_secs(60) {
+        } else if !strict_start() && moved.1.elapsed() >= STALLED {
             tracing::warn!(
                 left = WAITING.load(Ordering::Relaxed),
                 "pipelines: no pipeline or shader translation completed for 60 s; remaining pipelines will be made later"
@@ -1999,7 +2021,8 @@ fn progress() {
         let mut batch_from = 0;
         let began = Instant::now();
         let mut eta = Estimate::default();
-        let mut empty_since: Option<Instant> = None;
+        let hard_cap = hold_limit();
+        let mut drain = MenuDrain::default();
         let mut shown = None;
         let mut stuck = (preload_progress(), Instant::now());
         let mut recorded = false;
@@ -2027,25 +2050,14 @@ fn progress() {
             let batch = current_progress(batch_from);
             let p = batch.active;
             let made = p.done;
-            let waiting = p.total.saturating_sub(p.done);
-            let hold = HOLD.load(Ordering::Relaxed);
-            // Let the title proceed after 60 s without a completed pipeline or shader translation
-            // (a strict benchmark start keeps waiting and says so).
-            let progress = preload_progress();
-            if progress != stuck.0 {
-                stuck = (progress, Instant::now());
-            } else if hold && waiting > 0 && LISTED_QUEUED.load(Ordering::Acquire) && stuck.1.elapsed() > Duration::from_secs(60) {
-                if strict_start() {
-                    tracing::warn!(left = waiting, "pipelines: still waiting before menu input");
-                    stuck.1 = Instant::now();
-                } else {
-                    HOLD.store(false, Ordering::Release);
-                    tracing::warn!(left = waiting, "pipelines: no pipeline or shader translation completed for 60 s; remaining pipelines will be made later");
+            if holding_input() {
+                let progress = preload_progress();
+                if progress != stuck.0 {
+                    stuck = (progress, Instant::now());
                 }
-            }
-            if p.complete() {
-                let since = *empty_since.get_or_insert_with(Instant::now);
-                if hold && since.elapsed() >= HOLD_EMPTY {
+                let elapsed = began.elapsed();
+                let stalled = stuck.1.elapsed() >= STALLED;
+                if drain.settled(elapsed, batch) {
                     HOLD.store(false, Ordering::Release);
                     tracing::info!(
                         jobs = made,
@@ -2054,25 +2066,35 @@ fn progress() {
                         skipped_on_disk = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
                         "pipelines: startup preparation complete, the title gets its input"
                     );
+                } else if !strict_start() && (elapsed >= hard_cap || stalled) {
+                    HOLD.store(false, Ordering::Release);
+                    tracing::warn!(
+                        elapsed_s = elapsed.as_secs(), stalled, left = waiting(),
+                        translations_pending = translations_pending(),
+                        listed = LISTED_QUEUED.load(Ordering::Acquire),
+                        "pipelines: menu input released at wait limit, preparation continues"
+                    );
+                } else if stalled {
+                    tracing::warn!(left = waiting(), "pipelines: still waiting before menu input");
+                    stuck.1 = Instant::now();
                 }
-                if !HOLD.load(Ordering::Relaxed) {
-                    batch_from += made;
-                    if shown.take().is_some() {
-                        eta = Estimate::default();
-                        crate::overlay::hide_top();
-                    }
-                    continue;
-                }
-            } else {
-                empty_since = None;
             }
-            if hold || p.total >= SHOWN_FROM {
-                let remaining = eta.remaining(began.elapsed(), p, COMPUTE_PENDING.load(Ordering::Relaxed));
-                let display = (batch, remaining);
-                if shown.as_ref() != Some(&display) {
-                    crate::overlay::show_at_top(progress_panel(batch, display.1.as_deref()));
-                    shown = Some(display);
+            let hold = holding_input();
+            if !hold && (p.complete() || p.total < SHOWN_FROM) {
+                if p.complete() {
+                    batch_from += made;
                 }
+                if shown.take().is_some() {
+                    eta = Estimate::default();
+                    crate::overlay::hide_top();
+                }
+                continue;
+            }
+            let remaining = eta.remaining(began.elapsed(), p, COMPUTE_PENDING.load(Ordering::Relaxed));
+            let display = (batch, remaining);
+            if shown.as_ref() != Some(&display) {
+                crate::overlay::show_at_top(progress_panel(batch, display.1.as_deref()));
+                shown = Some(display);
             }
             // The driver's own compile of a pipeline, said every 10 s while
             // they are being made: the count, the total and the longest, by

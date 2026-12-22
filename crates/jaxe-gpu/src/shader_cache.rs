@@ -389,33 +389,84 @@ fn cached(
         crate::work::PACKED_HITS.fetch_add(1, Ordering::Relaxed);
         return Ok(shader);
     }
-    for _ in 0..2 {
-        let path = cache
-            .get_or_convert(&converter, &input)
-            .map_err(|e| format!("{e:#}"))?;
-        let read = {
-            let _zone = jaxe_tracy::zone!("shader cache: read");
-            std::fs::read(&path).ok().and_then(|b| {
-                let shader = load(&b)?;
-                packed::remember(key.bytes(), &b);
-                Some(shader)
-            })
-        };
-        if let Some(shader) = read {
-            let (counter, what) = if converter.ran.load(Ordering::Relaxed) {
-                (&MISSES, "translated and cached")
-            } else {
-                (&HITS, "from the cache")
-            };
-            counter.fetch_add(1, Ordering::Relaxed);
-            tracing::trace!(path = %path.display(), "shader cache: {what}");
+    let path = cache.path_for(&key);
+    {
+        let _zone = jaxe_tracy::zone!("shader cache: read");
+        if let Ok(bytes) = std::fs::read(&path)
+            && let Some(shader) = load(&bytes)
+        {
+            packed::remember(key.bytes(), &bytes);
+            HITS.fetch_add(1, Ordering::Relaxed);
             return Ok(shader);
         }
-        tracing::debug!(path = %path.display(), "shader cache: entry unreadable, translated again");
-        let _ = std::fs::remove_file(&path);
     }
-    MISSES.fetch_add(1, Ordering::Relaxed);
-    (converter.translate)(container)
+    // A write error must never poison Shader::translated for the rest of play.
+    // Keep the converted bytes until both the renderer and the cache have them.
+    let bytes = converter.convert(&input).map_err(|e| format!("{e:#}"))?;
+    let Some(shader) = load(&bytes) else {
+        MISSES.fetch_add(1, Ordering::Relaxed);
+        return (converter.translate)(container);
+    };
+    if let Err(error) = cache.store(&key, &bytes) {
+        static WARNING: std::sync::Once = std::sync::Once::new();
+        WARNING.call_once(|| {
+            tracing::warn!(%error, "shader cache: could not save a translation, using it in memory");
+        });
+    }
+    packed::remember(key.bytes(), &bytes);
+    let counter = if converter.ran.load(Ordering::Relaxed) {
+        &MISSES
+    } else {
+        &HITS
+    };
+    counter.fetch_add(1, Ordering::Relaxed);
+    Ok(shader)
+}
+
+#[test]
+fn failed_cache_write_keeps_the_shader_and_propagates_real_translation_errors() {
+    let dir = std::env::temp_dir().join(format!("jaxe-cache-write-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let cache = Cache::open(&dir).unwrap();
+    // The store was available at startup but the path can no longer be created.
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::write(&dir, b"occupied").unwrap();
+    let translate = |input: &[u8]| {
+        if input.is_empty() {
+            return Err("invalid shader".to_owned());
+        }
+        Ok(HostShader {
+            stage: HwStage::Cs,
+            dxil: input.to_vec(),
+            user_data: vec![],
+            samplers: vec![],
+            static_samplers: vec![],
+            root_cbvs: vec![1],
+            root_srvs: vec![],
+            root_uavs: vec![],
+            root_indexed_views: vec![],
+            half_views: vec![],
+            half_accesses: 0,
+            lds_meetings: [0; 2],
+            constant_reads: vec![],
+            slot_views: vec![],
+        })
+    };
+    let read = |input: &[u8]| {
+        cached(&cache, "test", &[0; 32], false, false, &[0; 32], input, translate)
+    };
+    let expected = translate(b"code").unwrap();
+    assert_eq!(read(b"code").unwrap(), expected);
+    assert!(read(b"").unwrap_err().contains("invalid shader"));
+    std::fs::remove_file(&dir).unwrap();
+    assert_eq!(read(b"code").unwrap(), expected);
+    let shard = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    let path = std::fs::read_dir(shard).unwrap().next().unwrap().unwrap().path();
+    let good = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"truncated").unwrap();
+    assert_eq!(read(b"code").unwrap(), expected);
+    assert_eq!(std::fs::read(path).unwrap(), good);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn seal(key: &[u8; 32], bytes: &[u8]) -> Vec<u8> {
