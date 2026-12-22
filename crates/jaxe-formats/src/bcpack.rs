@@ -627,19 +627,24 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
     if dst.is_empty() || !dst.len().is_multiple_of(mode.block_bytes()) {
         return Err(Error("destination is not a whole number of blocks"));
     }
-    // Requesting packed BC7 selects our index decoder on AVX2/BMI2 hosts.
-    // Wide hosts also stream large BC6/7 strips directly into the destination.
+    // Packed indices optimize the strip decoder. Small compatible chunks
+    // still benefit from the library, including on AVX2/BMI2 hosts.
     #[cfg(target_arch = "x86_64")]
-    if (bc == 7 && avx2::packed_enabled()
-        || matches!(bc, 6 | 7) && dst.len() >= 256 * 1024 && avx2::wide_enabled())
-        && std::env::var("JAXE_BCPACK_FAST").as_deref() != Ok("1")
-    {
-        return decode_reference(bc, src, dst, tables);
+    if matches!(bc, 6 | 7) && dst.len() >= 256 * 1024 && avx2::wide_enabled() {
+        static FORCE_LIBRARY: OnceLock<bool> = OnceLock::new();
+        if !*FORCE_LIBRARY.get_or_init(|| std::env::var("JAXE_BCPACK_FAST").as_deref() == Ok("1")) {
+            return decode_reference(bc, src, dst, tables);
+        }
     }
     if fast_enabled() && try_fast(mode, src, dst, tables) {
         return Ok(());
     }
     decode_reference(bc, src, dst, tables)
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAST_HITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 fn try_fast(mode: Mode, src: &[u8], dst: &mut [u8], tables: &Tables) -> bool {
@@ -663,6 +668,8 @@ fn try_fast(mode: Mode, src: &[u8], dst: &mut [u8], tables: &Tables) -> bool {
     {
         return false;
     }
+    #[cfg(test)]
+    FAST_HITS.with(|hits| hits.set(hits.get() + 1));
     dst.copy_from_slice(&result.blocks);
     true
 }
@@ -1994,6 +2001,37 @@ fn decode_bc6_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_bc7_uses_compatible_fast_tables_and_falls_back_without_them() {
+        let mut t = Tables::parse_with(BUILTIN, false).unwrap();
+        for blocks in [4096, 16383, 16384] {
+            let (src, _) = fast_bcpack::encode::synthetic(
+                Mode::Bc7,
+                1217,
+                blocks,
+                128,
+                t.fast.as_ref().unwrap(),
+            );
+            let mut out = vec![0; blocks * 16];
+            let mut expected = vec![0; out.len()];
+            let fast = t.fast.take();
+            decode(7, &src, &mut expected, &t).unwrap();
+            t.fast = fast;
+            FAST_HITS.set(0);
+            decode(7, &src, &mut out, &t).unwrap();
+            assert!(out == expected);
+            let mut library = fast_enabled();
+            #[cfg(target_arch = "x86_64")]
+            if blocks >= 16384
+                && avx2::wide_enabled()
+                && std::env::var("JAXE_BCPACK_FAST").as_deref() != Ok("1")
+            {
+                library = false;
+            }
+            assert_eq!(FAST_HITS.get(), u32::from(library), "{blocks} blocks");
+        }
+    }
 
     #[test]
     fn fast_matches_strips_and_checks_trailing_bytes() {
