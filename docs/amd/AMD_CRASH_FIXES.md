@@ -13,6 +13,8 @@ Record the adapter, driver, build, shader options and the first failing operatio
 
 Investigate descriptor reads, heap addresses, the breakable-glass prepass and submission order separately. A nearby breadcrumb alone cannot identify the cause.
 
+For an indirect compute stop at `6d7fe7745ab9c6d8`, see [Radeon GPU hangs at ray binning](ray-binning-hangs.md).
+
 ## Reviewing a new workaround
 
 1. Gate hardware-specific behavior by vendor and affected generations.

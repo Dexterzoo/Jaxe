@@ -192,6 +192,77 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
     files().get(&(hash.to_owned(), stage))
 }
 
+const RAY_BINNING: &str = "6d7fe7745ab9c6d8";
+const RAY_BINNING_DIR: &str = "ray-binning-guard";
+static GUARD_BINNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+// The 12.22 stops at this dispatch were on Navi 48 and Navi 44 under native D3D12.
+fn guard_binning(vendor: u32, device: u32, wine: bool, setting: Option<&str>) -> bool {
+    match setting.map(str::trim) {
+        Some("0" | "off") => false,
+        Some("1" | "on") => true,
+        _ => !wine && vendor == 0x1002 && matches!(device, 0x7550 | 0x7590),
+    }
+}
+
+// open() can run before adapter selection. Offline translation keeps the base shader.
+pub(crate) fn set_ray_binning_adapter(vendor: u32, device: u32) {
+    let setting = std::env::var("JAXE_RAY_BINNING_GUARD").ok();
+    let enabled = guard_binning(vendor, device, crate::host::on_wine(), setting.as_deref());
+    GUARD_BINNING.store(enabled, Relaxed);
+}
+
+fn guarded_binning(base: &File) -> Option<File> {
+    let key = blake3::hash(&base.bytes).to_hex();
+    let path = base
+        .path
+        .parent()?
+        .join(RAY_BINNING_DIR)
+        .join(&key[..16])
+        .join(base.path.file_name()?);
+    let (_, mut guard) = load(&path).ok()?;
+    if guard.digest_set || guard.bindings != base.bindings || guard.bytes == base.bytes {
+        return None;
+    }
+    guard.views.clone_from(&base.views);
+    guard.heap = base.heap;
+    Some(guard)
+}
+
+#[test]
+fn ray_binning_auto_targets_only_the_reported_native_radeon_devices() {
+    for device in [0x7550, 0x7590] {
+        assert!(guard_binning(0x1002, device, false, None));
+        assert!(guard_binning(0x1002, device, false, Some("auto")));
+        assert!(!guard_binning(0x1002, device, false, Some("0")));
+        assert!(!guard_binning(0x1002, device, true, None));
+        assert!(!guard_binning(0x10de, device, false, None));
+    }
+    for device in [0, 0x73bf, 0x744c, 0x7500, 0x75ff] {
+        assert!(!guard_binning(0x1002, device, false, None));
+        assert!(guard_binning(0x1002, device, false, Some("1")));
+    }
+}
+
+#[test]
+#[ignore = "requires cargo build -p jaxe and JAXE_TEST_SHADER_PACK pointing to target"]
+fn ray_binning_variant_keeps_all_views_and_requires_matching_base_and_bindings() {
+    let dir = PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_PACK").unwrap()).join("shader-replace");
+    let (mut files, _) = read(&dir).unwrap();
+    let mut base = files.remove(&(RAY_BINNING.to_owned(), "compute")).unwrap();
+    let guard = guarded_binning(&base).unwrap();
+    assert_eq!(guard.views.len(), 3);
+    assert_eq!(guard.views, base.views);
+    assert_eq!(guard.heap, base.heap);
+    assert_eq!(guard.bindings, base.bindings);
+    assert_ne!(guard.bytes, base.bytes);
+    base.bytes[20] ^= 1;
+    assert!(guarded_binning(&base).is_none());
+    base.bytes[20] ^= 1;
+    base.bindings.clear();
+    assert!(guarded_binning(&base).is_none());
+}
+
 mod updates;
 pub use updates::update_pack;
 
@@ -1528,6 +1599,21 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 /// declares added to the interface. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
     let file = file(hash, stage)?;
+    let file = if hash == RAY_BINNING && stage == "compute" && GUARD_BINNING.load(Relaxed) {
+        static GUARDED: OnceLock<Option<File>> = OnceLock::new();
+        GUARDED
+            .get_or_init(|| {
+                let guard = guarded_binning(file);
+                if guard.is_none() {
+                    tracing::warn!(hash, "no compatible ray binning guard, keeping original replacement");
+                }
+                guard
+            })
+            .as_ref()
+            .unwrap_or(file)
+    } else {
+        file
+    };
     if hash == crate::lighting_probe::guard::TEMPORAL
         && file.path.ancestors().take(3).any(|p| {
             matches!(p.file_name().and_then(|n| n.to_str()), Some(MOTION_DIR | SPATIAL_DIR | HYBRID_DIR))
