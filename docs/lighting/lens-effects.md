@@ -24,6 +24,10 @@ Use **F10 > Picture > Lens flare intensity** to fine-tune the master level durin
 
 ## Investigating flicker on approaching vehicles
 
+On an RX 9070 XT, the player saw flickering headlights with FSR 4.1.2 and steady headlights with FSR 3.1.6 on the same night route. To try that workaround, open **Graphics > Upscaling**, select **Upscaler > FSR** and **FSR version > 3.1 (FSR 3)**, then restart the game. Use **4.1 (FSR 4)** to switch back. **Auto** requests 4.1. The installed runtime determines the exact version.
+
+The comparison used Series X, 2560 × 1440, default render scale, sharpening at 1.0, flare intensity at 100% and frame generation off. Traffic varied between runs. Neither run bound a reactive or transparency mask, so the mask-copy changes cannot explain the difference.
+
 Keep the lens preset and flare intensity fixed. With frame generation off, park facing traffic at night. Watch each lamp, its halo and the beam on the road separately. Compare the same camera and resolution with FSR on and off. Check a stationary lamp and a daytime drive as controls.
 
 FSR uses reactive and transparency masks to decide how much of a previous frame to keep. When a mask uses a separate texture for a different format, Jaxe refreshes the copy before changing the source texture’s state. If the copy fails, FSR runs without that mask for the frame. A failed color, depth or motion input skips the dispatch. The next valid frame starts fresh history for both FSR and frame generation. These checks are automatic and leave the lens controls alone.
