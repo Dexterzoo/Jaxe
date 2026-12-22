@@ -10332,7 +10332,7 @@ impl Host {
                     drained.as_ref().is_some_and(|d| d.uploads.iter().any(|u| u.hosted.ready()));
                 // TEMP-DIAG
                 {
-                    static N: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+                    static N: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
                     let n = N[0].fetch_add(1, Ordering::Relaxed) + 1;
                     N[1].fetch_add(has_mips as u64, Ordering::Relaxed);
                     N[2].fetch_add(has_drain_uploads as u64, Ordering::Relaxed);
