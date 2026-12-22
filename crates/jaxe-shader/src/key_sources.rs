@@ -81,6 +81,13 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
+    // Keep the original key for unchanged translations after DexterZoo's jump fix.
+    Kept {
+        path: "structure.rs",
+        ours: 0x220669b878304d92,
+        upstream: include_str!("../key-sources/v2026.12.22.2/structure.rs.txt"),
+        upstream_fnv: 0xf00508108f8f8273,
+    },
     // Only the private RET-B compute producer skips exact mesh counts. It is
     // built in memory and never uses the normal shader translation cache.
     Kept {
