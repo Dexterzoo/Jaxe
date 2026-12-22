@@ -14,7 +14,8 @@ $hw = @{Gen='RDNA4'; IsAMD=$true; VramGB=16}
 $script:FlareEngines = @{}
 $script:i18n = @{English=@{}}
 $errors = $null
-$ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Launcher).Path, [ref]$null, [ref]$errors)
+$source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 # Load the real helper functions, without running launcher startup, hardware probes or downloads.
 foreach ($node in $ast.FindAll({param($n)
@@ -44,6 +45,10 @@ $end = $source.IndexOf('$launchSummary = try', $start)
 $lensVisibility = [scriptblock]::Create($source.Substring($start, $end - $start))
 $script:searchActive = $false
 $start = $source.IndexOf('# ---- the application and its look ----')
+$end = $source.IndexOf('$script:uiApp.Resources.MergedDictionaries.Add', $start)
+$end = $source.IndexOf("`n", $end)
+. ([scriptblock]::Create($source.Substring($start, $end - $start)))
+$start = $source.IndexOf('$script:uiSetting = $false', $end)
 $end = $source.IndexOf('# A folder from the Explorer-style picker', $start)
 . ([scriptblock]::Create($source.Substring($start, $end - $start)))
 $script:uiRows = @{}

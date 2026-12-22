@@ -2341,7 +2341,7 @@ pub(crate) fn vehicle_seat_with_menu(in_menu: bool) -> VehicleSeat {
 
 /// # Safety
 /// The caller has verified the mapped 1.0.2.1 image and is running on the camera thread.
-pub(crate) unsafe fn gameplay_camera_in(base: usize) -> bool {
+pub unsafe fn gameplay_camera_in(base: usize) -> bool {
     // SAFETY: the two globals are in the verified image. Compare the directors
     // without holding or following either object across camera changes.
     unsafe {

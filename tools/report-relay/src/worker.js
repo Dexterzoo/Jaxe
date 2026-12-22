@@ -8,7 +8,8 @@
 //
 // POST /v1/report   multipart/form-data
 //   meta   JSON: { kind: "crash" | "feedback", version, gpu, cpu, vram_gb, ram_gb, os, profile, lang,
-//                  signature (16 hex, crash), summary (crash headline), message (the user's words) }
+//                  signature (16 hex, crash), summary (crash headline), message (the user's words),
+//                  launcher_version, engine_sha256, run_mode, started_utc (optional crash fields) }
 //   logs   optional .zip of text logs (flat; .log .err .txt .ini entries only)
 //   header X-Jaxe-Tester (optional): a tester key (made on the admin page, /admin). A known key gets the tester
 //          limits instead of the address's, every report in full and its tester's name on the message; an
@@ -127,6 +128,16 @@ export function parseMeta(raw) {
         message: cleanText(m.message, 1500),
     };
     if (meta.kind === 'feedback' && meta.message.length < 10) return null;
+    // Older launchers sent their own version, even when reporting an older run.
+    if (meta.kind === 'crash' && typeof m.launcher_version === 'string' && /^[\w.+-]{1,32}$/.test(m.launcher_version)) {
+        meta.launcherVersion = m.launcher_version;
+        if (typeof m.engine_sha256 === 'string' && /^[a-f0-9]{64}$/i.test(m.engine_sha256)) {
+            meta.engine = m.engine_sha256.toLowerCase();
+        }
+        if (['play', 'benchmark', 'tune', 'script'].includes(m.run_mode)) meta.mode = m.run_mode;
+        if (typeof m.started_utc === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(m.started_utc)
+            && Number.isFinite(Date.parse(m.started_utc))) meta.started = m.started_utc;
+    }
     return meta;
 }
 
@@ -366,17 +377,28 @@ async function askLimiter(env, body) {
 // ---- the channel ----
 
 export function renderMessage(meta, id, admit, hasLogs, tester = '') {
+    const legacy = meta.kind === 'crash' && !meta.launcherVersion;
     if (admit.action === 'count') {
-        return `**Crash \`${meta.signature}\`** reported **${admit.seen}x** today. Latest: jaxe ${meta.version}, ${meta.gpu || 'unknown card'}.`;
+        const build = legacy ? `launcher ${meta.version} (run version unknown)` : `run ${meta.version}`;
+        return `**Crash \`${meta.signature}\`** reported **${admit.seen}x** today. Latest: ${build}, ${meta.gpu || 'unknown card'}.`;
     }
     const title = (meta.kind === 'crash' ? 'Crash report' : 'Feedback') + (tester ? ` from tester ${cleanLine(tester, 32)}` : '');
     const sig = meta.signature ? ` \`${meta.signature}\`${admit.seen > 1 ? ` (#${admit.seen} today)` : ''}` : '';
-    const facts = [
-        `jaxe:    ${meta.version}${meta.profile ? `  (profile ${meta.profile})` : ''}`,
+    const profile = meta.profile ? `  (profile ${meta.profile})` : '';
+    const facts = [];
+    if (meta.kind === 'feedback') facts.push(`jaxe:    ${meta.version}${profile}`);
+    else if (legacy) facts.push(`Launcher: ${meta.version} (run version unknown)${profile}`);
+    else {
+        facts.push(`Run:      ${meta.version}${profile}`);
+        if (meta.mode || meta.started) facts.push(`Session:  ${[meta.mode, meta.started].filter(Boolean).join('  ')}`);
+        if (meta.engine) facts.push(`Engine:   ${meta.engine.slice(0, 12)} (SHA-256 prefix)`);
+        if (meta.launcherVersion !== meta.version) facts.push(`Launcher: ${meta.launcherVersion}`);
+    }
+    facts.push(
         `GPU:     ${meta.gpu || '?'}${meta.vramGb ? `, ${meta.vramGb} GB` : ''}`,
         `CPU:     ${meta.cpu || '?'}${meta.ramGb ? `, ${meta.ramGb} GB RAM` : ''}`,
         `Windows: ${meta.os || '?'}${meta.lang ? `  (${meta.lang})` : ''}`,
-    ];
+    );
     if (meta.summary) facts.push(`Crash:   ${meta.summary}`);
     let text = `**${title}**${sig} - ref \`${id}\`\n\`\`\`\n${facts.join('\n')}\n\`\`\``;
     if (meta.message) text += `\n\`\`\`\n${meta.message}\n\`\`\``;
@@ -511,7 +533,10 @@ export default {
         }
         if (meta.kind === 'crash') {
             if (!meta.summary && !logs) return fail(400, 'empty_report');
-            if (!meta.signature) meta.signature = (await sha256Hex(meta.summary || 'no summary')).slice(0, 16);
+            if (!meta.signature) {
+                const key = JSON.stringify([meta.version, meta.engine, meta.gpu, meta.summary]);
+                meta.signature = (await sha256Hex(key)).slice(0, 16);
+            }
         } else {
             meta.signature = '';
         }

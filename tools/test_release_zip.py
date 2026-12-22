@@ -10,7 +10,7 @@ from check_release_zip import QUICKSAVE_FILES, check_release
 
 class ReleaseZip(unittest.TestCase):
     def check_layout(self, engine="bin/jaxe.exe", *extra, name="jaxe.zip", version=None, tag=None,
-                     starters=("jaxe Launcher.exe", "jaxe Launcher.cmd")):
+                     starters=("jaxe Launcher.exe", "jaxe Launcher.cmd"), launcher=b"fixture"):
         with TemporaryDirectory() as tmp:
             archive = Path(tmp) / name
             with ZipFile(archive, "w") as out:
@@ -19,10 +19,15 @@ class ReleaseZip(unittest.TestCase):
                     entry = ZipInfo()
                     # Keep the actual separator in the central directory on Windows.
                     entry.filename = member
-                    out.writestr(entry, b"fixture")
+                    out.writestr(entry, launcher if member == "jaxe.ps1" else b"fixture")
                 if version is not None:
                     out.writestr("version.txt", version)
             return check_release(archive, tag=tag)
+
+    def test_source_launcher_needs_export(self):
+        with self.assertRaisesRegex(ValueError, "Export-Launcher"):
+            self.check_layout(launcher=rb'. "$PSScriptRoot\launcher\navigation.ps1"')
+        self.assertEqual(self.check_layout(launcher=b"param([switch]$NoGui)"), 6)
 
     def test_published_name_requires_matching_version(self):
         name = "jaxe-v2026.12.11.2.zip"

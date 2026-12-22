@@ -2,7 +2,8 @@
 param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [string]$Engine)
 $ErrorActionPreference = 'Stop'
 $errors = $null
-$ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Launcher), [ref]$null, [ref]$errors)
+$source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 foreach ($node in $ast.FindAll({param($n)
     ($n -is [Management.Automation.Language.FunctionDefinitionAst] -and
@@ -41,6 +42,9 @@ try {
     if (Test-FlareEngine $side) { throw 'Detected unsupported engine' }
     [IO.File]::AppendAllText($side, 'lens_flare_intensity')
     if (!(Test-FlareEngine $side)) { throw 'Missed a key spanning read buffers' }
+    if (Test-FlareEngine $side 'JAXE_STARBURST') { throw 'Unexpected second engine setting' }
+    [IO.File]::AppendAllText($side, 'JAXE_STARBURST')
+    if (!(Test-FlareEngine $side 'JAXE_STARBURST') -or !(Test-FlareEngine $side)) { throw 'Stale engine detection after replacement' }
     if ((Get-SliderText 'D_lens_flare_intensity' 'Profile') -ne '100%') { throw 'Profile default' }
     Assert-FlareValue '1.0'
     if ($FlareChoices.Count -ne 22) { throw 'Expected Profile and 21 slider positions' }

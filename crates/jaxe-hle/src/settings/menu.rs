@@ -29,7 +29,7 @@ pub const BACK: u32 = 0x20;
 pub const PREV_PAGE: u32 = 0x40;
 pub const NEXT_PAGE: u32 = 0x80;
 pub const TOGGLE: u32 = 0x100;
-/// Not the menu's: F7 switches the `first_person` option, menu open or not.
+/// Optional direct toggle. The camera key normally cycles through distances.
 pub const FIRST_PERSON: u32 = 0x200;
 
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
@@ -50,13 +50,14 @@ const EFFECT_ROWS: usize = 2;
 
 mod quick;
 pub const QUICK: u32 = 0x400;
-const PAGE_COUNT: usize = 6;
+const PAGE_COUNT: usize = 7;
 const TAB_QUICK: usize = 5;
 const TAB_PICTURE: usize = 0;
 const TAB_CONTROLS: usize = 1;
 const TAB_UNTESTED: usize = 2;
 const TAB_HUD: usize = 3;
 const TAB_PAD: usize = 4;
+const TAB_GAME: usize = 6;
 /// The pages' names in the title row, as translation keys.
 const TAB_NAMES: [&str; PAGE_COUNT] = [
     "menu.tab.picture",
@@ -65,6 +66,7 @@ const TAB_NAMES: [&str; PAGE_COUNT] = [
     "menu.tab.hud",
     "menu.tab.pad",
     "quick.tab",
+    "menu.tab.game",
 ];
 
 /// Rows of the `HUD` tab: the F1 panel's state, each of its parts, and all of them back on.
@@ -173,11 +175,12 @@ pub(super) struct Menu {
     note: Option<String>,
 }
 
-/// The options of a settings page (`TAB_PICTURE` or `TAB_UNTESTED`), by index.
+/// The options of a settings page (`TAB_PICTURE`, `TAB_UNTESTED` or `TAB_GAME`), by index.
 fn on_page(s: &State, page: usize) -> Vec<usize> {
     let target = match page {
         TAB_PICTURE => Page::Picture,
         TAB_UNTESTED => Page::Untested,
+        TAB_GAME => Page::Game,
         _ => return Vec::new(),
     };
     (0..s.opts.len())
@@ -476,7 +479,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     // The frame rate, the card's memory and the shaders on the settings pages, once a second.
     if s.menu.open
         && s.menu.rebind.is_none()
-        && matches!(s.menu.page, TAB_PICTURE | TAB_UNTESTED)
+        && matches!(s.menu.page, TAB_PICTURE | TAB_UNTESTED | TAB_GAME)
         && refresh_live()
     {
         show(s);
@@ -1066,7 +1069,10 @@ fn load_profile(s: &mut State, slot: usize) -> String {
                 None => continue,
             }
         };
-        if s.opts[o].wanted != to {
+        let camera_changed = def.target == Target::FirstPerson
+            && s.opts[o].env.is_none()
+            && crate::firstperson::on() != (to == Some(1));
+        if s.opts[o].wanted != to || camera_changed {
             change(s, o, to);
             changed += 1;
         }
@@ -1078,6 +1084,10 @@ fn load_profile(s: &mut State, slot: usize) -> String {
 fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
     if opt.wanted == to {
+        // The camera key can change the live view without editing the file.
+        if opt.def.target == Target::FirstPerson && opt.env.is_none() {
+            super::ours(opt.def.target, opt.written());
+        }
         return;
     }
     let (was, def) = (opt.text(opt.wanted), opt.def);
@@ -1473,9 +1483,12 @@ fn title_row(page: usize) -> Row {
     // whatever the language's words.
     let width = |text: &str| jaxe_core::i18n::display_width(text) as u16;
     let total: u16 = names.iter().map(|t| width(t) + 3).sum();
-    if total + width(heading) + 4 > COLUMNS {
+    // All tabs are widened by laid_out. Reserve room for the FPS counter
+    // and keep the same title height even when the translation needs paging.
+    const FPS_COLUMNS: u16 = 12;
+    if total + width(heading) + 4 > SETTINGS_COLUMNS - FPS_COLUMNS {
         return row(
-            Band::Plain,
+            Band::Title,
             vec![
                 span(1, heading, Tone::Heading),
                 span(
@@ -1987,7 +2000,15 @@ fn settings_panel(s: &State) -> Panel {
                 ));
             }
             (None, edit) => {
-                let shown = edit.map_or(opt.wanted, pick);
+                // Show the live camera. Editing still starts at the saved
+                // preference so confirming Default can return to third person.
+                let shown = match edit {
+                    Some(e) => pick(e),
+                    None if opt.def.target == Target::FirstPerson => {
+                        Some(usize::from(crate::firstperson::on()))
+                    }
+                    None => opt.wanted,
+                };
                 spans.extend(value_spans(opt, shown, edit.is_some()));
                 let (w, t) = when_text(opt.when(s.live));
                 spans.push(span(WHEN_AT, w, tag(t)));
@@ -2131,6 +2152,7 @@ fn settings_panel(s: &State) -> Panel {
     }
     let about_page = match page {
         TAB_PICTURE => "Read in the title's code.",
+        TAB_GAME => "The game's own options.",
         _ => "Read by the title; their effect on this host is not known.",
     };
     let room = list_rows.len();
@@ -2995,8 +3017,10 @@ mod reflection_tests {
             opts: jaxe_game::settings::SETTINGS
                 .iter()
                 .filter(|d| {
-                    matches!(d.key, "reflection_quality" | "global_illumination_quality")
-                        || d.target == Target::FullSizeReflections
+                    matches!(
+                        d.key,
+                        "reflection_quality" | "global_illumination_quality" | "game_player_vitals"
+                    ) || d.target == Target::FullSizeReflections
                 })
                 .map(|def| Opt {
                     def,
@@ -3032,7 +3056,11 @@ mod reflection_tests {
         act_on(&mut s, CONFIRM);
         assert_eq!(s.opts[p].wanted, Some(0));
         act_on(&mut s, NEXT_PAGE);
+        assert_eq!(s.menu.page, TAB_GAME);
+        act_on(&mut s, NEXT_PAGE);
         assert_eq!(s.menu.page, TAB_PICTURE);
+        act_on(&mut s, PREV_PAGE);
+        assert_eq!(s.menu.page, TAB_GAME);
         act_on(&mut s, PREV_PAGE);
         assert_eq!(s.menu.page, TAB_QUICK);
         std::fs::remove_dir_all(dir).unwrap();
@@ -3134,6 +3162,37 @@ mod reflection_tests {
                 assert_eq!(s.opts[i].wanted, wanted);
             }
         }
+    }
+
+    #[test]
+    fn deferred_shadow_edits_are_saved_without_touching_live_resources() {
+        let mut s = reflection_state();
+        s.path = std::env::temp_dir().join(format!("jaxe-deferred-{}.ini", std::process::id()));
+        s.live = true;
+        s.applied = true;
+        for (key, value) in [
+            ("rt_local_shadows", "medium"),
+            ("rt_lod_light_shadows", "on"),
+            ("bvh_quality", "high"),
+        ] {
+            let def = jaxe_game::settings::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            let row = s.opts.len();
+            s.opts.push(Opt {
+                def,
+                wanted: None,
+                running: None,
+                fixed_by_reflections: false,
+                queued: None,
+                title: None,
+                env: None,
+            });
+            change(&mut s, row, parse(def, value).unwrap());
+            assert_eq!(s.opts[row].queued, None, "{key}");
+            assert_eq!(s.opts[row].written(), None, "{key}");
+            let saved = std::fs::read_to_string(&s.path).unwrap();
+            assert!(saved.contains(&format!("{key} = {value}")));
+        }
+        std::fs::remove_file(s.path).unwrap();
     }
 
     #[test]
@@ -3317,6 +3376,123 @@ mod flare_tests {
 mod display_tests {
     use super::*;
     use crate::settings::{load, parse, requested_resolution, state, ultrawide_requested};
+
+    #[test]
+    fn camera_taps_and_reconfirming_the_saved_choice_change_the_live_view() {
+        // Settings, bindings and camera input are process-wide.
+        const CHILD: &str = "JAXE_TEST_CAMERA_CHILD";
+        const NAME: &str = concat!(
+            "settings::menu::display_tests::",
+            "camera_taps_and_reconfirming_the_saved_choice_change_the_live_view"
+        );
+        if std::env::var_os(CHILD).is_none() {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("JAXE_") {
+                    cmd.env_remove(key);
+                }
+            }
+            let dir = std::env::temp_dir().join(format!("jaxe-camera-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let output = cmd
+                .args(["--exact", NAME])
+                .env(CHILD, &dir)
+                .env("JAXE_MNK_BINDINGS", dir.join("bindings.ini"))
+                .output()
+                .unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        use crate::firstperson as fp;
+        jaxe_core::i18n::set_language(Some("en"));
+        let path = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap()).join("settings.ini");
+        std::fs::write(&path, "[picture]\nfirst_person = default\n").unwrap();
+        load(path.clone());
+        let mut locked = state();
+        let s = locked.as_mut().unwrap();
+        let rows = on_page(s, TAB_PICTURE);
+        let row = rows
+            .iter()
+            .position(|&i| s.opts[i].def.target == Target::FirstPerson)
+            .unwrap();
+        s.menu.cursor[TAB_PICTURE] = row;
+        keep_cursor_in_view(s);
+        let switch = |s: &State| {
+            let panel = settings_panel(s);
+            let row = list_row(&panel, "First-person view");
+            row.spans
+                .iter()
+                .find_map(|span| match span.tone {
+                    Tone::Switch(value) => Some(value),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let mut mode = 0u32;
+        // SAFETY: local mode. The simulated distance cycle wraps on this tap.
+        let mut select = || unsafe {
+            fp::selecting(&mut mode, &mut 0, true, || true);
+            mode
+        };
+        fp::camera(true);
+        fp::camera(false);
+        assert_eq!(select(), 2);
+        let after_tap = switch(s);
+        for key in [CONFIRM, CONFIRM] {
+            act_on(s, key);
+        }
+        assert_eq!((after_tap, select(), switch(s)), (true, 0, false));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("first_person = default")
+        );
+
+        save_profile(s, 1);
+        for reset in [false, true] {
+            fp::camera(true);
+            fp::camera(false);
+            assert_eq!(select(), 2);
+            if reset {
+                shortcuts::handle(s, &[0x2e]); // Delete on the camera row
+            } else {
+                load_profile(s, 1);
+            }
+            assert_eq!(select(), 0);
+        }
+
+        for key in [CONFIRM, LEFT, CONFIRM] {
+            act_on(s, key);
+        }
+        assert_eq!(select(), 2);
+        fp::camera(true);
+        fp::camera(false);
+        assert_eq!(select(), 0);
+        assert!(!switch(s));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("first_person = on")
+        );
+        for key in [CONFIRM, CONFIRM] {
+            act_on(s, key);
+        }
+        assert_eq!(select(), 2);
+        for key in [CONFIRM, LEFT, CONFIRM] {
+            act_on(s, key);
+        }
+        assert_eq!(select(), 0);
+        drop(locked);
+        load(path);
+        assert_eq!(select(), 0);
+    }
 
     #[test]
     fn raymarch_quality_cycles_in_f10_and_only_changes_its_own_field() {
@@ -3513,7 +3689,7 @@ mod layout_tests {
     fn every_page_is_laid_out_at_the_same_size() {
         let mut s = every_setting("size");
         let mut pages = Vec::new();
-        for page in [TAB_PICTURE, TAB_UNTESTED] {
+        for page in [TAB_PICTURE, TAB_UNTESTED, TAB_GAME] {
             s.menu.page = page;
             pages.push(settings_panel(&s));
         }
@@ -3536,6 +3712,89 @@ mod layout_tests {
             // The hints stay the last row, under the room added.
             assert!(page.rows.last().unwrap().spans.iter().any(|s| s.tone == Tone::Key));
         }
+    }
+
+    #[test]
+    fn every_tab_keeps_the_title_band_and_space_for_fps() {
+        for page in 0..PAGE_COUNT {
+            let title = title_row(page);
+            assert!(title.band == Band::Title);
+            for item in &title.spans {
+                let end = usize::from(item.column) + jaxe_core::i18n::display_width(&item.text);
+                assert!(end <= usize::from(SETTINGS_COLUMNS) - 12, "tab {page}");
+            }
+        }
+    }
+
+    #[test]
+    fn game_tab_is_reachable_in_both_directions_and_search_resets_only_game_rows() {
+        let mut s = every_setting("game-search");
+        for step in 1..=PAGE_COUNT {
+            act_on(&mut s, NEXT_PAGE);
+            assert_eq!(s.menu.page, step % PAGE_COUNT);
+        }
+        for step in 1..=PAGE_COUNT {
+            act_on(&mut s, PREV_PAGE);
+            assert_eq!(s.menu.page, PAGE_COUNT - step);
+        }
+        let find = |key| s.opts.iter().position(|o| o.def.key == key).unwrap();
+        let music = find("game_volume_music");
+        let traffic = find("game_vehicle_density");
+        let graphics = find("fsr_quality");
+        let key = |s: &mut State, keys: &[u8]| {
+            assert!(shortcuts::handle(s, keys));
+            shortcuts::handle(s, &[]);
+        };
+        key(&mut s, &[0x11, b'F']);
+        for k in b"MUSIC" {
+            key(&mut s, &[*k]);
+        }
+        key(&mut s, &[0x72]); // F3
+        key(&mut s, &[13]);
+        assert_eq!(s.menu.page, TAB_GAME);
+        assert_eq!(on_page(&s, TAB_GAME)[s.menu.cursor[TAB_GAME]], music);
+        change(&mut s, graphics, Some(2));
+        change(&mut s, music, Some(0));
+        s.live = true;
+        change(&mut s, traffic, Some(1));
+        assert_eq!(s.opts[traffic].queued, None);
+        s.live = false;
+        key(&mut s, &[0x11, 8]);
+        key(&mut s, &[13]);
+        assert_eq!(s.opts[music].wanted, None);
+        assert_eq!(s.opts[traffic].wanted, None);
+        assert_eq!(s.opts[graphics].wanted, Some(2));
+        std::fs::remove_file(s.path).unwrap();
+    }
+
+    #[test]
+    fn game_tab_delete_keeps_the_untested_graphics_choice() {
+        let mut s = every_setting("game-delete");
+        let fsr = s
+            .opts
+            .iter()
+            .position(|o| o.def.key == "fsr_quality")
+            .unwrap();
+        let aim = s
+            .opts
+            .iter()
+            .position(|o| o.def.key == "game_aim_assist")
+            .unwrap();
+        change(&mut s, fsr, Some(4));
+        change(&mut s, aim, Some(3));
+        s.menu.page = TAB_GAME;
+        s.menu.cursor[TAB_GAME] = on_page(&s, TAB_GAME)
+            .iter()
+            .position(|&i| i == aim)
+            .unwrap();
+        assert!(shortcuts::handle(&mut s, &[0x2e]));
+        assert_eq!(s.opts[aim].wanted, None);
+        assert_eq!(s.opts[fsr].wanted, Some(4));
+        let saved = std::fs::read_to_string(&s.path).unwrap();
+        let (graphics, game) = saved.split_once("[game]").unwrap();
+        assert!(graphics.contains("fsr_quality = 4"));
+        assert!(game.contains("game_aim_assist = default"));
+        std::fs::remove_file(s.path).unwrap();
     }
 
     #[test]

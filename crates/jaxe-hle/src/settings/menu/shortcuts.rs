@@ -97,7 +97,7 @@ fn find(s: &mut State, next: bool) -> usize {
             hits.push((page, at))
         }
     };
-    for page in [TAB_PICTURE, TAB_UNTESTED] {
+    for page in [TAB_PICTURE, TAB_UNTESTED, TAB_GAME] {
         for (at, o) in on_page(s, page).into_iter().enumerate() {
             let d = s.opts[o].def;
             check(page, at, setting_label(d), setting_about(d), d.key);
@@ -222,14 +222,14 @@ pub(super) fn handle(s: &mut State, keys: &[u8]) -> bool {
     } else if key == 0x2e
         && !ctrl
         && s.menu.edit.is_none()
-        && matches!(page, TAB_PICTURE | TAB_UNTESTED)
+        && matches!(page, TAB_PICTURE | TAB_UNTESTED | TAB_GAME)
     {
         // Delete: the setting at the cursor back to its default.
         let list = on_page(s, page);
         let Some(&o) = list.get(s.menu.cursor[page]) else {
             return false;
         };
-        if s.opts[o].env.is_some() || s.opts[o].fixed_by_reflections || s.opts[o].wanted.is_none() {
+        if s.opts[o].env.is_some() || s.opts[o].fixed_by_reflections {
             return true;
         }
         change(s, o, None);

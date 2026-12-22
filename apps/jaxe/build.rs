@@ -284,19 +284,23 @@ fn lighting_variants(src: &Path, root: &Path) {
         }
         compile(dxc, src, &path, &to, "cs_6_6", flags).unwrap_or_else(|e| panic!("{e}"));
     };
-    let motion = root.join("motion-denoise");
     let temporal = "34fb51b8a0312e82";
-    let filter = "JAXE_MOTION_DENOISE=1";
+    let motion = "JAXE_MOTION_DENOISE=1";
+    let shade = "JAXE_SHADE_DENOISE=1";
     let clear = "JAXE_GI_HALF_CLEAR=1";
-    compile_variant(&compiler, "fast-cs", temporal, &motion.join("fast"), &[filter]);
-    compile_variant(&compiler, "lighting-history", temporal, &motion, &[filter, clear]);
-    compile_variant(
-        &compiler,
-        "lighting-history",
-        temporal,
-        &motion.join("stability"),
-        &[filter, clear, "JAXE_LIGHTING_STATS=1", "JAXE_IRRADIANCE_GUARD=1"],
-    );
+    for (name, flags) in [
+        ("motion-denoise", &[motion][..]),
+        ("spatial-denoise", &[shade][..]),
+        ("hybrid-denoise", &[motion, shade][..]),
+    ] {
+        let folder = root.join(name);
+        compile_variant(&compiler, "fast-cs", temporal, &folder.join("fast"), flags);
+        let mut flags = flags.to_vec();
+        flags.push(clear);
+        compile_variant(&compiler, "lighting-history", temporal, &folder, &flags);
+        flags.extend(["JAXE_LIGHTING_STATS=1", "JAXE_IRRADIANCE_GUARD=1"]);
+        compile_variant(&compiler, "lighting-history", temporal, &folder.join("stability"), &flags);
+    }
     let build = |dxc: &Path, folder: &str, hash: &str, variant: &str, flags: &[&str]| {
         compile_variant(dxc, folder, hash, &out.join(variant), flags);
     };

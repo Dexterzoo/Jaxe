@@ -25,8 +25,9 @@ try {
     }
     # Keep dialogs off screen and exclude desktop integration, hardware detection and Discord IPC.
     Add-Type -TypeDefinition 'namespace jaxeLauncher { public static class DiscordPresence {} }'
-    $source = [IO.File]::ReadAllText((Resolve-Path $Launcher))
-    $source = $source.Substring(0, $source.IndexOf('$script:uiWin.Show()'))
+    $source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
+    # The hide-while-playing handler also calls Show(). Stop at the startup call.
+    $source = $source.Substring(0, $source.IndexOf("`n" + '$script:uiWin.Show()'))
     $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
     $source = $source.Remove($handler, $source.IndexOf('$script:ready = $true', $handler) - $handler)
     $source = $source -replace '(?m)^if \(-not \$NoGui\) \{ \[void\]\[jaxeLauncher.Con\]::ShowWindow.*', ''
@@ -69,6 +70,7 @@ try {
         Assert-Ui ($help[$key] -eq $dict["help.$key"]) "Wrong help for $key"
     }
     foreach ($language in $LangShow.Keys) {
+        Initialize-LauncherLanguage $language
         $guide = $script:i18n[$language]['help.Window']
         $hint = ($guide -split "`n")[0]
         Assert-Ui ($hint -match 'Fullscreen' -and $hint -match 'Borderless') "Missing fullscreen alias in $language"
@@ -166,7 +168,12 @@ try {
                 $key = $text[$start + 1 + 2 * $i]
                 $action = $text[$start + 2 + 2 * $i]
                 Assert-Ui ($key -eq $keys[$i] -and $action) "Wrong trigger key or action for $($keys[$i]) in $lang"
-                if ($lang -eq 'English') { $english[$key] = $action }
+                if ($lang -eq 'English') {
+                    $english[$key] = $action
+                    if ($key -eq $rt) {
+                        Assert-Ui ($action -match 'half throttle while driving' -and $action -match '50% RT on foot') 'Missing seated or on-foot Light RT instructions'
+                    }
+                }
                 else { Assert-Ui ($action -ne $english[$key]) "Untranslated trigger action for $key in $lang" }
             }
         }
