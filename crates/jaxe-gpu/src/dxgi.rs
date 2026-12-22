@@ -297,7 +297,8 @@ extern "system" fn modes(
     S_OK
 }
 
-/// The refresh rate of the reported mode: 60 Hz, as a console on a 60 Hz set.
+/// The refresh rate of the reported mode: 60 Hz, as a console on a 60 Hz set,
+/// unless `JAXE_GAME_HZ` asks for 120.
 /// The bench build takes `JAXE_BENCH_DISPLAY_HZ` (for example 120): with the
 /// frame-rate cap 0 the title paces by this rate, so a 60 Hz mode caps an
 /// "uncapped" bench at 60 fps. Not in the play build.
@@ -312,7 +313,54 @@ fn display_hz() -> u32 {
             }
         }
     }
-    60
+    // `JAXE_GAME_HZ` (off by default): `auto` tells the title of a 120 Hz mode on a screen that shows as
+    // many, `120` whatever the screen. The title looks for a 120 Hz mode before it allows itself frame
+    // intervals under a 60 Hz one's. By DexterZoo.
+    static HZ: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *HZ.get_or_init(|| {
+        let asked = std::env::var("JAXE_GAME_HZ").unwrap_or_default();
+        if asked.trim().is_empty() {
+            return 60;
+        }
+        let screen = screen_hz();
+        let hz = shown_as(&asked, screen);
+        tracing::info!(
+            asked,
+            screen,
+            shown = hz,
+            "display: the screen's rate as the title sees it (JAXE_GAME_HZ)"
+        );
+        hz
+    })
+}
+
+/// The rate the title is told, by `JAXE_GAME_HZ` and the screen's own: a console shows 60 or 120.
+fn shown_as(asked: &str, screen: u32) -> u32 {
+    match asked.trim().to_ascii_lowercase().as_str() {
+        "120" => 120,
+        "auto" | "1" | "on" if screen >= 119 => 120,
+        _ => 60,
+    }
+}
+
+/// The main display's current refresh rate (0 when unknown).
+fn screen_hz() -> u32 {
+    use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
+    // SAFETY: a plain query into a zeroed record of its own size.
+    unsafe {
+        let mut mode: DEVMODEW = std::mem::zeroed();
+        mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        if !EnumDisplaySettingsW(
+            windows::core::PCWSTR::null(),
+            ENUM_CURRENT_SETTINGS,
+            &mut mode,
+        )
+        .as_bool()
+        {
+            return 0;
+        }
+        mode.dmDisplayFrequency
+    }
 }
 
 /// IUnknown 3, object 4, output 15 (12 as on PC, then 3 console ones).
@@ -326,7 +374,29 @@ static OUTPUT_FUNCTIONS: Table<32> = {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_resolution;
+    use super::{parse_resolution, shown_as};
+
+    #[test]
+    fn the_title_is_told_a_consoles_rate() {
+        for (asked, screen) in [
+            ("", 165),
+            ("0", 165),
+            ("off", 144),
+            ("auto", 60),
+            ("auto", 100),
+        ] {
+            assert_eq!(shown_as(asked, screen), 60, "{asked} {screen}");
+        }
+        for (asked, screen) in [
+            ("auto", 119),
+            ("auto", 240),
+            (" AUTO ", 144),
+            ("on", 120),
+            ("120", 60),
+        ] {
+            assert_eq!(shown_as(asked, screen), 120, "{asked} {screen}");
+        }
+    }
 
     #[test]
     fn parses_jaxe_resolution() {
