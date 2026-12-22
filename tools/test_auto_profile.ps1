@@ -1,7 +1,7 @@
 # Run the actual first-start block, Detect button and launch resolver against synthetic hardware.
 param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [switch]$Wpf, [switch]$Upgrade)
 $ErrorActionPreference = 'Stop'
-$source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Launcher))
+$source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
 $source = $source.Replace('[System.Windows.Forms.Screen]::PrimaryScreen.Bounds', '$script:screen')
 # Run in a fresh STA process. Exercise real controls in a disposable, offline launcher.
 if ($Wpf) {
@@ -169,6 +169,7 @@ if ($Wpf) {
         'PASS all offered targets round trip'
         $s.FrameRate='45'; Set-Val FrameRate
         foreach ($lang in $LangShow.Keys) {
+            Initialize-LauncherLanguage $lang
             if ($lang -eq 'English') { continue }
             foreach ($key in 'ui.profLowNote','ui.smallCard','ui.seriesSNoFg','ui.profileReset','lbl.ProfileRules','help.ProfileRules','opt.Classic','opt.Updated','ui.confirmDetect',
                 'lbl.ShaderOptimizer','help.ShaderOptimizer','opt.Original','opt.Combined','probe.newest','probe.override') {

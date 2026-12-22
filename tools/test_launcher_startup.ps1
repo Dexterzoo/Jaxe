@@ -13,12 +13,12 @@ if ($Wpf) {
         [IO.File]::WriteAllText("$fixture\logs\run-20260101-120000.log.err", '2026-01-01T12:00:00Z INFO jaxe_gpu::host 72 fps, test, 8000 draws/frame')
         [IO.File]::WriteAllText("$fixture\winpos.json", '{"Ui":"wpf","WinX":-30000,"WinY":400,"WinW":1480,"WinH":900}')
         # Trim before Show(), skip desktop integration, and let failures reach the test.
-        $source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Launcher).Path)
+        $source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
         $source = $source.Substring(0, $source.IndexOf('$script:uiWin.Show()'))
         $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
         $source = $source.Remove($handler, $source.IndexOf('$script:ready = $true', $handler) - $handler)
         $source = $source -replace '(?m)^if \(-not \$NoGui\) \{ \[void\]\[jaxeLauncher.Con\]::ShowWindow.*', ''
-        $source = $source.Replace('New-DesktopShortcut $s', '').Replace('function Get-Hardware {', "function Get-CimInstance { throw 'Invalid namespace' }`nfunction Get-Hardware {")
+        $source = $source.Replace('New-DesktopShortcut $s', '').Replace('function Get-Hardware {', "function Get-Hardware { function Get-CimInstance { throw 'Invalid namespace' }`n")
         $source = $source.Replace('try { Update-GameRunning } catch { }', '')
         $source = $source.Replace('[Windows.SystemParameters]::WorkArea', '([Windows.Rect]::new(-30000,24,2560,1392))')
         $source += "`n} catch { throw }"
@@ -26,12 +26,26 @@ if ($Wpf) {
         . "$fixture\launcher.ps1"
         $script:gameTimer.Stop()
         $script:padTimer.Stop()
+        if ('jaxeLauncher.DiscordPresence' -as [type]) { throw 'Compiled disabled Discord integration' }
+        if ($script:reportedUiErrors.StartProbe -or $script:reportedUiErrors.StartupProbe) { throw 'Startup probe failed' }
+        $s.DiscordPresence = 'On'
+        Sync-DiscordPresence
+        if (!$script:uiReads.ContainsKey('DiscordPresence')) { throw 'Discord compilation blocked the window' }
+        $s.DiscordPresence = 'Off'
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while ($script:uiReads.ContainsKey('DiscordPresence')) {
+            if ($watch.Elapsed.TotalSeconds -gt 10) { throw 'Discord compilation timed out' }
+            $uiWin.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::SystemIdle)
+            Start-Sleep -Milliseconds 10
+        }
+        if ($script:discordSig) { throw 'Discord started after being disabled' }
         if (-not ('jaxeLauncher.DiscordPresence' -as [type])) { throw 'Discord integration failed to compile' }
         if ($hw.Gpu -or $hw.Cpu -or $hw.RamGB) { throw 'Expected no hardware results' }
         if ($s.GameDir -ne 'UnavailableJaxeDrive:\game' -or $script:uiFolderOk) { throw 'Missing-drive state lost' }
         if ((Get-SeriesProfile $hw $s) -ne 'RX 7000') { throw "Manual profile lost ($($s.Profile))" }
         if (!$script:uiReadyForMsg -or $folderStatus.Text -notmatch 'MicrosoftGame') { throw 'Missing setup prompt' }
         foreach ($lang in $LangShow.Keys) {
+            Initialize-LauncherLanguage $lang
             foreach ($key in 'lbl.Overlay','help.Overlay','help.Theme') {
                 $text = $i18n[$lang][$key]
                 if ($text -match 'F9') { throw "Stale panel shortcut in $lang $key" }
@@ -122,7 +136,8 @@ if ($Wpf) {
 }
 
 $errors = $null
-$ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $Launcher), [ref]$null, [ref]$errors)
+$source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and

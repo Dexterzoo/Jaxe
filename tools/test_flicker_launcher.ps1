@@ -1,7 +1,7 @@
 # Offscreen fixture adapted from Jaxe tools/test_auto_profile.ps1 at f5d13d7. Use a trusted launcher source.
 param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1")
 $ErrorActionPreference = 'Stop'
-$source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Launcher))
+$source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
 $source = $source.Replace('[System.Windows.Forms.Screen]::PrimaryScreen.Bounds', '$script:screen')
 # Run in a fresh STA process. Exercise real controls in a disposable, offline launcher.
 $fixture = Join-Path $env:TEMP ('jaxe-profile-ui-' + [guid]::NewGuid().ToString('N'))
@@ -318,6 +318,7 @@ try {
     'PASS Series S Low GI, one-setting test, confirmation, undo, Aggressive, Ultra reflections and F10 reset'
 
     foreach ($lang in $LangShow.Keys) {
+        Initialize-LauncherLanguage $lang
         foreach ($k in $i18n.English.Keys) {
             if ($k -like 'shadow.*' -and !$i18n[$lang][$k]) { throw "Missing $lang $k" }
         }
