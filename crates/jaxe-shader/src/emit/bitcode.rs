@@ -1812,6 +1812,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rx6000_helper_mask_keeps_the_broadcast_heap_index_uniform() {
+        use crate::emit::{live_lanes::LiveLanes, shader::Shader};
+
+        let mut s = Shader::new(true);
+        s.live_lanes = LiveLanes::for_pixel(true, 0);
+        let b = s.entry;
+        let cb = s.user_data_handle();
+        let zero = s.m.i32(0);
+        let row = s.op(
+            b,
+            "cbufferLoadLegacy.i32",
+            Attr::ReadOnly,
+            s.t.cbuf_ret,
+            59,
+            &[cb, zero],
+        );
+        let index = s.m.extract(b, row, 0);
+        let lane = s.op(b, "waveGetLaneIndex", Attr::ReadOnly, s.t.i32, 111, &[]);
+        let kill = s.m.cmp(b, pred::EQ, lane, zero);
+        s.op(b, "discard", Attr::NoUnwind, s.t.void, 82, &[kill]);
+        let view = s.live_heap_index(b, index, false);
+        let sampler = s.live_heap_index(b, index, true);
+        s.m.terminate(b, Term::Ret);
+
+        // A uniform source must still be masked before the read so AMD cannot
+        // fold away the live-lane read. The heap handle needs a uniform result.
+        let u = s.m.uniformity();
+        assert!(!u.varies_at(index, b));
+        let mut reads = 0;
+        for inst in &s.m.insts {
+            if let Op::Call(f, args) = &inst.op
+                && s.m.funcs[*f as usize].name == "dx.op.waveReadLaneAt.i32"
+            {
+                assert!(u.varies_at(args[1], b), "missing helper input mask");
+                assert!(!u.varies_at(args[2], b), "different source lanes");
+                reads += 1;
+            }
+        }
+        assert_eq!(reads, 2);
+        assert!(
+            !u.varies_at(view, b),
+            "a helper can select a null view for live pixels"
+        );
+        assert!(
+            !u.varies_at(sampler, b),
+            "a helper can select sampler zero for live pixels"
+        );
+    }
+
+    #[test]
     fn committed_triangle_reads_stay_behind_the_hit_branch() {
         use crate::emit::shader::Shader;
 

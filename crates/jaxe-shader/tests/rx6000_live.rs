@@ -8,11 +8,12 @@ use jaxe_shader::emit::{
 };
 use std::{collections::HashMap, fs, process::Command};
 
-const ALPHA: [&str; 8] = [
+const ALPHA: [&str; 9] = [
     "f1406e86aae17e7e",
     "0fbc5c91bdab02d2",
     "59b1ba494f18c894",
     "b37565055f2f7d3b",
+    "c5d4ff74b695d1f2",
     "35dff73759428365",
     "43fc2af1f70920f1",
     "c10e7d95d8266d2a",
