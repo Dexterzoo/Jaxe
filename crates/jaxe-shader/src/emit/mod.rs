@@ -1299,7 +1299,24 @@ const AMD_DISCARD: [u64; 6] = [
 ];
 
 fn discard_exception(mode: &NoLiveQuads, amd_windows: bool, hash: u64) -> bool {
-    amd_windows && matches!(mode, NoLiveQuads::ByHost) && AMD_DISCARD.contains(&hash)
+    amd_windows
+        && matches!(mode, NoLiveQuads::ByHost)
+        && (AMD_DISCARD.contains(&hash) || tinted_glass(hash))
+}
+
+// LiquidChrist, skuza-oss/vodka #1928. Keep the RX 6000 lane policy and
+// explicit kill/quad selections intact. Only this program keys separately.
+fn tinted_glass(hash: u64) -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    hash == 0xc5d4_ff74_b695_d1f2
+        && *ENABLED.get_or_init(|| {
+            !std::env::var("JAXE_TINTED_GLASS_FIX").is_ok_and(|s| s.trim() == "0")
+        })
+        && live_quads_host()
+        // The byte-offset capability can be missing on newer GPUs too.
+        && !RX6000.load(std::sync::atomic::Ordering::Relaxed)
+        && matches!(kills_go_on(), NoLiveQuads::ByHost)
+        && matches!(no_live_quads(), NoLiveQuads::ByHost)
 }
 
 /// Whether the default Radeon workaround selects immediate discard for this program.

@@ -3154,7 +3154,10 @@ fn create() -> windows::core::Result<Host> {
         crate::cardmem::auto::init(bytes, discrete_device(&device));
         let rx_name = desc.map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
         let rx6000 = crate::cardmem::rx6000::init(&rx_name, is_amd);
-        jaxe_shader::emit::set_host_rx6000(is_amd && crate::cardmem::rx6000::matches_card(&rx_name));
+        jaxe_shader::emit::set_host_rx6000(
+            crate::rt::navi2x(vendor, device_id)
+                || (is_amd && crate::cardmem::rx6000::matches_card(&rx_name)),
+        );
         tracing::info!(
             radeon = is_amd,
             "descriptor guard: per-heap synchronization and null fallback enabled"

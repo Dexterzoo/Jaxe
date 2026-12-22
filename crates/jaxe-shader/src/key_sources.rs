@@ -55,7 +55,7 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.20.1/emit/bitcode/tree.rs.txt"),
         upstream_fnv: 0x048e83602944f66f,
     },
-    // The RX 6000 guard changes emit/mod.rs and emit/shader.rs. Key both directly.
+    // Preserve the RX 6000 guard in the v2026.12.22.3 baseline below.
     Kept {
         path: "emit/bitcode/pairs.rs",
         ours: 0x4ec22beaaec11e20,
@@ -77,11 +77,24 @@ const KEPT: &[Kept] = &[
     },
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0x7cf2b664589eea98,
+        ours: 0x9c12d0dd33c43e3f,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
-    // Compute wave selection changes emitted DXIL. Use current lower.rs and lib.rs.
+    // The Radeon fixes key only their selected programs in rules_for.
+    // lib.rs adds per-program switches to the test allowlist.
+    Kept {
+        path: "lib.rs",
+        ours: 0x5979fc669f53a83d,
+        upstream: include_str!("../key-sources/v2026.12.22.3/lib.rs.txt"),
+        upstream_fnv: 0xab11cfb7d02ff7f9,
+    },
+    Kept {
+        path: "emit/mod.rs",
+        ours: 0x2f413fad20edb75c,
+        upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
+        upstream_fnv: 0xdfe8dedf6d1e83a7,
+    },
 ];
 
 /// The text the key takes for the file at `path` (under `src`), whose text

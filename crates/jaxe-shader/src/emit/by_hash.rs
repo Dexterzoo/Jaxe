@@ -789,6 +789,10 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         f.list(lit, |f, &at| f.usize(at));
         any = true;
     }
+    if super::tinted_glass(h) {
+        f.0.update(b"tinted-glass-immediate-discard-v1");
+        any = true;
+    }
     if road_gradients(h) {
         f.0.update(b"road-normal-gradients-v1");
         f.0.update(include_bytes!("bitcode/opt/road.rs"));

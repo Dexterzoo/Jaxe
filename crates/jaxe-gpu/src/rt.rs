@@ -295,7 +295,7 @@ fn make_ready() -> Option<Ready> {
 // features alone are also possible on newer cards with an older runtime.
 static RDNA2_GUARD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn navi2x(vendor: u32, device: u32) -> bool {
+pub(crate) fn navi2x(vendor: u32, device: u32) -> bool {
     // 73f0 is the RX 7600M XT (RDNA3) despite sharing the older PCI range.
     vendor == 0x1002 && matches!(device, 0x73a0..=0x73ef | 0x73f1..=0x73ff | 0x7420..=0x743f)
 }
