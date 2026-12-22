@@ -42,9 +42,9 @@ pub(super) fn act(s: &mut State, act: u32) {
     } else if act & DOWN != 0 {
         s.menu.cursor[TAB_QUICK] = (at + 1) % n;
     } else if act & (LEFT | PREV_PAGE) != 0 {
-        s.menu.page = TAB_PAD;
+        s.menu.page = (TAB_QUICK + PAGE_COUNT - 1) % PAGE_COUNT;
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
-        s.menu.page = TAB_PICTURE;
+        s.menu.page = (TAB_QUICK + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
         let first_scene = PROFILE_SLOTS + 5;
         if at > PROFILE_SLOTS && at < PROFILE_SLOTS + 4 {

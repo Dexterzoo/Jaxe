@@ -2712,7 +2712,7 @@ pub const SETTINGS: &[Setting] = &[
         0x6a8,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(WORLD_RESTART),
     ),
     game(
         "game_ambisonic_budget",
@@ -2721,7 +2721,7 @@ pub const SETTINGS: &[Setting] = &[
         0x6ac,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(WORLD_RESTART),
     ),
     game(
         "game_environment_groups",
@@ -2730,7 +2730,7 @@ pub const SETTINGS: &[Setting] = &[
         0x6b0,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(WORLD_RESTART),
     ),
     game(
         "game_environment_metrics",
@@ -2739,7 +2739,7 @@ pub const SETTINGS: &[Setting] = &[
         0x6b4,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(WORLD_RESTART),
     ),
     game(
         "game_ped_density",
@@ -2748,7 +2748,7 @@ pub const SETTINGS: &[Setting] = &[
         0x6d0,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(WORLD_RESTART),
     ),
     game(
         "game_vehicle_density",
@@ -2757,7 +2757,7 @@ pub const SETTINGS: &[Setting] = &[
         0x6d4,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(WORLD_RESTART),
     ),
     game(
         "game_ai_behavior",
@@ -2766,7 +2766,7 @@ pub const SETTINGS: &[Setting] = &[
         0x688,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(WORLD_RESTART),
     ),
     game(
         "game_ai_components",
@@ -2775,7 +2775,7 @@ pub const SETTINGS: &[Setting] = &[
         0x68c,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(WORLD_RESTART),
     ),
     game(
         "game_ai_motion",
@@ -2784,7 +2784,7 @@ pub const SETTINGS: &[Setting] = &[
         0x690,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(WORLD_RESTART),
     ),
     game(
         "game_ai_timeslicing",
@@ -2793,7 +2793,7 @@ pub const SETTINGS: &[Setting] = &[
         0x694,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(WORLD_RESTART),
     ),
     game(
         "game_physics",
@@ -2802,7 +2802,7 @@ pub const SETTINGS: &[Setting] = &[
         0x6e8,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(WORLD_RESTART),
     ),
 ];
 
@@ -2810,7 +2810,9 @@ pub const SETTINGS: &[Setting] = &[
 // numbers of its lists as its own tables hold them. Found and added by
 // DexterZoo. Lists whose names in the game are not known go by number.
 const GAME_ABOUT: &str = "The game's own option. Not tested in depth. Default leaves what you have in the game; if nothing changes at once, restart.";
-const WORLD_ABOUT: &str = "The game's own level, high by default. Lower can help the processor, higher asks more of it. Not tested in depth or measured.";
+// These budgets can affect resource allocation. No live resize is verified.
+const WORLD_RESTART: &str = "apply world and sound budgets when the game starts";
+const WORLD_ABOUT: &str = "The game's own level. Default keeps the game's choice. Changes take effect at the next start. Performance has not been measured.";
 const NARRATION_ABOUT: &str = "The game reads its menus aloud. Not tested in depth on a PC. Default leaves what you have in the game.";
 const FIVE: &[Choice] = &[
     c("0", 0.0),
@@ -2835,13 +2837,6 @@ const FOV: &[Choice] = &[
     c("11", 11.0),
     c("12", 12.0),
     c("13", 13.0),
-];
-const LEVEL4: &[Choice] = &[
-    c("0", 0.0),
-    c("1", 1.0),
-    c("2", 2.0),
-    c("3", 3.0),
-    c("4", 4.0),
 ];
 const TEN: &[Choice] = &[
     c("0", 0.0),
