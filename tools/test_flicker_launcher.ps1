@@ -11,9 +11,15 @@ try {
     foreach ($sub in 'logs','mods','bin\scripts','jaxe\cache') { [void][IO.Directory]::CreateDirectory("$fixture\$sub") }
     Add-Type -TypeDefinition 'namespace jaxeLauncher { public static class DiscordPresence {} }'
     $screen = @{Width=3840;Height=2160}
-    $source = $source.Substring(0,$source.IndexOf('$script:uiWin.Show()'))
+    # Ignore the inline Show() that restores a hidden window after Play.
+    $show = [regex]::Matches($source, '(?m)^\$script:uiWin\.Show\(\)\r?$')
+    if ($show.Count -ne 1) { throw 'Expected one launcher startup Show call.' }
+    $source = $source.Substring(0, $show[0].Index)
     $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
-    $source = $source.Remove($handler,$source.IndexOf('$script:ready = $true',$handler) - $handler)
+    if ($handler -lt 0) { throw 'Missing launcher exception handler.' }
+    $ready = $source.IndexOf('$script:ready = $true', $handler)
+    if ($ready -lt 0) { throw 'Missing launcher ready marker.' }
+    $source = $source.Remove($handler, $ready - $handler)
     $source = $source -replace '(?m)^if \(-not \$NoGui\) \{ \[void\]\[jaxeLauncher.Con\]::ShowWindow.*', ''
     $source = $source.Replace('New-DesktopShortcut $s','').Replace('try { Update-GameRunning } catch { }','')
     $source = $source.Replace('$hw = Get-Hardware', '$hw = @{Gpu="AMD Radeon RX 9070 XT"; Gen="RDNA4"; IsAMD=$true; VramGB=16; RamGB=16; Threads=12; VideoControllers=@(@{Name="GPU A"},@{Name="GPU B"})}')
