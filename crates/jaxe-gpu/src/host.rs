@@ -1758,17 +1758,23 @@ pub(crate) fn shown_after_let_go(texture: &ID3D12Resource, slot: u32, by: &str) 
 /// Drops `object` once every submission running now has finished: at once
 /// if none is.
 pub(crate) fn retire<T: 'static>(object: T) {
+    drop(retire_or_return(object));
+}
+
+/// Queue a resource still in use, or return it for the caller to drop
+/// after releasing its lock. Check the submission here, at replacement.
+pub(crate) fn retire_or_return<T: 'static>(object: T) -> Option<T> {
     let started = STARTED.load(Ordering::Acquire);
     if started <= FINISHED.load(Ordering::Acquire) {
         RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
-        drop(object);
-        return;
+        return Some(object);
     }
     RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
     RETIRED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push((started, Retired(Box::new(object))));
+    None
 }
 
 /// Drops a whole `Vec` of objects once active submissions finish (1 lock + 1 box instead of N).
@@ -20857,6 +20863,27 @@ mod empty_list_tests {
 #[cfg(test)]
 mod in_flight_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "run alone, advances the process submission counters"]
+    fn replacing_a_resource_waits_for_the_last_active_submission() {
+        use std::sync::mpsc::{self, TryRecvError};
+
+        assert_eq!(started(), finished());
+        let (owner, destroyed) = mpsc::channel::<()>();
+        let flight = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+        assert!(retire_or_return(owner).is_none());
+        bury(flight - 1);
+        assert_eq!(destroyed.try_recv(), Err(TryRecvError::Empty));
+
+        FINISHED.store(flight, Ordering::Release);
+        bury(flight);
+        assert_eq!(
+            destroyed.recv_timeout(std::time::Duration::from_secs(2)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        assert_eq!(retire_or_return(7), Some(7));
+    }
 
     fn flight(queue: usize, fence: u64) -> Late {
         Late::Run(Flight {

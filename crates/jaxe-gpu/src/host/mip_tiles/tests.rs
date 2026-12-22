@@ -151,6 +151,17 @@ fn upload(h: &Host, into: &std::sync::Arc<Hosted>, level: u32, byte: u8) -> Op {
     }
 }
 
+// With frame work enabled, bury queues completed resources for another
+// thread. Observe the actual lease returns before checking reuse or contents.
+fn finish_and_wait_for_tiles(number: u64, expected_live: u64) {
+    FINISHED.store(number, Ordering::Release);
+    bury(number);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while arena::stats().1 > expected_live && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 #[test]
 #[ignore = "isolated D3D12 host with JAXE_MIP_TILES=1, no other submissions"]
 fn queued_writes_copy_and_retirement_isolate_recycled_tiles() {
@@ -190,8 +201,7 @@ fn queued_writes_copy_and_retirement_isolate_recycled_tiles() {
     let c = Hosted::for_handle(&shape).unwrap();
     c.texture(Maker::Slot).unwrap();
     assert_eq!(arena::stats(), (16 * TILE, 4 * TILE, 1, 0));
-    FINISHED.store(n, Ordering::Release);
-    bury(n);
+    finish_and_wait_for_tiles(n, 3 * TILE);
     assert_eq!(arena::stats().1, 3 * TILE);
     let next = Hosted::for_handle(&shape).unwrap();
     let second = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
@@ -210,8 +220,7 @@ fn queued_writes_copy_and_retirement_isolate_recycled_tiles() {
     assert_eq!(MAPS.load(Relaxed), 4);
     assert_eq!(arena::stats(), (16 * TILE, 4 * TILE, 1, 1));
     drop((b, c, copy, next));
-    FINISHED.store(second, Ordering::Release);
-    bury(second);
+    finish_and_wait_for_tiles(second, 0);
     assert_eq!(arena::stats(), (16 * TILE, 0, 1, 1));
     eprintln!(
         "{} verified shared, retained, copied and recycled BC7 mip data",
@@ -310,8 +319,7 @@ fn growing_to_full_and_shrinking_preserves_standard_and_packed_levels() {
         arena::stats()
     );
     drop((old, full, shrunk));
-    FINISHED.store(n, Ordering::Release);
-    bury(n);
+    finish_and_wait_for_tiles(n, 0);
     assert_eq!(arena::stats().1, 0);
 }
 
@@ -352,8 +360,7 @@ fn packed_tail_churn_reuses_one_heap_across_four_submissions() {
         assert_eq!(MAPS.load(Relaxed), reused + 16);
         drop((backup, handles));
         assert_eq!(arena::stats().1, 16 * TILE);
-        FINISHED.store(n, Ordering::Release);
-        bury(n);
+        finish_and_wait_for_tiles(n, 0);
         assert_eq!(arena::stats(), (16 * TILE, 0, 1, reused));
     }
     assert_eq!(PLACED.load(Relaxed), 1); // The aligned control.
@@ -386,7 +393,6 @@ fn nonaligned_standard_level_survives_roundtrip_with_its_packed_tail() {
         t.bytes().unwrap()
     );
     drop(t);
-    FINISHED.store(n, Ordering::Release);
-    bury(n);
+    finish_and_wait_for_tiles(n, 0);
     assert_eq!(arena::stats().1, 0);
 }
