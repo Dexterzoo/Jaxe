@@ -7,6 +7,7 @@
 
 <p align="center">
   <strong><a href="https://github.com/JaxeMaster/Jaxe/releases/latest">Download for Windows</a></strong> ·
+  <a href="https://github.com/JaxeMaster/Jaxe/tree/linux/linux#readme">Jaxe for Linux</a> ·
   <a href="https://github.com/JaxeMaster/Jaxe/releases">Release notes</a> ·
   <a href="https://github.com/JaxeMaster/Jaxe/issues">Issue tracker</a>
 </p>
@@ -24,6 +25,9 @@
   <a href="#updates">Updates</a> ·
   <a href="#troubleshooting">Help</a>
 </p>
+
+> [!NOTE]
+> **On Linux?** Jaxe has a native Linux build that draws with Vulkan and needs no Wine or Proton. Its guide and source are on the [`linux` branch](https://github.com/JaxeMaster/Jaxe/tree/linux/linux). [Download the Linux release](https://github.com/JaxeMaster/Jaxe/releases?q=linux-v&expanded=true) as a `.tar.xz`. The ZIP under **Latest** is for Windows.
 
 Jaxe detects your hardware and recommends a starting profile. Tune the picture from the couch, take a second playthrough in a different direction, or turn the busiest street in your game into a repeatable benchmark.
 
@@ -530,7 +534,7 @@ The check compares the tag, ZIP name and extracted `version.txt`, then verifies 
 launcher, engine, D3D12 runtime and shader layout. Run it on Linux too to catch
 packaging differences between platforms.
 
-[CPU and storage](docs/cpu.md) · [RDNA 4 rendering](docs/rdna4-rendering.md) · [Replacement shaders](shaders/replace/README.md) · [GPU captures](tools/gpu-capture.md) · [Launcher executable](tools/launcher-exe/README.md)
+[CPU and storage](docs/cpu.md) · [RDNA 4 rendering](docs/rdna4-rendering.md) · [Findings from Linux](docs/linux-findings.md) · [Replacement shaders](shaders/replace/README.md) · [GPU captures](tools/gpu-capture.md) · [Launcher executable](tools/launcher-exe/README.md)
 
 ## Credits and licensing
 
