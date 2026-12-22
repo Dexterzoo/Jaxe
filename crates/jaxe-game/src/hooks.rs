@@ -2498,6 +2498,7 @@ const HOOKS: &[Hooks] = &[Hooks {
         },
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
+        resume_first_person_at: 0xd4,
         cycle_distance: 0x422_45C0,
         distance_at: 0xac,
         hood_at: 0xd9,
@@ -2559,6 +2560,10 @@ pub struct FirstPerson {
     /// that holds the view mode, a u32 at `view_mode_at` in it.
     pub view_state: usize,
     pub view_mode_at: usize,
+    /// Full first person also includes this deferred return (title+0x3ce11c0).
+    /// The title restores mode 2 at +0x42246ed and cancels that return on
+    /// a native distance change at +0x42243de.
+    pub resume_first_person_at: usize,
     /// Native third-person cycle and the fields it updates on the view manager.
     pub cycle_distance: usize,
     pub distance_at: usize,

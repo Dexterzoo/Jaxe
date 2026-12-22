@@ -272,6 +272,8 @@
     "setting.dualsense.about": "DualSense 的自適應扳機、R2 卡位和觸覺回饋。關閉會立即釋放；震動保留。與啟動器共用。",
     "setting.dualsense.label": "DualSense (PS5) 效果",
     "setting.exposure.about": "成品畫面的即時亮度 EV 偏移（-2.0 到 +2.0 EV），無需重啟立即生效。",
+    "setting.first_person.about": "顯示目前視角。可編輯已儲存的選項，或確認「關閉」以返回第三人稱視角。遊戲版本 1.0.2.1。",
+    "setting.first_person.label": "第一人稱視角",
     "setting.fov_scale.about": "重新啟動後可用 F10 調整。1.0 恢復原始比例。",
     "setting.fov_scale.label": "相機視野",
     "setting.exposure.label": "曝光 (EV)",

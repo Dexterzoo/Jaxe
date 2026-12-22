@@ -29,7 +29,7 @@ pub const BACK: u32 = 0x20;
 pub const PREV_PAGE: u32 = 0x40;
 pub const NEXT_PAGE: u32 = 0x80;
 pub const TOGGLE: u32 = 0x100;
-/// Not the menu's: F7 switches the `first_person` option, menu open or not.
+/// Optional direct toggle. The camera key normally cycles through distances.
 pub const FIRST_PERSON: u32 = 0x200;
 
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
@@ -1066,7 +1066,10 @@ fn load_profile(s: &mut State, slot: usize) -> String {
                 None => continue,
             }
         };
-        if s.opts[o].wanted != to {
+        let camera_changed = def.target == Target::FirstPerson
+            && s.opts[o].env.is_none()
+            && crate::firstperson::on() != (to == Some(1));
+        if s.opts[o].wanted != to || camera_changed {
             change(s, o, to);
             changed += 1;
         }
@@ -1078,6 +1081,10 @@ fn load_profile(s: &mut State, slot: usize) -> String {
 fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
     if opt.wanted == to {
+        // The camera key can change the live view without editing the file.
+        if opt.def.target == Target::FirstPerson && opt.env.is_none() {
+            super::ours(opt.def.target, opt.written());
+        }
         return;
     }
     let (was, def) = (opt.text(opt.wanted), opt.def);
@@ -1987,7 +1994,15 @@ fn settings_panel(s: &State) -> Panel {
                 ));
             }
             (None, edit) => {
-                let shown = edit.map_or(opt.wanted, pick);
+                // Show the live camera. Editing still starts at the saved
+                // preference so confirming Default can return to third person.
+                let shown = match edit {
+                    Some(e) => pick(e),
+                    None if opt.def.target == Target::FirstPerson => {
+                        Some(usize::from(crate::firstperson::on()))
+                    }
+                    None => opt.wanted,
+                };
                 spans.extend(value_spans(opt, shown, edit.is_some()));
                 let (w, t) = when_text(opt.when(s.live));
                 spans.push(span(WHEN_AT, w, tag(t)));
@@ -3317,6 +3332,123 @@ mod flare_tests {
 mod display_tests {
     use super::*;
     use crate::settings::{load, parse, requested_resolution, state, ultrawide_requested};
+
+    #[test]
+    fn camera_taps_and_reconfirming_the_saved_choice_change_the_live_view() {
+        // Settings, bindings and camera input are process-wide.
+        const CHILD: &str = "JAXE_TEST_CAMERA_CHILD";
+        const NAME: &str = concat!(
+            "settings::menu::display_tests::",
+            "camera_taps_and_reconfirming_the_saved_choice_change_the_live_view"
+        );
+        if std::env::var_os(CHILD).is_none() {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            for (key, _) in std::env::vars_os() {
+                if key.to_string_lossy().starts_with("JAXE_") {
+                    cmd.env_remove(key);
+                }
+            }
+            let dir = std::env::temp_dir().join(format!("jaxe-camera-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let output = cmd
+                .args(["--exact", NAME])
+                .env(CHILD, &dir)
+                .env("JAXE_MNK_BINDINGS", dir.join("bindings.ini"))
+                .output()
+                .unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        use crate::firstperson as fp;
+        jaxe_core::i18n::set_language(Some("en"));
+        let path = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap()).join("settings.ini");
+        std::fs::write(&path, "[picture]\nfirst_person = default\n").unwrap();
+        load(path.clone());
+        let mut locked = state();
+        let s = locked.as_mut().unwrap();
+        let rows = on_page(s, TAB_PICTURE);
+        let row = rows
+            .iter()
+            .position(|&i| s.opts[i].def.target == Target::FirstPerson)
+            .unwrap();
+        s.menu.cursor[TAB_PICTURE] = row;
+        keep_cursor_in_view(s);
+        let switch = |s: &State| {
+            let panel = settings_panel(s);
+            let row = list_row(&panel, "First-person view");
+            row.spans
+                .iter()
+                .find_map(|span| match span.tone {
+                    Tone::Switch(value) => Some(value),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let mut mode = 0u32;
+        // SAFETY: local mode. The simulated distance cycle wraps on this tap.
+        let mut select = || unsafe {
+            fp::selecting(&mut mode, &mut 0, true, || true);
+            mode
+        };
+        fp::camera(true);
+        fp::camera(false);
+        assert_eq!(select(), 2);
+        let after_tap = switch(s);
+        for key in [CONFIRM, CONFIRM] {
+            act_on(s, key);
+        }
+        assert_eq!((after_tap, select(), switch(s)), (true, 0, false));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("first_person = default")
+        );
+
+        save_profile(s, 1);
+        for reset in [false, true] {
+            fp::camera(true);
+            fp::camera(false);
+            assert_eq!(select(), 2);
+            if reset {
+                shortcuts::handle(s, &[0x2e]); // Delete on the camera row
+            } else {
+                load_profile(s, 1);
+            }
+            assert_eq!(select(), 0);
+        }
+
+        for key in [CONFIRM, LEFT, CONFIRM] {
+            act_on(s, key);
+        }
+        assert_eq!(select(), 2);
+        fp::camera(true);
+        fp::camera(false);
+        assert_eq!(select(), 0);
+        assert!(!switch(s));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("first_person = on")
+        );
+        for key in [CONFIRM, CONFIRM] {
+            act_on(s, key);
+        }
+        assert_eq!(select(), 2);
+        for key in [CONFIRM, LEFT, CONFIRM] {
+            act_on(s, key);
+        }
+        assert_eq!(select(), 0);
+        drop(locked);
+        load(path);
+        assert_eq!(select(), 0);
+    }
 
     #[test]
     fn raymarch_quality_cycles_in_f10_and_only_changes_its_own_field() {
