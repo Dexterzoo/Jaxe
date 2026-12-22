@@ -18,7 +18,9 @@ A zero means no work counted on that path. The BC7 counters distinguish format, 
 
 The translation key combines the wire-format version with translator source identities, host limits, wave mode, diagnostics, effective options, per-program rules, variant and original container. The source snapshot under `crates/jaxe-shader/key-sources/37b9d61` lets unchanged programs reuse unsealed translations from main. A second lookup reconstructs the #466 key for the exact revision where a test added a switch name to `lib.rs`. Both lookups use the current per-program rules, including the road and probe passes. A migration requires a successful decode and byte-for-byte re-encode. New records have an integrity digest bound to the cache key. Unknown translator edits still invalidate entries. Bump the format identity before incompatible encoding changes and reconsider the legacy reader at that point.
 
-A new snapshot becomes readable on the next launch. Newer loose entries remain available between snapshots. A damaged pack falls back to loose entries. With the game closed, run `jaxe pack-shaders` to rebuild from checksummed entries. Successful offline precompilation with queued jobs also attempts a rebuild. Cleanup of a translation cache should include the snapshot.
+Play and **Compile Shaders** build the first snapshot from the translations they read. It becomes readable on the next launch. Precompilation leaves an existing snapshot in place and saves new or repaired translations as individual files. Jaxe also reads these files if the snapshot is damaged.
+
+With the game closed, run `jaxe pack-shaders` to rebuild the snapshot from checksummed entries. Only this command scans the full translation cache. Cleanup of a translation cache should include the snapshot.
 
 For a deeper audit, set `JAXE_SHADER_AUDIT=1` for one run of `jaxe precompile`. It retranslates cache hits and compares encoded program bytes and interfaces. A comparison with no hits fails. This diagnostic intentionally adds work.
 

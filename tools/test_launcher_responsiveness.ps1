@@ -303,6 +303,7 @@ try {
     [IO.File]::WriteAllText("$Bin\jaxe.exe", 'engine')
     [IO.File]::WriteAllText("$fixture\compiler.ps1", @'
 [IO.File]::WriteAllText("$PSScriptRoot\compiler-opt.txt", "$env:JAXE_PROBE_OPT")
+Start-Sleep -Milliseconds 500  # Let the launcher poll the empty log before the first progress line.
 [Console]::WriteLine('precompile: Preparing shaders 1 / 4  25% | Preparing pipelines 0 / 9  0%')
 $end = [DateTime]::UtcNow.AddSeconds(20)
 while (![IO.File]::Exists("$PSScriptRoot\compiler-exit.txt") -and [DateTime]::UtcNow -lt $end) { Start-Sleep -Milliseconds 50 }
@@ -325,7 +326,8 @@ exit [int][IO.File]::ReadAllText("$PSScriptRoot\compiler-exit.txt")
             $probe = New-Object Windows.Threading.DispatcherTimer
             $probe.Interval = [TimeSpan]::FromMilliseconds(50)
             $probe.Add_Tick({
-                if ($script:compileSeen -or $uiCompileSub.Text -notmatch '1 / 4') { return }
+                if ($script:compileSeen -or $uiCompileSub.Text -eq '...') { return }
+                Assert-Ui ($uiCompileSub.Text -match '1 / 4') 'Keep the placeholder until the first progress line'
                 $seen = @{ Bar=$uiCompileBar.Visibility; Overlay=$uiBusy.Visibility; Play=$uiPlayBtn.IsEnabled; Tool=$compileTool.IsEnabled
                     Browse=$gb.IsEnabled; Part=$uiCompileDone.Width.Value; Row=$boxes.ShaderOptimizer.IsEnabled }
                 $boxes.ShaderOptimizer.SelectedIndex = 1
