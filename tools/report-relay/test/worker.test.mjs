@@ -169,6 +169,37 @@ test('a crash report with logs is posted once, safely', async () => {
     assert.deepEqual(payload.allowed_mentions.parse, []);
     assert.doesNotMatch(payload.content, /@everyone/);
     assert.equal(payload.content.match(/```/g).length, 2);
+    assert.match(payload.content, /Launcher: 2026\.12\.09\.3 \(run version unknown\)/);
+});
+
+test('a later launcher reports the run release, mode, UTC start and engine separately', async () => {
+    const meta = crash({
+        version: '2026.12.22.1', launcher_version: '2026.12.22.2', engine_sha256: 'AB'.repeat(32),
+        run_mode: 'tune', started_utc: '2026-12-22T11:08:32Z', profile: 'RX 9000',
+    });
+    const env = makeEnv();
+    for (let i = 0; i < 5; i++) {
+        assert.equal((await send(env, { meta, ip: `7.7.7.${i}` })).status, 200);
+    }
+    const { content } = posts[0].payload;
+    assert.match(content, /Run: +2026\.12\.22\.1 +\(profile RX 9000\)/);
+    assert.match(content, /Launcher: 2026\.12\.22\.2/);
+    assert.match(content, /Engine: +abababababab/);
+    assert.match(content, /tune.*2026-12-22T11:08:32Z/);
+    assert.match(posts[3].payload.content, /run 2026\.12\.22\.1/);
+    assert.doesNotMatch(posts[3].payload.content, /22\.2/);
+});
+
+test('fallback groups distinguish builds and ignore malformed optional fields', async () => {
+    const env = makeEnv();
+    const meta = crash({ signature: '', launcher_version: '1.2', engine_sha256: 'ab'.repeat(32),
+        run_mode: 'fake mode', started_utc: 'bogus time', summary: 'Exit 3' });
+    for (const digest of [meta.engine_sha256, 'cd'.repeat(32), 'invalid digest']) {
+        assert.equal((await send(env, { meta: { ...meta, engine_sha256: digest } })).status, 200);
+    }
+    const signatures = posts.map(p => p.payload.content.match(/[a-f0-9]{16}/)[0]);
+    assert.equal(new Set(signatures).size, 3);
+    assert.doesNotMatch(posts[2].payload.content, /fake mode|bogus time|invalid digest/);
 });
 
 test('repeats of one crash: 3 in full, then counted', async () => {

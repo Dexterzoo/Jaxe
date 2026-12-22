@@ -1863,7 +1863,9 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $thx = Get-ThemeHex $s.Theme
     if ($s.Theme -in 'Red', 'Santos', 'Gold') { $e.JAXE_THEME = 'red' }
     $e.JAXE_THEME_ACCENT = $thx.Accent; $e.JAXE_THEME_BG = $thx.Bg
-    $e.JAXE_RELEASE = "$(Get-Content -LiteralPath (Join-Path $Root 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
+    # Keep the package version separate from any later Advanced switch overrides.
+    $release = "$(Get-Content -LiteralPath (Join-Path $Root 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
+    $e.JAXE_RELEASE = $release
     # The darkened screen edges are off by default (the final pass's replacement draws none); On brings the game's back.
     if ($s.Vignette -eq 'On') { $e.JAXE_VIGNETTE = 'on' }
     # Depth of field: off by default (JAXE_DOF=on keeps the title's): a few programs translate again once.
@@ -2101,7 +2103,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         }
         $sum += ', BENCHMARK RUN'
     }
-    $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; Opti = $opti; AmdNr = $amdnr
+    $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; Opti = $opti; AmdNr = $amdnr; Release = $release
         FirstDred = $firstDred; CaptureOnce = $captureOnce; CpuPolicy = $cpuPolicy
         FlickerEngine = $flickerEngine
         LightingAvailable = $lightingAvailable; LightingDefault = $lightingDefault; LightingConflicts = $lightingConflicts }
@@ -5133,9 +5135,16 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     $shaderPath = if ($s.Extra -match '(?:^|;)\s*JAXE_SHADER_REPLACE=') { '<custom>' }
         elseif ($env:JAXE_SHADER_REPLACE) { $env:JAXE_SHADER_REPLACE } else { Join-Path $Bin 'shader-replace' }
     $rxStamp = if ($Exe -like '*jaxe-rx6000*') { Get-Content -LiteralPath $Rx6000Stamp -ErrorAction SilentlyContinue }
+    # The uploader can be a different release. Keep a typed record in this
+    # run's existing settings file, independent of the redacted environment.
+    $runRelease = if ($l.Release -cmatch '^[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{1,6}\z') { $l.Release } else { 'unknown' }
+    $mode = if ($TuneInput) { 'tune' } elseif ($s.Contains('_Bench')) { 'benchmark' }
+        elseif ($l.Env.JAXE_INPUT_SCRIPT) { 'script' } else { 'play' }
     @("$($hw.Cpu) | $($hw.Threads) threads | $($hw.RamGB) GB RAM | $($hw.Gpu) $($hw.Gen) $($hw.VramGB) GB", $l.Summary,
         "cpuPolicy=$($l.CpuPolicy) vendor=$($hw.CpuVendor) cores=$($hw.CpuLayout.Cores) fastest=$($hw.CpuLayout.Fast) fastThreads=$($hw.CpuLayout.FastThreads) classes=$($hw.CpuLayout.Classes)",
-        "engine=$Exe sha256=$engineHash rxStamp=$rxStamp flareControl=$hasFlare", "shaderDirectory=$shaderPath", "command: $($l.Cmd -join ' ')") +
+        "engine=$Exe sha256=$engineHash rxStamp=$rxStamp flareControl=$hasFlare",
+        "release=$runRelease mode=$mode startedUtc=$([DateTime]::UtcNow.ToString('u').Replace(' ','T'))",
+        "shaderDirectory=$shaderPath", "command: $($l.Cmd -join ' ')") +
         @($shadowTest | Where-Object { $_ }) +
         ($l.Game.GetEnumerator() | Sort-Object Name | ForEach-Object { "game: $($_.Name) = $($_.Value)" }) +
         (Get-ChildItem env: | Where-Object { $_.Name -match '^JAXE_' -and $_.Name -ne 'JAXE_SAVE_IDENTITIES' } | Sort-Object Name | ForEach-Object {
@@ -6435,19 +6444,45 @@ function Optimize-ReportZip([string]$Path, [int]$TimeoutMs = 600000) {
     finally { if ([IO.File]::Exists($candidate)) { Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue } }
 }
 
+# crashes.log is append-only. A fresh modification time does not make all
+# earlier exceptions part of this run. Ignore a partial record at the cut.
+function Select-CrashHistory([string]$text, $Session, $run, [switch]$Headline) {
+    $started = if ($Session.Started) { $Session.Started } elseif ($run) { $run.CreationTimeUtc }
+    $first = if ($started) { ([DateTimeOffset]$started).ToUnixTimeSeconds() }
+    $before = if ($Session.BeforeUtc) { ([DateTimeOffset]$Session.BeforeUtc).ToUnixTimeSeconds() }
+    $records = [regex]::Matches($text, '(?m)^unix time ([0-9]{1,12}), process ([0-9]{1,10})\r?$')
+    $end = $text.Length
+    $matching = [Collections.Generic.Stack[string]]::new()
+    for ($i = $records.Count - 1; $i -ge 0; $i--) {
+        $record = $records[$i]
+        $length = $end - $record.Index
+        $end = $record.Index
+        $time = [long]$record.Groups[1].Value
+        if (($first -and $time -lt $first) -or ($before -and $time -ge $before)) { continue }
+        if ($Session.ProcessId -and [long]$record.Groups[2].Value -ne $Session.ProcessId) { continue }
+        $entry = $text.Substring($end, $length)
+        # A wait, stack or quoted title output must not lead us to an older failure.
+        if ($Headline) { return [string]($entry -split '\r?\n', 3)[1] }
+        $matching.Push($entry)
+        if (!$first -and !$Session.ProcessId) { break }
+    }
+    if (!$Headline) { $matching.ToArray() -join '' }
+}
+
 # The newest run logs and settings, plus the crash records: jaxe's crashes.log and the game's own crash report
 # (data\<title>\temp\*.crash.log: the mission and its stage, the player's place and vehicle, the scripts running
 # when it went down). The user name in paths is replaced. Returns the zip's path (in TEMP) or $null.
 # For sending ($TailChars > 0) the PC's name and network addresses go too, and each file keeps only its end.
 function New-LogBundle([int]$TailChars = 0, [switch]$Compact, $Session) {
     $logs = Join-Path $Root 'logs'
+    $records = $null
     # Match ZIP_ENTRY_NAME in tools/report-relay/src/worker.js. One unsupported
     # entry rejects the whole upload. Filter before choosing the newest logs.
     $relayName = '^[A-Za-z0-9_ .()+-]{1,120}\.(?i:log|err|txt|ini)$'
     if ($Compact -and $TailChars -le 0) { $TailChars = 1MB }
     if ($Session) {
-        # A newer session has already run. Use the original stderr and its
-        # paired files even if they have fallen out of the newest six.
+        # Use the session that produced the headline, even if a different
+        # run is now the newest or has overwritten the shared title files.
         $files = @()
         $run = if ($Session.Path) { Get-Item -LiteralPath $Session.Path -ErrorAction SilentlyContinue }
         if ($run -and $run.Name -match '^run-(\d{8}-\d{6})\.log\.err$') {
@@ -6510,11 +6545,19 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact, $Session) {
     }
     if ($TitleId) {
         $data = Join-Path $DataRoot "$TitleId"
-        $inSession = { !$Session -or ($_.LastWriteTimeUtc -lt $Session.BeforeUtc -and
-            (!$Session.Started -or $_.LastWriteTimeUtc -ge $Session.Started.ToUniversalTime().AddSeconds(-2))) }
+        $since = if ($Session.Started) { $Session.Started.ToUniversalTime() } elseif ($Session -and $run) { $run.CreationTimeUtc }
+        $inSession = { !$Session -or ((!$Session.BeforeUtc -or $_.LastWriteTimeUtc -lt $Session.BeforeUtc) -and
+            (!$since -or $_.LastWriteTimeUtc -ge $since.AddSeconds(-2))) }
         $files += @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue |
             Where-Object $inSession | Where-Object { $TailChars -eq 0 -or $_.Name -cmatch $relayName } | Sort-Object LastWriteTime -Descending | Select-Object -First 3)
         $files += @(Get-Item -LiteralPath (Join-Path $data 'crashes.log'), (Join-Path $data 'settings.ini') -ErrorAction SilentlyContinue | Where-Object $inSession)
+        if ($Session -and $TailChars -gt 0 -and !$Compact) {
+            $history = $files | Where-Object Name -eq 'crashes.log'
+            if ($history) {
+                $records = Select-CrashHistory (Read-ReportTail $history.FullName $TailChars) $Session $run
+                if (!$records) { $files = @($files | Where-Object Name -ne 'crashes.log') }
+            }
+        }
     }
     # Include the latest completed compile only in a manual export. A
     # deferred game session and relay uploads must stay scoped to the game.
@@ -6573,7 +6616,8 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact, $Session) {
                 try {
                     if ($TailChars -gt 0) {
                         $keepHardware = $Compact -and $f.Name -match '^run-\d{8}-\d{6}\.log\.err$'
-                        $text = Read-ReportTail $f.FullName $TailChars -KeepHardware:$keepHardware
+                        $text = if ($records -and $f.Name -eq 'crashes.log') { $records }
+                            else { Read-ReportTail $f.FullName $TailChars -KeepHardware:$keepHardware }
                         if ($Compact) { $text = $text -replace '\x1b\[[0-9;]*m', '' }
                         if ($timeline) { Add-ReportEvents $timeline $text }
                         $bytes = [Text.Encoding]::UTF8.GetBytes([string]$text)
@@ -6696,11 +6740,53 @@ function Protect-ReportText([string]$text) {
     $text = $text -replace '(?<![\w:.])(?=[0-9a-fA-F:]{6,39}(?![\w:.]))(?=[0-9a-fA-F:]*::|(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4})[0-9a-fA-F:]+', '<ip>'
     $text -replace '\b(?:\d{1,3}\.){3}\d{1,3}\b', '<ip>'
 }
+# Only the launcher's fixed header for this exact run is evidence of its
+# build. Do not infer it from the install folder, current exe or environment.
+function Get-CrashContext($Session) {
+    function Read-RunHeader($path, $limit) {
+        try {
+            $stream = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+            $reader = [IO.StreamReader]::new($stream)
+            try {
+                $buffer = [char[]]::new($limit)
+                $count = $reader.ReadBlock($buffer, 0, $limit)
+                [string]::new($buffer, 0, $count)
+            } finally { $reader.Dispose() }
+        } catch [IO.IOException], [UnauthorizedAccessException] { '' }
+    }
+    $context = @{ Version='unknown'; Engine=''; Profile=''; Mode=''; StartedUtc=''
+        Cpu=$hw.Cpu; Gpu=$hw.Gpu; RamGB=$hw.RamGB; VramGB=$hw.VramGB }
+    if (!$Session.Path -or [IO.Path]::GetFileName($Session.Path) -notmatch '^run-([0-9]{8}-[0-9]{6})\.log\.err\z') { return $context }
+    $path = Join-Path $Root "logs\settings-$($Matches[1]).txt"
+    $lines = (Read-RunHeader $path 8192) -split '\r?\n', 6
+    if ($lines[0] -match '^([a-z0-9 .()+_@/-]{1,80}) \| \d+ threads \| (\d{1,4}) GB RAM \| ([a-z0-9 .()+_@/-]{1,80}) (?:RDNA[0-9.]+|Other) (\d{1,4}) GB$') {
+        $context.Cpu = Protect-ReportText $Matches[1]
+        $context.RamGB = [int]$Matches[2]
+        $context.Gpu = Protect-ReportText $Matches[3]
+        $context.VramGB = [int]$Matches[4]
+    }
+    if ($lines[1] -match '^(RX [679]000|Other)(?: \(lighter\))? +\|') { $context.Profile = $Matches[1] }
+    if ($lines[3] -match '^engine=.+ sha256=([a-f0-9]{64}) rxStamp=') { $context.Engine = $Matches[1].ToLowerInvariant() }
+    if ($lines[4] -cmatch '^release=([0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{1,6}|unknown) mode=(play|benchmark|tune|script) startedUtc=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$') {
+        $context.Version = $Matches[1]
+        $context.Mode = $Matches[2]
+        $context.StartedUtc = $Matches[3]
+    }
+    # On a hybrid system enumeration order need not match D3D12's choice.
+    # Accept only the selected adapter, never a skipped or enumerated one.
+    $head = (Read-RunHeader $Session.Path 262144) -replace '\x1b\[[0-9;]*m', ''
+    if ($head -match '(?m)^[0-9T:.-]+Z +INFO jaxe_gpu::host: host device: selected high-performance adapter adapter=([a-z0-9 .()+_@/-]{1,80}) vendor=0x[0-9a-f]{4} vram_mb=(\d{1,7})\r?$') {
+        $context.Gpu = Protect-ReportText $Matches[1]
+        $context.VramGB = [math]::Round([int]$Matches[2] / 1024)
+    }
+    $context
+}
+
 # The line that names the last crash (from the newest run's error log, else jaxe's crashes.log) and a short
 # signature of it, the same for every player who hits that crash: the relay counts repeats by it.
-function Get-CrashHeadline($Session) {
+function Get-CrashHeadline($Session, $Context) {
     $line = ''
-    $pattern = [regex]::new('(?im)^[^\r\n]*?(?:host GPU failure:|device removed|unhandled exception|panic on thread|panicked|host abort \(|(?:copies back: |mips: the title''s branch )[^\r\n]*; stopping|title: (?:aborts|calls terminate|passed an invalid parameter)\b)[^\r\n]*')
+    $pattern = [regex]::new('(?im)^[^\r\n]*?(?:host GPU failure:|host GPU device removed (?:after|while)\b|unhandled exception|panic on thread|panicked|host abort \(|(?:copies back: |mips: the title''s branch )[^\r\n]*; stopping|title: (?:aborts|calls terminate|passed an invalid parameter)\b)[^\r\n]*')
     $err = if ($Session) {
         if ($Session.Path) { Get-Item -LiteralPath $Session.Path -ErrorAction SilentlyContinue }
     } else { Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 1 }
@@ -6715,24 +6801,8 @@ function Get-CrashHeadline($Session) {
         # With neither a run log nor an observed process, the history could
         # belong to a different launch entirely. Leave that report ungrouped.
         if (($err -or $Session.Started -or $Session.ProcessId) -and (Test-Path -LiteralPath $history -PathType Leaf)) {
-            # The loader appends records, including recoverable GPU waits. The file's
-            # modification time says nothing about when an earlier exception occurred.
-            $started = $Session.Started
-            if (!$started -and $err) { $started = $err.CreationTimeUtc }
-            $first = if ($started) { ([DateTimeOffset]$started).ToUnixTimeSeconds() }
-            $before = if ($Session.BeforeUtc) { ([DateTimeOffset]$Session.BeforeUtc).ToUnixTimeSeconds() }
-            $records = [regex]::Matches((Read-ReportTail $history 400000),
-                '(?m)^unix time ([0-9]{1,12}), process ([0-9]{1,10})(?:\r?\n([^\r\n]*)|\z)')
-            for ($i = $records.Count - 1; $i -ge 0; $i--) {
-                $fields = $records[$i].Groups
-                $time = [long]$fields[1].Value
-                if (($first -and $time -lt $first) -or ($before -and $time -ge $before)) { continue }
-                if ($Session.ProcessId -and [long]$fields[2].Value -ne $Session.ProcessId) { continue }
-                # Only the first line is the failure. A wait, stack or quoted title
-                # output must never send us looking for an older terminal record.
-                $line = $pattern.Match($fields[3].Value).Value
-                break
-            }
+            $failure = Select-CrashHistory (Read-ReportTail $history 400000) $Session $err -Headline
+            if ($failure) { $line = $pattern.Match($failure).Value }
         }
     }
     $line = ([string]$line).Trim() -replace '\x1b\[[0-9;]*m', ''
@@ -6741,6 +6811,8 @@ function Get-CrashHeadline($Session) {
     # Queue depths and submission counts change on every run. Compare device
     # removals within a build and card, retaining the reason and first stopped
     # pipeline context before shortening the human-readable summary.
+    if (!$Context) { $Context = Get-CrashContext $Session }
+    $build = "$($Context.Version)|$($Context.Engine)"
     if ($line -match 'host GPU device removed after (?:\d+ submissions|a submission)\b') {
         # A failed breadcrumb query can precede the removal reason by hundreds
         # of characters. Never use its HRESULT as the driver error.
@@ -6761,18 +6833,18 @@ function Get-CrashHeadline($Session) {
             $command = $stop.Groups[1].Value
             $op = $stop.Groups[2].Value
             $end = if ($index + 1 -lt $stops.Count) { $stops[$index + 1].Index } else { $line.Length }
-            $context = $line.Substring($stop.Index, $end - $stop.Index)
+            $commands = $line.Substring($stop.Index, $end - $stop.Index)
             $stage = '(?:compute|mesh|vertex|pixel) [a-fA-F0-9]{16}'
             $program = "\[($stage(?:, $stage)*)\]"
             if ($command -ne '0') {
-                $pipeline = [regex]::Match($context, "; command $command \(op $op\): [^;\[]*?$program").Groups[1].Value
+                $pipeline = [regex]::Match($commands, "; command $command \(op $op\): [^;\[]*?$program").Groups[1].Value
             } elseif ($stops.Count -eq 1) {
                 # Only a single queued list with one pipeline is unambiguous.
-                $pipeline = [regex]::Match($context, ('its pipelines \{"' + $program + '"\}')).Groups[1].Value
+                $pipeline = [regex]::Match($commands, ('its pipelines \{"' + $program + '"\}')).Groups[1].Value
             }
         }
         $fault = $line -match 'page fault'
-        $key = "gpu removed|$Version|$($hw.Gpu)|$reason|$op|$pipeline|$fault"
+        $key = "gpu removed|$build|$($Context.Gpu)|$reason|$op|$pipeline|$fault"
         $line = $prefix
         if ($reason -and !$prefix.Contains($reason)) { $line += "; device removed: $reason" }
         if ($fault) { $line += '; page fault' }
@@ -6784,6 +6856,7 @@ function Get-CrashHeadline($Session) {
         if ($noBreadcrumbs -and !$op) { $line += '; no breadcrumbs' }
     } else {
         $key = ($line -replace '\s*\(.*$', '') -replace '0x[0-9a-fA-F]{9,}', '0x#'
+        if ($Context.Engine -or $Context.Version -ne 'unknown') { $key = "$build|$key" }
     }
     if ($line.Length -gt 300) { $line = $line.Substring(0, 300) }
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -6798,7 +6871,7 @@ function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $tr
     # Capture the pending game session before the UI starts pumping messages.
     # A second launch must never substitute its logs for the reported crash.
     $helpers = 'Write-LauncherSettings','Read-ReportTail','Copy-LocalReportLog','Add-ReportEvents','New-LogBundle',
-        'Protect-ReportSecrets','Protect-ReportText','Optimize-ReportZip','Get-CrashHeadline','Invoke-ReportUpload'
+        'Protect-ReportSecrets','Protect-ReportText','Optimize-ReportZip','Get-CrashContext','Select-CrashHistory','Get-CrashHeadline','Invoke-ReportUpload'
     $settings = [ordered]@{}
     foreach ($k in $s.Keys) { $settings[$k] = $s[$k] }
     $result = Invoke-Background {
@@ -6817,19 +6890,27 @@ function Invoke-ReportUpload($kind, $message, $withLogs, $session, $exitSummary,
     $zip = $null; $client = $null; $req = $null; $resp = $null
     try {
         if ($kind -ne 'crash') { $session = $null }
+        $context = if ($kind -eq 'crash') { Get-CrashContext $session }
         $head = if ($kind -eq 'crash' -and $exitSummary) {
             # Do not label an exit-code-only report with a previous crash.
             if ($withoutLogs) { $withLogs = $false }
             [pscustomobject]@{ Summary = $exitSummary; Signature = '' }
-        } elseif ($kind -eq 'crash') { Get-CrashHeadline $session } else { [pscustomobject]@{ Summary = ''; Signature = '' } }
+        } elseif ($kind -eq 'crash') { Get-CrashHeadline $session $context } else { [pscustomobject]@{ Summary = ''; Signature = '' } }
+        $parts = if ($context) { $context } else { $hw }
         $meta = [ordered]@{
-            kind = $kind; version = [string]$Version; gpu = [string]$hw.Gpu; cpu = [string]$hw.Cpu; vram_gb = [int]$hw.VramGB; ram_gb = [int]$hw.RamGB
+            kind = $kind; version = [string]$Version; gpu = [string]$parts.Gpu; cpu = [string]$parts.Cpu; vram_gb = [int]$parts.VramGB; ram_gb = [int]$parts.RamGB
             os = [Environment]::OSVersion.Version.ToString(); profile = [string]$s.Profile; lang = [string]$s.Language
             signature = $head.Signature; summary = $head.Summary; message = (Protect-ReportText $message)
         }
+        if ($context) {
+            $meta.launcher_version = [string]$Version
+            $meta.version = $context.Version
+            $meta.profile = $context.Profile
+            $meta.engine_sha256 = $context.Engine
+            $meta.run_mode = $context.Mode
+            $meta.started_utc = $context.StartedUtc
+        }
         if ($withLogs) {
-            # Only deferred sessions need a restricted set of ZIP entries.
-            if (!$session.BeforeUtc) { $session = $null }
             foreach ($cap in 400000, 120000, 30000) {
                 $zip = New-LogBundle $cap -Session $session
                 if (-not $zip -or (Get-Item -LiteralPath $zip).Length -le 1900KB) { break }
@@ -19170,10 +19251,12 @@ function Invoke-CrashCheck($check) {
     $last = $null
     if ($TitleId) {
         $data = Join-Path $DataRoot "$TitleId"
-        $last = @(Get-Item -LiteralPath (Join-Path $data 'crashes.log') -ErrorAction SilentlyContinue) +
-            @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue) |
+        $titleCrash = Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue |
             Where-Object { !$check.BeforeUtc -or $_.LastWriteTimeUtc -lt $check.BeforeUtc } |
             Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+        $last = Get-Item -LiteralPath (Join-Path $data 'crashes.log') -ErrorAction SilentlyContinue
+        if (!$last -or ($check.BeforeUtc -and $last.LastWriteTimeUtc -ge $check.BeforeUtc) -or
+            ($titleCrash -and $titleCrash.LastWriteTimeUtc -gt $last.LastWriteTimeUtc)) { $last = $titleCrash }
     }
     $run = if ($check.Path) { Get-Item -LiteralPath $check.Path -ErrorAction SilentlyContinue }
         else { Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue |
@@ -19183,12 +19266,23 @@ function Invoke-CrashCheck($check) {
     [void][long]::TryParse([string]$s.CrashSeen, [ref]$seen)
     $code = if ($null -ne $check.Code) { '0x{0:X8}' -f [int]$check.Code } else { 'unknown' }
     $abnormal = $null -ne $check.Code -and $check.Code -ne 0
+    if ($last -and $last.Name -eq 'crashes.log' -and $last.LastWriteTimeUtc.Ticks -gt $seen) {
+        # The engine also appends nonterminal waits and recoveries here.
+        # These alone cannot establish a crash. Keep independent exit evidence.
+        $history = Read-CrashRunTail $last
+        $latest = if ($history -match '(?m)^unix time \d+, process \d+\r?$') {
+            Select-CrashHistory $history $check $run -Headline
+        } else { $history }
+        if ($null -eq $latest -or $latest -match '^jaxe: host GPU (?:not responding|responding again):') { $last = $titleCrash }
+    }
     # Ignore older sessions when we observed this game's start. File times on
     # some volumes have two-second granularity.
     if ($check.Started) {
         $since = $check.Started.ToUniversalTime().AddSeconds(-2)
         if ($last -and $last.LastWriteTimeUtc -lt $since) { $last = $null }
         if (!$check.Path -and $run -and $run.LastWriteTimeUtc -lt $since) { $run = $null }
+    } elseif ($run -and $last -and $last.LastWriteTimeUtc -lt $run.CreationTimeUtc.AddSeconds(-2)) {
+        $last = $null
     }
     if ($last -and $last.LastWriteTimeUtc.Ticks -le $seen) { $last = $null }
     if (!$abnormal -and !$last -and $run -and $run.LastWriteTimeUtc.Ticks -le $seen) {
@@ -19239,9 +19333,7 @@ function Invoke-CrashCheck($check) {
     $gpuFailure = $tail -match '(?im)^jaxe: host GPU failure:|host GPU device removed (?:after|while)\b' -or
         $code -in '0x887A0005','0x887A0006','0x887A0007'
     if (!$gpuFailure -and !$fatal -and $last -and $last.Name -eq 'crashes.log') {
-        # The engine appends one timestamped record per crash.
-        $latest = ((Read-CrashRunTail $last) -split '(?m)^unix time \d+, process \d+\r?\n')[-1]
-        $gpuFailure = $latest -match '(?im)^jaxe: host GPU failure:'
+        $gpuFailure = $latest -match '^jaxe: host GPU failure:'
     }
     $option = if ($gpuFailure -and !$diagnosis -and $s.CrashData -eq 'Off' -and $s.DebugMode -ne 'On') {
         @{
