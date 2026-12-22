@@ -1,4 +1,6 @@
 @'
+fix.nvidiaMesh.title|Zu wenig Arbeitsspeicher bei der Shader-Vorbereitung (NVIDIA)
+fix.nvidiaMesh.desc|Experimentell. Wenn Windows kaum noch Speicher zuweisen kann, werden optionale Mesh-Shader erst bei Bedarf erstellt. Das kann zu Rucklern oder versp\u00e4tet sichtbaren Objekten f\u00fchren. Nach dem Anwenden oder Zur\u00fccksetzen das Spiel neu starten.
 shadow.title|Schutz vor Flackern
 shadow.Auto|Auto
 shadow.Off|Aus

@@ -86,6 +86,34 @@ fn system_commit() -> Option<(u64, u64)> {
     Some((m.ull_total_page_file.saturating_sub(m.ull_avail_page_file), m.ull_total_page_file))
 }
 
+// One compile slot in compile::budget. That gate deliberately permits one
+// call even below this floor. A speculative mesh build can wait for a draw.
+const MESH_COMMIT_FLOOR: u64 = 512 << 20;
+
+fn mesh_guard_supported(setting: &str, ids: Option<(u32, u32)>, wine: bool, strict: bool) -> bool {
+    setting == "1" && matches!(ids, Some((0x10de, _))) && !wine && !strict
+}
+
+fn nvidia_mesh_headroom() -> Option<u64> {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    if !*ENABLED.get_or_init(|| {
+        let Ok(setting) = std::env::var("JAXE_NVIDIA_MESH_GUARD") else {
+            return false;
+        };
+        let enabled = mesh_guard_supported(
+            &setting,
+            crate::host::host().and_then(|host| host.adapter_ids()),
+            crate::host::on_wine(),
+            strict_start(),
+        );
+        tracing::info!(enabled, "pipelines: NVIDIA mesh warmup guard");
+        enabled
+    }) {
+        return None;
+    }
+    memory_status().map(|m| m.ull_avail_page_file)
+}
+
 fn drawn_commit_headroom_low(headroom: u64) -> bool {
     headroom < DRAWN_LOW_COMMIT_HEADROOM_BYTES
 }
@@ -320,7 +348,7 @@ pub(crate) struct Pending {
     key: String,
     /// The frame a draw or dispatch first asked for it in ([`first_ask`]).
     asked: AtomicU64,
-    /// It was made with nothing asking for it and released
+    /// Its optional warmup was released or deferred for low commit
     /// ([`Pending::make`]): the title's creation of it queues it no more
     /// ([`queue`]), the first draw or dispatch with it does.
     warmed: AtomicBool,
@@ -481,6 +509,14 @@ impl Pending {
     /// ([`start`]): an ask before the choice is seen by it, and one after
     /// finds the pipeline not queued.
     fn make(&self, worker_pending: Option<&Arc<Pending>>) {
+        self.make_with_headroom(worker_pending, nvidia_mesh_headroom);
+    }
+
+    fn make_with_headroom(
+        &self,
+        worker_pending: Option<&Arc<Pending>>,
+        mesh_headroom: impl FnOnce() -> Option<u64>,
+    ) {
         if self.made.get().is_some() {
             return;
         }
@@ -540,7 +576,25 @@ impl Pending {
         let warming = (!keep_resident && (defer_compute || !computes))
             && self.asked.load(Ordering::Relaxed) == u64::MAX
             && !for_driver;
-        let (mut made, passed) = super::blobs::unless_on_disk(warming, host);
+        // As with a blob hit, finish only the speculative job. Recheck
+        // asked under the queue lock below so a racing draw still builds.
+        let (mut made, passed) = if !prewarming
+            && self.asked.load(Ordering::Relaxed) == u64::MAX
+            && self.shaders.iter().any(|s| s.stage == "mesh")
+            && let Some(bytes) = mesh_headroom()
+            && bytes < MESH_COMMIT_FLOOR
+        {
+            static WARNED: AtomicBool = AtomicBool::new(false);
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    commit_left_mib = bytes >> 20,
+                    "pipelines: low Windows commit, deferring optional NVIDIA mesh builds to first draw"
+                );
+            }
+            (None, true)
+        } else {
+            super::blobs::unless_on_disk(warming, host)
+        };
         if passed {
             let released = {
                 let _queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
@@ -3539,6 +3593,70 @@ mod tests {
         assert!(should_keep_made(true, false));
         assert!(should_keep_made(false, true));
         assert!(!should_keep_made(false, false));
+    }
+
+    #[test]
+    fn low_commit_mesh_warmup_stays_retryable_for_first_draw() {
+        // Make an attempted build observable without a real shader or driver.
+        // A known translation failure would publish a permanent refusal.
+        let p = Arc::new(Pending::new(
+            vec![super::super::shader("mesh", b"low-commit")],
+            None,
+        ));
+        let _ = p.shaders[0].translated.set(None);
+        let mut queue = Queue::new();
+        assert_eq!(queue.push(&p, QUEUED), Some(true));
+        let Some(Work::Pipeline(job)) = queue.pop(0) else {
+            panic!("no warmup")
+        };
+        job.make_with_headroom(Some(&job), || Some(37 << 20));
+        assert!(
+            p.made.get().is_none(),
+            "warmup published a permanent refusal"
+        );
+        assert_eq!(p.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
+        assert_eq!(queue.push(&p, QUEUED), None);
+        p.asked.store(1, Ordering::Relaxed);
+        assert_eq!(queue.push(&p, REQUESTED), Some(true));
+        let Some(Work::Pipeline(draw)) = queue.pop(0) else {
+            panic!("lost draw")
+        };
+        assert!(Arc::ptr_eq(&p, &draw));
+        draw.make_with_headroom(Some(&draw), || panic!("draw must bypass the check"));
+        assert!(matches!(p.made.get(), Some(None)));
+        assert!(queue.pop(0).is_none());
+    }
+
+    #[test]
+    fn nvidia_mesh_guard_requires_opt_in_and_the_selected_native_adapter() {
+        let nv = Some((0x10de, 0x21c4));
+        assert!(mesh_guard_supported("1", nv, false, false));
+        assert!(!mesh_guard_supported("0", nv, false, false));
+        assert!(!mesh_guard_supported("1", nv, true, false));
+        assert!(!mesh_guard_supported("1", nv, false, true));
+        for ids in [None, Some((0x1002, 0x7550)), Some((0x8086, 0x56a0))] {
+            assert!(!mesh_guard_supported("1", ids, false, false));
+        }
+    }
+
+    #[test]
+    fn mesh_warmup_builds_on_recovery_unknown_memory_or_racing_draw() {
+        for (free, racing) in [(Some(512 << 20), false), (None, false), (Some(0), true)] {
+            let p = Arc::new(Pending::new(
+                vec![super::super::shader("mesh", b"warmup-control")],
+                None,
+            ));
+            let _ = p.shaders[0].translated.set(None);
+            p.queue_state.store(MAKING, Ordering::Relaxed);
+            p.make_with_headroom(Some(&p), || {
+                if racing {
+                    p.asked.store(1, Ordering::Relaxed);
+                }
+                free
+            });
+            assert!(matches!(p.made.get(), Some(None)));
+            assert!(!p.warmed.load(Ordering::Relaxed));
+        }
     }
 
     #[test]

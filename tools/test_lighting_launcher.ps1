@@ -313,7 +313,7 @@ $s = $Defaults
 $xt = @{Text=''}
 $s.Extra = ''
 $script:fixRows = foreach ($fix in $FixList) {
-    @{ Fix=$fix; State=@{Label=@{}}; Apply=@{Label=@{}}; Reset=@{}; Description=@{} }
+    @{ Fix=$fix; Card=@{}; State=@{Label=@{}}; Apply=@{Label=@{}}; Reset=@{}; Description=@{} }
 }
 $row = $script:fixRows | Where-Object { $_.Fix.K -eq 'radeonLighting' }
 $water = $script:fixRows | Where-Object { $_.Fix.K -eq 'waterTint' }

@@ -1,4 +1,6 @@
 @'
+fix.nvidiaMesh.title|M\u00e9moire faible pendant la pr\u00e9paration des shaders (NVIDIA)
+fix.nvidiaMesh.desc|Exp\u00e9rimental. Quand Windows manque de m\u00e9moire, les mesh shaders facultatifs sont pr\u00e9par\u00e9s \u00e0 la demande. Des saccades ou des apparitions tardives d\u2019objets sont possibles. Red\u00e9marrez le jeu apr\u00e8s avoir appliqu\u00e9 ou r\u00e9initialis\u00e9 ce r\u00e9glage.
 shadow.title|Protection contre le scintillement
 shadow.Auto|Auto
 shadow.Off|D\u00e9sactiv\u00e9e

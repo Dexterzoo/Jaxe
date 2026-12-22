@@ -1,4 +1,6 @@
 @'
+fix.nvidiaMesh.title|Shader haz\u0131rl\u0131\u011f\u0131 s\u0131ras\u0131nda bellek yetersizli\u011fi (NVIDIA)
+fix.nvidiaMesh.desc|Deneysel. Windows belle\u011fi t\u00fckenmek \u00fczereyken iste\u011fe ba\u011fl\u0131 mesh shader\u2019lar\u0131n\u0131 oyun ihtiya\u00e7 duyana kadar erteler. Tak\u0131lmalar olabilir veya nesneler ge\u00e7 g\u00f6r\u00fcnebilir. Uygulad\u0131ktan veya s\u0131f\u0131rlad\u0131ktan sonra oyunu yeniden ba\u015flat\u0131n.
 shadow.title|Titre\u015fim korumas\u0131
 shadow.Auto|Otomatik
 shadow.Off|Kapal\u0131

@@ -27,6 +27,57 @@ fn until(ready: impl Fn() -> bool) {
     }
 }
 
+// Use a small private selection of mesh records. Inject the memory reading
+// without exhausting system commit. A real D3D12 build must satisfy each draw.
+#[test]
+#[ignore = "D3D12 mesh support, JAXE_TEST_SHADER_LIST and JAXE_TEST_MESH_LIST"]
+fn deferred_mesh_warmups_build_on_first_draw() {
+    let dir = env::temp_dir().join(format!("jaxe-mesh-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::copy(
+        env::var_os("JAXE_TEST_MESH_LIST").unwrap(),
+        dir.join("created-pipelines.bin"),
+    )
+    .unwrap();
+    crate::shader_replace::open().unwrap();
+    crate::shader_cache::use_shader_cache(dir.join("translations"));
+    pipeline::use_pipeline_cache(dir.clone());
+    let host = crate::host::host().expect("D3D12 host");
+    if host.is_amd() {
+        assert_eq!(nvidia_mesh_headroom(), None);
+    }
+    let bytes = fs::read(env::var_os("JAXE_TEST_SHADER_LIST").unwrap()).unwrap();
+    let mut list = created::ListedShaders::new(&bytes);
+    let records = created::list();
+    assert!(!records.is_empty());
+    eprintln!(
+        "{} mesh pipelines on {}",
+        records.len(),
+        host.adapter_name()
+    );
+    for record in records {
+        assert!(record.shaders.iter().any(|(stage, _)| *stage == "mesh"));
+        let shaders = record
+            .shaders
+            .iter()
+            .map(|(stage, hash)| list.resolve(stage, hash).unwrap())
+            .collect();
+        let p = Arc::new(Pending::new(shaders, record.graphics()));
+        p.queue_state.store(MAKING, Ordering::Relaxed);
+        let before = pipeline::blobs::MADE.load(Ordering::Relaxed);
+        p.make_with_headroom(Some(&p), || Some(37 << 20));
+        assert_eq!(pipeline::blobs::MADE.load(Ordering::Relaxed), before);
+        assert!(p.made.get().is_none() && p.warmed.load(Ordering::Relaxed));
+        let _ = ready(&p);
+        until(|| p.made.get().is_some());
+        assert!(ready(&p).is_some(), "failed mesh draw {}", p.key());
+        assert!(pipeline::blobs::MADE.load(Ordering::Relaxed) > before);
+    }
+    until(|| waiting() == 0);
+    pipeline::blobs::end();
+    fs::remove_dir_all(dir).unwrap();
+}
+
 fn create(shader: &Shader) -> crate::object::This {
     let desc = pipeline::ComputeHead {
         root: null(),

@@ -1,4 +1,6 @@
 @'
+fix.nvidiaMesh.title|Poca memoria al preparar los sombreadores (NVIDIA)
+fix.nvidiaMesh.desc|Experimental. Si Windows se queda sin memoria disponible, se posponen los sombreadores de malla opcionales hasta que el juego los necesite. Puede haber tirones o aparecer objetos de golpe. Reinicia el juego al aplicar o restablecer el ajuste.
 shadow.title|Protecci\u00f3n contra parpadeos
 shadow.Auto|Auto
 shadow.Off|Desactivada
