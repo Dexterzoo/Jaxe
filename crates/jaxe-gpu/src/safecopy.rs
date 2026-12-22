@@ -9,7 +9,7 @@
 //! 75.9 ms with their bytes, and under Wine each one also takes the lock
 //! over the process's memory map.
 //!
-//! Here the bytes are copied by one `rep movsb`, only where the source is
+//! The default path uses one REP MOVSB, only where the source is
 //! known readable from our own notes, decided before the copy
 //! (`crate::watch::read_only_why`): every 64 KiB block of the range is
 //! view memory we made read-only ourselves and the runtime has not remapped
@@ -78,6 +78,10 @@ unsafe extern "C" {
     /// faulted (part of `dst` may be written).
     fn jaxe_read_in_place(dst: *mut u8, src: *const u8, len: usize) -> u32;
     /// The copy instruction, and where a fault in it goes on.
+    fn jaxe_stream_lines(dst: *mut u8, src: *const u8, len: usize) -> u32;
+    static jaxe_stream_begin: u8;
+    static jaxe_stream_end: u8;
+    static jaxe_stream_fault: u8;
     static jaxe_read_in_place_at: u8;
     static jaxe_read_in_place_fault: u8;
 }
@@ -103,6 +107,12 @@ fn install() {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
             let context = &mut *(*info).ContextRecord;
+            let start = std::ptr::addr_of!(jaxe_stream_begin) as usize;
+            let end = std::ptr::addr_of!(jaxe_stream_end) as usize;
+            if (start..end).contains(&(context.Rip as usize)) {
+                context.Rip = std::ptr::addr_of!(jaxe_stream_fault) as u64;
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
             if context.Rip as usize != std::ptr::addr_of!(jaxe_read_in_place_at) as usize {
                 return EXCEPTION_CONTINUE_SEARCH;
             }
@@ -287,7 +297,7 @@ pub(crate) fn copy_known(src: *const u8, dst: *mut u8, len: usize) -> bool {
         install();
         // SAFETY: `dst` is the caller's mapped writable memory of `len`
         // bytes; a fault reading the source goes to the failure return.
-        unsafe { jaxe_read_in_place(dst, src, len) == 0 }
+        guarded_copy(dst, src, len)
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
@@ -332,7 +342,7 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
             // bytes; the source is committed readable memory of the
             // title's for the run (a fault goes to the failure return).
             let done = crate::vmcalls::timed(
-                || unsafe { jaxe_read_in_place(dst, src, len) } == 0,
+                || guarded_copy(dst, src, len),
                 |_| crate::vmcalls::Vm::ReadInPlace,
             );
             step_read(if done { how::HEAPS } else { how::FAULTED });
@@ -365,7 +375,7 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
         // hand, or shown by views the runtime mapped committed, and stay
         // committed while `_held` is held.
         let done = crate::vmcalls::timed(
-            || unsafe { jaxe_read_in_place(dst, src, len) } == 0,
+            || guarded_copy(dst, src, len),
             |_| crate::vmcalls::Vm::ReadInPlace,
         );
         step_read(if done { taken } else { how::FAULTED });
@@ -375,5 +385,104 @@ pub(crate) fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
     {
         let _ = (src, dst, len);
         false
+    }
+}
+
+// Leaf routine. Only volatile registers, complete cache lines and no
+// overread. Fence partial writes even if the source disappears mid-copy.
+#[cfg(target_arch = "x86_64")]
+std::arch::global_asm!(
+    ".section .text,\"xr\"",
+    ".p2align 4",
+    ".globl jaxe_stream_lines, jaxe_stream_begin, jaxe_stream_end, jaxe_stream_fault",
+    "jaxe_stream_lines:",
+    "xor eax, eax",
+    "jaxe_stream_begin:",
+    "vmovdqu ymm0, ymmword ptr [rdx]",
+    "vmovdqu ymm1, ymmword ptr [rdx + 32]",
+    "vmovntdq ymmword ptr [rcx], ymm0",
+    "vmovntdq ymmword ptr [rcx + 32], ymm1",
+    "jaxe_stream_end:",
+    "add rdx, 64",
+    "add rcx, 64",
+    "sub r8, 64",
+    "jnz jaxe_stream_begin",
+    "sfence",
+    "vzeroupper",
+    "ret",
+    "jaxe_stream_fault:",
+    "sfence",
+    "vzeroupper",
+    "mov eax, 1",
+    "ret",
+);
+
+#[cfg(target_arch = "x86_64")]
+fn wc_range(dst: *mut u8, len: usize) -> bool {
+    use windows_sys::Win32::System::Memory::{
+        MEMORY_BASIC_INFORMATION, PAGE_WRITECOMBINE, VirtualQuery,
+    };
+    let mut info = MEMORY_BASIC_INFORMATION::default();
+    let size = std::mem::size_of_val(&info);
+    // SAFETY: only queries the region containing the supplied address.
+    (unsafe { VirtualQuery(dst.cast(), &mut info, size) == size })
+        && (info.Protect & PAGE_WRITECOMBINE) != 0
+        && (dst as usize)
+            .wrapping_sub(info.BaseAddress as usize)
+            .checked_add(len)
+            .is_some_and(|n| n <= info.RegionSize)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn guarded_copy(dst: *mut u8, src: *const u8, len: usize) -> bool {
+    if len >= 64 * 1024
+        && crate::stream_work::wc()
+        && (dst as usize).is_multiple_of(64)
+        && is_x86_feature_detected!("avx2")
+        && (dst as usize).abs_diff(src as usize) >= len
+        && wc_range(dst, len)
+    {
+        let bulk = len & !63;
+        // SAFETY: aligned, non-overlapping lines on an AVX2 CPU. Both
+        // routines are covered by the same installed in-place fault guard.
+        unsafe {
+            return jaxe_stream_lines(dst, src, bulk) == 0
+                && (bulk == len
+                    || jaxe_read_in_place(
+                        dst.wrapping_add(bulk),
+                        src.wrapping_add(bulk),
+                        len - bulk,
+                    ) == 0);
+        }
+    }
+    // SAFETY: identical source guards and recovery to the scalar path.
+    unsafe { jaxe_read_in_place(dst, src, len) == 0 }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[test]
+fn guarded_wc_copy_preserves_tail_and_recovers_on_a_missing_page() {
+    use windows_sys::Win32::System::Memory::*;
+    let n = 128 * 1024;
+    let bytes = (0..n).map(|i| (i * 13) as u8).collect::<Vec<_>>();
+    // SAFETY: both allocations belong to this test. The intentional
+    // inaccessible page is only used through the guarded assembler.
+    unsafe {
+        let dst = VirtualAlloc(
+            std::ptr::null(),
+            n,
+            MEM_RESERVE | MEM_COMMIT,
+            PAGE_READWRITE | PAGE_WRITECOMBINE,
+        )
+        .cast::<u8>();
+        assert!(!dst.is_null() && wc_range(dst, n));
+        assert!(copy_known(bytes.as_ptr().add(1), dst, n - 3));
+        assert_eq!(std::slice::from_raw_parts(dst, n - 3), &bytes[1..n - 2]);
+        assert_eq!(dst.add(n - 3).read(), 0);
+        let missing = VirtualAlloc(std::ptr::null(), n, MEM_RESERVE, PAGE_NOACCESS);
+        assert!(!missing.is_null());
+        assert!(!copy_known(missing.cast(), dst, n));
+        assert_ne!(VirtualFree(missing, 0, MEM_RELEASE), 0);
+        assert_ne!(VirtualFree(dst.cast(), 0, MEM_RELEASE), 0);
     }
 }

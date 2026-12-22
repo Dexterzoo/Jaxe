@@ -528,12 +528,15 @@ fn copy_ecl_batch() -> bool {
 pub(crate) fn fold_barrier_lists() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("JAXE_FOLD_BARRIER_LISTS").is_ok_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "on" | "true" | "yes"
-            )
-        });
+        let on = std::env::var("JAXE_FOLD_BARRIER_LISTS").map_or_else(
+            |_| crate::stream_work::barrier_batches(),
+            |v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "on" | "true" | "yes"
+                )
+            },
+        );
         if on {
             tracing::info!(
                 "command lists: folding barrier-only lists and preludes onto open title lists (JAXE_FOLD_BARRIER_LISTS=1)"
@@ -10216,7 +10219,9 @@ impl Host {
     /// (`crate::texevents::hold`); then the held slots whose texture's
     /// copy now runs before every list that may read them, or whose texture
     /// left the registry.
-    fn texture_send(&self, number: u64) {
+    /// A known resource list can be empty. None means unrestricted access,
+    /// including any draw or dispatch with bindless descriptors.
+    fn texture_send(&self, number: u64, readers: Option<&[usize]>) {
         use crate::mips::Op;
         use crate::texevents::Hosted;
         let _zone = jaxe_tracy::zone!("texture_send");
@@ -10258,7 +10263,12 @@ impl Host {
         }
         let send = |sc: &mut Scratch, drained: Option<crate::texevents::Drained>, mips_take_us: u64| {
             let t2 = std::time::Instant::now();
+            if crate::stream_work::copy_waits() {
+                stream_copy::resolve(self, number, readers, &sc.ops, drained.as_ref())
+                    .unwrap_or_else(|e| fail(format_args!("pending texture copies: {e}")));
+            }
             let has_mips = !sc.ops.is_empty();
+            let mut parked = false;
             let has_drain_uploads = drained.as_ref().is_some_and(|d| !d.uploads.is_empty());
 
             let batch = (has_mips || has_drain_uploads) && crate::perf_flags::aim_streaming();
@@ -10530,6 +10540,29 @@ impl Host {
                     && !d.uploads.is_empty()
                 {
                     let read = crate::texevents::shader_read();
+                    let bytes = if crate::stream_work::budget() {
+                        d.uploads
+                            .iter()
+                            .filter(|u| u.hosted.copy_queue())
+                            .fold(0u64, |sum, u| sum.saturating_add(u.footprint_bytes()))
+                    } else {
+                        0
+                    };
+                    let dedicated = stream_copy::admits(bytes);
+                    if !dedicated {
+                        static FIRST: std::sync::Once = std::sync::Once::new();
+                        FIRST.call_once(|| {
+                            tracing::info!(bytes, "first COPY budget fallback to graphics")
+                        });
+                    }
+                    let defer = readers.is_some()
+                        && dedicated
+                        && !has_mips
+                        && d.unbind.is_empty()
+                        && d.mirrors.is_empty()
+                        && d.uploads.iter().all(|u| {
+                            u.hosted.copy_queue() && u.footprint_bytes() > 0
+                        });
                     for (idx, u) in d.uploads.iter().enumerate() {
                         let ptr = std::ptr::from_ref(&*u.hosted) as usize;
                         if sc.drain_seen.insert(ptr)
@@ -10543,9 +10576,16 @@ impl Host {
                                     D3D12_RESOURCE_STATE_COPY_DEST,
                                 ));
                             }
-                            let before = if u.hosted.copy_queue() {
+                            let before = if u.hosted.copy_queue() && dedicated {
                                 D3D12_RESOURCE_STATE_COMMON
                             } else {
+                                if u.hosted.copy_queue() {
+                                    sc.to_copy.push(transition(
+                                        texture,
+                                        D3D12_RESOURCE_STATE_COMMON,
+                                        D3D12_RESOURCE_STATE_COPY_DEST,
+                                    ));
+                                }
                                 D3D12_RESOURCE_STATE_COPY_DEST
                             };
                             sc.to_read.push(transition(texture, before, read));
@@ -10564,12 +10604,14 @@ impl Host {
                                 let Some(texture) = upload.hosted.made() else {
                                     continue;
                                 };
-                                let destination =
-                                    if !copies.is_empty() && upload.hosted.copy_queue() {
-                                        stream.list(self, copies.len())
-                                    } else {
-                                        &list
-                                    };
+                                let destination = if dedicated
+                                    && !copies.is_empty()
+                                    && upload.hosted.copy_queue()
+                                {
+                                    stream.list(self, copies.len())
+                                } else {
+                                    &list
+                                };
                                 for (subresource, footprint) in copies {
                                     let to = D3D12_TEXTURE_COPY_LOCATION {
                                         pResource: std::mem::transmute_copy(texture),
@@ -10588,10 +10630,20 @@ impl Host {
                                     destination.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                                 }
                             }
-                            if let Some(copy) = stream.finish(self)? {
-                                retire(copy);
+                            let defer = defer && d.uploads.iter().all(|u| {
+                                u.hosted.made().is_some_and(|texture| {
+                                    !stream_copy::consumes(readers, texture)
+                                })
+                            });
+                            if let Some((value, copy)) = stream.finish(self, bytes, defer)? {
+                                if defer {
+                                    stream_copy::park(value, copy, d);
+                                    parked = true;
+                                } else {
+                                    retire(copy);
+                                }
                             }
-                            if !sc.to_read.is_empty() {
+                            if !parked && !sc.to_read.is_empty() {
                                 list.ResourceBarrier(&sc.to_read);
                             }
                             Ok(())
@@ -10655,7 +10707,7 @@ impl Host {
                         }
                     }
                 }
-                if let Some(d) = drained.as_ref() {
+                if !parked && let Some(d) = drained.as_ref() {
                     for &idx in &sc.drain_textures {
                         d.uploads[idx].hosted.set_sent(number);
                     }
@@ -13128,6 +13180,9 @@ impl Host {
         after: [u64; 2],
         unique: bool,
     ) -> Option<(std::sync::MutexGuard<'a, [u64; 2]>, Sent)> {
+        if !own && !runs.is_empty() && crate::stream_work::frame_gate() {
+            frame_schedule::first_submission();
+        }
         let queue = if late { queue } else { crate::queues::GRAPHICS };
         let _layer_sends = LayerSendScope::new(
             coalesce_layer() && queue == crate::queues::GRAPHICS,
@@ -13394,6 +13449,7 @@ impl Host {
         } else {
             crate::allocators::DIRECT
         };
+        let mut readers = (late && !own && crate::stream_work::copy_waits()).then(Vec::new);
         let mut title_tail: Option<&HostList> = None;
         for (i, list) in runs.iter().enumerate() {
             crate::submitzones::to(crate::submitzones::Place::Steps);
@@ -13432,6 +13488,13 @@ impl Host {
             firsts.push(lists.len());
             let repeat = list.repeat();
             let write_mark = late && list.ends_at_write();
+            if readers.is_some() {
+                match list.gpu_work.load(Ordering::Relaxed) {
+                    GPU_TITLE_EMPTY => {}
+                    GPU_BARRIERS if fold_barriers && !list.released() => {}
+                    _ => readers = None,
+                }
+            }
             // Only omit the native list. Keep the run, its preludes, fence
             // group, lifetime and retirement even if every list is empty.
             let empty = skip_empty && list.can_skip_empty(repeat, write_mark);
@@ -13451,6 +13514,9 @@ impl Host {
                 let folded = list.fold_barriers(!released, unique);
                 let send_title_list = !released && !empty && folded.is_none();
                 if let Some(batches) = folded {
+                    if let Some(ids) = &mut readers {
+                        ids.extend(batches.iter().flat_map(crate::barriers::Batch::resources));
+                    }
                     list.layouts_submitted();
                     queue_barriers(&mut prelude, batches);
                 }
@@ -13579,7 +13645,7 @@ impl Host {
         // Textures of the title's events (`crate::texevents`): their copies
         // ahead of this submission's lists, then the slots the events wrote.
         crate::submitzones::to(crate::submitzones::Place::TextureSend);
-        self.texture_send(this_submission);
+        self.texture_send(this_submission, readers.as_deref());
         // Buffer objects (`crate::bufobj`, diagnostics): the lists that used
         // one while a write lock on it was open, against the lock now; and
         // the check's sweep, once a frame.
@@ -18176,6 +18242,9 @@ impl Meter {
 
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND) {
+        if crate::stream_work::reclaim() {
+            crate::resource::reclaim_unmapped();
+        }
         let now = std::time::Instant::now();
         if let Some(before) = self.presented.replace(now) {
             let us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
@@ -19121,6 +19190,18 @@ impl Host {
             } else {
                 None
             };
+            let prepared = if crate::stream_work::overlay()
+                && slot.is_some()
+                && whole
+                && !read_now
+                && !warp
+                && crate::overlay::shown()
+                && p.schedule.native()
+            {
+                crate::overlay::prepare(&back, format, width, height)
+            } else {
+                None
+            };
             let copy = match slot {
                 Some(i) => &p.ahead[i].0,
                 None => &p.copy,
@@ -19362,6 +19443,7 @@ impl Host {
             } else {
                 None
             };
+            drop(prepared);
             let show_overlay = crate::overlay::shown();
             if show_overlay && state != D3D12_RESOURCE_STATE_COPY_DEST {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -21772,7 +21854,22 @@ fn queue_barriers<T>(work: &mut Vec<PreludeWork<T>>, batches: Vec<crate::barrier
         !(std::mem::replace(&mut previous_full, full) && full)
     };
     if let Some(PreludeWork::TitleBarriers(queued)) = work.last_mut() {
-        queued.extend(batches.into_iter().filter(keep));
+        if crate::stream_work::barrier_batches() {
+            for next in batches.into_iter().filter(keep) {
+                if queued
+                    .last_mut()
+                    .is_some_and(|last| last.join_texture(&next))
+                {
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    FIRST
+                        .call_once(|| tracing::info!("first cross-list texture transition merged"));
+                } else {
+                    queued.push(next);
+                }
+            }
+        } else {
+            queued.extend(batches.into_iter().filter(keep));
+        }
     } else {
         let mut batches = batches;
         batches.retain(keep);

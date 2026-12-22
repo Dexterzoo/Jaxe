@@ -39,6 +39,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_AUTO_WAVE` | [lower.rs](../crates/jaxe-shader/src/emit/lower.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
 | `JAXE_BACKGROUND_FPS` | [frame.rs](../crates/jaxe-gpu/src/frame.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_BARRIERS_TITLE_SYNC_NONE` | [barriers.rs](../crates/jaxe-gpu/src/barriers.rs) |
+| `JAXE_BARRIER_BATCHES` | [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
 | `JAXE_BARRIER_CHAIN_COLLAPSE` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs) |
 | `JAXE_BARRIER_CROSS_DEDUP` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs) |
 | `JAXE_BARRIER_DEDUP` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -47,8 +48,10 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_BARRIER_ORDER_FIX` | [barriers.rs](../crates/jaxe-gpu/src/barriers.rs) |
 | `JAXE_BARRIER_RANGE_DEDUP` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_BARRIER_TEX_DEDUP` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs) |
+| `JAXE_BATCH_ALIASES` | [watch.rs](../crates/jaxe-gpu/src/watch.rs) |
 | `JAXE_BATCH_REMAP` | [xmem.rs](../crates/jaxe-hle/src/modules/xmem.rs) |
 | `JAXE_BATCH_SIGNALS` | [host.rs](../crates/jaxe-gpu/src/host.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_BC7_PACKED` | [avx2.rs](../crates/jaxe-formats/src/bcpack/avx2.rs) |
 | `JAXE_BC7_ROWS` | [texevents.rs](../crates/jaxe-gpu/src/texevents.rs) |
 | `JAXE_BCPACK_AVX2` | [bcpack.rs](../crates/jaxe-formats/src/bcpack.rs), [avx2.rs](../crates/jaxe-formats/src/bcpack/avx2.rs) |
 | `JAXE_BCPACK_AVX512` | [avx2.rs](../crates/jaxe-formats/src/bcpack/avx2.rs) |
@@ -113,6 +116,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_COOP_UI` | [panels.rs](../crates/jaxe-coop/src/screen/panels.rs) |
 | `JAXE_COOP_WEATHER` | [config.rs](../crates/jaxe-coop/src/config.rs), [control.rs](../crates/jaxe-coop/src/control.rs) |
 | `JAXE_COPY_ECL_BATCH` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
+| `JAXE_COPY_FIRST_USE` | [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
 | `JAXE_COPY_ON_GRAPHICS` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_COPY_SLAB_REUSE` | [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs) |
 | `JAXE_COPY_TIGHT` | [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs) |
@@ -133,6 +137,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_DATA_DIR` | [subrender.rs](../apps/jaxe/src/subrender.rs), [config.rs](../crates/jaxe-core/src/config.rs), [passrec.rs](../crates/jaxe-gpu/src/passrec.rs), [stall.rs](../crates/jaxe-gpu/src/stall.rs), [menu.rs](../crates/jaxe-hle/src/settings/menu.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DEFER_PRESENT` | [frame_schedule.rs](../crates/jaxe-gpu/src/host/frame_schedule.rs) |
 | `JAXE_DENORMALS` | [placement.rs](../crates/jaxe-hle/src/modules/placement.rs) |
+| `JAXE_DESCRIPTOR_RANGES` | [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
 | `JAXE_DIRECT_UPLOADS` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_DISPLAY_MODE` | [host.rs](../crates/jaxe-gpu/src/host.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DLSS_JITTER` | [dlss.rs](../crates/jaxe-gpu/src/dlss.rs) |
@@ -206,6 +211,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_FOV_SCALE` | [settings.rs](../crates/jaxe-game/src/settings.rs) |
 | `JAXE_FRAMES_IN_FLIGHT` | [host.rs](../crates/jaxe-gpu/src/host.rs), [frame_schedule.rs](../crates/jaxe-gpu/src/host/frame_schedule.rs) |
 | `JAXE_FRAME_FENCES` | [frame_schedule.rs](../crates/jaxe-gpu/src/host/frame_schedule.rs) |
+| `JAXE_FRAME_GATE` | [frame_schedule.rs](../crates/jaxe-gpu/src/host/frame_schedule.rs), [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
 | `JAXE_FRAME_GENERATION` | [settings.rs](../crates/jaxe-game/src/settings.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_FRAME_GENERATOR` | [settings.rs](../crates/jaxe-game/src/settings.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_FRAME_INTERVAL_MS` | [frame_rate.rs](../crates/jaxe-loader/src/frame_rate.rs) |
@@ -356,6 +362,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_OPT_FENCE_WAIT` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_OPT_VIEW_MIRROR` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_OVERBUDGET_RECLAIM` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
+| `JAXE_OVERLAP_OVERLAY` | [overlay.rs](../crates/jaxe-gpu/src/overlay.rs), [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
 | `JAXE_OVERLAY_GLASS` | [glass.rs](../crates/jaxe-gpu/src/overlay/glass.rs) |
 | `JAXE_OWNED_ADDONS` | [xstore.rs](../crates/jaxe-hle/src/modules/xstore.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_OWNED_SLAB` | [ownedslab.rs](../crates/jaxe-gpu/src/ownedslab.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -364,6 +371,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_PACK_COPIES` | [cardmem.rs](../crates/jaxe-gpu/src/cardmem.rs), [copyheaps.rs](../crates/jaxe-gpu/src/copyheaps.rs), [reserve.rs](../crates/jaxe-gpu/src/copyheaps/reserve.rs), [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs) |
 | `JAXE_PAD_EFFECTS_LOG` | [playstation.rs](../crates/jaxe-hle/src/modules/gameinput/playstation.rs) |
 | `JAXE_PAD_SECONDS` | [playstation.rs](../crates/jaxe-hle/src/modules/gameinput/playstation.rs) |
+| `JAXE_PAGE_SHARDS` | [xmem.rs](../crates/jaxe-hle/src/modules/xmem.rs) |
 | `JAXE_PARALLEL_SUBMIT` | [sendprep.rs](../crates/jaxe-gpu/src/host/sendprep.rs), [queue.rs](../crates/jaxe-gpu/src/queue.rs), [submitahead.rs](../crates/jaxe-gpu/src/submitahead.rs) |
 | `JAXE_PAUSE_FPS` | [frame.rs](../crates/jaxe-gpu/src/frame.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_PED_SKINNING_FIX` | [by_hash.rs](../crates/jaxe-shader/src/emit/by_hash.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [ped_skinning.rs](../crates/jaxe-shader/tests/ped_skinning.rs) |
@@ -410,6 +418,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_RDNA_FLOAT` | [host.rs](../crates/jaxe-gpu/src/host.rs), [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RDNA_REFLECTIONS` | [reflection.rs](../crates/jaxe-gpu/src/reflection.rs) |
 | `JAXE_READ_RECORD_SPINS` | [descriptor.rs](../crates/jaxe-gpu/src/descriptor.rs) |
+| `JAXE_RECLAIM_TEXTURES` | [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
 | `JAXE_RECORD` | [passrec.rs](../crates/jaxe-gpu/src/passrec.rs) |
 | `JAXE_RECORD_BACKLOG_MB` | [passrec.rs](../crates/jaxe-gpu/src/passrec.rs) |
 | `JAXE_RECORD_CHUNK_MB` | [passrec.rs](../crates/jaxe-gpu/src/passrec.rs) |
@@ -496,6 +505,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_STATIC_BLAS_REUSE` | [static_reuse.rs](../crates/jaxe-gpu/src/rt/static_reuse.rs) |
 | `JAXE_STEAM_ACTION_MANIFEST` | [steam_input.rs](../crates/jaxe-hle/src/modules/gameinput/steam_input.rs) |
 | `JAXE_STEAM_APP_ID` | [steam_input.rs](../crates/jaxe-hle/src/modules/gameinput/steam_input.rs) |
+| `JAXE_STORAGE_LANES` | [dstorage.rs](../crates/jaxe-hle/src/modules/dstorage.rs) |
 | `JAXE_STORE_ENTRY` | [mousehook.rs](../crates/jaxe-hle/src/mousehook.rs) |
 | `JAXE_STORE_QUIT` | [mousehook.rs](../crates/jaxe-hle/src/mousehook.rs) |
 | `JAXE_STREAMED_FINAL_CHECK` | [finals.rs](../crates/jaxe-gpu/src/finals.rs), [streamed.rs](../crates/jaxe-gpu/src/streamed.rs) |
@@ -504,6 +514,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_STREAM_KEEP_TOTAL` | [pager.rs](../crates/jaxe-gpu/src/pager.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_STREAM_LOAN` | [pager.rs](../crates/jaxe-gpu/src/pager.rs) |
 | `JAXE_STREAM_PRESSURE_MB` | [pager.rs](../crates/jaxe-gpu/src/pager.rs) |
+| `JAXE_STREAM_WORK` | [config.rs](../crates/jaxe-core/src/config.rs), [avx2.rs](../crates/jaxe-formats/src/bcpack/avx2.rs), [tests.rs](../crates/jaxe-gpu/src/host/mip_tiles/tests.rs), [resource.rs](../crates/jaxe-gpu/src/resource.rs) |
 | `JAXE_STREET_ROUTE` | [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs) |
 | `JAXE_STRETCH` | [planes.rs](../crates/jaxe-gpu/src/planes.rs) |
 | `JAXE_STRICT_SHADERS` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [startup_tests.rs](../crates/jaxe-gpu/src/pipeline/make/startup_tests.rs) |
@@ -578,6 +589,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_UPLOAD_AHEAD` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs) |
 | `JAXE_UPLOAD_ARENA_AHEAD` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs) |
 | `JAXE_UPLOAD_ARENA_SHARED` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs) |
+| `JAXE_UPLOAD_BUDGET` | [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
 | `JAXE_UPLOAD_JOURNAL` | [uploadjournal.rs](../crates/jaxe-gpu/src/uploadjournal.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_UPLOAD_RESERVE_MB` | [host.rs](../crates/jaxe-gpu/src/host.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_UPSCALER` | [hooks.rs](../apps/jaxe/src/hooks.rs), [run.rs](../apps/jaxe/src/run.rs), [settings.rs](../crates/jaxe-game/src/settings.rs), [dlss.rs](../crates/jaxe-gpu/src/dlss.rs), [indirect.rs](../crates/jaxe-gpu/src/indirect.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -609,6 +621,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_WARP` | [host.rs](../crates/jaxe-shader/src/emit/host.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
 | `JAXE_WATCH_PICKS` | [pickwatch.rs](../crates/jaxe-gpu/src/pickwatch.rs) |
 | `JAXE_WCHEAP_FINAL_CHECK` | [finals.rs](../crates/jaxe-gpu/src/finals.rs), [wcheap.rs](../crates/jaxe-gpu/src/wcheap.rs) |
+| `JAXE_WC_AVX2` | [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
 | `JAXE_WEATHER_FIX` | [weather.rs](../apps/jaxe/src/weather.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_WHEEL_HOLD` | [native_mouse.rs](../crates/jaxe-hle/src/modules/gameinput/native_mouse.rs) |
 | `JAXE_WHEEL_SCROLL_INVERT` | [mouse.rs](../crates/jaxe-hle/src/modules/gameinput/mouse.rs), [native_mouse.rs](../crates/jaxe-hle/src/modules/gameinput/native_mouse.rs) |

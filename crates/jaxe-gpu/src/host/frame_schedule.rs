@@ -74,6 +74,10 @@ impl Schedule {
         }
     }
 
+    pub(super) fn native(&self) -> bool {
+        self.fence.is_some() || self.sender.is_some()
+    }
+
     pub(super) fn begin(&mut self) {
         if let Some(pending) = self.pending.take() {
             let Ok((hr, at, finished)) = pending.result.recv() else {
@@ -115,8 +119,11 @@ impl Schedule {
             {
                 tracing::warn!(%e,"disabling frame fence");
                 self.fence = None;
-            } else if self.submitted == 1 {
-                tracing::info!("first native frame fence submitted");
+            } else {
+                arm(fence, target(self.submitted, self.depth));
+                if self.submitted == 1 {
+                    tracing::info!("first native frame fence submitted");
+                }
             }
         }
     }
@@ -165,4 +172,74 @@ fn pacing_waits_only_for_oldest_in_flight_frame() {
     assert_eq!(target(2, 2), 1);
     assert_eq!(target(8, 3), 6);
     assert_eq!(target(8, 1), 8);
+}
+
+// Publish only an already signalled native graphics fence. Admission uses
+// its own event, never the presenter's mutex (present can submit work).
+struct Admission {
+    fence: ID3D12Fence,
+    target: u64,
+}
+static GATE: std::sync::Mutex<Option<Admission>> = std::sync::Mutex::new(None);
+static ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn arm(fence: &ID3D12Fence, value: u64) {
+    if value == 0 || !crate::stream_work::frame_gate() {
+        return;
+    }
+    let mut slot = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    *slot = Some(Admission {
+        fence: fence.clone(),
+        target: value,
+    });
+    ARMED.store(true, Ordering::Release);
+}
+
+pub(super) fn first_submission() {
+    if !ARMED.load(Ordering::Acquire) {
+        return;
+    }
+    // A racing second submission must also stay behind the gate.
+    let mut slot = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(gate) = slot.take() {
+        // SAFETY: this value has already been submitted and the owned event
+        // lives through the bounded wait. Present keeps its normal fallback.
+        unsafe {
+            if gate.fence.GetCompletedValue() < gate.target
+                && let Ok(event) = CreateEventW(None, false, false, None)
+            {
+                let event = Latency(event);
+                if gate
+                    .fence
+                    .SetEventOnCompletion(gate.target, event.0)
+                    .is_ok()
+                {
+                    let _ = WaitForSingleObject(event.0, 100);
+                }
+            }
+        }
+    }
+    ARMED.store(false, Ordering::Release);
+}
+
+#[test]
+#[ignore = "isolated D3D12 host, JAXE_FRAME_GATE=1"]
+fn admission_waits_for_a_native_fence_only_once() {
+    assert!(crate::stream_work::frame_gate());
+    let h = host().unwrap();
+    // SAFETY: private, CPU-signalled fence for an isolated gate.
+    let fence: ID3D12Fence = unsafe { h.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.unwrap();
+    arm(&fence, 1);
+    let signal = fence.clone();
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        // SAFETY: signal the sole value this gate can wait on.
+        unsafe { signal.Signal(1) }.unwrap();
+    });
+    first_submission();
+    // SAFETY: the test holds the live fence through thread completion.
+    assert_eq!(unsafe { fence.GetCompletedValue() }, 1);
+    assert!(!ARMED.load(Ordering::Acquire));
+    first_submission();
+    t.join().unwrap();
 }

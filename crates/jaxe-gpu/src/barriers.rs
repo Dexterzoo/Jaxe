@@ -1876,6 +1876,43 @@ impl Batch {
         }
     }
 
+    pub(crate) fn resources(&self) -> impl Iterator<Item = usize> + '_ {
+        self.textures.iter().map(|t| t.resource as usize)
+    }
+
+    // Only collapse across the boundary of two barrier-only lists. Keep
+    // both global scopes, discard/split barriers and UAV ordering intact.
+    pub(crate) fn join_texture(&mut self, next: &Self) -> bool {
+        if !self.globals.is_empty() || !next.globals.is_empty() {
+            return false;
+        }
+        let ([a], [b]) = (self.textures.as_mut_slice(), next.textures.as_slice()) else {
+            return false;
+        };
+        if a.resource.is_null()
+            || a.resource != b.resource
+            || a.sub != b.sub
+            || a.flags != 0
+            || b.flags != 0
+            || a.layout[1] != LAYOUT_COMMON
+            || a.layout[1] != b.layout[0]
+            || a.layout[0] == b.layout[1]
+            || a.layout.contains(&LAYOUT_UNDEFINED)
+            || b.layout.contains(&LAYOUT_UNDEFINED)
+            || a.layout[0] == a.layout[1]
+            || b.layout[0] == b.layout[1]
+            || a.sync != [SYNC_ALL; 2]
+            || b.sync != a.sync
+            || a.access[1] != b.access[0]
+            || a.access[1] != ACCESS_COMMON
+        {
+            return false;
+        }
+        a.layout[1] = b.layout[1];
+        a.access[1] = b.access[1];
+        true
+    }
+
     pub(crate) fn full(&self) -> bool {
         self.textures.is_empty() && self.globals == [FULL]
     }
@@ -3446,6 +3483,48 @@ mod tests {
         assert_eq!(r.textures.len(), 1);
         assert_eq!(r.says.len(), 1);
         assert_eq!(r.has_twin.len(), 1);
+    }
+
+    #[test]
+    fn folded_lists_collapse_only_a_matching_common_scope() {
+        let p = 0x1000usize as *mut core::ffi::c_void;
+        let a = mk_tex(
+            p,
+            [SYNC_ALL; 2],
+            [ACCESS_COMMON; 2],
+            [LAYOUT_RENDER_TARGET, LAYOUT_COMMON],
+            WHOLE,
+        );
+        let b = Texture {
+            layout: [LAYOUT_COMMON, LAYOUT_SHADER_RESOURCE],
+            ..a
+        };
+        let mut batch = Batch::new(&[], &[a]);
+        for bad in [
+            Texture { flags: 1, ..b },
+            Texture { sub: [0; 6], ..b },
+            Texture {
+                resource: std::ptr::null_mut(),
+                ..b
+            },
+            Texture {
+                layout: [LAYOUT_COMMON, LAYOUT_RENDER_TARGET],
+                ..b
+            },
+            Texture {
+                access: [ACCESS_COPY_DEST; 2],
+                ..b
+            },
+        ] {
+            assert!(!batch.join_texture(&Batch::new(&[], &[bad])));
+        }
+        assert!(!batch.join_texture(&Batch::new(&[FULL], &[b])));
+        assert!(batch.join_texture(&Batch::new(&[], &[b])));
+        assert_eq!(batch.resources().collect::<Vec<_>>(), [p as usize]);
+        assert_eq!(
+            batch.textures[0].layout,
+            [LAYOUT_RENDER_TARGET, LAYOUT_SHADER_RESOURCE]
+        );
     }
 
     #[test]

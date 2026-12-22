@@ -121,3 +121,11 @@ fn frame_features_start_enabled_and_respect_rollback() {
         assert!(!parse_frame_feature(Some(v.as_ref())));
     }
 }
+
+// Experimental streaming paths are opt-in until matched gameplay validation.
+// Read once per switch at its caller. An explicit local choice wins.
+pub fn stream_option(key: &str) -> bool {
+    std::env::var_os(key)
+        .or_else(|| std::env::var_os("JAXE_STREAM_WORK"))
+        .is_some_and(|v| v == "1")
+}

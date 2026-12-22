@@ -1417,7 +1417,7 @@ struct Baking {
 
 static BAKING: [Mutex<Option<Baking>>; SLOT_COUNT] = [const { Mutex::new(None) }; SLOT_COUNT];
 
-pub(crate) use copy::record;
+pub(crate) use copy::{prepare, record};
 
 /// The copy of the drawn panel into the back buffer (D3D12).
 mod copy {
@@ -1577,6 +1577,103 @@ mod copy {
         width: u32,
         height: u32,
     ) -> Option<Vec<ID3D12Resource>> {
+        panels(host, Some(list), back, format, width, height)
+    }
+
+    // Only the upload preparation runs on this worker. In particular it
+    // never records, submits or writes to the back buffer. Dropping the
+    // ticket also joins the job on early return before a resize or Present.
+    pub(crate) struct Preparation(std::sync::mpsc::Receiver<()>);
+    impl Drop for Preparation {
+        fn drop(&mut self) {
+            let _ = self.0.recv();
+        }
+    }
+
+    type Work = Box<dyn FnOnce() + Send>;
+    pub(crate) fn prepare(
+        back: &ID3D12Resource,
+        format: DXGI_FORMAT,
+        width: u32,
+        height: u32,
+    ) -> Option<Preparation> {
+        static WORKER: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<Work>>> =
+            std::sync::OnceLock::new();
+        let host = crate::host::host()?;
+        let tx = WORKER
+            .get_or_init(|| {
+                let (tx, rx) = std::sync::mpsc::sync_channel::<Work>(1);
+                std::thread::Builder::new()
+                    .name("overlay-upload".into())
+                    .spawn(move || {
+                        while let Ok(job) = rx.recv() {
+                            job();
+                        }
+                    })
+                    .ok()?;
+                Some(tx)
+            })
+            .as_ref()?;
+        let (done, ready) = std::sync::mpsc::channel();
+        let back = back.clone();
+        tx.try_send(Box::new(move || {
+            let _ = panels(host, None, &back, format, width, height);
+            drop(back);
+            let _ = done.send(());
+        }))
+        .ok()?;
+        Some(Preparation(ready))
+    }
+
+    #[test]
+    #[ignore = "isolated D3D12 host, JAXE_OVERLAP_OVERLAY=1"]
+    fn overlay_worker_prepares_the_current_visible_panel_and_joins() {
+        use super::{Band, Row, Span, Tone};
+        assert!(crate::stream_work::overlay());
+        let key = [3, 0, 0, 0, 1280, 0, 720, 1 | (1 << 16), 28, 1, 0, 0, 0, 0];
+        let id = crate::resource::texture_at(0x10000, &key).unwrap();
+        let image = crate::resource::host_copy(id).unwrap();
+        let prepare_one =
+            || drop(prepare(&image.texture, DXGI_FORMAT_R8G8B8A8_UNORM, 1280, 720).unwrap());
+        for text in ["first panel", "updated panel"] {
+            let number = super::show_at_top_numbered(Panel {
+                columns: 20,
+                rows: vec![Row {
+                    band: Band::Plain,
+                    spans: vec![Span {
+                        column: 0,
+                        text: text.into(),
+                        tone: Tone::Text,
+                    }],
+                }],
+            });
+            let start = std::time::Instant::now();
+            loop {
+                prepare_one();
+                if DRAWN[Place::Top as usize]
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_some_and(|d| d.number == number && d.buffer.is_some())
+                {
+                    break;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(5));
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+        super::hide_top();
+        assert!(!super::shown());
+    }
+
+    fn panels(
+        host: &crate::host::Host,
+        list: Option<&ID3D12GraphicsCommandList>,
+        back: &ID3D12Resource,
+        format: DXGI_FORMAT,
+        width: u32,
+        height: u32,
+    ) -> Option<Vec<ID3D12Resource>> {
         let texel = texel(format)?;
         // A ten-bit HDR10 back buffer holds PQ, so the panel's SDR values
         // are placed at paper white instead of written as PQ codes.
@@ -1634,7 +1731,7 @@ mod copy {
     #[allow(clippy::too_many_arguments)]
     fn record_one(
         host: &crate::host::Host,
-        list: &ID3D12GraphicsCommandList,
+        list: Option<&ID3D12GraphicsCommandList>,
         back: &ID3D12Resource,
         format: DXGI_FORMAT,
         texel: Texel,
@@ -1758,6 +1855,9 @@ mod copy {
                 }
             }
         }
+        // A preparation fills the cache only. On the recording thread
+        // picture() rechecks the generation and handles a changed panel.
+        let list = list?;
         let (buffer, footprint) = d.buffer.as_ref()?;
         let f = footprint.Footprint;
         let inset = d.inset;

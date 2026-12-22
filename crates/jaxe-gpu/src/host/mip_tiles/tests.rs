@@ -182,7 +182,7 @@ fn queued_writes_copy_and_retirement_isolate_recycled_tiles() {
             subresources: vec![(10, 10), (11, 11)],
         },
     ]);
-    h.texture_send(n);
+    h.texture_send(n, None);
     assert_eq!(MAPS.load(Relaxed), 3);
     assert_eq!(arena::stats(), (16 * TILE, 3 * TILE, 1, 0));
     read_mips(
@@ -206,7 +206,7 @@ fn queued_writes_copy_and_retirement_isolate_recycled_tiles() {
     let next = Hosted::for_handle(&shape).unwrap();
     let second = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
     crate::mips::test_queue([upload(h, &next, 10, 0xee), upload(h, &b, 11, 0xb1)]);
-    h.texture_send(second);
+    h.texture_send(second, None);
     // Recycled level 11 must not expose the old 0x1b texels.
     read_mips(
         h,
@@ -294,7 +294,7 @@ fn growing_to_full_and_shrinking_preserves_standard_and_packed_levels() {
             subresources: vec![(2, 2), (11, 11)],
         },
     ]);
-    h.texture_send(n);
+    h.texture_send(n, None);
     read_mips(
         h,
         &[
@@ -344,7 +344,7 @@ fn packed_tail_churn_reuses_one_heap_across_four_submissions() {
                 .enumerate()
                 .map(|(i, t)| upload(h, t, 10, byte(i))),
         );
-        h.texture_send(n);
+        h.texture_send(n, None);
         let backup = handles[0].twin();
         backup.texture(Maker::Thread).unwrap();
         assert!(!backup.test_tiled());
@@ -383,7 +383,7 @@ fn nonaligned_standard_level_survives_roundtrip_with_its_packed_tail() {
     assert_eq!(t.desc().Width, 2052);
     let n = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
     crate::mips::test_queue([upload(h, &t, 2, 0x7f), upload(h, &t, 11, 0x35)]);
-    h.texture_send(n);
+    h.texture_send(n, None);
     assert!(t.test_tiled());
     assert_eq!(t.first_backed(), 2);
     assert_eq!(MAPS.load(Relaxed), 1);
@@ -395,4 +395,34 @@ fn nonaligned_standard_level_survives_roundtrip_with_its_packed_tail() {
     drop(t);
     finish_and_wait_for_tiles(n, 0);
     assert_eq!(arena::stats().1, 0);
+}
+
+#[test]
+#[ignore = "isolated D3D12 host, JAXE_STREAM_WORK=1"]
+fn unrelated_submission_leaves_copy_pending_until_a_reader() {
+    let h = host().unwrap();
+    assert!(crate::stream_work::copy_waits() && super::super::stream_copy::enabled());
+    let image = crate::texevents::queued_bc7_fixture(0x71);
+    let next = || STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+    h.texture_send(next(), Some(&[]));
+    assert!(!image.ready());
+    let other = crate::texevents::queued_bc7_fixture(0x33);
+    h.texture_send(next(), Some(&[]));
+    assert!(!image.ready() && !other.ready());
+    let first = image.made().unwrap().as_raw() as usize;
+    h.texture_send(next(), Some(&[first]));
+    assert!(image.ready() && !other.ready());
+    // Unknown bindless coverage must publish the second pending image.
+    h.texture_send(next(), None);
+    assert!(other.ready());
+    read_mips(h, &[(&image, 0, 0x71), (&image, 11, 0x71), (&other, 0, 0x33)]);
+    // Oversized batches must still reach a reader via the graphics queue.
+    super::super::stream_copy::exhaust_budget();
+    let fallback = crate::texevents::queued_bc7_fixture(0x55);
+    let sent = next();
+    h.texture_send(sent, Some(&[]));
+    assert!(fallback.ready());
+    read_mips(h, &[(&fallback, 0, 0x55), (&fallback, 11, 0x55)]);
+    FINISHED.store(sent, Ordering::Release);
+    bury(sent);
 }

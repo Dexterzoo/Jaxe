@@ -627,11 +627,11 @@ pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(),
     if dst.is_empty() || !dst.len().is_multiple_of(mode.block_bytes()) {
         return Err(Error("destination is not a whole number of blocks"));
     }
-    // On wide hosts stream BC6/7 strips directly into the destination.
+    // Requesting packed BC7 selects our index decoder on AVX2/BMI2 hosts.
+    // Wide hosts also stream large BC6/7 strips directly into the destination.
     #[cfg(target_arch = "x86_64")]
-    if matches!(bc, 6 | 7)
-        && dst.len() >= 256 * 1024
-        && avx2::wide_enabled()
+    if (bc == 7 && avx2::packed_enabled()
+        || matches!(bc, 6 | 7) && dst.len() >= 256 * 1024 && avx2::wide_enabled())
         && std::env::var("JAXE_BCPACK_FAST").as_deref() != Ok("1")
     {
         return decode_reference(bc, src, dst, tables);
@@ -1478,6 +1478,14 @@ fn decode_bc7_with(
     let zero = (Bc7Ep::default(), Bc7Ix::default());
     let dict = &t.bc7;
     let ctrl7_meta = &t.ctrl7_meta;
+    #[cfg(target_arch = "x86_64")]
+    let unpack = if avx2::packed_enabled() {
+        avx2::packed_indices
+    } else {
+        decode_index_set as fn([u8; 8], u8, &[i16; 16], u8, &mut [i16; 16])
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let unpack = decode_index_set;
     let mut block_base = 0usize;
 
     for out_strip in dst.chunks_mut(STRIP * 16) {
@@ -1556,7 +1564,7 @@ fn decode_bc7_with(
                 ix: [[0; 16]; 2],
             };
             if bits[0] != 0 {
-                decode_index_set(
+                unpack(
                     [s[22], s[23], s[24], s[25], s[26], s[27], s[28], s[29]],
                     bits[0],
                     &rx.ix[0],
@@ -1565,7 +1573,7 @@ fn decode_bc7_with(
                 );
             }
             if bits[1] != 0 {
-                decode_index_set(
+                unpack(
                     [s[12], s[13], s[14], s[15], s[16], s[17], s[20], s[21]],
                     bits[1],
                     &rx.ix[1],

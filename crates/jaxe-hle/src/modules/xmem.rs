@@ -838,6 +838,7 @@ fn map_pages(
         joins(physical, from, to)
     };
     let _changing = jaxe_gpu::title_memory_remapping(from, to - from);
+    let _index = page_index::begin();
     unmap(physical, base, n * PAGE);
     if pages.is_null() {
         return address;
@@ -920,6 +921,9 @@ fn count_change(n: usize, map: bool) {
 /// askers hold locks of `jaxe_gpu`'s and do not wait for one (a mapping
 /// call waits for the title memory's readers under the table's lock).
 fn mapped_pages(from: usize, to: usize, out: &mut Vec<(usize, [usize; 2])>) -> bool {
+    if let Some(index) = page_index::index() {
+        return index.lookup(from, to, out);
+    }
     let physical = match PHYSICAL.try_lock() {
         Ok(physical) => physical,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
@@ -1116,6 +1120,17 @@ fn scatter_reorders_disjoint_pages_and_preserves_a_neighbour() {
         // SAFETY: all four mappings are committed and this test owns them.
         unsafe { addr.cast::<u32>().write(i as u32 + 1) };
     }
+    let snapshot = || {
+        let mut out = vec![];
+        assert!(mapped_pages(
+            at as usize,
+            at as usize + count * PAGE,
+            &mut out
+        ));
+        out.into_iter().map(|(_, id)| id).collect::<Vec<_>>()
+    };
+    let before = snapshot();
+    assert_eq!(before.len(), 4);
     let changes = [addresses[0], addresses[2]];
     let swap = [pages[2], pages[0]];
     assert_eq!(
@@ -1123,6 +1138,8 @@ fn scatter_reorders_disjoint_pages_and_preserves_a_neighbour() {
         1
     );
     // SAFETY: the scatter has completed and each page is still mapped.
+    assert_eq!(snapshot(), [before[2], before[1], before[0], before[3]]);
+    // SAFETY: all four pages remain mapped.
     assert_eq!(
         addresses.map(|a| unsafe { a.cast::<u32>().read() }),
         [3, 2, 1, 4]
@@ -1131,6 +1148,7 @@ fn scatter_reorders_disjoint_pages_and_preserves_a_neighbour() {
         XMemMapPhysicalPagesScatter(addresses.as_ptr(), count, std::ptr::null()),
         1
     );
+    assert!(snapshot().is_empty());
     assert_eq!(XMemFreePhysicalPages(count, pages.as_ptr()), 1);
 }
 
@@ -1210,6 +1228,9 @@ fn lift(physical: &mut Physical, at: usize) {
     let Some((size, _)) = physical.views.remove(&at) else {
         return;
     };
+    if let Some(index) = page_index::index() {
+        index.update(at, size, None);
+    }
     jaxe_gpu::title_memory_view_again(at, size);
     // SAFETY: a view we mapped; it becomes a placeholder again.
     let unmapped = jaxe_gpu::mapping_call(true, || unsafe {
@@ -1392,6 +1413,13 @@ fn map(
         slice.section.0 as usize,
         (slice.index * PAGE) as u64,
     );
+    if let Some(index) = page_index::index() {
+        index.update(
+            base,
+            len,
+            Some([Arc::as_ptr(&slice.section) as usize, slice.index]),
+        );
+    }
     physical.views.insert(base, (len, slice));
     jaxe_gpu::title_memory_view_call(true, len / PAGE, physical.views.len());
     true
@@ -1508,6 +1536,9 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
         let Some((size, slice)) = physical.views.remove(&at) else {
             continue;
         };
+        if let Some(index) = page_index::index() {
+            index.update(at, size, None);
+        }
         // The part that goes shows nothing from here on; the rest is mapped
         // again below at the same addresses and shows what it showed: the
         // GPU side gives up its guards there (the new views are read-write)
@@ -1855,4 +1886,112 @@ pub mod low_bank {
 /// See [`low_bank`].
 pub fn reserve_low_bank() {
     low_bank::reserve();
+}
+
+// The authoritative view map still serializes OS replacements. The GPU's
+// reverse lookups use sharded page identities without taking PHYSICAL.
+// An odd epoch covers the whole lift/split/remap, including failed maps.
+mod page_index {
+    use super::PAGE;
+    use std::collections::BTreeMap;
+    use std::sync::{
+        OnceLock, RwLock,
+        atomic::{AtomicU64, Ordering},
+    };
+
+    const WIDTH: usize = 64 * PAGE;
+    #[derive(Default)]
+    pub(super) struct Index {
+        pages: [RwLock<BTreeMap<usize, [usize; 2]>>; 16],
+        epoch: AtomicU64,
+    }
+
+    pub(super) fn index() -> Option<&'static Index> {
+        static TABLE: OnceLock<Option<Index>> = OnceLock::new();
+        TABLE
+            .get_or_init(|| {
+                jaxe_core::config::stream_option("JAXE_PAGE_SHARDS").then(Index::default)
+            })
+            .as_ref()
+    }
+
+    pub(super) struct Change(&'static Index);
+    pub(super) fn begin() -> Option<Change> {
+        let table = index()?;
+        table.epoch.fetch_add(1, Ordering::AcqRel);
+        Some(Change(table))
+    }
+    impl Drop for Change {
+        fn drop(&mut self) {
+            self.0.epoch.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    impl Index {
+        fn shard(&self, at: usize) -> &RwLock<BTreeMap<usize, [usize; 2]>> {
+            &self.pages[(at / WIDTH) % self.pages.len()]
+        }
+        pub(super) fn update(&self, base: usize, len: usize, id: Option<[usize; 2]>) {
+            let end = base.saturating_add(len);
+            let mut at = base;
+            while at < end {
+                let mut pages = self.shard(at).write().unwrap_or_else(|e| e.into_inner());
+                let stop = end.min(at.saturating_add(WIDTH - at % WIDTH));
+                while at < stop {
+                    if let Some([section, offset]) = id {
+                        pages.insert(at, [section, offset + (at - base) / PAGE]);
+                    } else {
+                        pages.remove(&at);
+                    }
+                    at = at.saturating_add(PAGE);
+                }
+            }
+        }
+        pub(super) fn lookup(
+            &self,
+            from: usize,
+            to: usize,
+            out: &mut Vec<(usize, [usize; 2])>,
+        ) -> bool {
+            let before = self.epoch.load(Ordering::Acquire);
+            if before & 1 != 0 {
+                return false;
+            }
+            let start = out.len();
+            let mut at = from;
+            while at < to {
+                let stop = to.min(at.saturating_add(WIDTH - at % WIDTH));
+                let Ok(pages) = self.shard(at).try_read() else {
+                    out.truncate(start);
+                    return false;
+                };
+                out.extend(pages.range(at..stop).map(|(&at, &id)| (at, id)));
+                at = stop;
+            }
+            if self.epoch.load(Ordering::Acquire) != before {
+                out.truncate(start);
+                return false;
+            }
+            true
+        }
+    }
+
+    #[test]
+    fn remap_across_shards_keeps_order_and_discards_partial_reads() {
+        let t = Index::default();
+        let base = WIDTH - PAGE;
+        t.update(base, 3 * PAGE, Some([10, 52]));
+        t.update(WIDTH, PAGE, None);
+        let mut out = vec![];
+        assert!(t.lookup(base, WIDTH + 2 * PAGE, &mut out));
+        assert_eq!(out, [(base, [10, 52]), (WIDTH + PAGE, [10, 54])]);
+        let guard = t.shard(WIDTH).write().unwrap();
+        assert!(!t.lookup(base, WIDTH + PAGE, &mut out));
+        assert_eq!(out.len(), 2);
+        drop(guard);
+        t.update(WIDTH, PAGE, Some([20, 1]));
+        out.clear();
+        assert!(t.lookup(base + 1, WIDTH + PAGE, &mut out));
+        assert_eq!(out, [(WIDTH, [20, 1])]);
+    }
 }
