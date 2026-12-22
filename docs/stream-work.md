@@ -1,6 +1,8 @@
 # Streaming and submission experiments
 
-Set `JAXE_STREAM_WORK=1` before launch to try the group. All experiments default to off. A specific switch overrides the group. Use `1` to enable it or `0` to exclude it, then restart. Remove the group and individual overrides to restore the baseline. Existing hardware checks and explicit rollback settings still apply.
+All eleven experiments are **enabled by default** on eligible workloads. No launch settings are required. Hardware checks and existing feature overrides still apply.
+
+To disable the group, set `JAXE_STREAM_WORK=0` and restart. A specific switch overrides the group. Set it to `0` to disable just that path or `1` to keep it enabled with the group off. Clear individual overrides when testing a full rollback. Remove all overrides and restart to restore the normal defaults.
 
 | Switch | Where it runs and how it falls back |
 | --- | --- |
@@ -16,9 +18,9 @@ Set `JAXE_STREAM_WORK=1` before launch to try the group. All experiments default
 | `JAXE_WC_AVX2` | Guarded, nonoverlapping copies of at least 64 KiB to a single 64-byte-aligned write-combined region can use streaming stores. A short tail and ineligible buffers use the existing guarded copy. |
 | `JAXE_BC7_PACKED` | On BMI2 and AVX2 CPUs the BC7 decoder can extract packed index bits and reconstruct 16 deltas together. `JAXE_BCPACK_SCALAR=1` disables the vector path and an explicit `JAXE_BCPACK_FAST=1` keeps library-first dispatch. |
 
-## Validation before changing defaults
+## Validation before merging
 
-Use matched release builds, the same save, 24 command-list workers, the same graphics settings and equivalent cache states. Changes to decoder sources can invalidate decoded data. Compare the disabled build against baseline as well as toggling one experiment at a time. Check busy streets, rapid streaming, repeated traversal under VRAM pressure, a roomy control and a long session. Separate timing runs from captures.
+Use matched release builds, the same save, 24 command-list workers, the same graphics settings and equivalent cache states. Changes to decoder sources can invalidate decoded data. Compare the normal launch and the disabled group against baseline, then isolate one experiment at a time. Check busy streets, rapid streaming, repeated traversal under VRAM pressure, a roomy control and a long session. Separate timing runs from captures.
 
 Record FPS, frame-time percentiles through p99.9, 100 ms and 500 ms hitches, dropped draws, input response, peak and live memory, GPU faults and freezes. Check for missing textures, geometry, pedestrians and drivers, stale overlays, broken screenshots, resize problems and frame-generation regressions. Confirm actual activity at the consumer before attributing a timing difference to a switch.
 

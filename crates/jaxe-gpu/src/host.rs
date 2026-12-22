@@ -514,7 +514,8 @@ fn copy_ecl_batch() -> bool {
     })
 }
 
-/// `JAXE_FOLD_BARRIER_LISTS=1` (off by default): folds barrier-only title
+/// Follows the streaming barrier switch unless explicitly overridden by
+/// `JAXE_FOLD_BARRIER_LISTS`. Folds barrier-only title
 /// command lists, preludes, and repeated pipeline syncs onto the preceding
 /// still-open title command list (or a single combined prelude list) at
 /// submission time, and deduplicates consecutive full-wait `SYNC_ALL` batches
@@ -539,7 +540,7 @@ pub(crate) fn fold_barrier_lists() -> bool {
         );
         if on {
             tracing::info!(
-                "command lists: folding barrier-only lists and preludes onto open title lists (JAXE_FOLD_BARRIER_LISTS=1)"
+                "command lists: folding barrier-only lists and preludes onto open title lists"
             );
         }
         on

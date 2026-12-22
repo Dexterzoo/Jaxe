@@ -212,7 +212,7 @@ pub(super) fn packed_enabled() -> bool {
     *ON.get_or_init(|| {
         std::env::var_os("JAXE_BC7_PACKED")
             .or_else(|| std::env::var_os("JAXE_STREAM_WORK"))
-            .is_some_and(|v| v == "1")
+            .is_none_or(|v| v == "1")
             && std::env::var_os("JAXE_BCPACK_SCALAR").as_deref() != Some("1".as_ref())
             && is_x86_feature_detected!("avx2")
             && is_x86_feature_detected!("bmi2")
@@ -262,6 +262,19 @@ unsafe fn unpack(bytes: [u8; 8], bits: u8, prior: &[i16; 16], prior_bits: u8, ds
     }
     // SAFETY: one complete, unaligned 32-byte destination.
     unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), _mm256_sra_epi16(sum, shift)) };
+}
+
+#[test]
+fn packed_dispatch_follows_streaming_defaults_and_scalar_override() {
+    let requested = match std::env::var_os("JAXE_BC7_PACKED")
+        .or_else(|| std::env::var_os("JAXE_STREAM_WORK"))
+    {
+        None => true,
+        Some(value) => value == "1",
+    };
+    let supported = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("bmi2");
+    let scalar = std::env::var_os("JAXE_BCPACK_SCALAR").is_some_and(|v| v == "1");
+    assert_eq!(packed_enabled(), requested && supported && !scalar);
 }
 
 #[test]

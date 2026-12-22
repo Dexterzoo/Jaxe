@@ -122,10 +122,27 @@ fn frame_features_start_enabled_and_respect_rollback() {
     }
 }
 
-// Experimental streaming paths are opt-in until matched gameplay validation.
-// Read once per switch at its caller. An explicit local choice wins.
+/// Streaming features start enabled. A per-feature choice overrides the
+/// group, and an unrecognized explicit value keeps the feature disabled.
 pub fn stream_option(key: &str) -> bool {
-    std::env::var_os(key)
-        .or_else(|| std::env::var_os("JAXE_STREAM_WORK"))
-        .is_some_and(|v| v == "1")
+    stream_choice(
+        std::env::var_os(key).as_deref(),
+        std::env::var_os("JAXE_STREAM_WORK").as_deref(),
+    )
+}
+
+fn stream_choice(local: Option<&std::ffi::OsStr>, group: Option<&std::ffi::OsStr>) -> bool {
+    local.or(group).is_none_or(|v| v == "1")
+}
+
+#[test]
+fn streaming_defaults_on_and_individual_choices_override_the_group() {
+    let on = Some(std::ffi::OsStr::new("1"));
+    let off = Some(std::ffi::OsStr::new("0"));
+    assert!(stream_choice(None, None));
+    assert!(stream_choice(None, on));
+    assert!(!stream_choice(None, off));
+    assert!(stream_choice(on, off));
+    assert!(!stream_choice(off, on));
+    assert!(!stream_choice(Some("invalid".as_ref()), on));
 }
