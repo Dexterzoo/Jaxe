@@ -524,6 +524,14 @@ cargo test --locked -p jaxe-core -p jaxe-gpu --lib
 
 The build produces the engine and CLI at `target\release\jaxe.exe`. For the complete playable package with the [PowerShell launcher](release/jaxe.ps1), use the [release ZIP](https://github.com/JaxeMaster/Jaxe/releases/latest).
 
+Run the launcher from source with `powershell -NoProfile -STA -File release\jaxe.ps1`. Keep
+[`release\launcher\`](release/launcher) beside it for the WPF layout, navigation, settings rows,
+optional Discord integration and translations. The launcher EXE is optional.
+
+For a release, generate the single, readable script from the repository root with
+`powershell -NoProfile -File tools\Export-Launcher.ps1 -OutputPath .\jaxe.ps1`.
+Place that generated script beside `bin\` in the package. Run the exporter again after editing the sources.
+
 For story hotkeys, [build the Quicksave mod](tools/quicksave/README.md) separately and include both the DLL and its corresponding source in the package.
 
 Before publishing a release, build `jaxe Launcher.exe` on Windows with

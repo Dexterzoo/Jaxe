@@ -25,7 +25,7 @@ try {
     }
     # Keep dialogs off screen and exclude desktop integration, hardware detection and Discord IPC.
     Add-Type -TypeDefinition 'namespace jaxeLauncher { public static class DiscordPresence {} }'
-    $source = [IO.File]::ReadAllText((Resolve-Path $Launcher))
+    $source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
     $source = $source.Substring(0, $source.IndexOf('$script:uiWin.Show()'))
     $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
     $source = $source.Remove($handler, $source.IndexOf('$script:ready = $true', $handler) - $handler)
@@ -69,6 +69,7 @@ try {
         Assert-Ui ($help[$key] -eq $dict["help.$key"]) "Wrong help for $key"
     }
     foreach ($language in $LangShow.Keys) {
+        Initialize-LauncherLanguage $language
         $guide = $script:i18n[$language]['help.Window']
         $hint = ($guide -split "`n")[0]
         Assert-Ui ($hint -match 'Fullscreen' -and $hint -match 'Borderless') "Missing fullscreen alias in $language"

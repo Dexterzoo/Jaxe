@@ -44,6 +44,8 @@ def check_release(path, *, tag=None):
                          "bin/D3D12/D3D12Core.dll"):
             if required not in names or not (root / required).is_file():
                 raise ValueError(f"missing extracted file {required}")
+        if b"$PSScriptRoot\\launcher\\" in (root / "jaxe.ps1").read_bytes():
+            raise ValueError("package the standalone jaxe.ps1 from tools/Export-Launcher.ps1")
         if not any((root / "bin/shader-replace").glob("*.dxil")):
             raise ValueError("missing extracted bin/shader-replace shaders")
         if any(name.lower() == "mods/quicksave.dll" for name in names):
