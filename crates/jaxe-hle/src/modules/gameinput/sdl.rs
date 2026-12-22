@@ -139,11 +139,13 @@ api! {
 
 type PowerInfo = unsafe extern "C" fn(Gamepad, *mut c_int) -> c_int;
 type GamepadType = unsafe extern "C" fn(Gamepad) -> c_int;
+type RumbleTriggers = unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool;
 
 /// SDL functions that may be missing.
 struct Extra {
     power_info: Option<PowerInfo>,
     gamepad_type: Option<GamepadType>,
+    rumble_triggers: Option<RumbleTriggers>,
 }
 
 static EXTRA: std::sync::OnceLock<Extra> = std::sync::OnceLock::new();
@@ -184,6 +186,9 @@ impl Api {
             // SAFETY: as above.
             gamepad_type: find(c"SDL_GetGamepadType")
                 .map(|f| unsafe { std::mem::transmute::<Export, GamepadType>(f) }),
+            // SAFETY: as above.
+            rumble_triggers: find(c"SDL_RumbleGamepadTriggers")
+                .map(|f| unsafe { std::mem::transmute::<Export, RumbleTriggers>(f) }),
         });
         let api = Api::bind(|name| {
             // SAFETY: a loaded module and a terminated name.
@@ -240,12 +245,15 @@ struct Snapshot {
     changes: u32,
 }
 
+/// The low motor, the high one, the two triggers' own.
+type Speeds = (u16, u16, [u16; 2]);
+
 /// Between the thread and the source.
 struct Shared {
     pads: Mutex<[Option<Snapshot>; PADS]>,
-    /// The motor speeds the title asked for last per slot (low, high) that
-    /// the thread has not sent yet.
-    rumble: Mutex<[Option<(u16, u16)>; PADS]>,
+    /// The motor speeds the title asked for last per slot that the thread
+    /// has not sent yet.
+    rumble: Mutex<[Option<Speeds>; PADS]>,
 }
 
 /// The source: SDL's pads, the keyboard as with XInput.
@@ -277,7 +285,9 @@ impl Source for Sdl {
     /// Leaves the speeds for the thread, which owns SDL.
     fn rumbler(&self) -> Rumbler {
         let shared = self.shared.clone();
-        Box::new(move |slot, low, high| lock(&shared.rumble)[slot] = Some((low, high)))
+        Box::new(move |slot, low, high, triggers| {
+            lock(&shared.rumble)[slot] = Some((low, high, triggers))
+        })
     }
 }
 
@@ -354,7 +364,10 @@ struct Pad {
     name: String,
     raw: Raw,
     /// The speeds being held, and when they were last sent.
-    rumble: Option<((u16, u16), Instant)>,
+    rumble: Option<(Speeds, Instant)>,
+    /// Whether its triggers' motors were ever asked for, and whether it has
+    /// them (`None`: not asked yet).
+    triggers: Option<bool>,
 }
 
 /// A pad's state as SDL gives it: our button bits, the axes.
@@ -527,6 +540,7 @@ impl Thread<'_> {
                 name,
                 raw,
                 rumble: None,
+                triggers: None,
             });
             self.changes[slot] = self.changes[slot].wrapping_add(1);
             self.powered_at = None;
@@ -580,10 +594,10 @@ impl Thread<'_> {
                 .rumble
                 .filter(|(_, sent)| sent.elapsed() >= RUMBLE_RESEND)
                 .map(|(speeds, _)| speeds);
-            let Some(speeds @ (low, high)) = asked[slot].or(held) else {
+            let Some(speeds @ (low, high, triggers)) = asked[slot].or(held) else {
                 continue;
             };
-            let stop = speeds == (0, 0);
+            let stop = speeds == (0, 0, [0; 2]);
             // SAFETY: an open gamepad.
             let sent = unsafe {
                 (self.api.rumble_gamepad)(
@@ -600,6 +614,27 @@ impl Thread<'_> {
                     "host pads: SDL refused a rumble, the pad stays still: {}",
                     self.api.error()
                 );
+            }
+            // The triggers' motors (by DexterZoo): asked of a pad once they are
+            // wanted, and no more of one that has none. A PlayStation pad's
+            // triggers are its adaptive ones, left to their own code.
+            if !pad.sony
+                && (triggers != [0; 2] || pad.triggers == Some(true))
+                && pad.triggers != Some(false)
+                && let Some(rumble) = EXTRA.get().and_then(|e| e.rumble_triggers)
+            {
+                let hold = if triggers == [0; 2] {
+                    0
+                } else {
+                    RUMBLE_HOLD_MS
+                };
+                // SAFETY: an open gamepad; SDL answers false for one without
+                // such motors.
+                let has = unsafe { rumble(pad.gamepad, triggers[0], triggers[1], hold) };
+                if pad.triggers.is_none() {
+                    tracing::info!(slot, has, "host pads: the triggers' own vibration");
+                    pad.triggers = Some(has);
+                }
             }
             pad.rumble = (!stop).then(|| (speeds, Instant::now()));
         }
