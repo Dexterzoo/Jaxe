@@ -564,7 +564,12 @@ function Save-Settings($s) {
 $GameKeys = 'texture_detail', 'lod_scale', 'grass_lod', 'small_cull_threshold', 'volumetrics_quality', 'directional_shadow_quality',
     'reflection_quality', 'full_size_reflections', 'particle_quality', 'hair_gpu_memory_budget', 'texture_streaming_quality',
     'rt_directional_shadows', 'rt_local_shadows', 'rt_lod_light_shadows', 'rt_dynamic_shadows', 'bvh_quality', 'global_illumination_quality',
-    'motion_blur', 'upscaler_sharpening', 'taa', 'local_shadow_quality', 'tex_lod_scale_global'
+    'motion_blur', 'upscaler_sharpening', 'taa', 'local_shadow_quality', 'tex_lod_scale_global',
+    # The game's own graphics rows added to F10's Untested page (by DexterZoo): always `default`, the stock value the
+    # title sets itself for the console picked (Series S or Series X). Not tested in depth or measured.
+    'ambient_lighting_quality', 'anisotropic_filtering', 'hair_quality', 'terrain_quality', 'terrain_shadow_quality',
+    'water_reflection_quality', 'water_refraction_quality', 'particle_lighting_quality', 'scattering_volume_quality',
+    'sharpen_enabled', 'fsr_sharpen', 'fsr_quality'
 # High end: the console's detail, draw distance included (0.5 in 07.2 measured within noise, 48.0 vs 47.2 fps, and
 # players saw textures and buildings flip between low and high detail).
 # 2026-12-16: the tested picks of victory-bogdy V2.4 (RX 9060 XT): sun shadows, local shadows and reflections medium,
