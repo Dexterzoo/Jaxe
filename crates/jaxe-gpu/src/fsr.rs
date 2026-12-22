@@ -625,6 +625,11 @@ impl UpscalePlan {
 
     fn record(&self, list: &crate::host::HostList, restore: bool) {
         static BATCH: OnceLock<bool> = OnceLock::new();
+        // Copies need ordering even when all direct bindings already
+        // have the right layout. One dependency covers all the inputs.
+        if !restore && self.aliases.contains(&InputAlias::Copied) {
+            crate::barriers::upscale_copy_wait(list);
+        }
         if self.count == 0 {
             return;
         }
@@ -707,6 +712,32 @@ fn copied_mask_is_readable_and_failed_mask_never_binds_its_old_texture() {
         assert_eq!(host[3], None);
         assert_eq!(host[OUTPUT], Some(named[OUTPUT]));
     }
+}
+
+#[test]
+#[ignore = "requires a D3D12 adapter with enhanced barriers"]
+fn copied_masks_without_layout_changes_record_on_device() {
+    let mut states = [ffx::STATE_COMPUTE_READ; 7];
+    states[4..].fill(ffx::STATE_UNORDERED_ACCESS);
+    let plan = UpscalePlan::new(
+        [1, 2, 3, 0, 5, 6, 7].map(|n| n as This),
+        states,
+        |p| match p as usize {
+            5 | 6 => InputAlias::Copied,
+            _ => InputAlias::Direct,
+        },
+        |p| Some((p as usize, false)),
+    );
+    assert_eq!(plan.count, 0);
+    let host = crate::host::host().unwrap();
+    let list = host.new_list().unwrap();
+    plan.record(&list, false);
+    plan.record(&list, true);
+    list.close();
+    host.execute(&[&list]);
+    assert_eq!(host.log_messages(), None);
+    // SAFETY: the live device is queried after submission.
+    unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
 }
 
 fn missing_required<T>(host: &[Option<T>; 7]) -> impl Iterator<Item = usize> + '_ {
