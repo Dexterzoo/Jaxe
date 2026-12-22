@@ -19,12 +19,12 @@ The hybrid filter is on by default. Set `JAXE_MOTION_DENOISE` in the launcher's 
 variables and restart to compare modes. This works independently of frame generation and
 Radeon lighting. Extra texture reads can cost GPU time and small details can soften.
 
-| Value | Filtering in pass `34fb51b8a0312e82` |
+| Value | Vehicle shadow filtering |
 | --- | --- |
 | `0` | Off |
 | `motion` | Original moving-vehicle filter from [#433](https://github.com/JaxeMaster/Jaxe/pull/433) |
 | `spatial` | New diffuse and specular checks alone |
-| Unset or `1` | Hybrid, with motion taking priority for diffuse light and a check for stale shadows |
+| Unset or `1` | Hybrid, including motion, stale shadow checks and final indirect light filtering |
 
 The [motion report](https://github.com/skuza-oss/vodka/issues/1196) and
 [sanleesam's investigation](https://github.com/skuza-oss/vodka/pull/3801) point to diffuse light on
@@ -76,6 +76,21 @@ neighbours must also have a specular lobe. At least six compatible samples must 
 no support for the dark value on the outer ring. A short line along one axis vetoes repair.
 A black sample is eligible only when the gather pass marked a missing probe. Larger patches,
 bright speckles and noise from other passes may remain.
+
+Hybrid also adapts the strong 7 by 7 filter from
+[@larpxiaohu's Xiaohu v3.4.3](https://github.com/larpxiaohu/xiaohu-launcher/blob/d19e17ee82c25038353219d004636a45b4acd735/crates/xiaohu-gpu/src/gi_fill.rs#L374-L484),
+credited upstream to the VIctory contributors. It runs after spatial filtering
+(`ff6fdf23ce0b9048`) and before the opaque resolve (`71883e40620a567a`).
+At least six lit samples within 5% of the center depth must support the
+estimate. It preserves empty pixels and the dark checkerboard pattern.
+This filter can also affect stationary detail. It writes a separate image
+before copying the result back so adjacent groups read the same input.
+
+The two passes must share the same packed light image, guide and scene depth
+on a direct command list. Missing resources or incompatible views skip the
+extra pass. The optional Radeon reflection filter takes precedence when
+active. Look for `hybrid final-light despeckle recorded` in the log. This
+confirms recording only. The GPU skips the work for empty indirect dispatches.
 
 Keep the road, time, camera, speed and upscaler fixed. Check under the wheels, behind moving
 vehicles, around feet in shade and across the transition into sunlight. Stop and check tire

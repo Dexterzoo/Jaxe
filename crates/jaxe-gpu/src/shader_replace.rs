@@ -137,6 +137,8 @@ impl std::fmt::Display for Binding {
 /// A usable file of the folder.
 struct File {
     measured: Option<Box<File>>,
+    // Only the bundled hybrid temporal program opts in to the later light pass.
+    final_light: bool,
     instrumented: std::sync::atomic::AtomicBool,
     path: PathBuf,
     /// The container, its digest set if the file's did not match.
@@ -655,6 +657,12 @@ const MOTION_DIR: &str = "motion-denoise";
 const SPATIAL_DIR: &str = "spatial-denoise";
 const HYBRID_DIR: &str = "hybrid-denoise";
 
+static FINAL_LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn final_light_active() -> bool {
+    FINAL_LIGHT.load(Relaxed)
+}
+
 fn denoise_folder(value: Option<&str>) -> Option<&'static str> {
     match value {
         Some("0") => None,
@@ -690,6 +698,7 @@ fn motion_denoise(dir: &Path, files: &mut Files, guard: bool, mode: &str) -> Res
         folder.push("fast");
     }
     let (_, mut filter) = load(&folder.join(&name))?;
+    filter.final_light = mode == HYBRID_DIR;
     if guard {
         let (_, guarded) = load(&folder.join("stability").join(&name))?;
         filter.measured = Some(Box::new(guarded));
@@ -732,10 +741,12 @@ fn motion_denoise_keeps_the_selected_temporal_path_and_falls_back_atomically() {
     assert!(!disabled.contains_key(&key));
     let (old, _) = read_with_filter(&dir, denoise_folder(None)).unwrap();
     assert_eq!(old[&key].path, default);
+    assert!(!old[&key].final_light);
     for mode in [SPATIAL_DIR, HYBRID_DIR] {
         let shader = copy(mode);
         let (active, _) = read_with_filter(&dir, Some(mode)).unwrap();
         assert_eq!(active[&key].path, shader);
+        assert_eq!(active[&key].final_light, mode == HYBRID_DIR);
         assert_ne!(active[&key].bytes, old[&key].bytes);
         let mut guarded = Files::new();
         assert!(motion_denoise(&dir, &mut guarded, true, mode).is_err());
@@ -743,6 +754,7 @@ fn motion_denoise_keeps_the_selected_temporal_path_and_falls_back_atomically() {
         let companion = copy(&format!("{mode}/stability"));
         motion_denoise(&dir, &mut guarded, true, mode).unwrap();
         assert_eq!(guarded[&key].measured.as_ref().unwrap().path, companion);
+        assert_eq!(guarded[&key].final_light, mode == HYBRID_DIR);
     }
     std::fs::remove_file(stability).unwrap();
 
@@ -768,6 +780,7 @@ fn motion_denoise_keeps_the_selected_temporal_path_and_falls_back_atomically() {
         selected.insert(key.clone(), load(&original).unwrap().1);
         motion_denoise(&dir, &mut selected, false, mode).unwrap();
         assert_eq!(selected[&key].path, path);
+        assert_eq!(selected[&key].final_light, mode == HYBRID_DIR);
         assert_eq!(selected[&key].bindings, files[&key].bindings);
         assert_ne!(selected[&key].bytes, files[&key].bytes);
         selected.clear();
@@ -1308,6 +1321,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
     }
     let file = File {
         measured: None,
+        final_light: false,
         instrumented: Default::default(),
         path: path.to_owned(),
         bytes,
@@ -1580,6 +1594,11 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     }
     *host = with;
     host.dxil = file.bytes.clone();
+    // Selection alone is insufficient. A refused binding must leave the
+    // whole feature off. Guarded shaders share the original file's policy.
+    if original.final_light {
+        FINAL_LIGHT.store(true, Relaxed);
+    }
     if !std::ptr::eq(original, file) {
         original.instrumented.store(true, std::sync::atomic::Ordering::Release);
         if crate::lighting_probe::guard::enabled() && hash == crate::lighting_probe::guard::TEMPORAL {
