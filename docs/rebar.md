@@ -42,6 +42,8 @@ The two experimental switches can be combined. Off under GPU uploads takes prece
 
 Without the launcher, leaving `JAXE_FEED_DIRECT` unset or setting it to `auto` requests direct feeding on supported devices. Set it to `0` to opt out. The launcher sets `JAXE_FEED_DIRECT=1` in Auto. Staged sets it to 0. Off also sets `JAXE_GPU_UPLOAD=0`. The optional settings use `JAXE_OBJECT_DIRECT=1`, `JAXE_PIECES_DIRECT=1` and `JAXE_UPLOAD_RESERVE_MB` in MiB. Older standalone engines may ignore new switches.
 
+On Linux, keeping the buffers that nearly every draw reads in video memory saved about 1.0 ms a frame. See [Findings from the Linux build](linux-findings.md) for which buffers can move and which can't.
+
 ## Checks
 
 Run `cargo test -p jaxe-gpu --lib -- rebar:: heapfeed:: bufobj:: pieces::` and `tools/test_rebar_launcher.ps1`. Use `-TestUi` in an STA PowerShell session to test the controls. For a live check, pass `-ProbeExe` with the path to the built jaxe.exe and its matching D3D12 Agility runtime beside it in D3D12.
