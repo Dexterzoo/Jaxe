@@ -228,7 +228,8 @@ fn world_on() -> bool {
 /// The first present that ran 500 draws or more.
 static WORLD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 
-pub(crate) fn first_world_frame() -> Option<u64> {
+/// First present with at least 500 draws, recorded even when capture is off.
+pub fn first_world_frame() -> Option<u64> {
     let first = WORLD.load(std::sync::atomic::Ordering::Relaxed);
     (first != u64::MAX).then_some(first)
 }
