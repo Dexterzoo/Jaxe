@@ -29,7 +29,10 @@ try {
     [IO.File]::WriteAllText("$fixture\logs\run-20260101-120000.log.err", '2026-01-01T12:00:00Z INFO jaxe_gpu::host 72 fps, test, 8000 draws/frame')
     # Trim before Show(), skip desktop integration, and let failures reach the test.
     $source = & "$PSScriptRoot\Export-Launcher.ps1"
-    $source = $source.Substring(0, $source.IndexOf('$script:uiWin.Show()'))
+    # Ignore the inline Show() that restores a hidden window after Play.
+    $show = [regex]::Matches($source, '(?m)^\$script:uiWin\.Show\(\)\r?$')
+    if ($show.Count -ne 1) { throw 'Expected one launcher startup Show call.' }
+    $source = $source.Substring(0, $show[0].Index)
     # Keep both modal dialogs off screen but build the controls and run the actual handlers.
     $source = $source.Replace('$dlg.Win.ShowDialog() -eq $true', '$script:previewDialog = $dlg; $false')
     $start = $source.IndexOf('function Show-IdentityPicker')
@@ -41,7 +44,10 @@ try {
     $tools = $source.Substring($start, $end - $start).Replace('[void]$dlg.Win.ShowDialog()', '$script:toolDialog = $dlg')
     $source = $source.Substring(0,$start) + $tools + $source.Substring($end)
     $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
-    $source = $source.Remove($handler, $source.IndexOf('$script:ready = $true', $handler) - $handler)
+    if ($handler -lt 0) { throw 'Missing launcher exception handler.' }
+    $ready = $source.IndexOf('$script:ready = $true', $handler)
+    if ($ready -lt 0) { throw 'Missing launcher ready marker.' }
+    $source = $source.Remove($handler, $ready - $handler)
     $source = $source -replace '(?m)^if \(-not \$NoGui\) \{ \[void\]\[jaxeLauncher.Con\]::ShowWindow.*', ''
     $source = $source.Replace('New-DesktopShortcut $s', '').Replace('$hw = Get-Hardware', '$hw = @{ Gen="RDNA3"; VramGB=16; RamGB=32; IsAMD=$true }')
     $source = $source.Replace('try { Update-GameRunning } catch { }', '')

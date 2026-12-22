@@ -340,7 +340,7 @@ g.On foot|\u00c0 pied
 g.In a vehicle|En v\u00e9hicule
 g.Everywhere|Partout
 g.Safe drilling and light revs|Per\u00e7age de coffres et acc\u00e9l\u00e9ration l\u00e9g\u00e8re
-g.On foot, release the accelerator. Hold the letter O for 50% RT.|\u00c0 pied, rel\u00e2chez l\u2019acc\u00e9l\u00e9rateur. Maintenez la lettre O pour enfoncer RT \u00e0 50 %.
+g.Hold the letter O for half throttle while driving or 50% RT on foot.|Maintenez la lettre O pour acc\u00e9l\u00e9rer \u00e0 50 % au volant ou enfoncer RT \u00e0 50 % \u00e0 pied.
 g.Keep holding O. Press 9 for less or 0 for more.|Gardez O enfonc\u00e9. Appuyez sur 9 pour r\u00e9duire la pression ou sur 0 pour l\u2019augmenter.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|Maintenez U pour enfoncer LT \u00e0 50 %. R\u00e9duisez la pression avec 7 ou augmentez-la avec 8.
 g.Full RT to hook the cable when the drill is detected.|RT \u00e0 fond pour accrocher le c\u00e2ble quand la perceuse est d\u00e9tect\u00e9e.

@@ -15,6 +15,9 @@ def measure(log, samples, limits=(128, 128)):
     expected = [(str(i), event) for i in range(1, count + 1) for event in ("start", "end")]
     if count < 3 or [(i, event) for i, event, _ in markers] != expected:
         raise ValueError("Need at least three complete, consecutive laps")
+    times = [int(row["unix_ms"]) for row in samples]
+    if any(b <= a for a, b in zip(times, times[1:])):
+        raise ValueError("Sample timestamps must be strictly increasing")
     rows = []
     for i in range(count):
         start, end = [round(float(s) * 1000) for _, _, s in markers[2*i:2*i+2]]

@@ -63,6 +63,39 @@ try {
     try { Invoke-ShaderUpdate; throw 'Invalid digest accepted' }
     catch { if ($_.Exception.Message -notlike '*incomplete or damaged*') { throw } }
     Assert-Selection '^bundled$'
+
+    # The native ZIP writer chooses different separators on 5.1 and 7.
+    # Exercise both formats on either host using the same real pack.
+    foreach ($separator in '/', '\') {
+        $zipfile = Join-Path $Root ("pack-" + [guid]::NewGuid() + ".zip")
+        $zip = [IO.Compression.ZipFile]::Open($zipfile, 'Create')
+        try {
+            foreach ($file in Get-ChildItem -LiteralPath $source -File -Recurse) {
+                $name = 'shader-replace' + $file.FullName.Substring($source.Length)
+                $name = $name.Replace('\', $separator).Replace('/', $separator)
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $file.FullName, $name)
+            }
+        } finally { $zip.Dispose() }
+        $asset.digest = 'sha256:' + (Get-FileHash $zipfile).Hash
+        $asset.size = (Get-Item $zipfile).Length
+        Invoke-ShaderUpdate
+        Assert-Selection '^[0-9a-f]{64}$'
+        Invoke-ShaderUpdate -Rollback
+        Assert-Selection '^bundled$'
+    }
+    foreach ($bad in 'other\bad.dxil','shader-replace\bad.txt','shader-replace/duplicate.dxil') {
+        $zipfile = Join-Path $Root ("invalid-" + [guid]::NewGuid() + ".zip")
+        $zip = [IO.Compression.ZipFile]::Open($zipfile, 'Create')
+        try {
+            [void]$zip.CreateEntry('shader-replace\duplicate.dxil')
+            [void]$zip.CreateEntry($bad)
+        } finally { $zip.Dispose() }
+        $asset.digest = 'sha256:' + (Get-FileHash $zipfile).Hash
+        $asset.size = (Get-Item $zipfile).Length
+        try { Invoke-ShaderUpdate; throw 'Invalid package accepted' }
+        catch { if ($_.Exception.Message -notmatch 'Invalid shader package layout|Duplicate shader package entry') { throw } }
+        Assert-Selection '^bundled$'
+    }
     'PASS engine pack selection, local folder, simulated release ZIP, rollback and bad digest'
 } finally {
     $resolved = (Resolve-Path -LiteralPath $Root).Path

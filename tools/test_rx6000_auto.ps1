@@ -143,6 +143,17 @@ try {
                     throw "Restart lost RX 6000 crash setting $value"
                 }
             }
+            foreach ($value in '', '0', '1', 'extended', 'standard', '') {
+                $s.Extra = if ($value) { "JAXE_ASTRA_RETICLE_RELAY=$value" } else { '' }
+                Save-Settings $s
+                $s = Load-Settings
+                $envMap = (Get-Launch $hw $s -ForGame).Env
+                if ([string]$envMap.JAXE_ASTRA_RETICLE_RELAY -ne $value -or
+                    $envMap.JAXE_MESH_COUNTS -ne 'exact' -or $envMap.JAXE_HEAP_FIRST_LANE -ne 1 -or
+                    $envMap.JAXE_RX6000_LIVE_LANES -ne 1 -or $envMap.JAXE_AMD_LEAVE_OUT) {
+                    throw "Restart changed reticle or crash settings for '$value'"
+                }
+            }
         } finally {
             foreach ($path in $gameIni,$stamp,$script:Ini,$dir) {
                 if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }

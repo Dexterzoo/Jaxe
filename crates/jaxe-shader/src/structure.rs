@@ -1003,14 +1003,22 @@ impl<'a> Lanes<'a> {
                 _ => None,
             };
             for (i, inst) in p.blocks[b].insts.iter().enumerate() {
-                if inst.read(Reg::S(EXEC)).is_some() {
-                    let e = self.exec(inst);
+                // A scalar read of exec_lo alone gives no wave64 mask.
+                if let Some(k) = self.key(|r| inst.read(r), EXEC) {
+                    let e = self.mask(k).0;
                     execs[b][i] = Some(e);
                     now = Some(e);
                 }
                 self.step(inst, now);
                 if let Some(k) = self.key(|r| inst.write(r), EXEC) {
                     now = self.masks.get(&k).or(self.other.get(&k)).copied();
+                } else if p.wave64
+                    && (inst.write(Reg::S(EXEC)).is_some()
+                        || inst.write(Reg::S(EXEC + 1)).is_some())
+                {
+                    // A write to just one half invalidates the previous pair. Wait
+                    // for a read or a full write before using EXEC as a bound again.
+                    now = None;
                 }
             }
             ends[b] = now;
@@ -1906,5 +1914,37 @@ mod tests {
         // s_branch to the next instruction: a block of its own, which reads no EXEC.
         assert!(mask_is_active(&[0xBF82_0000]));
         assert!(mask_is_active(&[0xBF82_0000, 0xBF82_0000]));
+    }
+
+    #[test]
+    fn a_partial_wave64_exec_write_invalidates_the_mask_across_a_jump() {
+        let active = |writes: &[u32]| {
+            let mut words = vec![0x7D84_0003]; // v_cmp_eq_u32 vcc, s3, v0
+            words.extend_from_slice(writes);
+            words.extend([
+                0xBF82_0000, // s_branch to the next instruction
+                0x8788_6A6A, // s_and_b64 s[8:9], vcc, vcc
+                0xBF81_0000, // s_endpgm
+            ]);
+            let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let p = crate::ir::build(&code, true, 1).unwrap();
+            let st = structure(&p).unwrap();
+            let mut insts = p.blocks.iter().flat_map(|b| &b.insts);
+            let and = insts.find(|i| i.name() == "s_and_b64").unwrap();
+            st.active.contains(&and.write(Reg::S(8)).unwrap())
+        };
+        const CLEAR_LO: u32 = 0xBEFE_0380; // s_mov_b32 exec_lo, 0
+        const CLEAR_HI: u32 = 0xBEFF_0380; // s_mov_b32 exec_hi, 0
+        assert!(active(&[]));
+        assert!(!active(&[CLEAR_LO]));
+        assert!(!active(&[CLEAR_HI]));
+        assert!(!active(&[CLEAR_LO, CLEAR_HI]));
+        // A later read of just exec_lo cannot prove the whole mask either.
+        assert!(!active(&[CLEAR_HI, 0xBE8A_037E])); // s_mov_b32 s10, exec_lo
+        assert!(!active(&[0xBF88_0001])); // conditional branch
+        assert!(!active(&[0xBF88_0001, 0xBF80_0000])); // join
+        assert!(active(&[0xBF82_0000])); // consecutive jumps
+        assert!(!active(&[0xBEFE_0480])); // s_mov_b64 exec, 0
+        assert!(active(&[CLEAR_HI, 0xBEFE_04C1])); // s_mov_b64 exec, -1
     }
 }

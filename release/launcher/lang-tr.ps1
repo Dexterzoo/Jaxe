@@ -342,7 +342,7 @@ g.On foot|Y\u00fcr\u00fcyerek
 g.In a vehicle|Ara\u00e7ta
 g.Everywhere|Her yerde
 g.Safe drilling and light revs|Kasa delme ve hafif gaz verme
-g.On foot, release the accelerator. Hold the letter O for 50% RT.|Yayayken gaz tu\u015funu b\u0131rak\u0131n. RT i\u00e7in O harfini bas\u0131l\u0131 tutarak %50 bas\u0131n\u00e7 uygulay\u0131n.
+g.Hold the letter O for half throttle while driving or 50% RT on foot.|S\u00fcr\u00fc\u015fte yar\u0131m gaz vermek veya yayayken RT\u2019ye %50 basmak i\u00e7in O harfini bas\u0131l\u0131 tutun.
 g.Keep holding O. Press 9 for less or 0 for more.|O tu\u015funu bas\u0131l\u0131 tutun. Bas\u0131nc\u0131 azaltmak i\u00e7in 9, art\u0131rmak i\u00e7in 0 tu\u015funa bas\u0131n.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|LT i\u00e7in U tu\u015funu bas\u0131l\u0131 tutarak %50 bas\u0131n\u00e7 uygulay\u0131n. 7 ile azalt\u0131n, 8 ile art\u0131r\u0131n.
 g.Full RT to hook the cable when the drill is detected.|Matkap alg\u0131land\u0131\u011f\u0131nda kabloyu takmak i\u00e7in RT sonuna kadar bas\u0131l\u0131r.
@@ -457,12 +457,12 @@ fix.lowTextures8gb.desc|Ak\u0131t\u0131lan dokular ve zemin i\u00e7in en az 3600
 fix.lowTextures8gb.title|8 GB kartlarda eksik zemin/a\u011fa\u00e7 veya d\u00fc\u015f\u00fck dokular
 fix.noMods.desc|Sorunun bir moddan kaynaklan\u0131p kaynaklanmad\u0131\u011f\u0131n\u0131 s\u0131namak i\u00e7in mods klas\u00f6r\u00fcnden hi\u00e7bir \u015fey y\u00fcklemez. Modlar\u0131n\u0131 geri almak i\u00e7in S\u0131f\u0131rla.
 fix.noMods.title|Bir mod soruna yol a\u00e7\u0131yor olabilir
-fix.reticle9000.desc|Silah ni\u015fang\u00e2h\u0131n\u0131 RET-B ile \u00e7izer (Guru#3934). Uygula, RX 9000 \u00fczerinde zaten etkin olan varsay\u0131lan modu se\u00e7er ve extended ayar\u0131n\u0131n yerini al\u0131r. JAXE_AMD_LEAVE_OUT ayar\u0131n\u0131 kald\u0131r\u0131n.
-fix.reticle9000.title|AMD RX 9000 (RDNA4) \u00fczerinde eksik silah ni\u015fang\u00e2h\u0131
+fix.reticle9000.desc|G\u00fcncel motor Windows'ta Wave64 ile bilinen ni\u015fang\u00e2hlar\u0131 RET-B (Guru#3934) \u00fczerinden otomatik olarak dener. AMD \u00e7\u00f6kme korumas\u0131n\u0131 Otomatik'te b\u0131rak\u0131n. Eski ni\u015fang\u00e2h d\u00fczeltmesini s\u0131f\u0131rlay\u0131n, \u00f6zel JAXE_AMD_LEAVE_OUT de\u011ferlerini kald\u0131r\u0131n ve oyunu yeniden ba\u015flat\u0131n.
+fix.reticle9000.title|AMD RX 6000, 7000 ve 9000 i\u00e7in otomatik k\u0131rm\u0131z\u0131 noktal\u0131 ni\u015fang\u00e2hlar
 fix.radeonLighting.desc|I\u015f\u0131k titreme d\u00fczeltmesini \u00e7al\u0131\u015ft\u0131r\u0131r. Yakla\u015f\u0131k 1,3 GB daha fazla video belle\u011fi kullan\u0131r (bellek tasarruflar\u0131 kapan\u0131r); 8-12 GB kartlarda dokular ge\u00e7 y\u00fckleniyorsa kullanmay\u0131n.
 fix.radeonLighting.title|I\u015f\u0131klar veya g\u00f6lgeler titriyor (Radeon)
 fix.reticleWin10.desc|Oyunun kendi ni\u015fang\u00e2h \u00e7izimlerinden birini geri getirir ve di\u011fer iki AMD korumas\u0131n\u0131 korur. Bir hastane sahnesinde \u00e7\u00f6kmeye yol a\u00e7abilir. Bu ayar ni\u015fang\u00e2h aktar\u0131m\u0131n\u0131 kapat\u0131r. Aktar\u0131m\u0131 denemeden \u00f6nce S\u0131f\u0131rla'y\u0131 se\u00e7in.
-fix.reticleWin10.title|Ni\u015fan al\u0131rken ni\u015fang\u00e2h h\u00e2l\u00e2 eksik (Windows 10, RX 9060 XT ve di\u011ferleri)
+fix.reticleWin10.title|Eski yerel ni\u015fang\u00e2h d\u00fczeltmesi (otomatik ni\u015fang\u00e2hlar\u0131 kapat\u0131r)
 fix.shaderCrash.desc|Shader'lar\u0131 daha az i\u015f par\u00e7ac\u0131\u011f\u0131nda derler: ilk a\u00e7\u0131l\u0131\u015f daha yava\u015ft\u0131r ama CPU veya RAM darald\u0131\u011f\u0131nda daha kararl\u0131d\u0131r.
 fix.shaderCrash.title|Shader'lar derlenirken \u00e7\u00f6kme (\u00e7\u00f6kmede amdxc64)
 fix.soundCrackle.desc|Ses \u00e7\u00f6zme ve yank\u0131 i\u015flemini oyunun yo\u011fun i\u015f par\u00e7ac\u0131klar\u0131ndan al\u0131p zaman-kritik ses i\u015f par\u00e7ac\u0131klar\u0131na ta\u015f\u0131r ve Windows Pro Audio s\u0131n\u0131f\u0131nda daha fazla ses zamanlay\u0131c\u0131s\u0131na izin verir (te\u015fekk\u00fcrler: Nitro112). Testlerde kare h\u0131z\u0131n\u0131 de\u011fi\u015ftirmedi.
@@ -798,7 +798,7 @@ sec.Shaders|Shader'lar
 sec.Textures and world|Dokular ve d\u00fcnya
 sec.Upscaling|\u00d6l\u00e7ekleme
 sw.JAXE_APU_WORKERS|Ses: Opus \u00e7\u00f6zme i\u015flemi oyunun i\u015f par\u00e7ac\u0131\u011f\u0131 yerine kendi zaman-kritik i\u015f par\u00e7ac\u0131\u011f\u0131m\u0131zda \u00e7al\u0131\u015f\u0131r (0-4 i\u015f par\u00e7ac\u0131\u011f\u0131, 0 = kapal\u0131). Ses c\u0131z\u0131rt\u0131s\u0131 i\u00e7in.
-sw.JAXE_ASTRA_RETICLE_RELAY|Ni\u015fang\u00e2h aktar\u0131m\u0131 (Guru#3934). 0 kapat\u0131r, 1 RX 9000 varsay\u0131lan\u0131d\u0131r. Windows'ta RX 6000, 7000 ve 9000 i\u00e7in extended ek k\u0131rm\u0131z\u0131 nokta se\u00e7eneklerini dener. JAXE_AMD_LEAVE_OUT ayar\u0131n\u0131 kald\u0131r\u0131n.
+sw.JAXE_ASTRA_RETICLE_RELAY|Ni\u015fang\u00e2h aktar\u0131m\u0131 (Guru#3934). Auto, 1 ve extended, Windows'ta Wave64 ile RX 6000, 7000 ve 9000 \u00fczerinde bilinen iki ni\u015fang\u00e2h\u0131 da dener. Kapatmak i\u00e7in 0, RX 9000'in ilk \u00e7ifti i\u00e7in standard kullan\u0131n. JAXE_AMD_LEAVE_OUT ayar\u0131n\u0131 bo\u015f b\u0131rak\u0131n.
 sw.JAXE_BARRIER_RANGE_DEDUP|Ayn\u0131 doku par\u00e7alar\u0131 i\u00e7in tekrarlanan GPU bariyerlerinin atlanmas\u0131n\u0131 kapat\u0131r (varsay\u0131lan olarak a\u00e7\u0131k; JAXE_BARRIER_DEDUP=0 ile de kapan\u0131r).
 sw.JAXE_BATCH_SIGNALS|Test: GPU i\u015fi karta daha az, daha b\u00fcy\u00fck y\u0131\u011f\u0131nlar halinde g\u00f6nderilir (daha az e\u015fitleme noktas\u0131). \u00d6l\u00e7\u00fcm s\u00fcresince varsay\u0131lan kapal\u0131.
 sw.JAXE_COHERENT_VIEWS|Shader \u00e7evirisi: AMD'de grup bariyerleri boyunca i\u015f par\u00e7ac\u0131klar\u0131 aras\u0131nda veri aktaran compute programlar\u0131n\u0131n UAV'leri k\u00fcresel olarak tutarl\u0131 yap\u0131l\u0131r (y\u0131rt\u0131k okumalar\u0131, \u00f6r. bozuk NPC a\u011f\u0131zlar\u0131n\u0131 d\u00fczeltir). 0 kapat\u0131r.

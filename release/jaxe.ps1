@@ -581,7 +581,12 @@ function Save-Settings($s) {
 $GameKeys = 'texture_detail', 'lod_scale', 'grass_lod', 'small_cull_threshold', 'volumetrics_quality', 'directional_shadow_quality',
     'reflection_quality', 'full_size_reflections', 'particle_quality', 'hair_gpu_memory_budget', 'texture_streaming_quality',
     'rt_directional_shadows', 'rt_local_shadows', 'rt_lod_light_shadows', 'rt_dynamic_shadows', 'bvh_quality', 'global_illumination_quality',
-    'motion_blur', 'upscaler_sharpening', 'taa', 'local_shadow_quality', 'tex_lod_scale_global'
+    'motion_blur', 'upscaler_sharpening', 'taa', 'local_shadow_quality', 'tex_lod_scale_global',
+    # The game's own graphics rows added to F10's Untested page (by DexterZoo): always `default`, the stock value the
+    # title sets itself for the console picked (Series S or Series X). Not tested in depth or measured.
+    'ambient_lighting_quality', 'anisotropic_filtering', 'hair_quality', 'terrain_quality', 'terrain_shadow_quality',
+    'water_reflection_quality', 'water_refraction_quality', 'particle_lighting_quality', 'scattering_volume_quality',
+    'sharpen_enabled', 'fsr_sharpen', 'fsr_quality'
 # High end: the console's detail, draw distance included (0.5 in 07.2 measured within noise, 48.0 vs 47.2 fps, and
 # players saw textures and buildings flip between low and high detail).
 # 2026-12-16: the tested picks of victory-bogdy V2.4 (RX 9060 XT): sun shadows, local shadows and reflections medium,
@@ -2317,6 +2322,13 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot, [
         $m = [regex]::Match($text, $pattern)
         $inFile = if ($m.Success) { $m.Groups[1].Value } else { $null }
         $d = "D_$k"
+        # F10 defers these fields until the next start. They have no Detail
+        # control to sync into, so keep valid picks in the file across Play.
+        if (!$TuneStep -and $game[$k] -eq 'default' -and $inFile -and
+            (($k -in 'bvh_quality','rt_local_shadows' -and $inFile -in 'low','medium','high','ultra') -or
+             ($k -eq 'rt_lod_light_shadows' -and $inFile -in 'on','off'))) {
+            $game[$k] = $inFile
+        }
         # Clear Series X defaults on entry to Pro, but leave independent F10
         # picks alone. These settings have no corresponding Detail control.
         if ($pro -and $game[$k] -eq 'default' -and $inFile -and $inFile -ne $wrote[$k] -and
@@ -6000,8 +6012,14 @@ function Invoke-ShaderUpdate([switch]$Rollback, [string]$Folder) {
                 $zip = [IO.Compression.ZipFile]::OpenRead($archive)
                 try {
                     if ($zip.Entries.Count -gt 4096 -or ($zip.Entries | Measure-Object Length -Sum).Sum -gt 512MB) { throw 'Shader package exceeds limits.' }
+                    $seen = @{}
                     foreach ($entry in $zip.Entries) {
-                        if ($entry.FullName -notmatch '^shader-replace/(?:[A-Za-z0-9_-]+/)*(?:[a-zA-Z0-9_.-]+\.(?:dxil|views|lit-v1|interface))?$' -or $entry.Length -gt 64MB) { throw 'Invalid shader package layout.' }
+                        # Windows PowerShell 5.1 emits backslashes. Check the same
+                        # relative layout and destination uniqueness for both writers.
+                        $name = $entry.FullName.Replace('\', '/')
+                        if ($seen.ContainsKey($name)) { throw 'Duplicate shader package entry.' }
+                        $seen[$name] = $true
+                        if ($name -notmatch '^shader-replace/(?:[A-Za-z0-9_-]+/)*(?:[a-zA-Z0-9_.-]+\.(?:dxil|views|lit-v1|interface))?$' -or $entry.Length -gt 64MB) { throw 'Invalid shader package layout.' }
                     }
                 } finally { $zip.Dispose() }
                 [IO.Compression.ZipFile]::ExtractToDirectory($archive, "$staging\unpacked")
@@ -9054,7 +9072,7 @@ function Show-ControlsGuide {
         @('Z', 'Radio (Left Arrow or 3 too)'), @('Left / Right Mouse', 'Vehicle weapons (bumpers)'), @('Shift / Ctrl', 'Lean forward / back'),
         @('Backspace', 'B button (vehicle action)'), @('Aircraft', 'W / S throttle, A / D yaw, Num8 / Num5 nose, Num4 / Num6 roll, G gear, Mouse1 or Space fire'))
     $triggers = @(
-        @('O', 'On foot, release the accelerator. Hold the letter O for 50% RT.'),
+        @('O', 'Hold the letter O for half throttle while driving or 50% RT on foot.'),
         @('O + 9 / 0', 'Keep holding O. Press 9 for less or 0 for more.'),
         @('U + 7 / 8', 'Hold U for 50% LT. Press 7 for less or 8 for more.'),
         @('G', 'Full RT to hook the cable when the drill is detected.'),
@@ -9193,7 +9211,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_RT_FAST_TRACE', 'blas', 'Ray tracing structures: 1 = fast tracing (RX 9000 default); blas / tlas_fast = faster building. blas and tlas_fast were slower on RX 9000 in tests.')
         ,@('JAXE_RT_NO_UPDATE', '1', 'Testing: ray tracing structures rebuilt in full instead of updated.')
         ,@('JAXE_RT_FAST_BUILD', '1', 'Testing: ray tracing structures built faster but traced slower.')
-        ,@('JAXE_ASTRA_RETICLE_RELAY', '0', 'Weapon reticle relay (Guru#3934). 0 disables it. 1 uses the RX 9000 default. On Windows, extended tests additional red-dot variants on RX 6000, 7000 and 9000. Leave JAXE_AMD_LEAVE_OUT unset.')
+        ,@('JAXE_ASTRA_RETICLE_RELAY', '0', 'Weapon reticle relay (Guru#3934). Auto, 1 and extended try both known sights on Windows RX 6000, 7000 and 9000 with Wave64. Use 0 to disable or standard for the original RX 9000 pair. Leave JAXE_AMD_LEAVE_OUT unset.')
         ,@('JAXE_CORES', 'free', 'Leave unset for automatic CPU placement. Try free for Windows scheduling, split_l3 for separate task and recording pools, fast for preferred cores or title for the game core mapping.')
         ,@('JAXE_DSTORAGE_WORKERS', '4', 'Storage decompression workers. The current engine uses 3 on 12 threads and 4 on 16. Larger Intel hybrids also consider RAM. Watch for late textures.')
         ,@('JAXE_HELPER_PRIORITY', 'auto', 'Shadow refresh and submission helpers. The i5-12400F uses above normal. Use auto for the original priority.')
@@ -12043,8 +12061,8 @@ function Remove-ExtraSwitch($fxK, $fxV) {
 function Set-FixSetting($fxK, $fxV) { $s[$fxK] = $fxV; Set-Val $fxK; Read-Form; Save-Settings $s; Show-Tier }
 # Each fix: switches (KEY=value) or launcher settings (Key -> on value / reset value).
 $FixList = @(
-    @{ K = 'reticle9000'; T = 'Missing weapon reticle / crosshair on AMD RX 9000 (RDNA4)'; G = 'E81D'; D = "Draws the weapon sight through RET-B (Guru#3934). Apply selects the RX 9000 default, which is already on. It replaces any extended setting. Leave JAXE_AMD_LEAVE_OUT unset." ; Sw = @{ JAXE_ASTRA_RETICLE_RELAY = '1' } }
-    @{ K = 'reticleWin10'; T = 'Reticle still missing when aiming (Windows 10, RX 9060 XT and others)'; G = 'E81D'; D = "Restores one native reticle variant and keeps the other two AMD crash workarounds. This can cause a crash in a hospital scene. It disables the reticle relay. Reset this fix before trying the relay." ; Sw = @{ JAXE_AMD_LEAVE_OUT = '06a8af4c912176a2,d36148c34da53e8c' } }
+    @{ K = 'reticle9000'; T = 'Automatic red-dot sights on AMD RX 6000, 7000 and 9000'; G = 'E81D'; D = "The current engine tries known sights automatically on Windows with Wave64 using RET-B (Guru#3934). Keep AMD crash protection on Auto. Reset the legacy reticle fix and remove custom JAXE_AMD_LEAVE_OUT values, then restart." ; Sw = @{ JAXE_ASTRA_RETICLE_RELAY = '1' } }
+    @{ K = 'reticleWin10'; T = 'Legacy native reticle fix (disables automatic sights)'; G = 'E81D'; D = "Restores one native reticle variant and keeps the other two AMD crash workarounds. This can cause a crash in a hospital scene. It disables the reticle relay. Reset this fix before trying the relay." ; Sw = @{ JAXE_AMD_LEAVE_OUT = '06a8af4c912176a2,d36148c34da53e8c' } }
     @{ K = 'radeonLighting'; T = 'Lighting or shadows flicker (Radeon)'; G = 'E81D'; D = "Off by default. The fix used about 1.3 GB extra on an RX 9070 XT. Turn it off if textures load late. Requires the current engine and bundled shaders." ; Sw = @{ JAXE_RADEON_LIGHTING = '1' } }
     @{ K = 'soundCrackle'; T = 'Sound crackles when the frame rate drops (below about 30 fps)'; G = 'E767'; D = "Moves sound decoding and reverb off the game's busy threads onto time-critical sound threads, and lets more sound pacers run in Windows' Pro Audio class. Players heard no crackle with it (credit: Nitro112). Frame rate unchanged in their tests."; Sw = [ordered]@{ JAXE_APU_WORKERS = '1'; JAXE_DSP_THREAD = '1'; JAXE_SOUND_PACERS = '16' } }
     @{ K = 'damageCrash'; T = 'Crash in gunfights, robberies or when hitting people (damage effect)'; G = 'E7BA'; D = "Translates the damage-effect shader that crashed with its index marked per lane, as RX 6000 already gets by itself. Keeps the effect, unlike leaving the shader out. First start after it rebuilds that one shader."; Sw = @{ JAXE_HEAP_NONUNIFORM = 'on' } }
@@ -12084,6 +12102,15 @@ function Update-FixRows {
         $fxLighting = $fxR.Fix.K -eq 'radeonLighting'
         $fxUnavailable = $fxLighting -and !$fxLaunch.LightingAvailable
         $fxCanDisable = $fxLighting -and $fxOn -and $fxLaunch.LightingDefault
+        if ($fxR.Fix.K -eq 'reticle9000') {
+            # Show the expected Auto state without pinning a switch to this adapter.
+            $fxSaved = $s.Extra -match '(?:^|;)\s*JAXE_ASTRA_RETICLE_RELAY='
+            $fxUnavailable = !$hw.IsAMD -or $hw.Gen -notin 'RDNA2','RDNA3','RDNA4' -or
+                (Test-OldEngine $hw $s) -or $fxLaunch.Env.JAXE_HOST_MAX_WAVE -eq '32' -or
+                ([string]$fxLaunch.Env.JAXE_AMD_LEAVE_OUT).Trim() -notin '','default'
+            $fxMode = if ($fxSaved) { $fxLaunch.Env.JAXE_ASTRA_RETICLE_RELAY } else { $env:LARP_ASTRA_RETICLE_RELAY }
+            $fxOn = !$fxUnavailable -and ([string]$fxMode).Trim() -in '','auto','1','on','true','yes','extended'
+        }
         $fxR.State.Label.Text = if ($fxUnavailable) { TL 'ui.fixUnavailable' 'Unavailable' }
             elseif ($fxOn -and !$fxSaved) { TL 'ui.fixAuto' 'Auto (on)' }
             elseif ($fxOn) { TL 'ui.fixOn' 'Applied' }

@@ -3153,8 +3153,12 @@ fn create() -> windows::core::Result<Host> {
         let bytes = desc.as_ref().map_or(0, |d| d.DedicatedVideoMemory as u64);
         crate::cardmem::auto::init(bytes, discrete_device(&device));
         let rx_name = desc.map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
+        jaxe_shader::emit::set_host_rdna3(device_id, &rx_name);
         let rx6000 = crate::cardmem::rx6000::init(&rx_name, is_amd);
-        jaxe_shader::emit::set_host_rx6000(is_amd && crate::cardmem::rx6000::matches_card(&rx_name));
+        jaxe_shader::emit::set_host_rx6000(
+            crate::rt::navi2x(vendor, device_id)
+                || (is_amd && crate::cardmem::rx6000::matches_card(&rx_name)),
+        );
         tracing::info!(
             radeon = is_amd,
             "descriptor guard: per-heap synchronization and null fallback enabled"
@@ -15379,6 +15383,7 @@ impl HostList {
             && !repeat.worked
             && self.hudless() == 0
             && self.dirty.load(Ordering::Relaxed) == 0
+            && !self.zones.has_timestamps()
     }
 
     /// Whether nothing recorded since the list was opened does any work:
@@ -19996,7 +20001,8 @@ impl Host {
             let enabled = !cfg!(feature = "diagnostics")
                 && !dred_on()
                 && !crate::pix::capturing()
-                && !crate::cardzones::on()
+                && !jaxe_tracy::ON
+                && !crate::cardzones::times()
                 && match std::env::var("JAXE_SKIP_EMPTY_LISTS").as_deref() {
                     Ok("0") => false,
                     Ok("1") => true,
@@ -20850,6 +20856,18 @@ mod empty_list_tests {
         host.execute(&[&list]);
         assert!(HOST_ECL_CALLS.load(Ordering::Relaxed) > calls);
 
+        // The first frame is sampled. A timestamp is real GPU work even on an
+        // otherwise empty list and must survive until the query is read back.
+        if crate::cardzones::on() {
+            list.reset();
+            crate::cardzones::own(&list, "empty list timing test");
+            list.close_title();
+            assert!(!list.can_skip_empty(plain, false));
+            host.execute(&[&list]);
+            list.reset();
+            list.close_title();
+            assert!(list.can_skip_empty(plain, false));
+        }
         list.reset();
         list.mark_hudless(1);
         list.close_title();
