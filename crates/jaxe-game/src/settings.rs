@@ -203,6 +203,18 @@ pub enum When {
     Start(&'static str),
 }
 
+/// Why a field the title does not list for a restart still waits for one:
+/// its readers are not at the settings manager's commit but where the
+/// resources are made (at the title's start, or in a callback of its frame
+/// reset), and since the field is not listed, no frame reset follows a
+/// change of it. The running title would then go on with part of it at the
+/// old value and part at the new: `rt_local_shadows` changed in play, then
+/// any later frame reset, made the title read 33 slices of a shadow target
+/// made once with 1 (a crash at title+0x4EAB97E, game 930.048.020). Also
+/// given to a field no reader was found of, where it can size something.
+/// Found by DexterZoo.
+pub const MADE_ONCE: &str = "the game makes what depends on it once, at start";
+
 /// The page of the menu and the section of the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -251,6 +263,36 @@ const QUALITY: &[Choice] = &[
     c("medium", 1.0),
     c("high", 2.0),
     c("ultra", 3.0),
+];
+
+// The rows with these texts are more of the game's own graphics fields, at
+// their offsets in its settings block. Added by DexterZoo. None of them was
+// tested in depth or measured on a PC. The game sets each one itself for the
+// console it is told it runs on (Series S or Series X); `default` leaves
+// that native value in place.
+const GFX_ABOUT: &str = "The game's own setting. Not tested in depth or measured. Default keeps the game's native value for Series S or X.";
+const FSR_ABOUT: &str = "Counts only where the game's own FSR runs; this layer answers with the PC's FSR. Not tested or measured. Default keeps the native value.";
+const ANISO: &[Choice] = &[
+    c("off", 0.0),
+    c("2x", 2.0),
+    c("4x", 4.0),
+    c("8x", 8.0),
+    c("16x", 16.0),
+];
+const SHARP: &[Choice] = &[
+    c("0", 0.0),
+    c("0.2", 0.2),
+    c("0.4", 0.4),
+    c("0.6", 0.6),
+    c("0.8", 0.8),
+    c("1", 1.0),
+];
+const LEVEL4: &[Choice] = &[
+    c("0", 0.0),
+    c("1", 1.0),
+    c("2", 2.0),
+    c("3", 3.0),
+    c("4", 4.0),
 ];
 
 const fn field(at: usize, kind: Kind) -> Target {
@@ -668,7 +710,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "first_person",
         page: Page::Picture,
         label: "First-person view",
-        about: "The view from the character's eyes, on foot and driving (the title has it, no control of its reaches it). F7 switches it too. Game build 1.0.2.1 only.",
+        about: "Shows the live view. Edit the saved choice or confirm Off to return to third person. Game build 1.0.2.1.",
         target: Target::FirstPerson,
         choices: SWITCH,
         when: When::Now,
@@ -936,7 +978,7 @@ pub const SETTINGS: &[Setting] = &[
         0x4d8,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "water_quality",
@@ -945,7 +987,7 @@ pub const SETTINGS: &[Setting] = &[
         0x4dc,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "async_compute_enabled",
@@ -954,7 +996,7 @@ pub const SETTINGS: &[Setting] = &[
         0x4f0,
         Kind::Bool,
         SWITCH,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "alpha_transmission",
@@ -972,7 +1014,7 @@ pub const SETTINGS: &[Setting] = &[
         0x4f8,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "damage_models_enabled",
@@ -1052,7 +1094,7 @@ pub const SETTINGS: &[Setting] = &[
         0x51c,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "hair_simulation_quality",
@@ -1354,7 +1396,7 @@ pub const SETTINGS: &[Setting] = &[
             c("3", 3.0),
             c("4", 4.0),
         ],
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "ped_max_texture_quality",
@@ -1363,7 +1405,7 @@ pub const SETTINGS: &[Setting] = &[
         0x57c,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "ped_prop_max_texture_quality",
@@ -1372,7 +1414,7 @@ pub const SETTINGS: &[Setting] = &[
         0x580,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "pom_quality",
@@ -1390,7 +1432,7 @@ pub const SETTINGS: &[Setting] = &[
         0x588,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "rt_local_shadows",
@@ -1399,7 +1441,7 @@ pub const SETTINGS: &[Setting] = &[
         0x58c,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "rt_lod_light_shadows",
@@ -1408,7 +1450,7 @@ pub const SETTINGS: &[Setting] = &[
         0x590,
         Kind::Bool,
         SWITCH,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "rt_dynamic_shadows",
@@ -1417,7 +1459,7 @@ pub const SETTINGS: &[Setting] = &[
         0x591,
         Kind::Bool,
         SWITCH,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "shadow_alpha_shadow_quality",
@@ -1426,7 +1468,7 @@ pub const SETTINGS: &[Setting] = &[
         0x59c,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "shadow_alpha_tinted_shadows",
@@ -1435,7 +1477,7 @@ pub const SETTINGS: &[Setting] = &[
         0x5a0,
         Kind::Bool,
         SWITCH,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "shadow_grass_shadows",
@@ -1453,7 +1495,7 @@ pub const SETTINGS: &[Setting] = &[
         0x5a8,
         Kind::Bool,
         SWITCH,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "shadow_particle_shadows",
@@ -1462,7 +1504,7 @@ pub const SETTINGS: &[Setting] = &[
         0x5a9,
         Kind::Bool,
         SWITCH,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "shadow_soft_shadows",
@@ -1507,7 +1549,7 @@ pub const SETTINGS: &[Setting] = &[
         0x5c4,
         Kind::Bool,
         SWITCH,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "tree_quality",
@@ -1526,6 +1568,114 @@ pub const SETTINGS: &[Setting] = &[
         Kind::Bool,
         SWITCH,
         When::Now,
+    ),
+    untested(
+        "ambient_lighting_quality",
+        "Ambient light quality",
+        GFX_ABOUT,
+        0x494,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "anisotropic_filtering",
+        "Game's texture filtering",
+        GFX_ABOUT,
+        0x498,
+        Kind::U32,
+        ANISO,
+        When::Reset,
+    ),
+    untested(
+        "hair_quality",
+        "Hair quality",
+        GFX_ABOUT,
+        0x4b0,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "terrain_quality",
+        "Terrain quality",
+        GFX_ABOUT,
+        0x5bc,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "terrain_shadow_quality",
+        "Terrain shadows",
+        GFX_ABOUT,
+        0x5c0,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "water_reflection_quality",
+        "Water reflections",
+        GFX_ABOUT,
+        0x5fc,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "water_refraction_quality",
+        "Water refraction",
+        GFX_ABOUT,
+        0x600,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "particle_lighting_quality",
+        "Lighting of particles",
+        GFX_ABOUT,
+        0x578,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "scattering_volume_quality",
+        "Scattering in the air",
+        GFX_ABOUT,
+        0x598,
+        Kind::I32,
+        QUALITY,
+        When::Reset,
+    ),
+    untested(
+        "sharpen_enabled",
+        "Game's own sharpening",
+        GFX_ABOUT,
+        0x5b0,
+        Kind::Bool,
+        SWITCH,
+        When::Now,
+    ),
+    untested(
+        "fsr_sharpen",
+        "Game FSR's sharpening",
+        FSR_ABOUT,
+        0x510,
+        Kind::F32,
+        SHARP,
+        When::Now,
+    ),
+    untested(
+        "fsr_quality",
+        "Game FSR's quality",
+        FSR_ABOUT,
+        0x4a4,
+        Kind::U32,
+        LEVEL4,
+        When::Reset,
     ),
     untested(
         "imposter_quality",
@@ -1558,7 +1708,7 @@ pub const SETTINGS: &[Setting] = &[
         0x5d8,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "vehicle_hd_count",
@@ -1575,7 +1725,7 @@ pub const SETTINGS: &[Setting] = &[
             c("6", 6.0),
             c("8", 8.0),
         ],
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "volumetrics_lighting_quality",
@@ -1625,7 +1775,7 @@ pub const SETTINGS: &[Setting] = &[
             c("1024", 1024.0),
             c("2048", 2048.0),
         ],
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "water_reflection_res_y",
@@ -1639,7 +1789,7 @@ pub const SETTINGS: &[Setting] = &[
             c("512", 512.0),
             c("1024", 1024.0),
         ],
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "water_reflection_ssr",
@@ -1648,7 +1798,7 @@ pub const SETTINGS: &[Setting] = &[
         0x5f8,
         Kind::Bool,
         SWITCH,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "water_simulation_quality",
@@ -1666,7 +1816,7 @@ pub const SETTINGS: &[Setting] = &[
         0x608,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "water_tessellation_quality",
@@ -1675,7 +1825,7 @@ pub const SETTINGS: &[Setting] = &[
         0x60c,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "weapon_max_texture_quality",
@@ -1684,7 +1834,7 @@ pub const SETTINGS: &[Setting] = &[
         0x610,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "world_height_shadow_quality",
@@ -1702,7 +1852,7 @@ pub const SETTINGS: &[Setting] = &[
         0x618,
         Kind::Bool,
         SWITCH,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "vrs_enabled",
@@ -1711,7 +1861,7 @@ pub const SETTINGS: &[Setting] = &[
         0x619,
         Kind::Bool,
         SWITCH,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "timecycle_quality",
@@ -1720,7 +1870,7 @@ pub const SETTINGS: &[Setting] = &[
         0x61c,
         Kind::I32,
         QUALITY,
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
     untested(
         "manual_mip_bias",
@@ -1736,9 +1886,50 @@ pub const SETTINGS: &[Setting] = &[
             c("0.5", 0.5),
             c("1", 1.0),
         ],
-        When::Now,
+        When::Start(MADE_ONCE),
     ),
 ];
+
+#[cfg(test)]
+mod made_once_tests {
+    use super::{MADE_ONCE, SETTINGS, Target, When};
+
+    /// The fields read where resources are made (the title's start, or a
+    /// callback of its frame reset), or that may size one with no reader
+    /// found, and that are not in the title's restart list
+    /// (`frame_settings_needs_restart_cmp`). By DexterZoo.
+    const MADE: &[usize] = &[
+        0x4D8, 0x4DC, 0x4F0, 0x4F8, 0x51C, 0x568, 0x57C, 0x580, 0x588, 0x58C, 0x590, 0x591, 0x59C,
+        0x5A0, 0x5A8, 0x5A9, 0x5C4, 0x5D8, 0x5DC, 0x5F0, 0x5F4, 0x5F8, 0x608, 0x60C, 0x610, 0x618,
+        0x619, 0x61C, 0x620,
+    ];
+
+    /// A field made once never changes in play, and only those wait with
+    /// [`MADE_ONCE`].
+    #[test]
+    fn a_field_made_once_waits_for_the_next_start() {
+        for s in SETTINGS {
+            let Target::Field { at, .. } = s.target else {
+                continue;
+            };
+            if MADE.contains(&at) {
+                assert_eq!(
+                    s.when,
+                    When::Start(MADE_ONCE),
+                    "{}: made once, at start",
+                    s.key
+                );
+            } else {
+                assert_ne!(s.when, When::Start(MADE_ONCE), "{}: not made once", s.key);
+            }
+        }
+        let made = SETTINGS
+            .iter()
+            .filter(|s| s.when == When::Start(MADE_ONCE))
+            .count();
+        assert_eq!(made, MADE.len());
+    }
+}
 
 #[cfg(test)]
 mod full_size_reflections_tests {

@@ -6,7 +6,7 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 $names = 'Ask-CrashUpload','Invoke-CrashCheck','Get-LaunchDiagnosis','Write-CrashDecision','Read-CrashRunTail','Send-CrashReport','Get-ReportResultText','Update-GameRunning','Save-Settings'
-$names += 'Write-PlayHistory'
+$names += 'Write-PlayHistory','Select-CrashHistory'
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
@@ -222,6 +222,20 @@ try {
         Check-Case 'YesNoCancel' 0 0
         if ([bool]$script:offers -ne $gpuLast) { throw 'Used the wrong GPU crash record' }
     }
+    foreach ($notice in 'not responding: the relay has waited 10 s for the card. The run continues.',
+                         'responding again: the relay finished waiting') {
+        Reset-Case @('Cancel')
+        [IO.File]::WriteAllText($record,"unix time 1, process 2`n$failure`nunix time 2, process 3`njaxe: host GPU $notice")
+        Ask-CrashUpload
+        if ($dialogs.Count -or $s.CrashSeen) { throw "Nonfatal GPU notice was treated as a crash: $notice" }
+    }
+    'PASS nonfatal GPU wait and recovery do not prompt on restart'
+    Reset-Case @('Cancel')
+    [IO.File]::WriteAllText($log, 'normal startup')
+    [IO.File]::WriteAllText($record,"unix time 1, process 2`n$failure")
+    Ask-CrashUpload
+    if ($dialogs.Count -or $s.CrashSeen) { throw 'A touched crash history blamed the new session for an old crash' }
+    Remove-Item -LiteralPath $log
     Remove-Item -LiteralPath $record
 
     # Record the launch configuration before in-game edits. A later Play must
@@ -496,7 +510,7 @@ try {
     & {
         Add-Type -AssemblyName System.Windows.Forms
         $helpers = 'Send-Report','Invoke-Background','Read-ReportTail','Protect-ReportSecrets','Protect-ReportText',
-            'Get-CrashHeadline','New-LogBundle','Write-LauncherSettings','Copy-LocalReportLog','Add-ReportEvents','Optimize-ReportZip'
+            'Get-CrashContext','Select-CrashHistory','Get-CrashHeadline','New-LogBundle','Write-LauncherSettings','Copy-LocalReportLog','Add-ReportEvents','Optimize-ReportZip'
         foreach ($node in $ast.FindAll({param($n)
             $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $helpers
         }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
@@ -506,7 +520,14 @@ try {
         $inspect = @'
         if ($zip) {
             $archive = [IO.Compression.ZipFile]::OpenRead($zip)
-            try { $meta.files = @($archive.Entries.Name) } finally { $archive.Dispose() }
+            try {
+                $meta.files = @($archive.Entries.Name)
+                $history = $archive.GetEntry('crashes.log')
+                if ($history) {
+                    $reader = [IO.StreamReader]::new($history.Open())
+                    try { $meta.history = $reader.ReadToEnd() } finally { $reader.Dispose() }
+                }
+            } finally { $archive.Dispose() }
         }
         return $meta
     } finally { if ($zip) { Remove-Item -LiteralPath $zip -Force } }
@@ -539,27 +560,29 @@ try {
                 }
                 Update-GameRunning
             }
-            $signature = if ($expected) { '60bbce28bb5d4971' } else { '' }
+            $signature = if ($expected -eq $current) { '60bbce28bb5d4971' } else { '' }
             if ($metadata.kind -ne 'crash' -or $metadata.summary -cne $expected -or $metadata.signature -cne $signature) {
                 throw "Expected '$expected', got '$($metadata.summary)' with signature '$($metadata.signature)'"
             }
-            if ($metadata.files -notcontains (Split-Path $log -Leaf) -or
-                ($metadata.files -contains 'crashes.log') -eq [bool]$Deferred) { throw "Wrong bundle: $($metadata.files)" }
+            $matching = !$Deferred -and $records.Contains("unix time $stamp, process 42")
+            if ($metadata.files -notcontains (Split-Path $log -Leaf) -or $metadata.history -match 'yesterday|process 99' -or
+                ($metadata.files -contains 'crashes.log') -ne $matching) { throw "Wrong bundle: $($metadata.files)" }
             if (($metadata.files -contains 'timeline-20261217-205432.txt') -ne $stderr.StartsWith('jaxe: ')) {
                 throw "Wrong timeline in upload: $($metadata.files)"
             }
         }
-        Test-CrashMetadata ($old + "unix time $stamp, process 42`n$wait") ''
-        Test-CrashMetadata $old ''
-        Test-CrashMetadata $old '' -Startup
+        $abnormalExit = 'Game exited unexpectedly (0x00000003)'
+        Test-CrashMetadata ($old + "unix time $stamp, process 42`n$wait") $abnormalExit
+        Test-CrashMetadata $old $abnormalExit
         Test-CrashMetadata "unix time $stamp, process 42`n$current" $current -Startup
-        Test-CrashMetadata "unix time $stamp, process 42`n$current`nunix time $stamp, process 42`n$wait`n$current" ''
+        Test-CrashMetadata "unix time $stamp, process 42`n$current`nunix time $stamp, process 42`n$wait`n$current" $abnormalExit
         Test-CrashMetadata "unix time $stamp, process 42`n$current`nunix time $stamp, process 42" ''
         Test-CrashMetadata $current ''
-        Test-CrashMetadata ("unix time $stamp, process 99`n$current") ''
+        Test-CrashMetadata ("unix time $stamp, process 99`n$current") $abnormalExit
+        Test-CrashMetadata ("unix time $stamp, process 42`n$current") $current 'device removed diagnostic enabled'
         Test-CrashMetadata ($old + "unix time $stamp, process 42`r`n$current`r`nstack frame") $current
         Test-CrashMetadata ($old + "unix time $stamp, process 42`n$wait") $current $current
-        Test-CrashMetadata ($old + "unix time $stamp, process 42`n$wait") '' 'ordinary stderr'
+        Test-CrashMetadata ($old + "unix time $stamp, process 42`n$wait") $abnormalExit 'ordinary stderr'
         Test-CrashMetadata "unix time $stamp, process 42`n$current`nunix time $($stamp + 60), process 42`n$wait" $current -Deferred
         [IO.File]::WriteAllText($record,"unix time $stamp, process 42`n$current")
         $unknown = Get-CrashHeadline @{Path="$log.missing"}
@@ -569,6 +592,77 @@ try {
         $exit = Invoke-ReportUpload 'crash' '' $false $null 'Exit 3' $false
         if ($exit.summary -ne 'Exit 3' -or $exit.signature) { throw 'Lost explicit exit summary' }
         'PASS crash metadata for waits, stale records, process identity, current exceptions and exit summaries'
+
+        # A launcher update can occur between Play and the startup prompt.
+        # The real background worker must use the same session for all three
+        # of the message, signature and ZIP, even if a newer run exists.
+        Reset-Case
+        $Version = '2026.12.22.2'
+        $s.Profile = 'High end'
+        $hw = @{Cpu='Current CPU'; Gpu='Current GPU'; VramGB=8; RamGB=32}
+        $snapshot = "$Root\logs\settings-20261217-205432.txt"
+        $engine = 'ab' * 32
+        $header = @(
+            'Example CPU | 24 threads | 62 GB RAM | AMD Radeon RX 9070 RDNA4 16 GB'
+            'RX 9000  |  Series X, 1440p'
+            'cpuPolicy=standard'
+            "engine=C:\Example\bin\jaxe.exe sha256=$engine rxStamp= flareControl=True"
+        ) -join "`n"
+        $launch = 'release=2026.12.22.1 mode=play startedUtc=2026-12-22T11:08:32Z'
+        [IO.File]::WriteAllText($snapshot, "$header`n$launch`nJAXE_RELEASE=<redacted>")
+        [IO.File]::WriteAllText($log,$failure)
+        [IO.File]::WriteAllText($record,"$old`nunix time $stamp, process 42`n$failure")
+        $s.CrashReports = 'Always'
+        Ask-CrashUpload
+        if ($metadata.version -ne '2026.12.22.1' -or $metadata.launcher_version -ne $Version -or
+            $metadata.engine_sha256 -ne $engine -or $metadata.run_mode -ne 'play' -or
+            $metadata.started_utc -ne '2026-12-22T11:08:32Z' -or $metadata.profile -ne 'RX 9000' -or
+            $metadata.cpu -ne 'Example CPU' -or $metadata.gpu -ne 'AMD Radeon RX 9070' -or
+            $metadata.vram_gb -ne 16 -or $metadata.ram_gb -ne 62) {
+            throw "Crash got upload-time metadata: $($metadata | ConvertTo-Json -Compress)"
+        }
+        $signature = $metadata.signature
+        $script:crashSession = @{Path=$log;Started=$started;ProcessId=42}
+        [IO.File]::WriteAllText($record,"$old`nunix time $stamp, process 42`n$failure`nunix time $stamp, process 43`nother process")
+        $Version = '2026.12.22.3'
+        $later = "$Root\logs\run-20261217-205433.log.err"
+        [IO.File]::WriteAllText($later,'jaxe: unhandled exception unrelated')
+        [IO.File]::SetLastWriteTimeUtc($later,[DateTime]::UtcNow.AddSeconds(5))
+        [IO.File]::WriteAllText($game,'stale title crash')
+        [IO.File]::SetLastWriteTimeUtc($game,$started.ToUniversalTime().AddDays(-1))
+        $again = Send-Report 'crash'
+        if (!$signature -or $again.signature -ne $signature -or $again.version -ne '2026.12.22.1' -or
+            $again.files -notcontains (Split-Path $snapshot -Leaf) -or $again.files -match '205433|title\.crash\.log') {
+            throw "Changed signature or mixed sessions after update: $($again | ConvertTo-Json -Compress)"
+        }
+        if ($again.history -notmatch 'host GPU failure' -or $again.history -match 'yesterday|other process') {
+            throw 'The crash ZIP included history outside the run'
+        }
+        $selected = '2026-12-22T11:08:33.500Z  INFO jaxe_gpu::host: host device: selected high-performance adapter adapter=AMD Radeon RX 7800 XT vendor=0x1002 vram_mb=16320'
+        [IO.File]::WriteAllText($log,"$selected`n" + ('x' * 410000) + "`n$failure")
+        $adapter = Send-Report 'crash'
+        if ($adapter.gpu -ne 'AMD Radeon RX 7800 XT' -or $adapter.vram_gb -ne 16 -or $adapter.signature -eq $signature) {
+            throw 'The selected adapter did not override the launcher estimate for a long run'
+        }
+        [IO.File]::WriteAllText($log,$failure)
+        $feedback = Send-Report 'feedback' 'Feedback only' $false
+        if ($feedback.version -ne $Version -or $feedback.gpu -ne $hw.Gpu -or $feedback.profile -ne 'High end' -or
+            $feedback.engine_sha256 -or $feedback.signature -or $feedback.files) { throw 'Feedback inherited crash state' }
+        $other = $header.Replace($engine, ('cd' * 32))
+        [IO.File]::WriteAllText($snapshot, "$other`n$launch")
+        if ((Send-Report 'crash').signature -eq $signature) { throw 'Different binaries grouped together' }
+        [IO.File]::WriteAllText($snapshot, "$header`nJAXE_RELEASE=<redacted>")
+        $legacy = Send-Report 'crash'
+        if ($legacy.version -ne 'unknown' -or $legacy.engine_sha256 -ne $engine -or $legacy.run_mode) {
+            throw 'Guessed a release or mode for a legacy run'
+        }
+        [IO.File]::WriteAllText($snapshot, "$header`nrelease=private-token mode=play startedUtc=invalid")
+        if ((Send-Report 'crash').version -ne 'unknown') { throw 'Accepted malformed launch metadata' }
+        Remove-Item -LiteralPath $snapshot
+        $missing = Send-Report 'crash'
+        if ($missing.version -ne 'unknown' -or $missing.engine_sha256 -or $missing.profile) { throw 'Guessed missing settings' }
+        $script:crashSession = $null
+        'PASS launch release, hardware, profile, engine grouping, scoped upload, legacy and feedback'
     }
 } finally {
     if ((Resolve-Path $Root).Path -eq $Root -and (Split-Path $Root -Leaf) -match '^[0-9a-f-]{36}$') {

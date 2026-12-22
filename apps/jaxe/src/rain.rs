@@ -4,6 +4,8 @@
 //! GPL-3.0-or-later), adapted from @kGierek's rebase (#2326, originally #1652) of Enlil's
 //! rain fix (GPL-3.0-or-later), based on KetcappDev's Larp Universal Rain Fix
 //! (MIT, <https://github.com/KetcappDev/Larp-Universal-Rain-Fix>).
+//! Rain/sky mismatch reported in skuza-oss/vodka#3258. The atmosphere field
+//! and precipitation tags follow the findings in #4407 and VODKA v0.9.0.
 //!
 //! Only the two records being blended can affect this update. Re-read both
 //! after every dynamic update, including the first one after a save load.
@@ -18,7 +20,7 @@ use jaxe_game::hooks::{Weather, WeatherGlobals};
 /// Executable BLAKE3 for the verified 1.0.2.1 layout.
 const IMAGE: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 
-const WEATHER_TYPE_COUNT: usize = 0x0AB4_5E80;
+pub(crate) const WEATHER_TYPE_COUNT: usize = 0x0AB4_5E80;
 const WEATHER_TYPES_PTR: usize = 0x0AB4_5EB8;
 const PREV_TYPE_IDX: usize = 0x0AB4_6190;
 const NEXT_TYPE_IDX: usize = 0x0AB4_6194;
@@ -28,6 +30,7 @@ const RAIN_FX_OVERRIDE: usize = 0x09E6_FFD0;
 
 /// A weather type's record.
 const TYPE_STRIDE: usize = 0x38;
+const TYPE_ATMOSPHERE: usize = 4;
 const TYPE_PRESET: usize = 0x28;
 const TYPE_KIND: usize = 0x30;
 const PRESET_RAIN: usize = 0x18;
@@ -53,6 +56,20 @@ fn rainy_base(kind: u32) -> Option<usize> {
         0x606D_FA69 => 10, // thunderlightning -> thunderstorm
         _ => return None,
     })
+}
+
+// JOAAT of w_mod_precip_{20,40,60,80,100}_{drizzle,rain,heavyrain}.
+// A shower can carry a much stronger precipitation modifier than its
+// fallback preset. Follow the audio strength without changing the storm type.
+fn precipitation_floor(tag: u32) -> Option<f32> {
+    match tag {
+        0xCCF4_59BC | 0x2F81_3006 | 0xF959_E7D1 => Some(0.2),
+        0x342D_C4B6 | 0xDAB7_C79C | 0xE45B_8E26 => Some(0.4),
+        0x2C20_7B4E | 0x7534_96AE | 0xF10E_1333 => Some(0.6),
+        0xCE5F_F86F | 0x341E_67D4 | 0x2574_1297 => Some(0.8),
+        0x2ADD_2736 | 0x2045_4440 | 0x60CE_51BB => Some(1.0),
+        _ => None,
+    }
 }
 
 fn sanitize_interp(interp: f32) -> f32 {
@@ -270,6 +287,8 @@ struct Patch {
     kind: u32,
     original: usize,
     replacement: usize,
+    // Only the two sunny modifiers that mask an otherwise wet sky.
+    clear_sky: Option<u32>,
 }
 
 impl Types {
@@ -321,6 +340,12 @@ impl Types {
         Some(self.slot(index)?.load(Ordering::Relaxed))
     }
 
+    fn atmosphere(&self, index: usize) -> Option<&AtomicU32> {
+        let record = self.record(index)?;
+        // SAFETY: the aligned u32 lies inside the checked writable record.
+        Some(unsafe { AtomicU32::from_ptr((record + TYPE_ATMOSPHERE) as *mut u32) })
+    }
+
     // Compute both changes before writing either. If the weather table is
     // partially constructed, retry on the next tick without a partial patch.
     fn sample(
@@ -335,22 +360,51 @@ impl Types {
         let Some(base) = rainy_base(kind) else {
             return Some((rain, None));
         };
-        let ours = old
-            .iter()
-            .flatten()
-            .find(|p| p.index == index && p.kind == kind && p.replacement == current);
-        if rain > 0.0 && ours.is_none() {
-            return Some((rain, None));
-        }
+        let ours = old.iter().flatten().find(|p| {
+            p.index == index
+                && p.kind == kind
+                && (p.replacement == current || p.original == current)
+        });
         let original = ours.map_or(current, |p| p.original);
-        let replacement = self.preset(base)?;
-        let amount = if replacement == current {
+        let own_rain = if original == current {
             rain
         } else {
-            preset_rain_with(replacement, cache)?
+            preset_rain_with(original, cache)?
         };
-        if amount <= 0.0 || (ours.is_some() && preset_rain_with(original, cache)? > 0.0) {
+        let (replacement, amount) = if own_rain > 0.0 {
+            (original, own_rain)
+        } else {
+            let wet = self.preset(base)?;
+            (wet, preset_rain_with(wet, cache)?)
+        };
+        if amount <= 0.0 {
             return None;
+        }
+        let mut clear_sky = None;
+        let mut amount = amount;
+        if index >= FIRST_CYCLE_TYPE {
+            let record = self.record(index)?;
+            // SAFETY: only the aligned modifier words preceding the preset pointer.
+            if let Some(floor) = (8..TYPE_PRESET)
+                .step_by(4)
+                .find_map(|offset| precipitation_floor(unsafe { word(record + offset) }))
+            {
+                amount = amount.max(floor);
+            }
+            // Leave all other atmosphere choices (including custom weather) intact.
+            let sky = self.atmosphere(index)?.load(Ordering::Relaxed);
+            clear_sky = match sky {
+                0 => ours.and_then(|p| p.clear_sky),
+                0x85F8_C434 | 0x11B4_94D3
+                    if self.atmosphere(base)?.load(Ordering::Relaxed) == 0 =>
+                {
+                    Some(sky)
+                }
+                _ => None,
+            };
+        }
+        if original == replacement && clear_sky.is_none() {
+            return Some((amount, None));
         }
         Some((
             amount,
@@ -359,6 +413,7 @@ impl Types {
                 kind,
                 original,
                 replacement,
+                clear_sky,
             }),
         ))
     }
@@ -398,15 +453,26 @@ impl Types {
         // a new game-owned preset or a pointer whose old allocation is gone.
         if self.kind(patch.index, cache) == Some(patch.kind)
             && let Some(slot) = self.slot(patch.index)
-            && slot.load(Ordering::Relaxed) == patch.replacement
-            && preset_rain_with(patch.original, cache).is_some()
         {
-            let _ = slot.compare_exchange(
-                patch.replacement,
-                patch.original,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            );
+            let current = slot.load(Ordering::Relaxed);
+            if current != patch.original && current != patch.replacement {
+                return;
+            }
+            if patch.original != patch.replacement
+                && preset_rain_with(patch.original, cache).is_some()
+            {
+                let _ = slot.compare_exchange(
+                    patch.replacement,
+                    patch.original,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
+            }
+            if let Some(original) = patch.clear_sky
+                && let Some(sky) = self.atmosphere(patch.index)
+            {
+                let _ = sky.compare_exchange(0, original, Ordering::Relaxed, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -506,12 +572,32 @@ impl State {
             {
                 // Roll back only slots we acquired or already owned. A game
                 // write that won this comparison must be left alone.
-                for &p in wanted[..i].iter().chain(&self.patches).flatten() {
+                for &p in wanted[..i].iter().flatten() {
+                    // This tick has only written presets so far.
+                    types.restore(
+                        Patch {
+                            clear_sky: None,
+                            ..p
+                        },
+                        &mut self.mapped_cache,
+                    );
+                }
+                for &p in self.patches.iter().flatten() {
                     types.restore(p, &mut self.mapped_cache);
                 }
                 self.patches = [None; 2];
                 self.release_fx(fx);
                 return;
+            }
+        }
+        // Only change skies after both presets have been acquired. Retry when
+        // the title reasserts the clear modifier while the wet blend continues.
+        for patch in wanted.iter().flatten() {
+            if let Some(clear) = patch.clear_sky
+                && let Some(sky) = types.atmosphere(patch.index)
+                && sky.load(Ordering::Relaxed) == clear
+            {
+                let _ = sky.compare_exchange(clear, 0, Ordering::Relaxed, Ordering::Relaxed);
             }
         }
         self.patches = wanted;
@@ -1019,6 +1105,81 @@ mod tests {
         assert_eq!(types.preset(17), Some(world.dry.as_ptr() as usize));
         world.wet[6].store(f32::NAN.to_bits(), Ordering::Relaxed);
         state.update(Some(types), Some(WET), &world.fx);
+        assert_eq!(world.intensity(), -1.0);
+    }
+
+    #[test]
+    fn wet_seasonal_type_releases_clear_sky_and_restores_it_with_the_preset() {
+        let world = World::new();
+        let types = world.init();
+        let mut state = State::default();
+        // The record holds a name followed by the atmosphere and other modifiers.
+        // Use the record itself to check what the title sees.
+        let record = types.record(17).unwrap();
+        let sky = unsafe { AtomicU32::from_ptr((record + 4) as *mut u32) };
+        let original = types.preset(17).unwrap();
+        for clear in [0x85F8_C434, 0x11B4_94D3] {
+            sky.store(clear, Ordering::Relaxed);
+            state.update(Some(types), Some(WET), &world.fx);
+            assert_eq!(types.preset(17), types.preset(8));
+            assert_eq!(sky.load(Ordering::Relaxed), 0);
+            // Some loads put back the preset alone before the next weather tick.
+            types.slot(17).unwrap().store(original, Ordering::Relaxed);
+            state.update(Some(types), Some(WET), &world.fx);
+            assert_eq!(types.preset(17), types.preset(8));
+            state.update(Some(types), None, &world.fx);
+            assert_eq!(types.preset(17), Some(original));
+            assert_eq!(sky.load(Ordering::Relaxed), clear);
+        }
+        state.update(Some(types), Some(WET), &world.fx);
+        sky.store(123, Ordering::Relaxed);
+        state.update(Some(types), Some(WET), &world.fx);
+        state.update(Some(types), Some(DRY), &world.fx);
+        assert_eq!(sky.load(Ordering::Relaxed), 123);
+        assert_eq!(types.preset(17), Some(original));
+    }
+
+    #[test]
+    fn wet_game_preset_keeps_its_data_and_gives_new_weather_the_sky() {
+        let world = World::new();
+        let types = world.init();
+        let sky = unsafe { AtomicU32::from_ptr((types.record(17).unwrap() + 4) as *mut u32) };
+        let slot = types.slot(17).unwrap();
+        let wet = world.wet.as_ptr() as usize;
+        slot.store(wet, Ordering::Relaxed);
+        sky.store(0x11B4_94D3, Ordering::Relaxed);
+        let mut state = State::default();
+        state.update(Some(types), Some(WET), &world.fx);
+        assert_eq!(sky.load(Ordering::Relaxed), 0);
+        assert_eq!(slot.load(Ordering::Relaxed), wet);
+        state.update(Some(types), None, &world.fx);
+        assert_eq!(sky.load(Ordering::Relaxed), 0x11B4_94D3);
+        state.update(Some(types), Some(WET), &world.fx);
+        slot.store(world.dry.as_ptr() as usize, Ordering::Relaxed);
+        state.update(Some(types), None, &world.fx);
+        assert_eq!(sky.load(Ordering::Relaxed), 0);
+        assert_eq!(slot.load(Ordering::Relaxed), world.dry.as_ptr() as usize);
+    }
+
+    #[test]
+    fn shower_strength_follows_precipitation_and_blends_with_dry_weather() {
+        let world = World::new();
+        let types = world.init();
+        world.kind.store(0xE726_79D5, Ordering::Relaxed);
+        world.wet[6].store(0.2f32.to_bits(), Ordering::Relaxed);
+        let mut state = State::default();
+        let modifier = unsafe { AtomicU32::from_ptr((types.record(17).unwrap() + 8) as *mut u32) };
+        let half = Blend {
+            prev: 0,
+            next: 17,
+            interp: 0.5,
+        };
+        state.update(Some(types), Some(half), &world.fx);
+        assert_eq!(world.intensity(), 0.1);
+        modifier.store(0x2045_4440, Ordering::Relaxed); // full rain
+        state.update(Some(types), Some(half), &world.fx);
+        assert_eq!(world.intensity(), 0.5);
+        state.update(Some(types), Some(DRY), &world.fx);
         assert_eq!(world.intensity(), -1.0);
     }
 

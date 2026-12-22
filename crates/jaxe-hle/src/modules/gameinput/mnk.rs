@@ -210,7 +210,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta {
         key: "LightRT",
         label: "Light RT (hold)",
-        about: "Hold for a half pull of the right trigger, for drilling safes and similar.",
+        about: "Hold for half throttle while driving or a half pull of the right trigger on foot.",
         default_text: "O",
     },
     ControlMeta {
@@ -228,13 +228,13 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta {
         key: "RTLess",
         label: "Light RT: softer",
-        about: "While Light RT is held, eases the right trigger off.",
+        about: "Ease off Light RT. While driving, tap for 2 percentage points less or hold for a gradual change.",
         default_text: "9",
     },
     ControlMeta {
         key: "RTMore",
         label: "Light RT: harder",
-        about: "While Light RT is held, pulls the right trigger further.",
+        about: "Increase Light RT. While driving, tap for 2 percentage points more or hold for a gradual change.",
         default_text: "0",
     },
     ControlMeta {
@@ -957,8 +957,7 @@ impl Bindings {
                 return 4;
             }
             match name {
-                "Handbrake" | "LightLT" | "LightRT" | "LTMore" | "LTLess" | "RTMore" | "RTLess"
-                | "FullRT" => 2,
+                "Handbrake" | "LightLT" | "LTMore" | "LTLess" | "FullRT" => 2,
                 "OnFootHold" | "Focus" => 1,
                 "Camera" | "Menu" | "View" | "DpadUp" | "DpadDown" | "DpadLeft" | "DpadRight" => 7,
                 _ => 3,
@@ -2116,6 +2115,18 @@ mod tests {
         assert!(b.keys_for("LTLess").is_empty());
         assert_eq!(b.keys_for("LightLT"), [b'U']);
         assert_eq!(b.keys_for("RB"), [b'O']);
+    }
+
+    #[test]
+    fn shared_driver_keys_warn_about_overlapping_throttle_bindings() {
+        let mut b = Bindings::default();
+        assert!(b.set_keys_for("OnFootHold", vec![b'O']));
+        let conflicts = b.conflicts("LightRT");
+        assert!(
+            conflicts
+                .iter()
+                .any(|&(_, i)| CONTROLS[i].key == "OnFootHold")
+        );
     }
 
     #[test]

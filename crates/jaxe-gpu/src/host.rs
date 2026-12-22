@@ -1758,17 +1758,23 @@ pub(crate) fn shown_after_let_go(texture: &ID3D12Resource, slot: u32, by: &str) 
 /// Drops `object` once every submission running now has finished: at once
 /// if none is.
 pub(crate) fn retire<T: 'static>(object: T) {
+    drop(retire_or_return(object));
+}
+
+/// Queue a resource still in use, or return it for the caller to drop
+/// after releasing its lock. Check the submission here, at replacement.
+pub(crate) fn retire_or_return<T: 'static>(object: T) -> Option<T> {
     let started = STARTED.load(Ordering::Acquire);
     if started <= FINISHED.load(Ordering::Acquire) {
         RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
-        drop(object);
-        return;
+        return Some(object);
     }
     RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
     RETIRED
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push((started, Retired(Box::new(object))));
+    None
 }
 
 /// Drops a whole `Vec` of objects once active submissions finish (1 lock + 1 box instead of N).
@@ -3147,8 +3153,12 @@ fn create() -> windows::core::Result<Host> {
         let bytes = desc.as_ref().map_or(0, |d| d.DedicatedVideoMemory as u64);
         crate::cardmem::auto::init(bytes, discrete_device(&device));
         let rx_name = desc.map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
+        jaxe_shader::emit::set_host_rdna3(device_id, &rx_name);
         let rx6000 = crate::cardmem::rx6000::init(&rx_name, is_amd);
-        jaxe_shader::emit::set_host_rx6000(is_amd && crate::cardmem::rx6000::matches_card(&rx_name));
+        jaxe_shader::emit::set_host_rx6000(
+            crate::rt::navi2x(vendor, device_id)
+                || (is_amd && crate::cardmem::rx6000::matches_card(&rx_name)),
+        );
         tracing::info!(
             radeon = is_amd,
             "descriptor guard: per-heap synchronization and null fallback enabled"
@@ -15373,6 +15383,7 @@ impl HostList {
             && !repeat.worked
             && self.hudless() == 0
             && self.dirty.load(Ordering::Relaxed) == 0
+            && !self.zones.has_timestamps()
     }
 
     /// Whether nothing recorded since the list was opened does any work:
@@ -19990,7 +20001,8 @@ impl Host {
             let enabled = !cfg!(feature = "diagnostics")
                 && !dred_on()
                 && !crate::pix::capturing()
-                && !crate::cardzones::on()
+                && !jaxe_tracy::ON
+                && !crate::cardzones::times()
                 && match std::env::var("JAXE_SKIP_EMPTY_LISTS").as_deref() {
                     Ok("0") => false,
                     Ok("1") => true,
@@ -20844,6 +20856,18 @@ mod empty_list_tests {
         host.execute(&[&list]);
         assert!(HOST_ECL_CALLS.load(Ordering::Relaxed) > calls);
 
+        // The first frame is sampled. A timestamp is real GPU work even on an
+        // otherwise empty list and must survive until the query is read back.
+        if crate::cardzones::on() {
+            list.reset();
+            crate::cardzones::own(&list, "empty list timing test");
+            list.close_title();
+            assert!(!list.can_skip_empty(plain, false));
+            host.execute(&[&list]);
+            list.reset();
+            list.close_title();
+            assert!(list.can_skip_empty(plain, false));
+        }
         list.reset();
         list.mark_hudless(1);
         list.close_title();
@@ -20857,6 +20881,27 @@ mod empty_list_tests {
 #[cfg(test)]
 mod in_flight_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "run alone, advances the process submission counters"]
+    fn replacing_a_resource_waits_for_the_last_active_submission() {
+        use std::sync::mpsc::{self, TryRecvError};
+
+        assert_eq!(started(), finished());
+        let (owner, destroyed) = mpsc::channel::<()>();
+        let flight = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+        assert!(retire_or_return(owner).is_none());
+        bury(flight - 1);
+        assert_eq!(destroyed.try_recv(), Err(TryRecvError::Empty));
+
+        FINISHED.store(flight, Ordering::Release);
+        bury(flight);
+        assert_eq!(
+            destroyed.recv_timeout(std::time::Duration::from_secs(2)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        assert_eq!(retire_or_return(7), Some(7));
+    }
 
     fn flight(queue: usize, fence: u64) -> Late {
         Late::Run(Flight {

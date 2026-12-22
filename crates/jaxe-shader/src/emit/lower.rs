@@ -402,8 +402,7 @@ pub(super) fn lower_for_binding(parts: &Parts, relay_b: bool) -> Result<Lowered,
         if !bad.is_empty() || !ask.is_empty() || !together.is_empty() || !wavewise.is_empty() {
             REUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        let mut lower = Lower::new(parts, &inputs, &bad, &ask, &together, &wavewise);
-        lower.relay_b = relay_b;
+        let lower = Lower::new(parts, &inputs, &bad, &ask, &together, &wavewise, relay_b);
         match lower.run() {
             Ok(l) => return Ok(l),
             Err(Stop::Retry(v, why)) => {
@@ -3605,6 +3604,7 @@ impl<'a> Lower<'a> {
         ask: &'a HashSet<usize>,
         together: &'a HashSet<usize>,
         wavewise: &'a HashSet<usize>,
+        relay_b: bool,
     ) -> Self {
         let p = x.p;
         let phi_at = &inputs.phi_at;
@@ -3917,9 +3917,12 @@ impl<'a> Lower<'a> {
                     alloc_region.insert(b);
                 }
             }
+            // RET-B writes fixed 128-lane packets to a buffer. Only native mesh outputs
+            // need the exact-count analysis that reserves LDS and marks export blocks.
             // `JAXE_MESH_COUNTS=exact`: the first block after the request that every thread
             // passes once, with a barrier ahead of every export the request does not dominate.
-            if mesh_counts_exact()
+            if !relay_b
+                && mesh_counts_exact()
                 && let [a] = alloc[..]
                 && s.lds_dwords + 2 <= MESH_GROUP_DWORDS
                 && let Some((all, once)) = every_thread_blocks(x.st).zip(once_per_thread(x.st))
@@ -4085,7 +4088,7 @@ impl<'a> Lower<'a> {
             halves,
             wave_base: None,
             flat: None,
-            relay_b: false,
+            relay_b,
             relay: None,
             no_barrier,
             mesh_counts,

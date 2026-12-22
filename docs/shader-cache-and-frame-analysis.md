@@ -18,15 +18,25 @@ A zero means no work counted on that path. The BC7 counters distinguish format, 
 
 The translation key combines the wire-format version with translator source identities, host limits, wave mode, diagnostics, effective options, per-program rules, variant and original container. The source snapshot under `crates/jaxe-shader/key-sources/37b9d61` lets unchanged programs reuse unsealed translations from main. A second lookup reconstructs the #466 key for the exact revision where a test added a switch name to `lib.rs`. Both lookups use the current per-program rules, including the road and probe passes. A migration requires a successful decode and byte-for-byte re-encode. New records have an integrity digest bound to the cache key. Unknown translator edits still invalidate entries. Bump the format identity before incompatible encoding changes and reconsider the legacy reader at that point.
 
-A new snapshot becomes readable on the next launch. Newer loose entries remain available between snapshots. A damaged pack falls back to loose entries. With the game closed, run `jaxe pack-shaders` to rebuild from checksummed entries. Successful offline precompilation with queued jobs also attempts a rebuild. Cleanup of a translation cache should include the snapshot.
+Play and **Compile Shaders** build the first snapshot from the translations they read. It becomes readable on the next launch. Precompilation leaves an existing snapshot in place and saves new or repaired translations as individual files. Jaxe also reads these files if the snapshot is damaged.
+
+With the game closed, run `jaxe pack-shaders` to rebuild the snapshot from checksummed entries. Only this command scans the full translation cache. Cleanup of a translation cache should include the snapshot.
 
 For a deeper audit, set `JAXE_SHADER_AUDIT=1` for one run of `jaxe precompile`. It retranslates cache hits and compares encoded program bytes and interfaces. A comparison with no hits fails. This diagnostic intentionally adds work.
 
-For a cross-build comparison of emitted DXIL, give each executable its matching replacement files. Use the same translation settings in both builds. Set the expected count from the reference corpus. The script compares emitted filenames and exact bytes. Programs that neither build emits are outside the comparison.
+For a cross-build comparison of emitted DXIL, give each executable its matching replacement files. Use the same translation settings in both builds. Set the expected count from the reference corpus. Both builds must report per-input coverage and container totals. The script compares input identities and counts, emitted filenames and exact bytes. Supply `--inventory` with an independent list of DXIL filenames to detect expected outputs missing from both builds.
 
 ```powershell
 python -B tools/shader_corpus.py $oldEngine $newEngine $shaderArchive --output $privateReport --expected 25692
 ```
+
+## Shader preparation in Play
+
+The menu wait and the later world-loading wait each honor `JAXE_HOLD_MAX_S` (120 seconds by default). Normal Play also releases either wait after 60 seconds without a completed pipeline or translation. Work continues on the same queue. A first draw or dispatch can still wait for a required pipeline. Neither limit interrupts a driver call. Benchmarks and `JAXE_STRICT_SHADERS=1` keep waiting for the queue to drain.
+
+During the opening four seconds the game can submit several batches. Play checks for a quiet queue between batches. Once that opening window has passed, 250 ms with no new jobs is enough to confirm completion. With lazy compute enabled, an unused compute pipeline skipped by the preload filter can translate its shader at first use. Eager preparation and standalone compilation keep their existing coverage.
+
+If a loose cache write fails, the renderer still uses the successful translation. Check free space and folder permissions if the warning repeats across launches. Play keeps a structurally damaged snapshot beside the cache as a `.damaged` file and builds a new one as shaders load. The replacement becomes readable on restart. A busy snapshot falls back to loose entries.
 
 ## Replacement shader packs
 

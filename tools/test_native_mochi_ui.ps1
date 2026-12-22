@@ -8,7 +8,7 @@ try {
     foreach ($sub in 'logs','mods','bin\scripts','jaxe\cache') { [void][IO.Directory]::CreateDirectory("$fixture\$sub") }
     [IO.File]::WriteAllText("$fixture\jaxe.ini", "SmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nLanguage=English")
     # Trim before Show(), skip desktop integration, and let failures reach the test.
-    $source = [IO.File]::ReadAllText("$PSScriptRoot\..\release\jaxe.ps1")
+    $source = & "$PSScriptRoot\Export-Launcher.ps1"
     $source = $source.Substring(0, $source.IndexOf('$script:uiWin.Show()'))
     $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
     $source = $source.Remove($handler, $source.IndexOf('$script:ready = $true', $handler) - $handler)
@@ -24,6 +24,7 @@ try {
     function Show-AmdNrDownloadDialog { throw 'Unexpected download dialog' }
 
     foreach ($lang in $LangShow.Keys) {
+        Initialize-LauncherLanguage $lang
         $s.Language = $lang
         foreach ($key in 'nr.native','nr.nativePreset','page.Neural.sub','help.AmdNrQuickNr') {
             Assert-Ui ($script:i18n[$lang][$key] -and (T $key) -eq $script:i18n[$lang][$key]) "Missing $key in $lang"

@@ -4,7 +4,7 @@ Two switches default to on for RDNA 4 adapters and off elsewhere. Set them in th
 
 | Switch | Work avoided | Conditions |
 | --- | --- | --- |
-| `JAXE_SKIP_EMPTY_LISTS` | Submitting a closed title command list with no work | Keeps internal lists, barriers, waits, repeats, deferred work, HUD copies and value writes. Disabled during DRED, PIX GPU capture, GPU timing, Tracy and diagnostics builds. The allocator debug line reports empty lists skipped per frame. |
+| `JAXE_SKIP_EMPTY_LISTS` | Submitting a closed title command list with no work | Keeps internal lists, barriers, waits, repeats, deferred work, HUD copies and value writes. Default sampled GPU timing retains lists with recorded timestamps. Full GPU timing, DRED, PIX GPU capture, Tracy and diagnostics builds disable skipping. The allocator debug line reports empty lists skipped per frame. |
 | `JAXE_FSR_BATCH_BARRIERS` | Separate barrier groups for independent FSR textures | Uses the same title layout tracking in both directions. Repeated resources, moved depth twins, pooled aliases and unrecognized states retain individual transitions. |
 
 Other changes apply across adapters. Ray tracing reads whole descriptors, retains shared buffers once and reuses table uploads within a batch while the live snapshot is identical. The mip cache keeps up to 128 successful placements per calling thread and compares the full description, subresource and offset. The decoded storage cache reserves a pending key before copying bytes for its writer. Each destination still receives its own data.

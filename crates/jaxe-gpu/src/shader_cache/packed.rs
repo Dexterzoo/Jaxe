@@ -1,7 +1,7 @@
 //! Immutable, replaceable snapshot. New and repaired entries stay loose until repacked.
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
 use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::path::Path;
 use windows_sys::Win32::Foundation::CloseHandle;
@@ -22,18 +22,57 @@ struct Writer {
 static WRITER: std::sync::OnceLock<std::sync::Mutex<Option<Writer>>> = std::sync::OnceLock::new();
 
 pub(super) fn start(dir: &Path) {
-    if std::fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    let path = dir.join(NAME);
-    if let Ok(mut file) = File::create_new(path)
-        && file.write_all(HEADER).is_ok()
-    {
+    if let Ok(file) = start_file(dir) {
         let _ = WRITER.set(std::sync::Mutex::new(Some(Writer {
             file,
             seen: Default::default(),
         })));
     }
+}
+
+fn start_file(dir: &Path) -> std::io::Result<File> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(NAME);
+    let mut file = match File::create_new(&path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            // A failed open can also mean another process is building the pack.
+            // Exclude readers and writers and recheck the file before moving it.
+            let mut old = OpenOptions::new()
+                .read(true)
+                .append(true)
+                .share_mode(FILE_SHARE_DELETE)
+                .open(&path)?;
+            let len = old.metadata()?.len();
+            if len == HEADER.len() as u64 {
+                // A previous launch may have exited before translating anything.
+                let mut header = [0; HEADER.len()];
+                old.read_exact(&mut header)?;
+                if header == HEADER {
+                    return Ok(old);
+                }
+            } else if len > HEADER.len() as u64 {
+                let Some(mut pack) = Pack::map(old.try_clone()?) else {
+                    return Err(e);
+                };
+                if pack.index().is_some() {
+                    return Err(e);
+                }
+            }
+            // Keep the original for recovery. Never truncate a linked file or
+            // replace a good snapshot after a transient sharing/mapping error.
+            let backup = dir.join(format!("{NAME}.{}.damaged", std::process::id()));
+            if backup.try_exists()? {
+                return Err(e);
+            }
+            std::fs::rename(&path, backup)?;
+            tracing::warn!("shader cache: rebuilding an incomplete snapshot as shaders load");
+            File::create_new(&path)?
+        }
+        Err(e) => return Err(e),
+    };
+    file.write_all(HEADER)?;
+    Ok(file)
 }
 
 pub(super) fn remember(key: &Key, bytes: &[u8]) {
@@ -84,6 +123,12 @@ impl Pack {
             .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
             .open(dir.join(NAME))
             .ok()?;
+        let mut pack = Self::map(file)?;
+        pack.index()?;
+        Some(pack)
+    }
+
+    fn map(file: File) -> Option<Self> {
         let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
         if len < HEADER.len() || len > isize::MAX as usize {
             return None;
@@ -108,32 +153,34 @@ impl Pack {
         if view.Value.is_null() {
             return None;
         }
-        let mut pack = Self {
+        Some(Self {
             view,
             _file: file,
             len,
             entries: HashMap::new(),
-        };
-        if !pack.bytes().starts_with(HEADER) {
+        })
+    }
+
+    fn index(&mut self) -> Option<()> {
+        if self.len == HEADER.len() || !self.bytes().starts_with(HEADER) {
             return None;
         }
         let mut pos = HEADER.len();
-        while pos < len {
-            let key: Key = pack.bytes().get(pos..pos + 32)?.try_into().ok()?;
+        while pos < self.len {
+            let key: Key = self.bytes().get(pos..pos + 32)?.try_into().ok()?;
             let n =
-                u32::from_le_bytes(pack.bytes().get(pos + 32..pos + 36)?.try_into().ok()?) as usize;
+                u32::from_le_bytes(self.bytes().get(pos + 32..pos + 36)?.try_into().ok()?) as usize;
             pos += 36;
-            if n > MAX
-                || n < 36
-                || pos + n > len
-                || pack.entries.len() >= 500_000
-                || pack.entries.insert(key, pos..pos + n).is_some()
+            if !(36..=MAX).contains(&n)
+                || pos + n > self.len
+                || self.entries.len() >= 500_000
+                || self.entries.insert(key, pos..pos + n).is_some()
             {
                 return None;
             }
             pos += n;
         }
-        Some(pack)
+        Some(())
     }
     pub(super) fn get(&self, key: &Key) -> Option<&[u8]> {
         self.bytes().get(self.entries.get(key)?.clone())
@@ -247,8 +294,23 @@ fn mapped_snapshot_round_trips_and_rejects_truncation() {
     assert_eq!(combined.get(key.as_bytes()).unwrap(), read);
     assert!(combined.get(other.as_bytes()).is_some());
     drop(combined);
+    std::fs::write(dir.join(NAME), HEADER).unwrap();
+    assert!(Pack::open(&dir).is_none());
+    drop(start_file(&dir).unwrap());
+    assert_eq!(std::fs::read(dir.join(NAME)).unwrap(), HEADER);
     std::fs::write(dir.join(NAME), b"JAXEPK01broken").unwrap();
     assert!(Pack::open(&dir).is_none());
+    let mut writer = start_file(&dir).unwrap();
+    writer.write_all(key.as_bytes()).unwrap();
+    writer.write_all(&(data.len() as u32).to_le_bytes()).unwrap();
+    writer.write_all(&data).unwrap();
+    // Neither a live writer nor a valid snapshot may be displaced.
+    assert!(start_file(&dir).is_err());
+    drop(writer);
+    assert!(start_file(&dir).is_err());
+    let recovered = Pack::open(&dir).unwrap();
+    assert_eq!(recovered.get(key.as_bytes()).unwrap(), data);
+    drop(recovered);
     drop(pack);
     std::fs::remove_dir_all(dir).unwrap();
 }

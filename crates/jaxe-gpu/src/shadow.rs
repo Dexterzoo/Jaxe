@@ -1688,7 +1688,7 @@ pub(crate) fn owned_in(from: u64, to: u64) -> Vec<(u64, u64, bool)> {
         }
     }
     for s in LOOSE
-        .lock()
+        .read()
         .unwrap_or_else(|e| e.into_inner())
         .range((from, 0)..(to, 0))
     {

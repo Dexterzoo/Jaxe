@@ -20,6 +20,19 @@ counters. No KV, R2 or paid feature is used.
 
 The numbers are the `[vars]` of `wrangler.toml`.
 
+## Reading a crash report
+
+**Run** shows the package release recorded at launch and the resolved profile. **Session** gives the mode
+and UTC start time when available. **Engine** shows the first 12 hex digits of the executable's SHA-256.
+Use the full hash in the paired settings file to check the binary, especially for alternate engines.
+**Launcher** identifies a different uploader version. Older launchers send only their own version, so
+the relay marks their run version unknown. Feedback still describes the current launcher.
+
+Updated launchers send the run release (or `unknown`) in `version`. The optional `launcher_version`,
+`engine_sha256`, `run_mode` and `started_utc` fields can be rolled out independently of the Worker.
+The launcher groups matching failures by build and GPU removals by card as well. If a signature
+is missing, the Worker groups the summary by the supplied version, engine hash and GPU.
+
 ## Deploy
 
 Needs Node.js and a Cloudflare account (free).
