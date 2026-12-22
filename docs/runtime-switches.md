@@ -365,6 +365,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_PAD_SECONDS` | [playstation.rs](../crates/jaxe-hle/src/modules/gameinput/playstation.rs) |
 | `JAXE_PARALLEL_SUBMIT` | [sendprep.rs](../crates/jaxe-gpu/src/host/sendprep.rs), [queue.rs](../crates/jaxe-gpu/src/queue.rs), [submitahead.rs](../crates/jaxe-gpu/src/submitahead.rs) |
 | `JAXE_PAUSE_FPS` | [frame.rs](../crates/jaxe-gpu/src/frame.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_PED_SKINNING_FIX` | [by_hash.rs](../crates/jaxe-shader/src/emit/by_hash.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [ped_skinning.rs](../crates/jaxe-shader/tests/ped_skinning.rs) |
 | `JAXE_PERF_CORNER` | [overlay.rs](../crates/jaxe-gpu/src/overlay.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_PERF_KEY` | [gameinput.rs](../crates/jaxe-hle/src/modules/gameinput.rs) |
 | `JAXE_PERF_LOG` | [hitches.rs](../crates/jaxe-gpu/src/host/hitches.rs), [perflog.rs](../crates/jaxe-gpu/src/perflog.rs), [gameinput.rs](../crates/jaxe-hle/src/modules/gameinput.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -432,7 +433,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_REFRESH_PAGES` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs) |
 | `JAXE_RELAUNCHED_FROM` | [lifecycle.rs](../crates/jaxe-hle/src/modules/lifecycle.rs) |
 | `JAXE_RELEASE` | [perf.rs](../crates/jaxe-gpu/src/overlay/perf.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_REPEATED_TESTS` | [lower.rs](../crates/jaxe-shader/src/emit/lower.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
+| `JAXE_REPEATED_TESTS` | [lower.rs](../crates/jaxe-shader/src/emit/lower.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [ped_skinning.rs](../crates/jaxe-shader/tests/ped_skinning.rs) |
 | `JAXE_REPLAY_SCENE` | [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_REPORT_URL` | [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RESET_AT_S` | [menu.rs](../crates/jaxe-hle/src/settings/menu.rs) |
@@ -465,7 +466,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_SHADER_MIGRATE` | [shader_cache.rs](../crates/jaxe-gpu/src/shader_cache.rs) |
 | `JAXE_SHADER_NAMES` | [cardzones.rs](../crates/jaxe-gpu/src/cardzones.rs) |
 | `JAXE_SHADER_NONUNIFORM_HELPER` | [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
-| `JAXE_SHADER_OPT` | [host.rs](../crates/jaxe-gpu/src/host.rs), [minmax_watch.rs](../crates/jaxe-gpu/src/minmax_watch.rs), [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [amd_lod.rs](../crates/jaxe-shader/tests/amd_lod.rs), [probe.rs](../crates/jaxe-shader/tests/probe.rs), [road.rs](../crates/jaxe-shader/tests/road.rs), [tinted_glass.rs](../crates/jaxe-shader/tests/tinted_glass.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_SHADER_OPT` | [host.rs](../crates/jaxe-gpu/src/host.rs), [minmax_watch.rs](../crates/jaxe-gpu/src/minmax_watch.rs), [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [amd_lod.rs](../crates/jaxe-shader/tests/amd_lod.rs), [ped_skinning.rs](../crates/jaxe-shader/tests/ped_skinning.rs), [probe.rs](../crates/jaxe-shader/tests/probe.rs), [road.rs](../crates/jaxe-shader/tests/road.rs), [tinted_glass.rs](../crates/jaxe-shader/tests/tinted_glass.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_SHADER_REPLACE` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_SHADER_SAVE` | [pipeline.rs](../crates/jaxe-gpu/src/pipeline.rs) |
 | `JAXE_SHADE_DENOISE` | [build.rs](../apps/jaxe/build.rs) |
@@ -524,6 +525,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_TEST_LOD_CHILD` | [amd_lod.rs](../crates/jaxe-shader/tests/amd_lod.rs) |
 | `JAXE_TEST_MARK_CHILD` | [gameinput.rs](../crates/jaxe-hle/src/modules/gameinput.rs) |
 | `JAXE_TEST_NR_DIR` | [nr.rs](../crates/jaxe-gpu/src/nr.rs) |
+| `JAXE_TEST_PED_SKINNING_PROFILE` | [ped_skinning.rs](../crates/jaxe-shader/tests/ped_skinning.rs) |
 | `JAXE_TEST_PROBE_CHILD` | [probe.rs](../crates/jaxe-shader/tests/probe.rs) |
 | `JAXE_TEST_RANKED_QUEUE` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs) |
 | `JAXE_TEST_RAYMARCH_CHILD` | [menu.rs](../crates/jaxe-hle/src/settings/menu.rs) |
@@ -535,7 +537,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_TEST_RX6000_HIT` | [shader_cache.rs](../crates/jaxe-gpu/src/shader_cache.rs) |
 | `JAXE_TEST_RX6000_PIXEL` | [shader_cache.rs](../crates/jaxe-gpu/src/shader_cache.rs) |
 | `JAXE_TEST_RX6700XT` | [rx6000.rs](../crates/jaxe-gpu/src/cardmem/rx6000.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_TEST_SHADER_CACHE` | [amd_lod.rs](../crates/jaxe-shader/tests/amd_lod.rs), [mesh_outputs.rs](../crates/jaxe-shader/tests/mesh_outputs.rs), [rdna2_heap.rs](../crates/jaxe-shader/tests/rdna2_heap.rs), [rx6000_live.rs](../crates/jaxe-shader/tests/rx6000_live.rs), [tinted_glass.rs](../crates/jaxe-shader/tests/tinted_glass.rs) |
+| `JAXE_TEST_SHADER_CACHE` | [amd_lod.rs](../crates/jaxe-shader/tests/amd_lod.rs), [mesh_outputs.rs](../crates/jaxe-shader/tests/mesh_outputs.rs), [ped_skinning.rs](../crates/jaxe-shader/tests/ped_skinning.rs), [rdna2_heap.rs](../crates/jaxe-shader/tests/rdna2_heap.rs), [rx6000_live.rs](../crates/jaxe-shader/tests/rx6000_live.rs), [tinted_glass.rs](../crates/jaxe-shader/tests/tinted_glass.rs) |
 | `JAXE_TEST_SHADER_PACK` | [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs) |
 | `JAXE_TEST_SPIKE_ATTRIBUTION` | [hitches.rs](../crates/jaxe-gpu/src/host/hitches.rs) |
 | `JAXE_TEST_STREAM_BURSTS` | [stage.rs](../crates/jaxe-gpu/src/descriptor/stage.rs) |

@@ -45,7 +45,7 @@ const KEPT: &[Kept] = &[
     // rules_for. Ordinary translations retain the v2026.12.20.1 fingerprint.
     Kept {
         path: "emit/bitcode/opt.rs",
-        ours: 0x4b2d523147add948,
+        ours: 0x7503872b22a8c7eb,
         upstream: include_str!("../key-sources/v2026.12.20.1/emit/bitcode/opt.rs.txt"),
         upstream_fnv: 0x04338ce8b84ce098,
     },
@@ -77,7 +77,7 @@ const KEPT: &[Kept] = &[
     },
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0x9c12d0dd33c43e3f,
+        ours: 0x961510d99ec42ad8,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
@@ -85,13 +85,13 @@ const KEPT: &[Kept] = &[
     // lib.rs adds per-program switches to the test allowlist.
     Kept {
         path: "lib.rs",
-        ours: 0x5979fc669f53a83d,
+        ours: 0xbd51dc01fa9e7345,
         upstream: include_str!("../key-sources/v2026.12.22.3/lib.rs.txt"),
         upstream_fnv: 0xab11cfb7d02ff7f9,
     },
     Kept {
         path: "emit/mod.rs",
-        ours: 0x2f413fad20edb75c,
+        ours: 0xc6ecc6422c637938,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
         upstream_fnv: 0xdfe8dedf6d1e83a7,
     },
@@ -204,6 +204,7 @@ mod every_translator_file {
         }
         // The road pass is included directly in the road program's rules_for hash.
         let tables = |f: &str| f.starts_with("emit/by_hash/") || f.starts_with("emit/sites/")
+            || f == "emit/bitcode/opt/ped_search.rs"
             || f == "emit/bitcode/opt/road.rs";
         let missing: Vec<_> = files
             .iter()

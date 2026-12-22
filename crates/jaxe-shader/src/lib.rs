@@ -177,6 +177,7 @@ mod switches_tests {
         "JAXE_HEAT_HAZE",
         "JAXE_LENS_GHOSTS",
         "JAXE_MASKED_GLARE",
+        "JAXE_PED_SKINNING_FIX",
         "JAXE_PROBE_OPT",
         "JAXE_REFLECTION_RULES",
         "JAXE_ROAD_GRADIENTS",

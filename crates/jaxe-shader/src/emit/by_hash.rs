@@ -355,6 +355,107 @@ pub(super) fn enter_hash(hash: u64) -> EnteredHash {
     EnteredHash(HASH.replace(hash))
 }
 
+// The AMD driver miscompile was reproduced on RDNA 3 and 3.5. Use the
+// selected adapter, not the launcher profile or byte-offset support.
+static RDNA3: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn affected_skinning_model(device: u32, name: &str) -> bool {
+    // Navi 31-33, including the 7600M XT in the older 73xx range.
+    match device {
+        0x744c | 0x747e | 0x73f0 | 0x7480 | 0x7483 | 0x7499 | 0x749f => return true,
+        0x7550 | 0x7590 => return false,
+        _ => {}
+    }
+    let name = name.to_ascii_uppercase();
+    let Some((_, model)) = name.split_once("RADEON") else {
+        return false;
+    };
+    let model = model
+        .trim_start()
+        .strip_prefix("(TM)")
+        .unwrap_or(model.trim_start())
+        .trim_start();
+    let rx = model.starts_with("RX");
+    let model = model
+        .strip_prefix("RX")
+        .map(str::trim_start)
+        .unwrap_or(model);
+    let Some(number) = model.split_ascii_whitespace().next() else {
+        return false;
+    };
+    // RX 7xxx, Phoenix mobile graphics and the RDNA 3.5 models in
+    // Get-GpuGeneration. Match whole model numbers, never driver strings.
+    let digits = number.bytes().take_while(u8::is_ascii_digit).count();
+    match (&number[..digits], &number[digits..]) {
+        ("740" | "760" | "780", "M") => true,
+        (id, "M") if id.len() == 3 && id.starts_with('8') && id.ends_with('0') => true,
+        (id, "S") if id.len() == 4 && id.starts_with('8') && id.ends_with('0') => true,
+        (id, "" | "M" | "S") if rx && id.len() == 4 && id.starts_with('7') => true,
+        _ => false,
+    }
+}
+
+/// Set the model default once the host has selected the adapter. The
+/// program, vendor and platform checks also apply to explicit opt-ins.
+pub fn set_host_rdna3(device: u32, name: &str) {
+    RDNA3.store(
+        affected_skinning_model(device, name),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// The earlier optimizer has its own search handling.
+pub(super) fn ped_skinning(hash: u64, passes: impl FnOnce() -> u32) -> bool {
+    use super::bitcode::opt::{FACTS, NEW};
+    static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    if hash != 0xdd24_ff46_af3a_e6ee
+        || passes() & (NEW | FACTS) != (NEW | FACTS)
+        || !super::live_quads_host()
+        || !super::lower::host_is_amd()
+        || super::RX6000.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return false;
+    }
+    OVERRIDE
+        .get_or_init(|| {
+            match std::env::var("JAXE_PED_SKINNING_FIX")
+                .as_deref()
+                .map(str::trim)
+            {
+                Ok("0") => Some(false),
+                Ok("1") => Some(true),
+                _ => None,
+            }
+        })
+        .unwrap_or_else(|| RDNA3.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+#[test]
+fn skinning_defaults_follow_the_affected_radeon_models() {
+    for device in [0x744c, 0x747e, 0x73f0, 0x7480, 0x7483, 0x7499, 0x749f] {
+        assert!(affected_skinning_model(device, ""));
+    }
+    for model in [
+        "AMD Radeon RX 7900 XTX",
+        "AMD Radeon(TM) 780M Graphics",
+        "Radeon 890M",
+        "AMD Radeon 8060S",
+    ] {
+        assert!(affected_skinning_model(0, model), "{model}");
+    }
+    for model in [
+        "",
+        "Radeon RX 6750 XT",
+        "AMD Radeon RX 9070 XT",
+        "AMD Radeon 680M",
+        "AMD Radeon Graphics",
+        "Radeon HD 7700 Series",
+    ] {
+        assert!(!affected_skinning_model(0, model), "{model}");
+    }
+    assert!(!affected_skinning_model(0x7550, "Radeon RX 7900 XT"));
+}
+
 /// The hash of the program being emitted on this thread; 0 outside [`enter_hash`].
 pub(super) fn current_hash() -> u64 {
     HASH.get()
@@ -773,6 +874,11 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
             f.bool(optics.jitter);
             f.bool(optics.bloom);
         }
+        any = true;
+    }
+    if ped_skinning(h, super::shader_opt) {
+        f.0.update(b"ped-skinning-count-v1");
+        f.0.update(include_bytes!("bitcode/opt/ped_search.rs"));
         any = true;
     }
     if idle_lds_reads_of(h) {
