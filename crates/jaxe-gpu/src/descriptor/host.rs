@@ -55,6 +55,7 @@ pub(crate) struct HostHeap {
     /// Where the search for free dynamic slots starts, and which are taken
     /// (by lists not yet reset).
     next: Mutex<Slots>,
+    ranges: Option<Box<worker_ranges::Ranges>>,
     /// How many dynamic slots are free (changed under `next`'s lock): with
     /// fewer than a taker needs, the search is not made.
     free: std::sync::atomic::AtomicU32,
@@ -633,6 +634,9 @@ impl HostHeap {
             // `HostHeap::heap_view`; with the loop report its second is
             // the report's, `crate::loopreport`.)
             next: Mutex::new(Slots::new(dynamic, fixed)),
+            ranges: (crate::stream_work::descriptor_ranges()
+                && dynamic.saturating_sub(fixed) >= 4096)
+                .then(|| Box::new(worker_ranges::Ranges::default())),
             free: std::sync::atomic::AtomicU32::new(dynamic.saturating_sub(fixed)),
             too_long: std::sync::atomic::AtomicU32::new(u32::MAX),
             strides_held: if strides.is_some() && crate::perf_flags::opt_view_mirror() {
@@ -1129,6 +1133,19 @@ impl HostHeap {
         let started = std::time::Instant::now();
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::DynamicAsked, 1);
+        if let Some(ranges) = &self.ranges {
+            let at = ranges.take(&self.next, &self.free, &self.too_long, n);
+            #[cfg(feature = "diagnostics")]
+            {
+                use crate::copystat::{C, add};
+                if at.is_none() {
+                    add(C::DynamicRefused, 1);
+                }
+                add(C::DynamicNs, started.elapsed().as_nanos() as u64);
+                drawstat::free_left(self.free.load(std::sync::atomic::Ordering::Relaxed));
+            }
+            return at.map(|i| self.dynamic_base + i);
+        }
         let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
         let enough = self.free.load(std::sync::atomic::Ordering::Relaxed) >= n
             && n < self.too_long.load(std::sync::atomic::Ordering::Relaxed);
@@ -4344,4 +4361,173 @@ pub(super) fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
             .CreateShaderResourceView(None::<&ID3D12Resource>, Some(&desc), at)
     };
     crate::shows::wrote(at, None, "null");
+}
+
+// Recording threads borrow short ranges from this heap. The existing list
+// owns every issued descriptor until retirement. Only unused tails can be
+// returned immediately. Keeping tails on the heap also handles worker exit.
+mod worker_ranges {
+    use super::{Mutex, Slots};
+    use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+
+    const WIDTH: u32 = 64;
+    const LANES: usize = 32;
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    thread_local! {
+        static LANE: usize = NEXT.fetch_add(1, Relaxed) % LANES;
+    }
+
+    #[derive(Default)]
+    pub(super) struct Ranges([Mutex<std::ops::Range<u32>>; LANES]);
+
+    impl Ranges {
+        pub(super) fn take(
+            &self,
+            slots: &Mutex<Slots>,
+            free: &AtomicU32,
+            too_long: &AtomicU32,
+            n: u32,
+        ) -> Option<u32> {
+            let local = &self.0[LANE.with(|i| *i)];
+            if n <= WIDTH / 2 {
+                let mut tail = local.lock().unwrap_or_else(|e| e.into_inner());
+                if tail.len() >= n as usize {
+                    let first = tail.start;
+                    tail.start += n;
+                    return Some(first);
+                }
+            }
+            // Never take the global lock while holding a lane. Collisions
+            // between short-lived threads only serialize their own lane.
+            let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
+            if n >= too_long.load(Relaxed) {
+                return None;
+            }
+            if n <= WIDTH / 2 && free.load(Relaxed) >= WIDTH * 2 {
+                let mut tail = local.lock().unwrap_or_else(|e| e.into_inner());
+                // Another worker sharing this lane may have refilled it
+                // between dropping the local lock and taking the heap lock.
+                if tail.len() >= n as usize {
+                    let first = tail.start;
+                    tail.start += n;
+                    return Some(first);
+                }
+                if !tail.is_empty() {
+                    let released = slots.release(tail.start, tail.len() as u32, |_| {});
+                    *tail = 0..0;
+                    free.fetch_add(released, Relaxed);
+                    too_long.store(u32::MAX, Relaxed);
+                }
+                if let Some(base) = slots.take(WIDTH as usize) {
+                    let first = base as u32;
+                    free.fetch_sub(WIDTH, Relaxed);
+                    *tail = first + n..first + WIDTH;
+                    return Some(first);
+                }
+            }
+            let at = (free.load(Relaxed) >= n)
+                .then(|| slots.take(n as usize))
+                .flatten()
+                .or_else(|| {
+                    // Drain only unused reservations before caching a miss.
+                    let mut returned = 0;
+                    for lane in &self.0 {
+                        let mut tail = lane.lock().unwrap_or_else(|e| e.into_inner());
+                        returned += slots.release(tail.start, tail.len() as u32, |_| {});
+                        *tail = 0..0;
+                    }
+                    if returned != 0 {
+                        free.fetch_add(returned, Relaxed);
+                        too_long.store(u32::MAX, Relaxed);
+                        if free.load(Relaxed) >= n {
+                            return slots.take(n as usize);
+                        }
+                    }
+                    None
+                });
+            let Some(at) = at else {
+                if free.load(Relaxed) >= n {
+                    too_long.fetch_min(n, Relaxed);
+                }
+                return None;
+            };
+            free.fetch_sub(n, Relaxed);
+            Some(at as u32)
+        }
+    }
+
+    #[test]
+    fn short_tail_is_returned_and_next_requests_use_the_refill() {
+        let lanes = Ranges::default();
+        let slots = Mutex::new(Slots::new(1024, 0));
+        let free = AtomicU32::new(1024);
+        let limit = AtomicU32::new(u32::MAX);
+        let take = |n| lanes.take(&slots, &free, &limit, n).unwrap();
+        let mut used = [false; 1024];
+        for n in [1, 16, 16, 16, 16, 16, 16, 16] {
+            let first = take(n);
+            for i in first..first + n {
+                assert!(!std::mem::replace(&mut used[i as usize], true));
+            }
+        }
+        // 49 issued from the first range and 64 from the second. The
+        // next allocation must refill and serve a second call locally.
+        take(16);
+        let before = free.load(Relaxed);
+        take(16);
+        assert_eq!(free.load(Relaxed), before);
+        assert_eq!(before, 1024 - 49 - 64 - 64);
+    }
+
+    #[test]
+    fn failed_run_is_cached_until_a_release() {
+        let lanes = Ranges::default();
+        let slots = Mutex::new(Slots::new(1024, 0));
+        let free = AtomicU32::new(1024);
+        let limit = AtomicU32::new(u32::MAX);
+        let take = |n| lanes.take(&slots, &free, &limit, n);
+        for _ in 0..4 {
+            take(256).unwrap();
+        }
+        for at in [0, 512] {
+            free.fetch_add(slots.lock().unwrap().release(at, 256, |_| {}), Relaxed);
+        }
+        assert_eq!(take(512), None);
+        assert_eq!(limit.load(Relaxed), 512);
+        assert_eq!(take(512), None);
+        assert_eq!(take(256), Some(0));
+        free.fetch_add(slots.lock().unwrap().release(256, 256, |_| {}), Relaxed);
+        limit.store(u32::MAX, Relaxed);
+        assert_eq!(take(512), Some(256));
+    }
+
+    #[test]
+    fn workers_return_only_unissued_slots_under_pressure() {
+        let lanes = Ranges::default();
+        let slots = Mutex::new(Slots::new(1024, 8));
+        let free = AtomicU32::new(1016);
+        let limit = AtomicU32::new(u32::MAX);
+        let take = |n| lanes.take(&slots, &free, &limit, n);
+        let held = std::thread::scope(|scope| {
+            let handles = (0..8)
+                .map(|_| scope.spawn(|| (0..9).map(|_| take(3).unwrap()).collect::<Vec<_>>()))
+                .collect::<Vec<_>>();
+            handles
+                .into_iter()
+                .flat_map(|t| t.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let mut used = [false; 1024];
+        assert_eq!(take(1016), None);
+        assert_eq!(free.load(Relaxed), 1016 - 8 * 9 * 3);
+        for at in held {
+            for i in at..at + 3 {
+                assert!(i >= 8 && !std::mem::replace(&mut used[i as usize], true));
+            }
+            assert_eq!(slots.lock().unwrap().release(at, 3, |_| {}), 3);
+            free.fetch_add(3, Relaxed);
+        }
+        assert_eq!(take(1016), Some(8));
+        assert_eq!(free.load(Relaxed), 0);
+    }
 }

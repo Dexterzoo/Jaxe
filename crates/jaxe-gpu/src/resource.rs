@@ -1205,9 +1205,11 @@ pub(crate) type Made = (std::sync::Arc<HostTexture>, Option<std::sync::Arc<Twin>
 /// with 12 GB. A title texture is memory the title has either way; its host
 /// copy is the card's.
 struct Hosted {
-    /// The host copy (and twin) once made. Taken out again only when the
-    /// title releases the resource.
+    /// The host copy (and twin) once made. Permanent placed objects may
+    /// shed an unreferenced copy after their entire mapping disappears.
     made: std::sync::Mutex<Option<Made>>,
+    // The legacy reference-returning APIs promise validity until destruction.
+    borrowed: std::sync::atomic::AtomicBool,
     /// The layout (a `D3D12_BARRIER_LAYOUT`; for a creation with a legacy
     /// state, the layout of that state) and clear value the title created
     /// the texture with.
@@ -1570,6 +1572,10 @@ pub(crate) fn host_waits(this: This) -> bool {
 /// The host side of title texture `this`: made now if it is not there and
 /// `make` says so. `None` for buffers and for textures the host refuses.
 fn hosted(this: This, make: bool) -> Option<Made> {
+    hosted_for(this, make, false)
+}
+
+fn hosted_for(this: This, make: bool, borrowed: bool) -> Option<Made> {
     use std::sync::atomic::Ordering::Relaxed;
     let r = resource(this);
     if r.desc.dimension == BUFFER {
@@ -1652,6 +1658,11 @@ fn hosted(this: This, make: bool) -> Option<Made> {
         // are made before the next submission runs.
         crate::descriptor::texture_made(this as usize);
     }
+    // Publish the permanent pin under the same lock as reclamation, before
+    // any reference can escape. An unsuccessful lookup does not pin.
+    if borrowed && !r.host.borrowed.load(Relaxed) {
+        r.host.borrowed.store(true, Relaxed);
+    }
     made.clone()
 }
 
@@ -1679,7 +1690,7 @@ pub(crate) fn host_made<'a>(
     if this.is_null() {
         return None;
     }
-    let (host, _) = hosted(this, false)?;
+    let (host, _) = hosted_for(this, false, true)?;
     // SAFETY: as in `host_resource`.
     Some(unsafe { &*std::ptr::from_ref(&host.texture) })
 }
@@ -2222,7 +2233,7 @@ pub(crate) fn host_resource<'a>(
     if this.is_null() {
         return None;
     }
-    let (host, _) = hosted(this, true)?;
+    let (host, _) = hosted_for(this, true, true)?;
     // SAFETY: the resource holds the host copy until the title releases it
     // (lists and slots that name the texture hold it past that).
     Some(unsafe { &*std::ptr::from_ref(&host.texture) })
@@ -2652,6 +2663,7 @@ fn new_resource(
         backing,
         host: Hosted {
             made: std::sync::Mutex::new(None),
+            borrowed: std::sync::atomic::AtomicBool::new(false),
             layout,
             // SAFETY: the title passes a whole clear value (the format,
             // then color or depth and stencil: 5 words) or null.
@@ -3719,3 +3731,204 @@ static RESOURCE_FUNCTIONS: Table<32> = {
     f[14] = heap_properties as *const (); // 0x70
     Table(f)
 };
+
+// Pause after an idle sweep, but keep polling for releases that do not
+// pass through the title remap hook (including a descriptor being dropped).
+static NEXT_SWEEP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn mapping_changed() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if NEXT_SWEEP.load(Relaxed) != 0 {
+        NEXT_SWEEP.store(0, Relaxed);
+    }
+}
+
+pub(crate) fn reclaim_frame(frame: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if frame < NEXT_SWEEP.load(Relaxed) {
+        return;
+    }
+    NEXT_SWEEP.store(0, Relaxed);
+    if reclaim_unmapped() {
+        NEXT_SWEEP.store(frame.saturating_add(8), Relaxed);
+    }
+}
+
+// A bounded sweep of the permanent placed-object registry, without holding
+// its lock over VirtualQuery, COM or fence retirement. A remap is allowed
+// to win and will be rechecked on the next pass.
+// Return true only at an idle end of the registry.
+fn reclaim_unmapped() -> bool {
+    use std::ops::Bound::{Excluded, Unbounded};
+    use std::sync::atomic::Ordering::Acquire;
+    type Key = (u64, [u32; 14]);
+    static CURSOR: std::sync::Mutex<Option<Key>> = std::sync::Mutex::new(None);
+    let mut candidates = [(0usize, 0usize); 32];
+    let mut n = 0;
+    {
+        let Ok(mut cursor) = CURSOR.try_lock() else {
+            return false;
+        };
+        let Ok(all) = PLACED_TEXTURES.try_lock() else {
+            return false;
+        };
+        let start = cursor.map_or(Unbounded, Excluded);
+        for (&key, &object) in all.range((start, Unbounded)).take(candidates.len()) {
+            candidates[n] = (key.0 as usize, object);
+            *cursor = Some(key);
+            n += 1;
+        }
+        if n < candidates.len() {
+            *cursor = None;
+        }
+    }
+    let mut retired = false;
+    for &(at, object) in &candidates[..n] {
+        let r = resource(object as This);
+        if at == 0
+            || !r.host.placed.load(Acquire)
+            || r.host.evented.load(Acquire)
+            || r.host.locked.load(Acquire)
+            || r.host.host_written.load(Acquire)
+            || r.host.borrowed.load(Acquire)
+            || !fills(&r.desc)
+        {
+            continue;
+        }
+        let Ok(mut made) = r.host.made.try_lock() else {
+            continue;
+        };
+        let Some((host, None)) = made.as_mut() else {
+            continue;
+        };
+        // The pin must be checked under the lock before borrowing the Arc
+        // exclusively. Also exclude staged views, pending fills and lists.
+        if r.host.borrowed.load(Acquire) || !host.filled || host.pooled {
+            continue;
+        }
+        let Some(host) = std::sync::Arc::get_mut(host) else {
+            continue;
+        };
+        let Some(len) = footprint(&r.desc).and_then(|f| usize::try_from(f.size).ok()) else {
+            continue;
+        };
+        let Some(_read) = crate::watch::title_memory_reading_now(at, len) else {
+            continue;
+        };
+        if !fully_unmapped(at, len)
+            || crate::host::references(&host.texture) != 1
+            || r.host.evented.load(Acquire)
+            || r.host.locked.load(Acquire)
+            || r.host.host_written.load(Acquire)
+        {
+            continue;
+        }
+        let bytes = host.bytes;
+        let old = made.take();
+        drop(made);
+        drop(_read);
+        // Keep the title object and its address key. The next use will
+        // recreate the host copy through hosted() and refresh descriptors.
+        retired = true;
+        crate::host::retire(old);
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| tracing::info!(bytes, "first unmapped placed texture retired"));
+    }
+    !retired && n < candidates.len()
+}
+
+fn fully_unmapped(at: usize, len: usize) -> bool {
+    use windows_sys::Win32::System::Memory::{
+        MEM_FREE, MEM_RESERVE, MEMORY_BASIC_INFORMATION, VirtualQuery,
+    };
+    let Some(end) = at.checked_add(len) else {
+        return false;
+    };
+    let mut cursor = at;
+    while cursor < end {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: this queries the mapping without dereferencing title memory.
+        if unsafe { VirtualQuery(cursor as *const _, &mut info, std::mem::size_of_val(&info)) }
+            != std::mem::size_of_val(&info)
+            || !matches!(info.State, MEM_FREE | MEM_RESERVE)
+        {
+            return false;
+        }
+        let Some(next) = (info.BaseAddress as usize).checked_add(info.RegionSize) else {
+            return false;
+        };
+        if next <= cursor {
+            return false;
+        }
+        cursor = next;
+    }
+    len > 0
+}
+
+#[test]
+fn reclamation_rejects_a_partly_remapped_texture() {
+    use windows_sys::Win32::System::Memory::*;
+    let n = 128 * 1024;
+    // SAFETY: private address space reserved and released by this test.
+    unsafe {
+        let address = VirtualAlloc(std::ptr::null(), n, MEM_RESERVE, PAGE_READWRITE);
+        assert!(!address.is_null());
+        assert!(fully_unmapped(address as usize, n));
+        assert!(
+            !VirtualAlloc(address.byte_add(n / 2), n / 2, MEM_COMMIT, PAGE_READWRITE).is_null()
+        );
+        assert!(!fully_unmapped(address as usize, n));
+        assert!(fully_unmapped(address as usize, n / 2));
+        assert_ne!(VirtualFree(address, 0, MEM_RELEASE), 0);
+    }
+}
+
+#[test]
+#[ignore = "isolated D3D12 host with JAXE_STREAM_WORK=1"]
+fn unmap_retires_unique_copy_and_pins_live_descriptor_and_borrow() {
+    use windows_sys::Win32::System::Memory::*;
+    assert!(crate::stream_work::reclaim());
+    let n = 8 << 20;
+    // SAFETY: private mapping with no title or concurrent submissions.
+    let at = unsafe {
+        VirtualAlloc(
+            std::ptr::null(),
+            n,
+            MEM_RESERVE | MEM_COMMIT,
+            PAGE_READWRITE,
+        )
+    };
+    assert!(!at.is_null());
+    let key = [3, 0, 0, 0, 2048, 0, 2048, 1 | (12 << 16), 98, 1, 0, 0, 0, 0];
+    let id = texture_at(at as u64, &key).unwrap();
+    let live = host_copy(id).unwrap();
+    let view = live.texture.clone();
+    drop(live);
+    // Creation may have enqueued residency. Wait for it here, then let
+    // the paging tracker prune its completed reference as on queue execute.
+    crate::paging::settle(&view);
+    crate::paging::settle(&view);
+    reclaim_frame(1);
+    assert_eq!(NEXT_SWEEP.load(std::sync::atomic::Ordering::Relaxed), 9);
+    assert!(host_copy_made(id).is_some());
+    // SAFETY: private allocation, detached from all title inputs.
+    assert_ne!(unsafe { VirtualFree(at, n, MEM_DECOMMIT) }, 0);
+    crate::watch::title_memory_remapped(at as usize, n);
+    assert_eq!(NEXT_SWEEP.load(std::sync::atomic::Ordering::Relaxed), 0);
+    reclaim_frame(2);
+    assert!(host_copy_made(id).is_some());
+    drop(view);
+    reclaim_frame(3);
+    assert!(host_copy_made(id).is_some());
+    reclaim_frame(10);
+    assert!(host_copy_made(id).is_none());
+    // SAFETY: same reservation, committed for a fresh use.
+    assert!(!unsafe { VirtualAlloc(at, n, MEM_COMMIT, PAGE_READWRITE) }.is_null());
+    let pin = host_resource(id).unwrap();
+    // SAFETY: the title mapping and the host texture are distinct.
+    assert_ne!(unsafe { VirtualFree(at, 0, MEM_RELEASE) }, 0);
+    reclaim_frame(11);
+    assert!(host_copy_made(id).is_some());
+    // SAFETY: the legacy reference remains valid while the object exists.
+    assert_eq!(unsafe { pin.GetDesc() }.Width, 2048);
+}

@@ -68,7 +68,12 @@ impl Batch {
             })
             .1
     }
-    pub(super) fn finish(self, host: &Host) -> windows::core::Result<Option<Small>> {
+    pub(super) fn finish(
+        self,
+        host: &Host,
+        bytes: u64,
+        defer: bool,
+    ) -> windows::core::Result<Option<(u64, Small)>> {
         let Some((lease, list)) = self.list else {
             return Ok(None);
         };
@@ -82,15 +87,240 @@ impl Batch {
             crate::paging::execute(&timeline.queue, &[Some(list.cast()?)]);
             let value = timeline.last.fetch_add(1, Ordering::Relaxed) + 1;
             timeline.queue.Signal(&timeline.fence, value)?;
-            host.queues[crate::queues::GRAPHICS].Wait(&timeline.fence, value)?;
+            if crate::stream_work::budget() {
+                BUDGET.lock().unwrap_or_else(|e| e.into_inner()).charge(
+                    crate::frame::current(),
+                    value,
+                    bytes,
+                );
+            }
+            if !defer {
+                if crate::stream_work::copy_waits() {
+                    host.flush_layer_lists();
+                }
+                if timeline.fence.GetCompletedValue() < value {
+                    host.queues[crate::queues::GRAPHICS].Wait(&timeline.fence, value)?;
+                }
+            }
             if value == 1 || value % 1024 == 0 {
                 tracing::info!(
                     batches = value,
                     subresources = self.copies,
-                    "dedicated texture copy and dependent graphics wait"
+                    bytes,
+                    defer,
+                    "dedicated texture copy"
                 );
             }
+            Ok(Some((value, (lease, list))))
         }
-        Ok(Some((lease, list)))
     }
+}
+
+const FRAME_BYTES: u64 = 32 << 20;
+const BUSY_BYTES: u64 = 64 << 20;
+
+#[derive(Default)]
+struct Budget {
+    frame: u64,
+    used: u64,
+    busy: u64,
+    flights: std::collections::VecDeque<(u64, u64)>,
+}
+
+impl Budget {
+    fn fits(&mut self, frame: u64, completed: u64, bytes: u64) -> bool {
+        while self.flights.front().is_some_and(|&(v, _)| v <= completed) {
+            self.busy -= self.flights.pop_front().unwrap().1;
+        }
+        let used = if frame == self.frame { self.used } else { 0 };
+        bytes <= FRAME_BYTES.saturating_sub(used) && bytes <= BUSY_BYTES.saturating_sub(self.busy)
+    }
+
+    fn charge(&mut self, frame: u64, fence: u64, bytes: u64) {
+        if self.frame != frame {
+            self.frame = frame;
+            self.used = 0;
+        }
+        self.used += bytes;
+        self.busy += bytes;
+        self.flights.push_back((fence, bytes));
+    }
+}
+
+static BUDGET: std::sync::LazyLock<Mutex<Budget>> = std::sync::LazyLock::new(Default::default);
+
+// Host::submit serializes selection through signal. A refused batch stays
+// on graphics, so exhausting the speculative COPY budget never drops work.
+pub(super) fn admits(bytes: u64) -> bool {
+    if !crate::stream_work::budget() || bytes == 0 {
+        return true;
+    }
+    let Some(t) = timeline() else { return false };
+    // SAFETY: the queue owns this monotonically increasing timeline.
+    let completed = unsafe { t.fence.GetCompletedValue() };
+    BUDGET
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .fits(crate::frame::current(), completed, bytes)
+}
+
+struct Pending {
+    fence: u64,
+    frame: u64,
+    _lease: Small,
+    resources: Vec<(std::sync::Arc<crate::texevents::Hosted>, ID3D12Resource)>,
+}
+static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
+static HAS_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn park(fence: u64, lease: Small, drained: &crate::texevents::Drained) {
+    let resources = drained
+        .uploads
+        .iter()
+        .map(|u| {
+            (
+                u.hosted.clone(),
+                u.buffer().expect("eligible upload retains its source"),
+            )
+        })
+        .collect();
+    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    pending.push(Pending {
+        fence,
+        frame: crate::frame::current(),
+        _lease: lease,
+        resources,
+    });
+    HAS_PENDING.store(true, Ordering::Release);
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| tracing::info!(fence, "first texture wait deferred"));
+}
+
+fn due(reader: bool, intersects: bool, age: u64, depth: usize) -> bool {
+    reader || intersects || age >= 2 || depth >= 32
+}
+
+pub(super) fn consumes(readers: Option<&[usize]>, texture: &ID3D12Resource) -> bool {
+    readers.is_none_or(|ids| ids.contains(&(texture.as_raw() as usize)))
+}
+
+// The state transition is the first GPU consumer of the upload. Postpone
+// both it and the wait across proven non-reading lists only. Bindless work
+// with unknown coverage must conservatively consume every pending batch.
+pub(super) fn resolve(
+    host: &Host,
+    number: u64,
+    readers: Option<&[usize]>,
+    ops: &[crate::mips::Op],
+    drained: Option<&crate::texevents::Drained>,
+) -> windows::core::Result<()> {
+    use crate::mips::Op;
+    use std::sync::Arc;
+    if !HAS_PENDING.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let frame = crate::frame::current();
+    let mut required = Vec::new();
+    let depth = pending.len();
+    let reader =
+        readers.is_none() || drained.is_some_and(|d| !d.mirrors.is_empty() || !d.unbind.is_empty());
+    let mut i = 0;
+    while i < pending.len() {
+        let batch = &pending[i];
+        let intersects = !reader
+            && batch.resources.iter().any(|(h, _)| {
+                h.made().is_some_and(|r| consumes(readers, r))
+                    || ops.iter().any(|op| match op {
+                        Op::Copy { from, into, .. } => Arc::ptr_eq(h, from) || Arc::ptr_eq(h, into),
+                        Op::Upload { into, .. } => Arc::ptr_eq(h, into),
+                        Op::Shows { hosted, .. } => Arc::ptr_eq(h, hosted),
+                    })
+                    || drained.is_some_and(|d| d.uploads.iter().any(|u| Arc::ptr_eq(h, &u.hosted)))
+            });
+        if due(reader, intersects, frame.saturating_sub(batch.frame), depth) {
+            required.push(pending.swap_remove(i));
+        } else {
+            i += 1;
+        }
+    }
+    HAS_PENDING.store(!pending.is_empty(), Ordering::Release);
+    drop(pending);
+    let Some(value) = required.iter().map(|b| b.fence).max() else {
+        return Ok(());
+    };
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| tracing::info!(value, reader, "first deferred texture transition"));
+    let t = timeline().expect("pending COPY timeline");
+    host.graphics_send(crate::queues::SEND_EVENT_TEXTURES, |_| false);
+    let (lease, list) = host
+        .small_list()
+        .unwrap_or_else(|| fail(format_args!("texture transitions")));
+    let mut barriers = Vec::new();
+    let mut transitioned = FastSet::default();
+    for b in &required {
+        for (h, _) in &b.resources {
+            if transitioned.insert(Arc::as_ptr(h) as usize) {
+                barriers.push(transition(
+                    h.made().expect("parked texture"),
+                    D3D12_RESOURCE_STATE_COMMON,
+                    crate::texevents::shader_read(),
+                ));
+            }
+        }
+    }
+    // SAFETY: all fresh copies decay to COMMON. The retained batch keeps
+    // both sides and the allocator alive through this graphics flight.
+    unsafe {
+        list.ResourceBarrier(&barriers);
+        list.Close()?;
+        host.flush_layer_lists();
+        if t.fence.GetCompletedValue() < value {
+            host.queues[crate::queues::GRAPHICS].Wait(&t.fence, value)?;
+        }
+        host.layer_execute(&[Some(list.cast()?)]);
+    }
+    keep_small(number, (lease, list), Vec::new());
+    for b in &required {
+        for (h, _) in &b.resources {
+            h.set_sent(number);
+        }
+    }
+    retire_vec(required);
+    Ok(())
+}
+
+#[test]
+fn budget_returns_bytes_only_when_the_recorded_fence_completes() {
+    let mut budget = Budget::default();
+    budget.charge(0, 3, FRAME_BYTES);
+    assert!(!budget.fits(0, 0, 1));
+    assert!(budget.fits(1, 0, FRAME_BYTES));
+    budget.charge(1, 6, FRAME_BYTES);
+    assert!(!budget.fits(2, 2, 1));
+    assert!(budget.fits(2, 3, FRAME_BYTES));
+    assert_eq!(budget.busy, FRAME_BYTES);
+    assert!(budget.fits(2, 6, 1));
+    assert_eq!(budget.busy, 0);
+    assert!(!budget.fits(2, 6, u64::MAX));
+}
+
+#[test]
+fn first_use_or_refresh_consumes_a_copy_but_empty_work_can_pass() {
+    assert!(!due(false, false, 1, 1));
+    assert!(due(true, false, 0, 1));
+    assert!(due(false, true, 0, 1));
+    assert!(due(false, false, 2, 1));
+    assert!(due(false, false, 0, 32));
+}
+
+#[cfg(test)]
+pub(super) fn exhaust_budget() {
+    assert!(crate::stream_work::budget());
+    let mut b = BUDGET.lock().unwrap();
+    b.frame = crate::frame::current();
+    b.used = FRAME_BYTES;
 }

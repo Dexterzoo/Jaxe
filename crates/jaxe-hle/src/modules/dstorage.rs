@@ -231,13 +231,14 @@ extern "system" fn create_queue(
     lanes.next_id += 1;
     let lane = Lane::new(desc.priority, desc.capacity);
     let class = lane.class;
+    let stage = lane.stage.clone();
     lanes.lanes.insert(id, lane);
     drop(lanes);
     put(
         out,
         Instance::create(
             Object::new("dstorage queue", &QUEUE_VTABLE),
-            Queue { id, class },
+            Queue { id, class, stage },
         ),
     )
 }
@@ -467,6 +468,7 @@ static STATUS_VTABLE: Methods<5> = Methods([
 
 /// A queue object: its lane in the scheduler.
 struct Queue {
+    stage: Option<std::sync::Arc<Mutex<Stage>>>,
     id: u64,
     class: usize,
 }
@@ -522,8 +524,55 @@ struct Lanes {
     lane_now: [u64; 3],
 }
 
+// Enqueue holds only its own stage. Submit, close and a full queue take
+// the scheduler first and the stage second. No stage waits for a scheduler.
+#[derive(Default)]
+struct Stage {
+    commands: Vec<Command>,
+    // Own each range from enqueue to completion or cancellation. A submit
+    // moves commands, never the index. Only unstaged queues use Lanes' index.
+    destinations: destinations::Destinations,
+    credits: usize,
+    texture_batch: bool,
+    closed: bool,
+}
+
+// SAFETY: identical ownership to Lane::unsubmitted. Requests retain their
+// file/status objects and the lane lock serializes transfer to the workers.
+unsafe impl Send for Stage {}
+
+impl Stage {
+    fn push(&mut self, command: Command) -> Result<(), Command> {
+        if self.closed {
+            return Ok(());
+        }
+        if self.credits == 0 {
+            return Err(command);
+        }
+        self.credits -= 1;
+        match &command {
+            Command::Read(r, _) => {
+                self.destinations.add(r.address_destination());
+                self.texture_batch |= r.options & BCPACK != 0;
+            }
+            Command::Status(status) if std::mem::take(&mut self.texture_batch) => {
+                status.entry().mark_texture();
+            }
+            _ => {}
+        }
+        self.commands.push(command);
+        Ok(())
+    }
+}
+
+fn staging_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| jaxe_core::config::stream_option("JAXE_STORAGE_LANES"))
+}
+
 /// A queue's requests in the scheduler.
 struct Lane {
+    stage: Option<std::sync::Arc<Mutex<Stage>>>,
     class: usize,
     // A batch can span multiple submits. Only a status ends it.
     texture_batch: bool,
@@ -1054,7 +1103,17 @@ impl Lanes {
         self.decoding -= usize::from(job.request.options & BCPACK != 0);
         if let Some(lane) = self.lanes.get_mut(&job.lane) {
             if let Some(dest) = lane.running.remove(&job.seq) {
-                self.destinations.remove(dest);
+                if let Some(stage) = &lane.stage {
+                    if dest.is_some() {
+                        stage
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .destinations
+                            .remove(dest);
+                    }
+                } else {
+                    self.destinations.remove(dest);
+                }
             }
             if let Err(hr) = result {
                 lane.failures.insert(job.seq, hr);
@@ -1086,11 +1145,24 @@ impl Lanes {
         }
         let now = Stamp::now();
         let before = lane.reads.len();
+        if let Some(stage) = &lane.stage {
+            let mut stage = stage.lock().unwrap_or_else(|e| e.into_inner());
+            // Capacity stays charged during publication. While the scheduler
+            // owns this batch, new enqueues can start the next one.
+            if lane.unsubmitted.is_empty() {
+                std::mem::swap(&mut lane.unsubmitted, &mut stage.commands);
+            } else {
+                lane.unsubmitted.append(&mut stage.commands);
+            }
+        }
+        tracing::trace!(commands = lane.unsubmitted.len(), "dstorage: submit");
         for command in lane.unsubmitted.drain(..) {
             let seq = self.next_seq;
             self.next_seq += 1;
             match command {
-                Command::Read(request, into) => lane.reads.push_back((seq, request, now, into)),
+                Command::Read(request, into) => {
+                    lane.reads.push_back((seq, request, now, into));
+                }
                 Command::Status(mut status) => {
                     status.submitted = now;
                     lane.statuses.push_back((seq, status));
@@ -1107,6 +1179,12 @@ impl Lanes {
 impl Lane {
     fn new(priority: i8, capacity: u16) -> Lane {
         Lane {
+            stage: staging_enabled().then(|| {
+                std::sync::Arc::new(Mutex::new(Stage {
+                    credits: usize::from(capacity).max(2) - 1,
+                    ..Default::default()
+                }))
+            }),
             class: priority.clamp(-1, 1).wrapping_add(1) as usize,
             texture_batch: false,
             capacity: usize::from(capacity),
@@ -1180,18 +1258,30 @@ fn close_lane(id: u64) {
         return;
     };
     lane.closed = true;
-    // Requests never started: their file references are let go once the lock is (below).
+    let mut stage = lane
+        .stage
+        .as_ref()
+        .map(|s| s.lock().unwrap_or_else(|e| e.into_inner()));
+    let index = if let Some(local) = stage.as_mut() {
+        local.closed = true;
+        lane.unsubmitted.append(&mut local.commands);
+        &mut local.destinations
+    } else {
+        destinations
+    };
+    // A worker can still own an overlapping destination while close waits.
     let mut dropped = Vec::new();
     for command in lane.unsubmitted.drain(..) {
         if let Command::Read(r, _) = command {
-            destinations.remove(r.address_destination());
+            index.remove(r.address_destination());
             dropped.push(r);
         }
     }
     for (_, r, _, _) in lane.reads.drain(..) {
-        destinations.remove(r.address_destination());
+        index.remove(r.address_destination());
         dropped.push(r);
     }
+    drop(stage);
     lane.statuses.clear(); // releases their arrays
     while lanes.lanes.get(&id).is_some_and(|l| !l.running.is_empty()) {
         lanes = scheduler.wait_completion(lanes);
@@ -1288,7 +1378,17 @@ pub fn destination_in_flight(at: usize, len: usize) -> bool {
     let Some(scheduler) = scheduler() else {
         return false;
     };
-    scheduler.lock().destinations.meets(at, len)
+    let lanes = scheduler.lock();
+    lanes.destinations.meets(at, len)
+        || staging_enabled()
+            && lanes.lanes.values().any(|lane| {
+                lane.stage.as_ref().is_some_and(|s| {
+                    s.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .destinations
+                        .meets(at, len)
+                })
+            })
 }
 
 // Request options.
@@ -1395,6 +1495,40 @@ extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
 /// otherwise wait for room forever (never with the title's batches, which
 /// fit).
 fn queue(this: QueueRef, command: Command) {
+    // SAFETY: the title owns the queue through Enqueue.
+    if let Some(stage) = &unsafe { &*this }.state.stage {
+        let mut pending = command;
+        loop {
+            let result = stage
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(pending);
+            let Err(command) = result else { return };
+            pending = command;
+            let Some(scheduler) = scheduler() else { return };
+            // SAFETY: same queue reference as above.
+            let id = unsafe { &*this }.state.id;
+            let mut lanes = scheduler.lock();
+            loop {
+                let Some(lane) = lanes.lanes.get(&id).filter(|l| !l.closed) else {
+                    return;
+                };
+                let mut local = stage.lock().unwrap_or_else(|e| e.into_inner());
+                local.credits = (lane.capacity.max(2) - 1)
+                    .saturating_sub(lane.entries() + local.commands.len());
+                if local.credits != 0 {
+                    break;
+                }
+                let flush = !local.commands.is_empty();
+                drop(local);
+                if flush {
+                    scheduler.publish(lanes, id, None);
+                    break;
+                }
+                lanes = scheduler.wait_completion(lanes);
+            }
+        }
+    }
     // SAFETY: a queue we created and the title still holds.
     let id = unsafe { &*this }.state.id;
     let Some(scheduler) = scheduler() else {
@@ -1447,9 +1581,7 @@ extern "system" fn submit(this: QueueRef) {
     let started = Stamp::now();
     let lanes = scheduler.lock();
     let acquired = Stamp::now();
-    let pending = lanes.lanes.get(&id).map_or(0, |l| l.unsubmitted.len());
     scheduler.publish(lanes, id, Some((started, acquired)));
-    tracing::trace!(commands = pending, "dstorage: submit");
 }
 
 /// Ends the queue whatever its reference count: what was not started never
@@ -2154,6 +2286,48 @@ mod queue_tests {
     }
 
     #[test]
+    #[ignore = "isolated scheduler with JAXE_STORAGE_LANES=1"]
+    fn lane_enqueue_protects_the_destination_without_the_scheduler_lock() {
+        let _guard = QUEUE_TEST.lock().unwrap();
+        assert!(staging_enabled());
+        let a = queue_for_test();
+        let mut bytes = [0u8; 96];
+        let source = [1u8; 32];
+        let at = bytes.as_ptr() as usize;
+        let r = Request {
+            options: MEMORY_SOURCE,
+            destination: bytes.as_mut_ptr().cast(),
+            _page_offset: 0,
+            destination_size: 32,
+            source: source.as_ptr().cast(),
+            offset: 0,
+            source_size: 32,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        let q = a as usize;
+        let request = std::ptr::from_ref(&r) as usize;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let lock = scheduler().unwrap().lock();
+            scope.spawn(move || {
+                // Both the queue and request outlive this scope.
+                enqueue_request(q as QueueRef, request as *const Request);
+                tx.send(()).unwrap();
+            });
+            let done = rx.recv_timeout(std::time::Duration::from_secs(2));
+            drop(lock);
+            done.expect("enqueue depended on the scheduler");
+        });
+        assert!(destination_in_flight(at + 31, 1));
+        assert!(!destination_in_flight(at + 32, 1));
+        close(a);
+        assert!(!destination_in_flight(at, 32));
+        release(a);
+    }
+
+    #[test]
     fn cancelling_a_queue_leaves_an_overlapping_running_read_protected() {
         let _guard = QUEUE_TEST.lock().unwrap();
         let (a, b) = (queue_for_test(), queue_for_test());
@@ -2189,7 +2363,12 @@ mod queue_tests {
             // SAFETY: the test holds its newly created queue until `release`.
             let id = unsafe { (*a).state.id };
             lanes.submit(id);
-            assert!(lanes.destinations.meets(at, 32));
+            if let Some(stage) = &lanes.lanes[&id].stage {
+                assert!(stage.lock().unwrap().destinations.meets(at, 32));
+                assert!(!lanes.destinations.meets(at, 32));
+            } else {
+                assert!(lanes.destinations.meets(at, 32));
+            }
             let job = lanes.start().expect("the submitted read");
             assert_eq!(job.lane, id);
             job

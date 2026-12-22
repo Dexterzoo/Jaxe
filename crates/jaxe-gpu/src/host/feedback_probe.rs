@@ -122,7 +122,7 @@ fn copy_queue_and_packed_mips_roundtrip() {
                 .list(h, 1)
                 .CopyTextureRegion(&sub(&regular, 9 + i as u32), 0, 0, 0, &src, None);
         }
-        let _owned = batch.finish(h).unwrap();
+        let _owned = batch.finish(h, size, false).unwrap();
         list.ResourceBarrier(&[
             transition(
                 &reserved,

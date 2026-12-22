@@ -4811,6 +4811,14 @@ pub(crate) struct Upload {
 unsafe impl Send for Upload {}
 
 impl Upload {
+    pub(crate) fn footprint_bytes(&self) -> u64 {
+        self.from
+            .as_ref()
+            .and_then(|(_, _, shape)| shape.footprints.get())
+            .and_then(Option::as_ref)
+            .map_or(0, |f| f.total)
+    }
+
     /// The upload memory it copies from, to hold until its submission
     /// finished.
     pub(crate) fn buffer(&self) -> Option<ID3D12Resource> {
@@ -6759,4 +6767,31 @@ pub(crate) fn check_stream_publication(mut submit: impl FnMut(&[(u64, Arc<Hosted
         r.by_address.remove(&other);
     });
     assert!(submit(&[]).is_empty());
+}
+
+#[cfg(test)]
+pub(crate) fn queued_bc7_fixture(byte: u8) -> Arc<Hosted> {
+    let shape = Arc::new(bc7_handle_shape(0, 0));
+    let image = Arc::new(Hosted::make(&shape, NEW).unwrap());
+    let bytes = shape.footprints(image.desc()).unwrap().total;
+    let (buffer, data) = crate::host::host()
+        .unwrap()
+        .upload_buffer(crate::hostmem::Pool::Upload, bytes)
+        .unwrap();
+    // SAFETY: this test is the sole writer of the new mapped upload.
+    unsafe {
+        data.write_bytes(byte, bytes as usize);
+        buffer.Unmap(0, None);
+    }
+    let late = Late::new(image.clone(), shape, 0);
+    *late.state() = Bytes::Read(Some((buffer, 0)), bytes);
+    image.queued.store(1, Relaxed);
+    with_queue(|q| {
+        q.bytes += bytes;
+        q.uploads.push(Pending {
+            late,
+            frame: crate::frame::current(),
+        });
+    });
+    image
 }

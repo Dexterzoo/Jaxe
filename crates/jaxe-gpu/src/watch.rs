@@ -928,6 +928,10 @@ fn set_block(block: usize, protection: u32) -> bool {
 /// read-only too (see [`Guards::alias`]), so that a write through any of
 /// them faults and marks the block written.
 fn protect_aliases(g: &mut Guards, from: usize, to: usize) {
+    static BATCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let batch = from + 1 < to
+        && *BATCH.get_or_init(|| jaxe_core::config::stream_option("JAXE_BATCH_ALIASES"));
+    let mut pending = Vec::new();
     use windows_sys::Win32::System::Memory::PAGE_READONLY;
     for block in from..to {
         if !g.protected.contains(&block) {
@@ -945,12 +949,36 @@ fn protect_aliases(g: &mut Guards, from: usize, to: usize) {
             let a = alias / BLOCK;
             // Read-only already: guarded itself, or an alias of another.
             let read_only = g.protected.contains(&a) || g.alias.contains_key(&a);
+            if batch && !read_only {
+                pending.push((a, block));
+                continue;
+            }
             if !read_only && !set_block(a, PAGE_READONLY) {
                 continue;
             }
             g.alias.entry(a).or_default().insert(block);
             g.alias_of.entry(block).or_default().insert(a);
         }
+    }
+    // The guard lock spans collection, protection and reverse publication.
+    // Never mark an alias protected when the OS rejected that region.
+    pending.sort_unstable();
+    let mut rest = pending.as_slice();
+    while let Some(&(first, _)) = rest.first() {
+        let mut end = first + 1;
+        let mut n = 1;
+        while n < rest.len() && rest[n].0 <= end {
+            end = rest[n].0 + 1;
+            n += 1;
+        }
+        let ok = set_blocks(first, end, PAGE_READONLY);
+        for &(alias, block) in &rest[..n] {
+            if ok || g.alias.contains_key(&alias) || set_block(alias, PAGE_READONLY) {
+                g.alias.entry(alias).or_default().insert(block);
+                g.alias_of.entry(block).or_default().insert(alias);
+            }
+        }
+        rest = &rest[n..];
     }
 }
 
@@ -1538,6 +1566,7 @@ pub fn title_memory_reading_now(at: usize, len: usize) -> Option<Reading> {
 /// shows is new and read-write, so it is no longer guarded (nor known
 /// unmapped).
 pub fn title_memory_remapped(at: usize, len: usize) {
+    crate::resource::mapping_changed();
     crate::finals::remapped(at, len);
     #[cfg(feature = "diagnostics")]
     let _counted = crate::vmcalls::remapped(len);
@@ -1905,5 +1934,50 @@ pub(crate) mod calls {
             total as f64 / frames,
             words.join("; "),
         );
+    }
+}
+
+#[test]
+#[ignore = "isolated title view registry"]
+fn alias_protection_keeps_good_pages_when_a_neighbour_is_unmapped() {
+    use windows_sys::Win32::System::Memory::*;
+    let len = 3 * BLOCK;
+    // SAFETY: two isolated ranges. Only the test changes their mappings.
+    unsafe {
+        let reservation = VirtualAlloc(
+            std::ptr::null(), 2 * len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE,
+        );
+        assert!(!reservation.is_null());
+        let src = reservation as usize;
+        let dst = src + len;
+        crate::titleviews::title_memory_view(src, len, src, 0);
+        crate::titleviews::title_memory_view(dst, len, src, 0);
+        let mut g = guards();
+        let base = src / BLOCK;
+        g.protected.extend(base..base + 3);
+        for gap in [false, true] {
+            if gap {
+                assert_ne!(VirtualFree((dst + BLOCK) as _, BLOCK, MEM_DECOMMIT), 0);
+            }
+            protect_aliases(&mut g, base, base + 3);
+            for i in 0..3 {
+                let mut info = MEMORY_BASIC_INFORMATION::default();
+                let at = dst + i * BLOCK;
+                let size = std::mem::size_of_val(&info);
+                assert_eq!(VirtualQuery(at as _, &mut info, size), size);
+                let present = !gap || i != 1;
+                assert_eq!(info.Protect == PAGE_READONLY, present);
+                assert_eq!(g.alias.contains_key(&(at / BLOCK)), present);
+                assert_eq!(release_aliases(&mut g, base + i), usize::from(present));
+                assert_eq!(VirtualQuery(at as _, &mut info, size), size);
+                assert_eq!(info.Protect == PAGE_READWRITE, present);
+            }
+        }
+        for i in base..base + 3 {
+            g.protected.remove(&i);
+        }
+        drop(g);
+        crate::titleviews::views_gone(src, 2 * len);
+        assert_ne!(VirtualFree(reservation, 0, MEM_RELEASE), 0);
     }
 }

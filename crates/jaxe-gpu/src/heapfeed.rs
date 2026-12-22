@@ -2303,7 +2303,12 @@ fn fill_direct(shadow: &Arc<Shadow>, start: usize, end: usize, mapped: Mapped) -
     RANGE[0].store(start as u64, Ordering::Release);
     RANGE[1].store(end as u64, Ordering::Release);
     let megabytes = mapped.len >> 20;
-    DIRECT.store(mapped.keep(), Ordering::Release);
+    let base = mapped.keep();
+    // FED owns the buffer for the rest of the process. Classify just this
+    // persistent mapping before publishing it to the recording threads.
+    #[cfg(target_arch = "x86_64")]
+    crate::safecopy::keep_direct_upload(base as *mut u8, end - start);
+    DIRECT.store(base, Ordering::Release);
     drop(feed);
     tracing::info!(
         "the title's graphics heap {start:#x}+{:#x}: one buffer in a GPU upload heap, {} MB, written straight from title          memory at the title's announcements (JAXE_FEED_DIRECT); nothing queued, nothing copied at submissions",

@@ -514,32 +514,36 @@ fn copy_ecl_batch() -> bool {
     })
 }
 
-/// `JAXE_FOLD_BARRIER_LISTS=1` (off by default): folds barrier-only title
-/// command lists, preludes, and repeated pipeline syncs onto the preceding
-/// still-open title command list (or a single combined prelude list) at
-/// submission time, and deduplicates consecutive full-wait `SYNC_ALL` batches
-/// across folded lists.
-///
-/// Addresses the largest GPU-time overhead measured by `JAXE_CARD_TIMES=1`
-/// (~117.5 barrier-only command lists/frame contributing ~0.61 ms of pure
-/// intra-submission list-boundary gaps out of ~2.16 ms net `between lists`).
+/// Automatic folding only re-records submissions with compatible boundaries.
+/// Explicit full folding can also append preludes to still-open title lists.
 /// Ported from victory-bogdy V2.4 (`vb-engine` `host.rs` `fold_barriers` /
 /// `close_title` / `flush_prelude`, GPL-3.0-or-later).
-pub(crate) fn fold_barrier_lists() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var("JAXE_FOLD_BARRIER_LISTS").is_ok_and(|v| {
-            matches!(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Folding {
+    Off,
+    Compatible,
+    Full,
+}
+
+fn folding() -> Folding {
+    static MODE: OnceLock<Folding> = OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("JAXE_FOLD_BARRIER_LISTS") {
+        Ok(v)
+            if matches!(
                 v.trim().to_ascii_lowercase().as_str(),
                 "1" | "on" | "true" | "yes"
-            )
-        });
-        if on {
+            ) =>
+        {
             tracing::info!(
-                "command lists: folding barrier-only lists and preludes onto open title lists (JAXE_FOLD_BARRIER_LISTS=1)"
+                "command lists: folding barrier-only lists and preludes onto open title lists"
             );
+            Folding::Full
         }
-        on
+        Err(_) if crate::stream_work::barrier_batches() => {
+            tracing::info!("command lists: folding compatible barrier boundaries");
+            Folding::Compatible
+        }
+        _ => Folding::Off,
     })
 }
 
@@ -3675,7 +3679,7 @@ pub(crate) struct HostList {
     /// GPU_EMPTY alone never authorizes skipping a list.
     gpu_work: std::sync::atomic::AtomicU8,
     /// Title barrier batches captured while `gpu_work` is still below
-    /// `GPU_COMMANDS` (`JAXE_FOLD_BARRIER_LISTS=1`).
+    /// `GPU_COMMANDS` and the selected folding mode can use them.
     barrier_batches: Mutex<Vec<crate::barriers::Batch>>,
     /// True while `close_title` deferred the native `Close()` so `submit`
     /// can append folded barriers or preludes before closing.
@@ -10216,7 +10220,9 @@ impl Host {
     /// (`crate::texevents::hold`); then the held slots whose texture's
     /// copy now runs before every list that may read them, or whose texture
     /// left the registry.
-    fn texture_send(&self, number: u64) {
+    /// A known resource list can be empty. None means unrestricted access,
+    /// including any draw or dispatch with bindless descriptors.
+    fn texture_send(&self, number: u64, readers: Option<&[usize]>) {
         use crate::mips::Op;
         use crate::texevents::Hosted;
         let _zone = jaxe_tracy::zone!("texture_send");
@@ -10258,7 +10264,12 @@ impl Host {
         }
         let send = |sc: &mut Scratch, drained: Option<crate::texevents::Drained>, mips_take_us: u64| {
             let t2 = std::time::Instant::now();
+            if crate::stream_work::copy_waits() {
+                stream_copy::resolve(self, number, readers, &sc.ops, drained.as_ref())
+                    .unwrap_or_else(|e| fail(format_args!("pending texture copies: {e}")));
+            }
             let has_mips = !sc.ops.is_empty();
+            let mut parked = false;
             let has_drain_uploads = drained.as_ref().is_some_and(|d| !d.uploads.is_empty());
 
             let batch = (has_mips || has_drain_uploads) && crate::perf_flags::aim_streaming();
@@ -10271,20 +10282,31 @@ impl Host {
                     },
                     |_| false,
                 );
-                let Some((lease, list)) = self.small_list() else {
-                    fail(format_args!("no host list for the texture sends"));
+                // A fresh COPY batch that can wait for its first reader has
+                // no graphics work. Allocate and instrument a list only when
+                // a mip operation, graphics copy or transition needs it.
+                let graphics = std::cell::OnceCell::<Small>::new();
+                let graphics_list = || {
+                    &graphics
+                        .get_or_init(|| {
+                            let Some((lease, list)) = self.small_list() else {
+                                fail(format_args!("no host list for the texture sends"));
+                            };
+                            crate::cardzones::layer(
+                                &list,
+                                true,
+                                if has_mips && has_drain_uploads {
+                                    "layer: mip handles & texture uploads"
+                                } else if has_mips {
+                                    "layer: mip handles' copies"
+                                } else {
+                                    "layer: texture uploads"
+                                },
+                            );
+                            (lease, list)
+                        })
+                        .1
                 };
-                crate::cardzones::layer(
-                    &list,
-                    true,
-                    if has_mips && has_drain_uploads {
-                        "layer: mip handles & texture uploads"
-                    } else if has_mips {
-                        "layer: mip handles' copies"
-                    } else {
-                        "layer: texture uploads"
-                    },
-                );
 
                 // Record mip handle copies/uploads first.
                 sc.seen.clear();
@@ -10299,6 +10321,7 @@ impl Host {
                 let mut mips_rec_us = 0u64;
                 let mut mips_exec_us = 0u64;
                 if has_mips {
+                    let list = graphics_list();
                     MIPS_STATS[0].fetch_add(sc.ops.len() as u64, Ordering::Relaxed);
                     let mut find = |seen: &mut Vec<Seen>,
                                     seen_idx: &mut FastMap<usize, usize>,
@@ -10311,7 +10334,7 @@ impl Host {
                         let t_f = std::time::Instant::now();
                         let was_made = hosted.made().is_some();
                         let texture = hosted.texture(crate::texevents::Maker::Drain)?.clone();
-                        hosted.activate_tiles(self, &list);
+                        hosted.activate_tiles(self, list);
                         mips_find_us += t_f.elapsed().as_micros() as u64;
                         if !was_made {
                             mips_created += 1;
@@ -10426,7 +10449,7 @@ impl Host {
                                     // SAFETY: list's last submission finished; live textures & upload buffers.
                                     unsafe {
                                         flush_mips_batch(
-                                            &list,
+                                            list,
                                             &sc.ops,
                                             &sc.seen,
                                             &mut sc.barriers,
@@ -10461,7 +10484,7 @@ impl Host {
                                     // SAFETY: list's last submission finished; live textures & upload buffers.
                                     unsafe {
                                         flush_mips_batch(
-                                            &list,
+                                            list,
                                             &sc.ops,
                                             &sc.seen,
                                             &mut sc.barriers,
@@ -10497,7 +10520,7 @@ impl Host {
                     // SAFETY: list's last submission finished; live textures & upload buffers.
                     unsafe {
                         flush_mips_batch(
-                            &list,
+                            list,
                             &sc.ops,
                             &sc.seen,
                             &mut sc.barriers,
@@ -10530,6 +10553,29 @@ impl Host {
                     && !d.uploads.is_empty()
                 {
                     let read = crate::texevents::shader_read();
+                    let bytes = if crate::stream_work::budget() {
+                        d.uploads
+                            .iter()
+                            .filter(|u| u.hosted.copy_queue())
+                            .fold(0u64, |sum, u| sum.saturating_add(u.footprint_bytes()))
+                    } else {
+                        0
+                    };
+                    let dedicated = stream_copy::admits(bytes);
+                    if !dedicated {
+                        static FIRST: std::sync::Once = std::sync::Once::new();
+                        FIRST.call_once(|| {
+                            tracing::info!(bytes, "first COPY budget fallback to graphics")
+                        });
+                    }
+                    let defer = readers.is_some()
+                        && dedicated
+                        && !has_mips
+                        && d.unbind.is_empty()
+                        && d.mirrors.is_empty()
+                        && d.uploads.iter().all(|u| {
+                            u.hosted.copy_queue() && u.footprint_bytes() > 0
+                        });
                     for (idx, u) in d.uploads.iter().enumerate() {
                         let ptr = std::ptr::from_ref(&*u.hosted) as usize;
                         if sc.drain_seen.insert(ptr)
@@ -10543,9 +10589,16 @@ impl Host {
                                     D3D12_RESOURCE_STATE_COPY_DEST,
                                 ));
                             }
-                            let before = if u.hosted.copy_queue() {
+                            let before = if u.hosted.copy_queue() && dedicated {
                                 D3D12_RESOURCE_STATE_COMMON
                             } else {
+                                if u.hosted.copy_queue() {
+                                    sc.to_copy.push(transition(
+                                        texture,
+                                        D3D12_RESOURCE_STATE_COMMON,
+                                        D3D12_RESOURCE_STATE_COPY_DEST,
+                                    ));
+                                }
                                 D3D12_RESOURCE_STATE_COPY_DEST
                             };
                             sc.to_read.push(transition(texture, before, read));
@@ -10555,7 +10608,7 @@ impl Host {
                     let drain_rec = unsafe {
                         (|| -> windows::core::Result<()> {
                             if !sc.to_copy.is_empty() {
-                                list.ResourceBarrier(&sc.to_copy);
+                                graphics_list().ResourceBarrier(&sc.to_copy);
                             }
                             for upload in &d.uploads {
                                 let Some((buffer, copies)) = upload.copies() else {
@@ -10564,12 +10617,14 @@ impl Host {
                                 let Some(texture) = upload.hosted.made() else {
                                     continue;
                                 };
-                                let destination =
-                                    if !copies.is_empty() && upload.hosted.copy_queue() {
-                                        stream.list(self, copies.len())
-                                    } else {
-                                        &list
-                                    };
+                                let destination = if dedicated
+                                    && !copies.is_empty()
+                                    && upload.hosted.copy_queue()
+                                {
+                                    stream.list(self, copies.len())
+                                } else {
+                                    graphics_list()
+                                };
                                 for (subresource, footprint) in copies {
                                     let to = D3D12_TEXTURE_COPY_LOCATION {
                                         pResource: std::mem::transmute_copy(texture),
@@ -10588,11 +10643,21 @@ impl Host {
                                     destination.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                                 }
                             }
-                            if let Some(copy) = stream.finish(self)? {
-                                retire(copy);
+                            let defer = defer && d.uploads.iter().all(|u| {
+                                u.hosted.made().is_some_and(|texture| {
+                                    !stream_copy::consumes(readers, texture)
+                                })
+                            });
+                            if let Some((value, copy)) = stream.finish(self, bytes, defer)? {
+                                if defer {
+                                    stream_copy::park(value, copy, d);
+                                    parked = true;
+                                } else {
+                                    retire(copy);
+                                }
                             }
-                            if !sc.to_read.is_empty() {
-                                list.ResourceBarrier(&sc.to_read);
+                            if !parked && !sc.to_read.is_empty() {
+                                graphics_list().ResourceBarrier(&sc.to_read);
                             }
                             Ok(())
                         })()
@@ -10605,22 +10670,24 @@ impl Host {
                 }
 
                 // Close and submit the combined list once.
-                let t_exec = std::time::Instant::now();
-                let sent = unsafe {
-                    crate::cardzones::layer_close(&list);
-                    crate::submitzones::host(|| -> windows::core::Result<()> {
-                        list.Close()?;
-                        self.layer_execute(&[Some(list.cast()?)]);
-                        Ok(())
-                    })
-                };
-                if let Err(e) = sent {
-                    fail(format_args!(
-                        "the texture sends could not be executed ({e})"
-                    ));
+                if let Some((lease, list)) = graphics.into_inner() {
+                    let t_exec = std::time::Instant::now();
+                    let sent = unsafe {
+                        crate::cardzones::layer_close(&list);
+                        crate::submitzones::host(|| -> windows::core::Result<()> {
+                            list.Close()?;
+                            self.layer_execute(&[Some(list.cast()?)]);
+                            Ok(())
+                        })
+                    };
+                    if let Err(e) = sent {
+                        fail(format_args!(
+                            "the texture sends could not be executed ({e})"
+                        ));
+                    }
+                    keep_small(number, (lease, list), Vec::new());
+                    mips_exec_us += t_exec.elapsed().as_micros() as u64;
                 }
-                keep_small(number, (lease, list), Vec::new());
-                mips_exec_us += t_exec.elapsed().as_micros() as u64;
 
                 let t_post = std::time::Instant::now();
                 if has_mips {
@@ -10655,7 +10722,7 @@ impl Host {
                         }
                     }
                 }
-                if let Some(d) = drained.as_ref() {
+                if !parked && let Some(d) = drained.as_ref() {
                     for &idx in &sc.drain_textures {
                         d.uploads[idx].hosted.set_sent(number);
                     }
@@ -13128,6 +13195,9 @@ impl Host {
         after: [u64; 2],
         unique: bool,
     ) -> Option<(std::sync::MutexGuard<'a, [u64; 2]>, Sent)> {
+        if !own && !runs.is_empty() && crate::stream_work::frame_gate() {
+            frame_schedule::first_submission();
+        }
         let queue = if late { queue } else { crate::queues::GRAPHICS };
         let _layer_sends = LayerSendScope::new(
             coalesce_layer() && queue == crate::queues::GRAPHICS,
@@ -13382,7 +13452,13 @@ impl Host {
         let mut waits: Vec<(usize, usize)> = Vec::new();
         let skip_empty = !own && self.skip_empty_lists();
         let mut omitted = 0;
-        let fold_barriers = fold_barrier_lists() && !own && !dred_on();
+        let fold_barriers = !own
+            && !dred_on()
+            && match folding() {
+                Folding::Off => false,
+                Folding::Full => true,
+                Folding::Compatible => has_foldable_boundary(runs),
+            };
         #[cfg(feature = "diagnostics")]
         let fold_barriers = fold_barriers
             && !(!late && timing())
@@ -13394,6 +13470,18 @@ impl Host {
         } else {
             crate::allocators::DIRECT
         };
+        // An unknown reader consumes everything. Avoid collecting IDs for
+        // earlier lists when a later draw already rules out deferral.
+        let mut readers = (late
+            && !own
+            && crate::stream_work::copy_waits()
+            && runs.iter().all(|l| {
+                matches!(
+                    l.gpu_work.load(Ordering::Relaxed),
+                    GPU_TITLE_EMPTY | GPU_BARRIERS
+                )
+            }))
+        .then(Vec::new);
         let mut title_tail: Option<&HostList> = None;
         for (i, list) in runs.iter().enumerate() {
             crate::submitzones::to(crate::submitzones::Place::Steps);
@@ -13432,6 +13520,23 @@ impl Host {
             firsts.push(lists.len());
             let repeat = list.repeat();
             let write_mark = late && list.ends_at_write();
+            if readers.is_some() {
+                match list.gpu_work.load(Ordering::Relaxed) {
+                    GPU_TITLE_EMPTY => {}
+                    GPU_BARRIERS if !list.released() => {
+                        // Automatic folding often keeps the original list.
+                        // Its textures still consume pending copies.
+                        if !fold_barriers && let Some(ids) = &mut readers {
+                            let batches = list
+                                .barrier_batches
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            ids.extend(batches.iter().flat_map(crate::barriers::Batch::resources));
+                        }
+                    }
+                    _ => readers = None,
+                }
+            }
             // Only omit the native list. Keep the run, its preludes, fence
             // group, lifetime and retirement even if every list is empty.
             let empty = skip_empty && list.can_skip_empty(repeat, write_mark);
@@ -13451,6 +13556,9 @@ impl Host {
                 let folded = list.fold_barriers(!released, unique);
                 let send_title_list = !released && !empty && folded.is_none();
                 if let Some(batches) = folded {
+                    if let Some(ids) = &mut readers {
+                        ids.extend(batches.iter().flat_map(crate::barriers::Batch::resources));
+                    }
                     list.layouts_submitted();
                     queue_barriers(&mut prelude, batches);
                 }
@@ -13579,7 +13687,7 @@ impl Host {
         // Textures of the title's events (`crate::texevents`): their copies
         // ahead of this submission's lists, then the slots the events wrote.
         crate::submitzones::to(crate::submitzones::Place::TextureSend);
-        self.texture_send(this_submission);
+        self.texture_send(this_submission, readers.as_deref());
         // Buffer objects (`crate::bufobj`, diagnostics): the lists that used
         // one while a write lock on it was open, against the lock now; and
         // the check's sweep, once a frame.
@@ -14498,7 +14606,7 @@ impl HostList {
     /// lists and preludes can append directly onto them before `Close()`.
     pub(crate) fn close_title(&self) {
         self.prepare_close(true);
-        if !fold_barrier_lists() {
+        if folding() != Folding::Full {
             self.close_native();
             return;
         }
@@ -14589,19 +14697,23 @@ impl HostList {
         globals: &[crate::barriers::Global],
         textures: &[crate::barriers::Texture],
     ) {
-        if !fold_barrier_lists() {
-            // Even a global-only barrier makes a list nonempty.
+        let mode = folding();
+        if self.gpu_work.load(Ordering::Relaxed) >= GPU_COMMANDS {
+            return;
+        }
+        if mode == Folding::Off
+            || (mode == Folding::Compatible
+                && !crate::barriers::Batch::candidate(globals, textures))
+        {
             self.note_gpu_work();
             return;
         }
-        if self.gpu_work.load(Ordering::Relaxed) < GPU_COMMANDS {
-            self.dirty.fetch_or(1 << 8, Ordering::Relaxed);
-            self.barrier_batches
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(crate::barriers::Batch::new(globals, textures));
-            self.gpu_work.store(GPU_BARRIERS, Ordering::Relaxed);
-        }
+        self.dirty.fetch_or(1 << 8, Ordering::Relaxed);
+        self.barrier_batches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(crate::barriers::Batch::new(globals, textures));
+        self.gpu_work.store(GPU_BARRIERS, Ordering::Relaxed);
     }
 
     /// Returns the captured barrier batches when this list recorded only
@@ -18176,6 +18288,9 @@ impl Meter {
 
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND) {
+        if crate::stream_work::reclaim() {
+            crate::resource::reclaim_frame(crate::frame::current());
+        }
         let now = std::time::Instant::now();
         if let Some(before) = self.presented.replace(now) {
             let us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
@@ -19121,6 +19236,18 @@ impl Host {
             } else {
                 None
             };
+            let prepared = if crate::stream_work::overlay()
+                && slot.is_some()
+                && whole
+                && !read_now
+                && !warp
+                && crate::overlay::shown()
+                && p.schedule.native()
+            {
+                crate::overlay::prepare(&back, format, width, height)
+            } else {
+                None
+            };
             let copy = match slot {
                 Some(i) => &p.ahead[i].0,
                 None => &p.copy,
@@ -19362,6 +19489,7 @@ impl Host {
             } else {
                 None
             };
+            drop(prepared);
             let show_overlay = crate::overlay::shown();
             if show_overlay && state != D3D12_RESOURCE_STATE_COPY_DEST {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -21748,6 +21876,38 @@ enum PreludeWork<T> {
     TitleBarriers(Vec<crate::barriers::Batch>),
 }
 
+// This is an inexpensive rejection test, never authorization to reorder.
+// queue_barriers still checks the actual pair after prelude and sync work.
+fn has_foldable_boundary(runs: &[&HostList]) -> bool {
+    use crate::barriers::Batch;
+    let mut previous: Option<(usize, bool, Option<crate::barriers::Texture>)> = None;
+    for list in runs {
+        match list.gpu_work.load(Ordering::Relaxed) {
+            GPU_TITLE_EMPTY => continue,
+            GPU_BARRIERS => {}
+            _ => {
+                previous = None;
+                continue;
+            }
+        }
+        let batches = list
+            .barrier_batches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let (Some((kind, full, edge)), Some(first)) = (previous, batches.first())
+            && kind == list.kind
+            && ((full && first.full())
+                || edge
+                    .zip(first.single())
+                    .is_some_and(|(a, b)| Batch::compatible(a, b)))
+        {
+            return true;
+        }
+        previous = batches.last().map(|b| (list.kind, b.full(), b.single()));
+    }
+    false
+}
+
 fn can_append_prelude(unique: bool, write_mark: bool) -> bool {
     unique && !write_mark
 }
@@ -21772,7 +21932,22 @@ fn queue_barriers<T>(work: &mut Vec<PreludeWork<T>>, batches: Vec<crate::barrier
         !(std::mem::replace(&mut previous_full, full) && full)
     };
     if let Some(PreludeWork::TitleBarriers(queued)) = work.last_mut() {
-        queued.extend(batches.into_iter().filter(keep));
+        if crate::stream_work::barrier_batches() {
+            for next in batches.into_iter().filter(keep) {
+                if queued
+                    .last_mut()
+                    .is_some_and(|last| last.join_texture(&next))
+                {
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    FIRST
+                        .call_once(|| tracing::info!("first cross-list texture transition merged"));
+                } else {
+                    queued.push(next);
+                }
+            }
+        } else {
+            queued.extend(batches.into_iter().filter(keep));
+        }
     } else {
         let mut batches = batches;
         batches.retain(keep);
@@ -21817,6 +21992,36 @@ mod fold_barrier_tests {
             }],
             &[],
         )
+    }
+
+    #[test]
+    #[ignore = "isolated D3D12 host with automatic barrier folding"]
+    fn automatic_folding_keeps_ordinary_closes_and_requires_a_boundary() {
+        assert!(folding() == Folding::Compatible);
+        let host = host().unwrap();
+        let ordinary = host.new_list().unwrap();
+        ordinary.note_gpu_work();
+        ordinary.close_title();
+        assert!(!ordinary.pending_close());
+        let make = || {
+            let list = host.new_list().unwrap();
+            list.note_barriers(
+                &[crate::barriers::Global {
+                    sync: [crate::barriers::SYNC_ALL; 2],
+                    access: [crate::barriers::ACCESS_COMMON; 2],
+                }],
+                &[],
+            );
+            list.close_title();
+            list
+        };
+        let a = make();
+        let b = make();
+        assert!(!has_foldable_boundary(&[&a]));
+        assert!(!has_foldable_boundary(&[&a, &ordinary, &b]));
+        assert!(has_foldable_boundary(&[&a, &b]));
+        host.execute(&[&a, &b]);
+        host.execute(&[&ordinary]);
     }
 
     #[test]

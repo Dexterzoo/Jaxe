@@ -101,6 +101,7 @@ mod shows;
 /// The title's freed view slots, held back from its pool while lists in flight can name them.
 pub mod slotfree;
 mod sparse;
+mod stream_work;
 mod submitzones;
 /// Diagnostics: the slots a material's texture-index table names, by what each names.
 #[cfg(feature = "diagnostics")]

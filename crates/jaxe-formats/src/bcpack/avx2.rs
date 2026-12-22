@@ -206,3 +206,93 @@ mod tests {
         }
     }
 }
+
+pub(super) fn packed_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("JAXE_BC7_PACKED")
+            .or_else(|| std::env::var_os("JAXE_STREAM_WORK"))
+            .is_none_or(|v| v == "1")
+            && std::env::var_os("JAXE_BCPACK_SCALAR").as_deref() != Some("1".as_ref())
+            && is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("bmi2")
+    })
+}
+
+pub(super) fn packed_indices(
+    bytes: [u8; 8],
+    bits: u8,
+    prior: &[i16; 16],
+    prior_bits: u8,
+    dst: &mut [i16; 16],
+) {
+    // SAFETY: feature checks are cached, including when called by a unit test.
+    if packed_enabled() {
+        unsafe { unpack(bytes, bits, prior, prior_bits, dst) }
+    } else {
+        super::decode_index_set(bytes, bits, prior, prior_bits, dst);
+    }
+}
+
+#[target_feature(enable = "avx2,bmi2")]
+unsafe fn unpack(bytes: [u8; 8], bits: u8, prior: &[i16; 16], prior_bits: u8, dst: &mut [i16; 16]) {
+    // The last two pairs are even-first. Extract the two sets of eight
+    // nibbles in display order, then expand each byte to two lanes.
+    const FIRST: u64 = 0x5555_aaaa_aaaa_aaaa;
+    let input = u64::from_le_bytes(bytes);
+    let a = _pext_u64(input, FIRST);
+    let b = _pext_u64(input, !FIRST);
+    let x = _mm_cvtsi64_si128((a | (b << 32)) as i64);
+    let pairs = _mm_unpacklo_epi8(x, _mm_srli_si128::<4>(x));
+    let low = _mm_and_si128(pairs, _mm_set1_epi8(15));
+    let high = _mm_and_si128(_mm_srli_epi16::<4>(pairs), _mm_set1_epi8(15));
+    let lanes = _mm256_cvtepu8_epi16(_mm_unpacklo_epi16(low, high));
+    let sign = _mm256_sub_epi16(
+        _mm256_setzero_si256(),
+        _mm256_and_si256(lanes, _mm256_set1_epi16(1)),
+    );
+    let residual = _mm256_xor_si256(_mm256_srli_epi16::<1>(lanes), sign);
+    let shift = _mm_cvtsi32_si128(16 - i32::from(bits));
+    let mut sum = _mm256_sll_epi16(residual, shift);
+    if (1..=16).contains(&prior_bits) {
+        // SAFETY: exactly sixteen i16 values and no alignment requirement.
+        let prev = unsafe { _mm256_loadu_si256(prior.as_ptr().cast()) };
+        let prev_shift = _mm_cvtsi32_si128(16 - i32::from(prior_bits));
+        sum = _mm256_add_epi16(sum, _mm256_sll_epi16(prev, prev_shift));
+    }
+    // SAFETY: one complete, unaligned 32-byte destination.
+    unsafe { _mm256_storeu_si256(dst.as_mut_ptr().cast(), _mm256_sra_epi16(sum, shift)) };
+}
+
+#[test]
+fn packed_dispatch_follows_streaming_defaults_and_scalar_override() {
+    let requested = match std::env::var_os("JAXE_BC7_PACKED")
+        .or_else(|| std::env::var_os("JAXE_STREAM_WORK"))
+    {
+        None => true,
+        Some(value) => value == "1",
+    };
+    let supported = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("bmi2");
+    let scalar = std::env::var_os("JAXE_BCPACK_SCALAR").is_some_and(|v| v == "1");
+    assert_eq!(packed_enabled(), requested && supported && !scalar);
+}
+
+#[test]
+fn packed_indices_match_scalar_for_all_positions_and_histories() {
+    if !is_x86_feature_detected!("avx2") || !is_x86_feature_detected!("bmi2") {
+        return;
+    }
+    let prior = std::array::from_fn(|i| (i as i16 - 8).wrapping_mul(4137));
+    for bits in 1..=4 {
+        for prev in [0, 1, 2, 3, 4, 8, 16, 17] {
+            for n in 0..=255u8 {
+                let input = std::array::from_fn(|i| n.wrapping_add(i as u8 * 27));
+                let (mut a, mut b) = ([0; 16], [0; 16]);
+                super::decode_index_set(input, bits, &prior, prev, &mut a);
+                // SAFETY: checked both features above.
+                unsafe { unpack(input, bits, &prior, prev, &mut b) };
+                assert_eq!(a, b);
+            }
+        }
+    }
+}
