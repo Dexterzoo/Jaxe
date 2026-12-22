@@ -1965,12 +1965,14 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
             }
         }
     }
-    # Offer this trial only on the current NVIDIA Play path. The engine
+    # Default to the guard only on the current NVIDIA Play path. The engine
     # verifies the actual DXGI adapter even if the launcher probe was stale.
     $nvidiaMeshAvailable = !$hw.IsAMD -and $hw.Gpu -match 'NVIDIA|GeForce' -and
         (Get-SeriesProfile $hw $s) -eq 'Other' -and !$oldEngine -and !$script:IrradianceLimit -and
         !$s.Contains('_Bench') -and $extra.JAXE_STRICT_SHADERS -ne '1' -and $extra.JAXE_DRIVE_BENCH -ne '1'
-    if (!$nvidiaMeshAvailable) { $extra.Remove('JAXE_NVIDIA_MESH_GUARD') }
+    # Apply the default before saved overrides, without pinning a switch to the profile.
+    if ($nvidiaMeshAvailable) { $e.JAXE_NVIDIA_MESH_GUARD = '1' }
+    else { $extra.Remove('JAXE_NVIDIA_MESH_GUARD') }
     # A saved override copied from another PC must never enable a model-specific
     # switch on unrelated hardware, even when the profile was forced on.
     foreach ($k in 'JAXE_HELPER_PRIORITY','JAXE_SUBMIT_AHEAD_PRIORITY','JAXE_SUBRENDER_ORDER') {
@@ -12078,7 +12080,7 @@ $FixList = @(
     @{ K = 'freeze16gb'; T = 'Freezes of 2-10 seconds in play (16 GB RAM)'; G = 'E916'; D = "Makes every compute pipeline while loading instead of at its first use in play. Players found it stops the freezes. Loading takes longer and uses more RAM; PCs with 24 GB or more already get it."; Sw = [ordered]@{ JAXE_LAZY_COMPUTE = '0' } }
     @{ K = 'waterTint'; T = 'Coloured tint on water edges or grass at night'; G = 'E790'; D = "Keeps the game's memory copies apart instead of sharing them (players found it removes the blue/purple/green/red tint). Costs card memory: for cards with 12 GB or more."; Sw = @{ JAXE_ALIAS_SHARE = '0' } }
     @{ K = 'waterBlocks'; T = 'Dark moving blocks on water'; G = 'E790'; D = "Skips the water's screen-space reflection pass: the blocks go, the water reflects less. This update fixes them with a corrected shader; use this only if the blocks still show."; Sw = @{ JAXE_LEAVE_OUT = '11276d0c8bbe180a' } }
-    @{ K = 'nvidiaMesh'; T = 'Low memory during shader setup (NVIDIA)'; G = 'E945'; D = "Experimental. When Windows is nearly out of memory, delay optional mesh shaders until the game needs them. This can cause stutter or pop-in. Restart the game after applying or resetting."; Sw = @{ JAXE_NVIDIA_MESH_GUARD = '1' } }
+    @{ K = 'nvidiaMesh'; T = 'Low memory during shader setup (NVIDIA)'; G = 'E945'; D = "Experimental. When Windows is nearly out of memory, delay optional mesh shaders until the game needs them. This can cause stutter or pop-in. Restart the game after changing this setting."; Sw = @{ JAXE_NVIDIA_MESH_GUARD = '1' } }
     @{ K = 'shaderCrash'; T = 'Crash while shaders are built (amdxc64 in the crash)'; G = 'E945'; D = "Builds shaders on fewer threads: slower first start, but steadier when CPU or RAM is tight."; Set = @{ CompileThreads = @('Fewer', 'Auto') } }
     @{ K = 'lowTextures8gb'; T = 'Ground or trees missing / textures low on 8 GB cards'; G = 'E7F4'; D = "Keeps at least 3600 MB for streamed textures and ground. Use when the world loads in with holes; on a card that runs out of memory, Reset it."; Sw = @{ JAXE_STREAM_FLOOR_MB = '3600' } }
     @{ K = 'noMods'; T = 'A mod may cause the problem'; G = 'E943'; D = "Loads nothing from the mods folder, to test whether a mod is the cause. Reset to have your mods back."; Sw = @{ JAXE_NO_MODS = '1' } }
@@ -12114,7 +12116,10 @@ function Update-FixRows {
         $fxCanDisable = $fxLighting -and $fxOn -and $fxLaunch.LightingDefault
         if ($fxR.Fix.K -eq 'nvidiaMesh') {
             $fxUnavailable = !$fxLaunch.NvidiaMeshAvailable
-            # Keep Reset reachable for a saved choice after switching cards.
+            $fxCanDisable = $fxOn -and !$fxUnavailable
+            $fxR.Apply.Label.Text = if ($fxCanDisable) { TL 'ui.fixDisable' 'Turn off' } else { TL 'ui.apply' 'Apply' }
+            # A saved off switch must also be resettable after changing cards.
+            $fxSaved = $s.Extra -match '(?:^|;)\s*JAXE_NVIDIA_MESH_GUARD='
             $fxR.Card.Visibility = if ($fxUnavailable -and !$fxSaved) { 'Collapsed' } else { 'Visible' }
         }
         if ($fxR.Fix.K -eq 'reticle9000') {
@@ -12174,6 +12179,11 @@ foreach ($fxItem in $FixList) {
     Reg-T $fxRb.Label 'ui.reset' 'Reset'
     $fxAb.Add_Click({
         $fxX = $this.Tag
+        if ($fxX.K -eq 'nvidiaMesh' -and (Get-Launch $hw $s).Env.JAXE_NVIDIA_MESH_GUARD -eq '1') {
+            Add-ExtraSwitch 'JAXE_NVIDIA_MESH_GUARD' '0'
+            Update-FixRows
+            return
+        }
         if ($fxX.K -eq 'radeonLighting' -and (Get-Launch $hw $s).Env.JAXE_RADEON_LIGHTING -eq '1') {
             Add-ExtraSwitch 'JAXE_RADEON_LIGHTING' '0'
             Update-FixRows; Show-Toast (TL 'ui.fixDisabled' 'Radeon lighting turned off.')
@@ -12186,7 +12196,7 @@ foreach ($fxItem in $FixList) {
         $fxX = $this.Tag
         if ($fxX.Sw) { foreach ($fxK in $fxX.Sw.Keys) { Remove-ExtraSwitch $fxK $fxX.Sw[$fxK] } } else { foreach ($fxK in $fxX.Set.Keys) { Set-FixSetting $fxK $fxX.Set[$fxK][1] } }
         Update-FixRows
-        if ($fxX.K -eq 'radeonLighting') { Show-Toast (TL 'ui.resetSetting' 'Back to default') 'E777' }
+        if ($fxX.K -in 'radeonLighting','nvidiaMesh') { Show-Toast (TL 'ui.resetSetting' 'Back to default') 'E777' }
         else { Show-Toast (TL 'ui.fixReset' 'Fix taken back out.') 'E777' }
     })
     [void](Add-Kids $fxR @($fxSt, $fxAb, $fxRb))

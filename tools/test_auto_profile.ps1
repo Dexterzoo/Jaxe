@@ -172,7 +172,7 @@ if ($Wpf) {
             Initialize-LauncherLanguage $lang
             if ($lang -eq 'English') { continue }
             foreach ($key in 'ui.profLowNote','ui.smallCard','ui.seriesSNoFg','ui.profileReset','lbl.ProfileRules','help.ProfileRules','opt.Classic','opt.Updated','ui.confirmDetect',
-                'lbl.ShaderOptimizer','help.ShaderOptimizer','opt.Original','opt.Combined','probe.newest','probe.override','fix.nvidiaMesh.title','fix.nvidiaMesh.desc') {
+                'lbl.ShaderOptimizer','help.ShaderOptimizer','opt.Original','opt.Combined','probe.newest','probe.override','fix.nvidiaMesh.title','fix.nvidiaMesh.desc','ui.fixAuto','ui.fixDisable') {
                 if (!$script:i18n[$lang][$key]) { throw "Missing $key in $lang" }
             }
         }
@@ -219,15 +219,29 @@ if ($Wpf) {
         $s.Profile = 'Auto'
         Show-Tier
         if ($mesh.Card.Visibility -ne 'Visible' -or $mesh.Apply.Visibility -ne 'Visible' -or
-            (Get-Launch $hw $s).Env.Contains('JAXE_NVIDIA_MESH_GUARD')) { throw 'Expected an opt-in NVIDIA fix on Auto' }
+            $mesh.State.Label.Text -ne (TL 'ui.fixAuto' 'Auto (on)') -or
+            $mesh.Apply.Label.Text -ne (TL 'ui.fixDisable' 'Turn off') -or
+            $mesh.Reset.Visibility -ne 'Collapsed' -or $s.Extra -match 'JAXE_NVIDIA_MESH_GUARD' -or
+            (Get-Launch $hw $s -ForGame).Env.JAXE_NVIDIA_MESH_GUARD -ne '1') { throw 'Expected automatic NVIDIA fix on Auto' }
+        foreach ($flag in 'JAXE_STRICT_SHADERS=1','JAXE_DRIVE_BENCH=1') {
+            $strict = @{} + $s
+            $strict.Extra = "$flag;JAXE_NVIDIA_MESH_GUARD=1"
+            if ((Get-Launch $hw $strict).Env.Contains('JAXE_NVIDIA_MESH_GUARD')) { throw "NVIDIA fix leaked into $flag" }
+        }
         $mesh.Apply.RaiseEvent([Windows.RoutedEventArgs]::new($click))
         $saved = Load-Settings
-        if ((Get-Launch $hw $saved -ForGame).Env.JAXE_NVIDIA_MESH_GUARD -ne '1') { throw 'Lost NVIDIA fix after restart' }
+        if ($mesh.Reset.Visibility -ne 'Visible' -or
+            (Get-Launch $hw $saved -ForGame).Env.JAXE_NVIDIA_MESH_GUARD -ne '0') { throw 'Lost NVIDIA opt-out after restart' }
         ($uiProfCards | Where-Object Tag -eq 'RX 7000').IsChecked = $true
         if ($mesh.Apply.Visibility -ne 'Collapsed' -or $mesh.Reset.Visibility -ne 'Visible' -or
             (Get-Launch $hw $s).Env.Contains('JAXE_NVIDIA_MESH_GUARD')) { throw 'NVIDIA fix leaked into RX profile' }
         ($uiProfCards | Where-Object Tag -eq 'Other').IsChecked = $true
-        if ((Get-Launch $hw $s).Env.JAXE_NVIDIA_MESH_GUARD -ne '1') { throw 'Other lost the saved fix' }
+        if ((Get-Launch $hw $s).Env.JAXE_NVIDIA_MESH_GUARD -ne '0') { throw 'Other lost the saved opt-out' }
+        $mesh.Reset.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        if ((Get-Launch $hw (Load-Settings) -ForGame).Env.JAXE_NVIDIA_MESH_GUARD -ne '1' -or
+            $s.Extra -match 'JAXE_NVIDIA_MESH_GUARD') { throw 'Reset did not restore automatic NVIDIA fix on Other' }
+        Add-ExtraSwitch 'JAXE_NVIDIA_MESH_GUARD' '1'
+        if ((Get-Launch $hw (Load-Settings)).Env.JAXE_NVIDIA_MESH_GUARD -ne '1') { throw 'Lost existing NVIDIA opt-in' }
         foreach ($adapter in $record,(ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t8086:56A0`t8192`tno`tIntel Arc A770"))) {
             Set-RebarStatus $adapter $system
             if ($mesh.Reset.Visibility -ne 'Visible' -or (Get-Launch $hw $s).Env.Contains('JAXE_NVIDIA_MESH_GUARD')) {
@@ -235,9 +249,10 @@ if ($Wpf) {
             }
         }
         $mesh.Reset.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        if ((Get-Launch $hw (Load-Settings)).Env.Contains('JAXE_NVIDIA_MESH_GUARD')) { throw 'Reset enabled the fix on Intel' }
         Set-RebarStatus $nv $system
-        if ((Get-Launch $hw (Load-Settings)).Env.Contains('JAXE_NVIDIA_MESH_GUARD')) { throw 'Reset did not persist' }
-        'PASS NVIDIA mesh guard opt-in, restart, profile and adapter changes, reset'
+        if ((Get-Launch $hw (Load-Settings)).Env.JAXE_NVIDIA_MESH_GUARD -ne '1') { throw 'Reset did not persist' }
+        'PASS automatic NVIDIA mesh guard, strict runs, opt-out, restart, profiles, adapter changes and reset'
     } finally {
         $env:LOCALAPPDATA = $oldLocal
         if ((Split-Path $fixture -Parent) -eq $env:TEMP.TrimEnd('\') -and (Split-Path $fixture -Leaf) -match '^jaxe-profile-ui-[a-f0-9]{32}$') {
