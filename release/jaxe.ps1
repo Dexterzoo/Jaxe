@@ -2322,6 +2322,13 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot, [
         $m = [regex]::Match($text, $pattern)
         $inFile = if ($m.Success) { $m.Groups[1].Value } else { $null }
         $d = "D_$k"
+        # F10 defers these fields until the next start. They have no Detail
+        # control to sync into, so keep valid picks in the file across Play.
+        if (!$TuneStep -and $game[$k] -eq 'default' -and $inFile -and
+            (($k -in 'bvh_quality','rt_local_shadows' -and $inFile -in 'low','medium','high','ultra') -or
+             ($k -eq 'rt_lod_light_shadows' -and $inFile -in 'on','off'))) {
+            $game[$k] = $inFile
+        }
         # Clear Series X defaults on entry to Pro, but leave independent F10
         # picks alone. These settings have no corresponding Detail control.
         if ($pro -and $game[$k] -eq 'default' -and $inFile -and $inFile -ne $wrote[$k] -and

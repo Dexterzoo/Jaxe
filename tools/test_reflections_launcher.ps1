@@ -236,6 +236,34 @@ try {
         throw 'Returning to Series X did not restore the normal launcher defaults'
     }
     'PASS Pro respects memory limits, F10 and Detail overrides, reset and return to Series X'
+
+    # These F10 settings are deferred until the next start. No Detail choice
+    # exists to import them into, so each Play must keep the file's choice.
+    foreach ($console in 'Series X','Series S') {
+        $s.Console = $console
+        $picks = @{rt_local_shadows='medium'; rt_lod_light_shadows='on'; bvh_quality='high'}
+        $text = [IO.File]::ReadAllText($file)
+        foreach ($k in $picks.Keys) {
+            $text = $text -replace "(?m)^$k = [^\r\n]*", "$k = $($picks[$k])"
+        }
+        [IO.File]::WriteAllText($file, $text)
+        foreach ($play in 1,2) {
+            [void](Sync-FromGameNow)
+            Set-GameSettings (Get-Launch $hw $s).Game
+            foreach ($k in $picks.Keys) {
+                if ("$k = $($picks[$k])" -notin [IO.File]::ReadAllLines($file)) {
+                    throw "$console Play $play discarded the pending F10 pick for $k"
+                }
+            }
+        }
+        $text = [IO.File]::ReadAllText($file).Replace('rt_local_shadows = medium','rt_local_shadows = default')
+        [IO.File]::WriteAllText($file, $text)
+        Set-GameSettings (Get-Launch $hw $s).Game
+        if ('rt_local_shadows = default' -notin [IO.File]::ReadAllLines($file)) {
+            throw "$console did not keep an F10 reset"
+        }
+    }
+    'PASS Series X and S preserve deferred F10 picks across Play and respect reset'
 } finally {
     if ((Split-Path $Root) -eq $env:TEMP -and (Split-Path $Root -Leaf) -match '^jaxe-reflections-[a-f0-9]{32}$') {
         Remove-Item -LiteralPath $Root -Recurse -Force

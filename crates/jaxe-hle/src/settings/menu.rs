@@ -3152,6 +3152,37 @@ mod reflection_tests {
     }
 
     #[test]
+    fn deferred_shadow_edits_are_saved_without_touching_live_resources() {
+        let mut s = reflection_state();
+        s.path = std::env::temp_dir().join(format!("jaxe-deferred-{}.ini", std::process::id()));
+        s.live = true;
+        s.applied = true;
+        for (key, value) in [
+            ("rt_local_shadows", "medium"),
+            ("rt_lod_light_shadows", "on"),
+            ("bvh_quality", "high"),
+        ] {
+            let def = jaxe_game::settings::SETTINGS.iter().find(|d| d.key == key).unwrap();
+            let row = s.opts.len();
+            s.opts.push(Opt {
+                def,
+                wanted: None,
+                running: None,
+                fixed_by_reflections: false,
+                queued: None,
+                title: None,
+                env: None,
+            });
+            change(&mut s, row, parse(def, value).unwrap());
+            assert_eq!(s.opts[row].queued, None, "{key}");
+            assert_eq!(s.opts[row].written(), None, "{key}");
+            let saved = std::fs::read_to_string(&s.path).unwrap();
+            assert!(saved.contains(&format!("{key} = {value}")));
+        }
+        std::fs::remove_file(s.path).unwrap();
+    }
+
+    #[test]
     fn ultra_saved_by_f10_and_direct_launch_select_the_same_restart_mode() {
         let mut s = reflection_state();
         let row = |key| s.opts.iter().position(|o| o.def.key == key).unwrap();
