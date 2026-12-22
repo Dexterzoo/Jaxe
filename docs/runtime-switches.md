@@ -140,6 +140,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_DLSS_PATH` | [dlss.rs](../crates/jaxe-gpu/src/dlss.rs), [dlssfg.rs](../crates/jaxe-gpu/src/dlssfg.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DLSS_PRESET` | [dlss.rs](../crates/jaxe-gpu/src/dlss.rs) |
 | `JAXE_DOF` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_DOF_COMPOSITE` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs) |
 | `JAXE_DOF_DUMP` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs) |
 | `JAXE_DOF_TEST` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs) |
 | `JAXE_DRAW_FAST` | [host.rs](../crates/jaxe-gpu/src/host.rs) |

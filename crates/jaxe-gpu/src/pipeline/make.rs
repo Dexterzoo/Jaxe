@@ -2874,6 +2874,9 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     }) {
         return Some(AMD_OMISSION);
     }
+    if let Some(why) = crate::nodof::composite_left_out(shaders.iter().map(|s| s.hash.as_str())) {
+        return Some(why);
+    }
     if amd_lens_left_out(shaders) {
         return Some("AMD lamp lens prepass (JAXE_AMD_SKIP_LENS_PREPASS=0 keeps it)");
     }
