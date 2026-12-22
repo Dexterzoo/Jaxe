@@ -4400,32 +4400,105 @@ mod worker_ranges {
             // Never take the global lock while holding a lane. Collisions
             // between short-lived threads only serialize their own lane.
             let mut slots = slots.lock().unwrap_or_else(|e| e.into_inner());
+            if n >= too_long.load(Relaxed) {
+                return None;
+            }
             if n <= WIDTH / 2 && free.load(Relaxed) >= WIDTH * 2 {
                 let mut tail = local.lock().unwrap_or_else(|e| e.into_inner());
-                if tail.is_empty()
-                    && let Some(base) = slots.take(WIDTH as usize)
-                {
+                // Another worker sharing this lane may have refilled it
+                // between dropping the local lock and taking the heap lock.
+                if tail.len() >= n as usize {
+                    let first = tail.start;
+                    tail.start += n;
+                    return Some(first);
+                }
+                if !tail.is_empty() {
+                    let released = slots.release(tail.start, tail.len() as u32, |_| {});
+                    *tail = 0..0;
+                    free.fetch_add(released, Relaxed);
+                    too_long.store(u32::MAX, Relaxed);
+                }
+                if let Some(base) = slots.take(WIDTH as usize) {
                     let first = base as u32;
                     free.fetch_sub(WIDTH, Relaxed);
                     *tail = first + n..first + WIDTH;
                     return Some(first);
                 }
             }
-            let at = slots.take(n as usize).or_else(|| {
-                // A large contiguous request can otherwise starve even
-                // though enough space exists in abandoned worker tails.
-                for lane in &self.0 {
-                    let mut tail = lane.lock().unwrap_or_else(|e| e.into_inner());
-                    let released = slots.release(tail.start, tail.len() as u32, |_| {});
-                    *tail = 0..0;
-                    free.fetch_add(released, Relaxed);
+            let at = (free.load(Relaxed) >= n)
+                .then(|| slots.take(n as usize))
+                .flatten()
+                .or_else(|| {
+                    // Drain only unused reservations before caching a miss.
+                    let mut returned = 0;
+                    for lane in &self.0 {
+                        let mut tail = lane.lock().unwrap_or_else(|e| e.into_inner());
+                        returned += slots.release(tail.start, tail.len() as u32, |_| {});
+                        *tail = 0..0;
+                    }
+                    if returned != 0 {
+                        free.fetch_add(returned, Relaxed);
+                        too_long.store(u32::MAX, Relaxed);
+                        if free.load(Relaxed) >= n {
+                            return slots.take(n as usize);
+                        }
+                    }
+                    None
+                });
+            let Some(at) = at else {
+                if free.load(Relaxed) >= n {
+                    too_long.fetch_min(n, Relaxed);
                 }
-                too_long.store(u32::MAX, Relaxed);
-                slots.take(n as usize)
-            })?;
+                return None;
+            };
             free.fetch_sub(n, Relaxed);
             Some(at as u32)
         }
+    }
+
+    #[test]
+    fn short_tail_is_returned_and_next_requests_use_the_refill() {
+        let lanes = Ranges::default();
+        let slots = Mutex::new(Slots::new(1024, 0));
+        let free = AtomicU32::new(1024);
+        let limit = AtomicU32::new(u32::MAX);
+        let take = |n| lanes.take(&slots, &free, &limit, n).unwrap();
+        let mut used = [false; 1024];
+        for n in [1, 16, 16, 16, 16, 16, 16, 16] {
+            let first = take(n);
+            for i in first..first + n {
+                assert!(!std::mem::replace(&mut used[i as usize], true));
+            }
+        }
+        // 49 issued from the first range and 64 from the second. The
+        // next allocation must refill and serve a second call locally.
+        take(16);
+        let before = free.load(Relaxed);
+        take(16);
+        assert_eq!(free.load(Relaxed), before);
+        assert_eq!(before, 1024 - 49 - 64 - 64);
+    }
+
+    #[test]
+    fn failed_run_is_cached_until_a_release() {
+        let lanes = Ranges::default();
+        let slots = Mutex::new(Slots::new(1024, 0));
+        let free = AtomicU32::new(1024);
+        let limit = AtomicU32::new(u32::MAX);
+        let take = |n| lanes.take(&slots, &free, &limit, n);
+        for _ in 0..4 {
+            take(256).unwrap();
+        }
+        for at in [0, 512] {
+            free.fetch_add(slots.lock().unwrap().release(at, 256, |_| {}), Relaxed);
+        }
+        assert_eq!(take(512), None);
+        assert_eq!(limit.load(Relaxed), 512);
+        assert_eq!(take(512), None);
+        assert_eq!(take(256), Some(0));
+        free.fetch_add(slots.lock().unwrap().release(256, 256, |_| {}), Relaxed);
+        limit.store(u32::MAX, Relaxed);
+        assert_eq!(take(512), Some(256));
     }
 
     #[test]
