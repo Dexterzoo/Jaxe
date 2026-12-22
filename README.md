@@ -483,11 +483,11 @@ This Windows AMD experiment keeps the draws and disables the dithered transition
 
 ### Testing a missing red dot on AMD
 
-On Windows, the RX 9000 reticle relay is on by default. Setting `JAXE_ASTRA_RETICLE_RELAY=1` selects that same mode. If the dot already appears, leave both reticle switches unset.
+The current engine automatically tries the known red-dot sights on Windows when the active GPU is an AMD RX 6000, 7000 or 9000 running Wave64. Leave wave width and AMD crash protection on **Auto**. The older **RX 6000 build** does not include this change.
 
-If the dot is missing on an RX 6000, 7000 or 9000, you can test additional reticle variants with the **Newest** engine and Wave64. Reset any reticle overrides in **Fixes**, leave `JAXE_AMD_LEAVE_OUT` unset and enter `JAXE_ASTRA_RETICLE_RELAY=extended` in **System → Diagnostics → Advanced switches**. This experiment keeps the AMD crash workarounds enabled.
+If the dot is missing, choose **Newest**, reset both reticle overrides in **Fixes**, remove any custom `JAXE_AMD_LEAVE_OUT` list and restart. The legacy native fix disables automatic sights. In the log, check `RET-B: reticle relay selection` for `mode=Extended`. While aiming, look for `RET-B: bounded alternative reticle draw` with `recorded=true` for both Color and Mask on the same mesh.
 
-Compare the same weapon and sight in the same scene before and after restarting with the switch. Check the dot while aiming and moving. In the log, look for `RET-B: bounded alternative reticle draw` with `recorded=true` for both Color and Mask on the same mesh. Remove the switch and restart to return to the default.
+To compare the same weapon and sight with the relay off, set `JAXE_ASTRA_RETICLE_RELAY=0` in **System → Diagnostics → Advanced switches** and restart. Use `standard` for the original RX 9000 pair only. Removing the switch or setting it to `auto`, `1` or `extended` restores automatic selection after a restart.
 
 ### Report a bug
 

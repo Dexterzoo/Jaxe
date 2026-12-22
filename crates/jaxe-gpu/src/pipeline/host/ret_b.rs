@@ -30,7 +30,7 @@ pub(crate) struct Profile {
 }
 
 // Each mesh has three distinct color states: RGB9E5, RGB9E5 promoted to RGBA16F
-// and native RGBA16F. Only the original RGB9E5 and mask are enabled by default.
+// and native RGBA16F. Legacy standard mode uses only the original RGB9E5 and mask.
 pub(crate) const PROFILES: [Profile; 8] = {
     use Mesh::{Alternate, Original};
     use Plane::{Color, Mask};
