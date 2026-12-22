@@ -28,6 +28,11 @@ function Assert-Text($name, $value) {
     if ([IO.File]::ReadAllText("$Root\$name") -ne $value) { throw "Unexpected content in $name. $script:message" }
 }
 function Invoke-Background($work, $workArgs, $seconds) { & $work @workArgs }
+# Keep the release page's request on this PC: a closed port unless a block starts a server. Only the page's address
+# changes. The download links must still name github.com.
+$releaseHost = 'http://127.0.0.1:9'
+${function:Check-Update} = [scriptblock]::Create(${function:Check-Update}.ToString().Replace(
+    '"https://github.com/$mirror/releases/latest"', '"$releaseHost/$mirror/releases/latest"'))
 # Exercise the Play gate without downloading or installing anything.
 & {
     $Version = '2026.12.17.1'
@@ -63,6 +68,80 @@ function Invoke-Background($work, $workArgs, $seconds) { & $work @workArgs }
     if (!(Check-Update -BeforePlay)) { throw 'Offline Play should be possible' }
     $reply = 'No'
     if (Check-Update -BeforePlay) { throw 'Offline Play requires confirmation' }
+}
+
+# GitHub's API refuses the check (60 requests an hour per address). A local server stands in for the release page.
+& {
+    $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $probe.Start(); $port = $probe.LocalEndpoint.Port; $probe.Stop()
+    $releaseHost = "http://127.0.0.1:$port"
+    $listener = [Net.HttpListener]::new()
+    $listener.Prefixes.Add("$releaseHost/")
+    $listener.Start()
+    $served = [hashtable]::Synchronized(@{ Tag = ''; Hits = 0 })
+    $server = [PowerShell]::Create().AddScript({
+        param($listener, $served)
+        while ($listener.IsListening) {
+            try { $c = $listener.GetContext() } catch { return }
+            $served.Hits++
+            if ($served.Tag -and $c.Request.RawUrl -ceq '/JaxeMaster/Jaxe/releases/latest') {
+                $c.Response.StatusCode = 302
+                $c.Response.AddHeader('Location', "https://github.com/JaxeMaster/Jaxe/releases/tag/$($served.Tag)")
+            } else { $c.Response.StatusCode = 503 }
+            $c.Response.Close()
+        }
+    }).AddArgument($listener).AddArgument($served)
+    $running = $server.BeginInvoke()
+    try {
+        $Version = '2026.12.21.2'
+        $state = @{ installs = 0; fallback = 0 }
+        $backup = New-Release '2026.12.18.19'
+        $backup.assets[0].browser_download_url = $backup.assets[0].browser_download_url.Replace("github.com/$MirrorRepo", "git.gtahub.st/$Repo")
+        function Invoke-RestMethod($url) {
+            if ($url -like 'https://api.github.com/*') { throw 'API rate limit exceeded' }
+            $state.fallback++
+            if (!$backup) { throw 'Offline' }
+            $backup
+        }
+        function Show-Msg($text) { $state.last = $text; $reply }
+        function Install-Update($r) { $state.installs++; $state.release = $r }
+        $reply = 'Yes'
+        $served.Tag = 'v2026.12.22.1'
+        Check-Update
+        if ($state.last -notmatch '^New version 2026\.12\.22\.1 \(you have 2026\.12\.21\.2\)' -or $state.installs -ne 1) {
+            throw "A refused API check hid the new release. $($state.last)"
+        }
+        $links = $state.release.assets.browser_download_url -join ' '
+        $base = "https://github.com/$MirrorRepo/releases/download/v2026.12.22.1"
+        if ($links -cne "$base/jaxe-v2026.12.22.1.zip $base/SHA256SUMS.txt") { throw "Wrong download links $links" }
+        if ((Check-Update -BeforePlay) -or $state.installs -ne 2) { throw 'Play ignored the release found on the page' }
+        $served.Tag = "v$Version"
+        Check-Update
+        if ($state.last -ne "You have the latest version ($Version)." -or $state.fallback) { throw "Current build misreported. $($state.last)" }
+        # Neither GitHub address helps, by an error or by a tag that is no launcher release.
+        foreach ($tag in '', 'rx6000-engine-3') {
+            $served.Tag = $tag
+            $state.last = ''
+            Check-Update
+            if ($state.last -notlike 'Could not check for updates*2026.12.18.19*') { throw "An old fallback release counted as the latest. $($state.last)" }
+        }
+        $state.last = ''
+        if (!(Check-Update -BeforePlay) -or $state.last) { throw 'An old fallback release should not interrupt Play' }
+        $Version = '2026.12.18.19'
+        Check-Update
+        if ($state.last -ne "You have the latest version ($Version).") { throw "Matching fallback release misreported. $($state.last)" }
+        $Version = '2026.12.17.1'
+        Check-Update
+        if ($state.last -notlike 'New version 2026.12.18.19 *' -or $state.installs -ne 3) { throw 'The fallback server no longer offers a newer release' }
+        $backup = $null
+        Check-Update
+        if ($state.last -ne 'Could not check for updates: Offline') { throw "Offline check misreported. $($state.last)" }
+        if (!$served.Hits) { throw 'The release page was never asked' }
+    } finally {
+        $listener.Close()
+        [void]$running.AsyncWaitHandle.WaitOne(5000)
+        $server.Dispose()
+    }
 }
 
 function Invoke-RestMethod($url, $Headers, $TimeoutSec) {
@@ -197,6 +276,8 @@ try {
     $asset.digest = $null
     $asset.browser_download_url = "https://git.gtahub.st/$Repo/releases/download/$($old.tag_name)/$($asset.name)"
     if (Get-LauncherReleases $old) { throw 'Fallback download appeared in the GitHub catalog' }
+    # A release read from GitHub's page has only names and links: no size and no digest.
+    $asset = $asset | Select-Object name, browser_download_url
     $old.assets = @($new.assets[0], $asset, @{name='SHA256SUMS.txt'; browser_download_url='https://example.invalid/SHA256SUMS.txt'})
     Install-Update $old
     if ($restarts -ne 1) { throw "Expected one restart. $message" }

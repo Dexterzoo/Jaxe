@@ -1,25 +1,23 @@
-//! The title's first-person view, which no control of its reaches
-//! (`jaxe_game::hooks::FirstPerson`): the settings' `first_person`, its
-//! row of the menu, or F7.
+//! The camera key cycles distances and first person without changing
+//! the startup preference. F10 can reapply that preference at any time.
+//! Only the title's camera thread changes its view fields, in [`selecting`].
 //!
-//! The title's own test for that view is true when its view mode is 2; its
-//! camera selector then picks the first-person camera. While the option is
-//! on, the mode is kept at 2 from the selector's entry ([`selecting`]),
-//! which runs on the title's camera thread; switched off, the value found
-//! there is put back. A short black cut, as when the title changes view.
-//! The hook: `apps/jaxe` `hooks.rs` `first_person`.
-//!
-//! V cycles available third-person distances, then first person. Controller View opens the map.
+//! The default key is V. Controller View opens the map.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::time::Instant;
 
 const FIRST_PERSON: u32 = 2;
 
-static ON: AtomicBool = AtomicBool::new(false);
-/// The mode is ours, and what the title's was.
-static HELD: AtomicBool = AtomicBool::new(false);
-static SAVED: AtomicU32 = AtomicU32::new(0);
+// Only HOLD forces a view. NATIVE reports an existing first-person camera
+// without taking it over. EXIT is consumed once, on a gameplay selection.
+const IDLE: u8 = 0;
+const HOLD: u8 = 1;
+const NATIVE: u8 = 2;
+const EXIT: u8 = 3;
+static VIEW: AtomicU8 = AtomicU8::new(IDLE);
+// Since we only save non-first-person modes, 2 means nothing to restore.
+static SAVED: AtomicU32 = AtomicU32::new(FIRST_PERSON);
 static PRESSES: AtomicU32 = AtomicU32::new(0);
 /// Previous camera key state for windows without a message hook.
 static HELD_VIEW: AtomicBool = AtomicBool::new(false);
@@ -69,23 +67,33 @@ pub unsafe fn cycle_distance(distance: *mut u32, hood: *mut u8, cycle: impl FnOn
     }
 }
 
-/// The option's value (`crate::settings`).
+/// Starting with the option off leaves the game's own camera alone.
+pub(crate) fn start(on: bool) {
+    VIEW.store(if on { HOLD } else { IDLE }, Ordering::Release);
+}
+
+/// An explicit F10 choice supersedes taps still waiting for the camera.
 pub fn set(on: bool) {
-    ON.store(on, Ordering::Release);
+    PRESSES.store(0, Ordering::Relaxed);
+    VIEW.store(if on { HOLD } else { EXIT }, Ordering::Release);
 }
 
 pub fn on() -> bool {
-    ON.load(Ordering::Acquire)
+    matches!(VIEW.load(Ordering::Acquire), HOLD | NATIVE)
 }
 
-/// At the entry of the title's camera selector: the view mode at `mode`
-/// is made first person while the option is on, and the title's own again
-/// once it is off.
+/// Handle one camera selection. The title may temporarily suspend first
+/// person in another view, then re-enter it when the interruption ends.
 ///
 /// # Safety
-/// `mode` is the title's view mode, readable and writable, on the thread
-/// that selects the camera.
-pub unsafe fn selecting(mode: *mut u32, advance: impl FnOnce() -> bool) {
+/// `mode` and `resume` are the live manager's view mode and first-person
+/// return flag, readable and writable on the camera thread.
+pub unsafe fn selecting(
+    mode: *mut u32,
+    resume: *mut u8,
+    gameplay: bool,
+    advance: impl FnOnce() -> bool,
+) {
     // SAFETY: the caller's view mode.
     let now = unsafe { mode.read_unaligned() };
     // Test switch `JAXE_VIEW_MODE_TEST=1`: from 180 s after start the mode is set to 0, 1, 2, ... 6, 15 s each, and
@@ -109,29 +117,46 @@ pub unsafe fn selecting(mode: *mut u32, advance: impl FnOnce() -> bool) {
             return;
         }
     }
-    // Consume one press per selection. Keep the native cycle in normal
-    // third person, matching the game's own mode == 0 guard.
-    if PRESSES
+    // Discard taps during a scripted or cinematic camera. An F10 choice
+    // can wait for gameplay without touching the other director's view.
+    let pressed = PRESSES
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
-        .is_ok()
-    {
-        if on() {
-            set(false);
-        } else if now == 0 && advance() {
-            set(true);
-        }
+        .is_ok();
+    if !gameplay {
+        return;
     }
-    if on() {
-        if now != FIRST_PERSON {
-            if !HELD.swap(true, Ordering::Relaxed) {
-                SAVED.store(now, Ordering::Relaxed);
+    let view = VIEW.load(Ordering::Acquire);
+    // SAFETY: the title tests this byte alongside mode 2 for full first person.
+    let pending = unsafe { resume.read() } == 1;
+    let full = now == FIRST_PERSON || pending;
+    let next = if view == EXIT || (pressed && (view == HOLD || full)) {
+        let saved = SAVED.swap(FIRST_PERSON, Ordering::Relaxed);
+        // Never overwrite a different mode the title has already selected.
+        // SAFETY: both writes are to the current manager on its camera thread.
+        unsafe {
+            if pending {
+                resume.write(0);
             }
-            // SAFETY: as above.
+            if now == FIRST_PERSON {
+                mode.write_unaligned(if saved == FIRST_PERSON { 0 } else { saved });
+            }
+        }
+        IDLE
+    } else if view == HOLD || (pressed && now == 0 && advance()) {
+        if !full {
+            let _ = SAVED.compare_exchange(FIRST_PERSON, now, Ordering::Relaxed, Ordering::Relaxed);
+            // SAFETY: the current manager's view field.
             unsafe { mode.write_unaligned(FIRST_PERSON) };
         }
-    } else if HELD.swap(false, Ordering::Relaxed) {
-        // SAFETY: same view field as above.
-        unsafe { mode.write_unaligned(SAVED.load(Ordering::Relaxed)) };
+        HOLD
+    } else if full {
+        NATIVE
+    } else {
+        IDLE
+    };
+    if next != view {
+        // A newer menu request during the native distance call wins.
+        let _ = VIEW.compare_exchange(view, next, Ordering::AcqRel, Ordering::Relaxed);
     }
 }
 
@@ -144,11 +169,107 @@ mod tests {
 
     fn fresh() -> std::sync::MutexGuard<'static, ()> {
         let one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        set(false);
-        HELD.store(false, Ordering::Relaxed);
+        start(false);
+        SAVED.store(FIRST_PERSON, Ordering::Relaxed);
         HELD_VIEW.store(false, Ordering::Relaxed);
         PRESSES.store(0, Ordering::Relaxed);
         one
+    }
+
+    #[test]
+    fn camera_tap_exits_an_existing_first_person_view_once() {
+        let _one = fresh();
+        let mut mode = FIRST_PERSON;
+        // SAFETY: this test owns the view mode.
+        let select = |mode: &mut u32| unsafe { selecting(mode, &mut 0, true, || unreachable!()) };
+        select(&mut mode);
+        assert_eq!(mode, FIRST_PERSON, "no input");
+        assert!(on());
+        camera(true);
+        select(&mut mode);
+        assert_eq!(mode, 0);
+        assert!(!on());
+        mode = FIRST_PERSON;
+        select(&mut mode);
+        assert_eq!(mode, FIRST_PERSON, "no ongoing override");
+    }
+
+    #[test]
+    fn leaving_suspended_first_person_cancels_the_native_return_without_cycling() {
+        let _one = fresh();
+        for by_key in [true, false] {
+            let mut mode = 0;
+            let mut resume = 1;
+            // SAFETY: local manager fields. A native distance step would skip a view.
+            unsafe {
+                selecting(&mut mode, &mut resume, true, || unreachable!());
+                assert!(on());
+                assert_eq!((mode, resume), (0, 1));
+                if by_key {
+                    camera_press();
+                } else {
+                    set(false);
+                }
+                selecting(&mut mode, &mut resume, true, || unreachable!());
+                assert_eq!((mode, resume), (0, 0));
+                assert!(!on());
+            }
+        }
+    }
+
+    #[test]
+    fn menu_exit_waits_for_gameplay_and_preserves_a_new_title_mode() {
+        let _one = fresh();
+        let mut mode = 0;
+        let mut resume = 0;
+        // SAFETY: this test owns both fields.
+        unsafe {
+            set(true);
+            selecting(&mut mode, &mut resume, true, || unreachable!());
+            assert_eq!(mode, FIRST_PERSON);
+            // The title temporarily switches the camera and plans to return.
+            mode = 1;
+            resume = 1;
+            selecting(&mut mode, &mut resume, true, || unreachable!());
+            assert_eq!((mode, resume), (1, 1));
+            set(false);
+            selecting(&mut mode, &mut resume, false, || unreachable!());
+            assert_eq!((mode, resume), (1, 1));
+            selecting(&mut mode, &mut resume, true, || unreachable!());
+            assert_eq!((mode, resume), (1, 0));
+        }
+    }
+
+    #[test]
+    fn menu_exit_supersedes_queued_taps_and_a_distance_step_in_progress() {
+        let _one = fresh();
+        let mut mode = 0;
+        camera_press();
+        camera_press();
+        // SAFETY: local view mode. Simulate F10 Off during the native wrap.
+        unsafe {
+            selecting(&mut mode, &mut 0, true, || {
+                set(false);
+                true
+            });
+            selecting(&mut mode, &mut 0, true, || unreachable!());
+        }
+        assert_eq!(mode, 0);
+        assert!(!on());
+    }
+
+    #[test]
+    fn off_after_enabling_an_existing_first_person_view_returns_to_third() {
+        let _one = fresh();
+        let mut mode = FIRST_PERSON;
+        // SAFETY: this test owns the view mode.
+        unsafe {
+            set(true);
+            selecting(&mut mode, &mut 0, true, || unreachable!());
+            set(false);
+            selecting(&mut mode, &mut 0, true, || unreachable!());
+        }
+        assert_eq!(mode, 0);
     }
 
     #[test]
@@ -157,7 +278,7 @@ mod tests {
         let mut mode = 1u32;
         // SAFETY: a u32 of the test's own.
         let mut select = || unsafe {
-            selecting(&mut mode, || unreachable!());
+            selecting(&mut mode, &mut 0, true, || unreachable!());
             mode
         };
         assert_eq!(select(), 1);
@@ -186,7 +307,7 @@ mod tests {
             let ptr = &raw mut distance;
             // SAFETY: local manager fields, native cycle simulated on this thread.
             unsafe {
-                selecting(&mut mode, || {
+                selecting(&mut mode, &mut 0, true, || {
                     cycle_distance(ptr, &mut hood, || {
                         ptr.write((ptr.read() + 1) % 3);
                     })

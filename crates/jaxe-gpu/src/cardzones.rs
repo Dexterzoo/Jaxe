@@ -242,6 +242,12 @@ pub(crate) struct OnList {
 }
 
 impl OnList {
+    /// Real timestamp keys are odd. Sampling makes its decision at recording
+    /// time, so the frame being submitted cannot tell us whether a list is safe.
+    pub(crate) fn has_timestamps(&self) -> bool {
+        !matches!(self.key.load(Ordering::Relaxed), 0 | SKIPPED)
+    }
+
     fn marks(&self) -> std::sync::MutexGuard<'_, Marks> {
         self.marks.lock().unwrap_or_else(|e| e.into_inner())
     }

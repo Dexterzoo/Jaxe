@@ -7,6 +7,7 @@
 
 <p align="center">
   <strong><a href="https://github.com/JaxeMaster/Jaxe/releases/latest">Download for Windows</a></strong> ·
+  <a href="https://github.com/JaxeMaster/Jaxe/tree/linux/linux#readme">Jaxe for Linux</a> ·
   <a href="https://github.com/JaxeMaster/Jaxe/releases">Release notes</a> ·
   <a href="https://github.com/JaxeMaster/Jaxe/issues">Issue tracker</a>
 </p>
@@ -24,6 +25,9 @@
   <a href="#updates">Updates</a> ·
   <a href="#troubleshooting">Help</a>
 </p>
+
+> [!NOTE]
+> **On Linux?** Jaxe has a native Linux build that draws with Vulkan and needs no Wine or Proton. Its guide and source are on the [`linux` branch](https://github.com/JaxeMaster/Jaxe/tree/linux/linux). In [Releases](https://github.com/JaxeMaster/Jaxe/releases?q=linux&expanded=true), open the newest entry marked **(Linux)** and download `jaxe-linux-*.tar.xz` under **Assets**. The ZIP under **Latest** is for Windows.
 
 Jaxe detects your hardware and recommends a starting profile. Tune the picture from the couch, take a second playthrough in a different direction, or turn the busiest street in your game into a repeatable benchmark.
 
@@ -83,7 +87,7 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 | <kbd>Ctrl</kbd> + <kbd>F1</kbd> | Mark a problem in the run log, even with the performance panel hidden. |
 | <kbd>Shift</kbd> + <kbd>2</kbd> | Copy the current frame to the clipboard, including visible panels. |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> | Save a full output-resolution PNG to `screenshots` in the launcher directory. Set `JAXE_SCREENSHOTS` to choose another folder. |
-| <kbd>V</kbd> | Cycle through near, far and first-person cameras. |
+| <kbd>V</kbd> | Cycle camera distances. Tap once in first person to return to third person. |
 | <kbd>F11</kbd> | Toggle mouse capture. |
 | <kbd>Alt</kbd> + <kbd>Enter</kbd> | Switch between windowed and fullscreen. |
 | <kbd>Insert</kbd> | Open VISE in single-player. [Custom bindings](#mods-and-multiplayer) take priority. |
@@ -92,6 +96,8 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 | <kbd>F7</kbd> | Open the FasterMP server browser in free roam. |
 | <kbd>F12</kbd> | Open Kerosene when enabled. |
 | <kbd>Home</kbd> | Open the AMD-NR or OptiScaler menu when active. |
+
+**F10 → Picture → First-person view** shows the current camera. Open the row to edit the saved choice. Confirm **Off** or **Default (Off)** to leave first person, even if that choice was already saved. If a mod keeps forcing first person, turn it off in the mod too.
 
 ### Controllers and key bindings
 
@@ -105,6 +111,8 @@ Under **Controls**, choose **Auto** to mix mouse, keyboard and controller, or se
 For Steam Link, run Steam and select **Steam Controller Support**. Look for **Game Controls** in the touch layout editor. If you only see **Spacewar Ship Controls**, check the same run’s `.log.err` for `requested GameControls`, missing actions or `trying SDL/XInput`. The request shows what Jaxe asked Steam to activate. The phone may still show a different layout.
 
 If a mission uses driving controls when you need to shoot on foot, open **F10 → Controls** and bind **On-foot controls (hold)** to an unused key. Hold it to aim and fire with your on-foot bindings. Release it to drive again. This only changes keyboard and mouse controls in a driver seat. It starts unbound. Before switching to an older build, clear it with Delete while rebinding so the older build can read `bindings.ini`.
+
+For the mechanic's rev gauge, release **W** and hold the letter **O** for half throttle in the driver's seat. Keep holding **O** and tap **9** to lower the throttle or **0** to raise it by two percentage points. Hold either number for a gradual change. Release the number to keep the current pressure. Pressing **O** again starts at 50%. **W** alone still gives full throttle. You can rebind these keys under **F10 → Controls → Light RT**.
 
 In the door snap gun and in the garage door, safe and truck trunk break-ins, the mouse steers the puzzle's stick by itself, with no key held. The prompt shows a mouse in place of the keys. WASD still works in the snap gun, and holding the **Mouse -> Right stick** key (Alt by default) still works in the others. This follows the game's own controls and is not a setting.
 
@@ -187,6 +195,8 @@ On Ryzen PCs with 8–16 logical processors, the current engine starts with CPU 
 - Leave **Detail** choices on **Profile** to use the Pro settings. Explicit overrides still apply. The lighter tier keeps its texture and hair memory limits. Resolution, upscaling and frame generation stay independent. Start at 1080p or 1440p because native 4K can run out of graphics memory. To switch back, choose **Profile** and restart.
 - On **RX 6000**, leave **Engine**, **Streaming memory** and **AMD crash fix** on **Auto** to use the current engine, the [shader crash guards](release/RX6000.md) and the matching replacement shaders when available. **RX 6000 build** selects the older engine.
 - On game build **1.0.2.1**, go to **Detail → Lighting and shadows**. Set **Reflections** to **Ultra** for full-resolution car paint. Enable **Full-size glass reflections** and **Full-size water reflections** independently if desired. Both default to off. Restart after changing these settings. The launcher and F10 show **High** global illumination while Ultra controls it. To change it, leave Ultra and restart. Your saved GI choice returns automatically. Full size follows the internal render resolution. Glass can still lose reflected shadows. Full-size reflections may lower FPS.
+- On build **1.0.2.1**, **Detail → Effects → Dynamic Weather Fix** checks the season during loading. If a mission or cutscene controls the sky, Jaxe waits at least 15 seconds after it ends. For a late season correction, Jaxe asks the game to blend toward its forecast over 45 seconds. Turn the fix off and restart to use the original weather cycle.
+- **Detail → Effects → Rain Fix** handles free-roam rain separately. It adjusts rainfall to the current weather blend and clears conflicting sunny skies on wet weather types. Use **F10 → Picture → Rain Fix override** to change it while playing. **Default** follows the launcher.
 - Under **F10 → Untested → Volumetric raymarch quality**, choose **Low**, **Medium**, **High** or **Ultra** to adjust sampling for fog, haze and clouds. Choose **title** (for example, **title (medium)**) to restore the game's default. Lighting quality and full resolution stay independent.
 - Use **Detail → Camera and picture → Sharpening** or **F10 → Picture → Upscaler sharpening**. F10 changes carry over to the next launch unless you change the launcher slider. F10's default turns sharpening off. **Profile** restores your launcher's profile value. This control applies to FSR and DLSS. XeSS and the game's own upscaler ignore it.
 - Under **Detail → Lighting & effects → Lens effects**, choose **Native**, **Soft** or **Custom** and restart the game. Adjust **F10 → Picture → Lens flare intensity** while playing. **Native** and **100%** restore the original look.
@@ -237,7 +247,7 @@ Native Mochi uses the [vodka-rdna D3D12 wrapper](https://github.com/VGLALALA/vod
 **Compile Shaders and Play share one cache.**
 
 - **Tools → Compile Shaders** prepares known shaders and pipelines before you play. You can skip this step. You can keep changing settings while it runs. They apply to the next launch.
-- **Play** shows progress while loading cached pipelines. New scenes can still require compilation.
+- **Play** shows progress while loading cached pipelines. The menu accepts input once the startup queue settles, after 60 seconds without progress, or after two minutes of preparation. If work remains, it continues in the background. New scenes can still require compilation.
 - **System → Shader compiles in play** defaults to **Smooth**. Some objects can appear late while a pipeline builds. One-time effects can still pause the game. **Complete** waits for each missing pipeline, which can cause a hitch.
 
 Both use **System → [Shader build threads](docs/shader-workers.md)**. Leave it on **Auto**, or try **Few** if builds crash.
@@ -473,17 +483,19 @@ This Windows AMD experiment keeps the draws and disables the dithered transition
 
 ### Testing a missing red dot on AMD
 
-On Windows, the RX 9000 reticle relay is on by default. Setting `JAXE_ASTRA_RETICLE_RELAY=1` selects that same mode. If the dot already appears, leave both reticle switches unset.
+The current engine automatically tries the known red-dot sights on Windows when the active GPU is an AMD RX 6000, 7000 or 9000 running Wave64. Leave wave width and AMD crash protection on **Auto**. The older **RX 6000 build** does not include this change.
 
-If the dot is missing on an RX 6000, 7000 or 9000, you can test additional reticle variants with the **Newest** engine and Wave64. Reset any reticle overrides in **Fixes**, leave `JAXE_AMD_LEAVE_OUT` unset and enter `JAXE_ASTRA_RETICLE_RELAY=extended` in **System → Diagnostics → Advanced switches**. This experiment keeps the AMD crash workarounds enabled.
+If the dot is missing, choose **Newest**, reset both reticle overrides in **Fixes**, remove any custom `JAXE_AMD_LEAVE_OUT` list and restart. The legacy native fix disables automatic sights. In the log, check `RET-B: reticle relay selection` for `mode=Extended`. While aiming, look for `RET-B: bounded alternative reticle draw` with `recorded=true` for both Color and Mask on the same mesh.
 
-Compare the same weapon and sight in the same scene before and after restarting with the switch. Check the dot while aiming and moving. In the log, look for `RET-B: bounded alternative reticle draw` with `recorded=true` for both Color and Mask on the same mesh. Remove the switch and restart to return to the default.
+To compare the same weapon and sight with the relay off, set `JAXE_ASTRA_RETICLE_RELAY=0` in **System → Diagnostics → Advanced switches** and restart. Use `standard` for the original RX 9000 pair only. Removing the switch or setting it to `auto`, `1` or `extended` restores automatic selection after a restart.
 
 ### Report a bug
 
 1. [Check existing issues](https://github.com/JaxeMaster/Jaxe/issues) or [choose a bug report or feature request](https://github.com/JaxeMaster/Jaxe/issues/new/choose). For a bug, include your Jaxe version, CPU, RAM, GPU, VRAM, driver and steps to reproduce.
 2. Use **Tools → Copy Launch Info** for the profile, resolution, upscaler and switches. Mention active mods and frame generation. For stutters, attach a **Shift + 2** capture of the full F1 panel.
 3. **Tools → Save Logs** saves a full ZIP to your desktop. For large logs, attach the smaller `jaxe-share-*.zip` if available. Review it for private information first. Enable **System → Crash data** or **Debug mode** only when collecting additional diagnostics.
+
+If you send a crash report after updating, the report uses the release and profile recorded when you started that run. It includes the engine hash, launch mode and UTC start time when available. Older runs can show an unknown release. The launcher version that sent the report can differ from the version you played.
 
 If your bug has the `needs-logs` label, you can attach the reviewed ZIP to the original report or a follow-up comment on GitHub. The label clears automatically when the workflow recognizes your upload.
 
@@ -520,6 +532,14 @@ cargo test --locked -p jaxe-core -p jaxe-gpu --lib
 
 The build produces the engine and CLI at `target\release\jaxe.exe`. For the complete playable package with the [PowerShell launcher](release/jaxe.ps1), use the [release ZIP](https://github.com/JaxeMaster/Jaxe/releases/latest).
 
+Run the launcher from source with `powershell -NoProfile -STA -File release\jaxe.ps1`. Keep
+[`release\launcher\`](release/launcher) beside it for the WPF layout, navigation, settings rows,
+optional Discord integration and translations. The launcher EXE is optional.
+
+For a release, generate the single, readable script from the repository root with
+`powershell -NoProfile -File tools\Export-Launcher.ps1 -OutputPath .\jaxe.ps1`.
+Place that generated script beside `bin\` in the package. Run the exporter again after editing the sources.
+
 For story hotkeys, [build the Quicksave mod](tools/quicksave/README.md) separately and include both the DLL and its corresponding source in the package.
 
 Before publishing a release, build `jaxe Launcher.exe` on Windows with
@@ -530,7 +550,7 @@ The check compares the tag, ZIP name and extracted `version.txt`, then verifies 
 launcher, engine, D3D12 runtime and shader layout. Run it on Linux too to catch
 packaging differences between platforms.
 
-[CPU and storage](docs/cpu.md) · [RDNA 4 rendering](docs/rdna4-rendering.md) · [Replacement shaders](shaders/replace/README.md) · [GPU captures](tools/gpu-capture.md) · [Launcher executable](tools/launcher-exe/README.md)
+[CPU and storage](docs/cpu.md) · [RDNA 4 rendering](docs/rdna4-rendering.md) · [Findings from Linux](docs/linux-findings.md) · [Replacement shaders](shaders/replace/README.md) · [GPU captures](tools/gpu-capture.md) · [Launcher executable](tools/launcher-exe/README.md)
 
 ## Credits and licensing
 

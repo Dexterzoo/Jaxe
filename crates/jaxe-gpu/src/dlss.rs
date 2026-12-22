@@ -1305,17 +1305,42 @@ fn input(list: &crate::host::HostList, resource: This) -> Option<*mut c_void> {
     input_resource(list, resource).map(ID3D12Resource::as_raw)
 }
 
-/// As [`input`], the host copy itself (for [`crate::fsr`]).
+/// A placed view has its own texture. If the copy failed, that texture
+/// can still exist and contain data from a previous frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InputAlias {
+    Direct,
+    Copied,
+    Failed,
+}
+
+pub(crate) fn prepare_input(list: &crate::host::HostList, resource: This) -> InputAlias {
+    match crate::resource::alias_of(resource) {
+        None => InputAlias::Direct,
+        Some(source) if crate::texture::alias(list, resource, source) => InputAlias::Copied,
+        Some(_) => InputAlias::Failed,
+    }
+}
+
+/// Keep the existing fallback to the view's own texture for DLSS and XeSS.
 pub(crate) fn input_resource<'a>(
     list: &crate::host::HostList,
     resource: This,
+) -> Option<&'a ID3D12Resource> {
+    let copied = prepare_input(list, resource) == InputAlias::Copied;
+    prepared_input_resource(list, resource, copied)
+}
+
+/// Record the read after FSR has moved the direct inputs into place.
+pub(crate) fn prepared_input_resource<'a>(
+    list: &crate::host::HostList,
+    resource: This,
+    aliased: bool,
 ) -> Option<&'a ID3D12Resource> {
     const NON_PIXEL_SHADER_RESOURCE: u32 = 0x40;
     if resource.is_null() {
         return None;
     }
-    let aliased = crate::resource::alias_of(resource)
-        .is_some_and(|source| crate::texture::alias(list, resource, source));
     #[cfg(feature = "diagnostics")]
     if !aliased
         && let Some(t) = crate::resource::host_resource(resource)

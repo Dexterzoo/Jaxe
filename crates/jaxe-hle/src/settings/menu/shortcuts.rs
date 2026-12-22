@@ -229,7 +229,7 @@ pub(super) fn handle(s: &mut State, keys: &[u8]) -> bool {
         let Some(&o) = list.get(s.menu.cursor[page]) else {
             return false;
         };
-        if s.opts[o].env.is_some() || s.opts[o].fixed_by_reflections || s.opts[o].wanted.is_none() {
+        if s.opts[o].env.is_some() || s.opts[o].fixed_by_reflections {
             return true;
         }
         change(s, o, None);

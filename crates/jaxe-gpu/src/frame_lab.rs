@@ -131,7 +131,7 @@ pub(crate) fn frame(us: u32) {
     static SET: OnceLock<Option<f64>> = OnceLock::new();
     let Some(&target) = SET
         .get_or_init(|| {
-            if std::env::var_os("JAXE_DRIVE_BENCH").is_some() {
+            if std::env::var("JAXE_DRIVE_BENCH").as_deref() == Ok("1") {
                 return None;
             }
             let target = std::env::var("JAXE_FSR_TARGET_FPS")
@@ -186,8 +186,27 @@ fn isolated_hitch_does_not_change_fsr_advice() {
 }
 
 #[test]
-#[ignore = "isolated process with JAXE_LAUNCHER_DIR set to a temporary directory"]
 fn recommendations_require_sustained_fsr_frames_and_do_not_rewrite_settings() {
+    // The target and benchmark mode are latched for the lifetime of a process.
+    if std::env::var_os("JAXE_TEST_FSR_ADVICE_CHILD").is_none() {
+        for mode in [None, Some("0"), Some("1")] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", "frame_lab::recommendations_require_sustained_fsr_frames_and_do_not_rewrite_settings"])
+                .env("JAXE_TEST_FSR_ADVICE_CHILD", "1")
+                .env_remove("JAXE_DRIVE_BENCH")
+                .env_remove("JAXE_FSR_TARGET_FPS");
+            if let Some(mode) = mode {
+                child.env("JAXE_DRIVE_BENCH", mode);
+            }
+            let dir = std::env::temp_dir().join(format!("jaxe-fsr-advice-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let status = child.env("JAXE_LAUNCHER_DIR", &dir).status().unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+            assert!(status.success(), "drive benchmark mode {mode:?}");
+        }
+        return;
+    }
     let dir = std::path::PathBuf::from(std::env::var_os("JAXE_LAUNCHER_DIR").unwrap());
     let path = dir.join("fsr-recommendation.txt");
     assert!(!path.exists());
@@ -198,6 +217,10 @@ fn recommendations_require_sustained_fsr_frames_and_do_not_rewrite_settings() {
     for _ in 0..900 {
         fsr(700, 1000);
         frame(25_000);
+    }
+    if std::env::var("JAXE_DRIVE_BENCH").as_deref() == Ok("1") {
+        assert!(!path.exists());
+        return;
     }
     assert!(std::fs::read_to_string(path).unwrap().contains("0.65"));
     assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);

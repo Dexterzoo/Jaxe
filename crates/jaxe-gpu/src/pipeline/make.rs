@@ -39,6 +39,9 @@ use super::estimate::{Batch, Estimate};
 use super::host::ret_b::{PROFILES as RET_B_PROFILES, RetBHost};
 use super::host::{GraphicsState, HostPipeline};
 
+#[cfg(test)]
+mod startup_tests;
+
 /// Previously drawn graphics PSOs stay live on the next startup.
 static PREWARMING: AtomicBool = AtomicBool::new(false);
 static DRAWN_COMMIT_LOW: AtomicBool = AtomicBool::new(false);
@@ -1221,11 +1224,8 @@ fn bump(p: &Arc<Pending>) {
 /// it did.
 fn claim(p: &Pending) -> bool {
     // make_here() publishes the native refusal without building a relay.
-    // In extended mode leave these exact requests queued for their worker.
-    if ret_b_profile(&p.key).is_some()
-        && ret_b_setting() == RetBMode::Extended
-        && left_out(&p.shaders) == Some(AMD_OMISSION)
-    {
+    // Leave only the profiles selected for this adapter queued for their worker.
+    if ret_b_selected(&p.key).is_some() && left_out(&p.shaders) == Some(AMD_OMISSION) {
         return false;
     }
     let _queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
@@ -1417,10 +1417,8 @@ fn queue(p: &Arc<Pending>) -> bool {
 
 /// `JAXE_COMPUTE_ALL=1`: every listed compute pipeline is made ahead, used or not.
 ///
-/// Eager `JAXE_LAZY_COMPUTE=0` does not do this: it still makes only the compute pipelines
-/// an earlier run used. Making the whole list at load (the community port of 12-14) cost the
-/// drive bench 2 fps and one run that died during its settle on an RX 9070 XT, so the usage
-/// filter stays; a cold key is still made ahead once its blob has no history (below).
+/// With `JAXE_LAZY_COMPUTE=0` previously unused pipelines are warmed and
+/// released. The override above treats them as used instead.
 fn compute_all() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("JAXE_COMPUTE_ALL").is_some_and(|v| v == "1"))
@@ -1555,10 +1553,9 @@ fn listed() {
                 HashSet::new()
             };
             let [mut queued, mut variants, mut without_shader] = [0u64; 3];
-            // The shaders of the listed pipelines, each one once: they are
-            // translated ahead of the pipelines that use them ([`Queue::pretranslate`]),
-            // so that the driver's own compile of a shader happens at a pipeline
-            // that already has the code.
+            // Prioritize translation for the pipelines we actually schedule in Play.
+            // Standalone precompilation still prepares the full shader catalog.
+            let offline = PREWARMING.load(Ordering::Relaxed);
             let mut seen_shaders: HashSet<usize> = HashSet::new();
             let mut unique_shaders: Vec<Arc<Shader>> = Vec::new();
             let listed_count = list.len();
@@ -1582,12 +1579,15 @@ fn listed() {
                     p.preload_resident.store(true, Ordering::Relaxed);
                     hot_marked += 1;
                 }
-                for shader in &p.shaders {
-                    if seen_shaders.insert(Arc::as_ptr(shader) as usize) {
-                        unique_shaders.push(Arc::clone(shader));
+                let scheduled = queue(&p);
+                if offline || scheduled {
+                    for shader in &p.shaders {
+                        if seen_shaders.insert(Arc::as_ptr(shader) as usize) {
+                            unique_shaders.push(Arc::clone(shader));
+                        }
                     }
                 }
-                if queue(&p) {
+                if scheduled {
                     queued += 1;
                     if ranked.contains(p.key())
                         && p.queue_state.load(Ordering::Relaxed) != NOT_QUEUED
@@ -1626,8 +1626,7 @@ fn listed() {
                     }
                 }
             }
-            // Translate the shaders of every listed pipeline before workers make the
-            // pipelines that use them (the ones made later still find theirs done).
+            // Live creations can already be in flight. They share the same OnceLock.
             let pretranslate = unique_shaders.len();
             if pretranslate > 0 && WORKERS.load(Ordering::Relaxed) != 0 {
                 let mut queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
@@ -1782,15 +1781,8 @@ static LISTED_QUEUED: AtomicBool = AtomicBool::new(false);
 /// Whether the title is kept at its menu ([`holding_input`]).
 static HOLD: AtomicBool = AtomicBool::new(false);
 
-/// Whether the title gets no input yet: from its first creation of a
-/// pipeline until the workers' queue has been empty for [`HOLD_EMPTY`]
-/// with the listed pipelines queued. The title's menu shows and its world
-/// does not start; the menu's own first batch is created within 4 s of
-/// the first creation (58,003 graphics pipelines), far
-/// faster than the workers make it, so a queue that long empty has no
-/// more coming before a button is pressed. Held once: the pipelines the title creates
-/// later (the second batch of a first run, with no list; tens in play)
-/// are made beside the title.
+/// Hold input once while discovering and preparing the menu batch.
+/// Releasing the hold never cancels a job or marks it complete.
 pub fn holding_input() -> bool {
     HOLD.load(Ordering::Acquire)
 }
@@ -1810,7 +1802,41 @@ pub(super) fn ready_for_benchmark() -> bool {
     !holding_input() && current_progress(0).active.complete()
 }
 
-const HOLD_EMPTY: Duration = Duration::from_secs(3);
+fn hold_limit() -> Duration {
+    std::env::var("JAXE_HOLD_MAX_S")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(Duration::from_secs(120))
+}
+
+const STALLED: Duration = Duration::from_secs(60);
+
+// The title creates its menu pipelines over the first four seconds. Let
+// discovery overlap actual work. After that, confirm the queue stayed
+// drained across polls, including jobs started and finished between them.
+#[derive(Default)]
+struct MenuDrain {
+    empty: Option<(u64, Duration)>,
+}
+
+impl MenuDrain {
+    fn settled(&mut self, elapsed: Duration, batch: Batch) -> bool {
+        if !batch.active.complete() {
+            self.empty = None;
+            return false;
+        }
+        let total = batch.active.total;
+        let (last, since) = *self.empty.get_or_insert((total, elapsed));
+        if last != total {
+            self.empty = Some((total, elapsed));
+            return false;
+        }
+        let quiet = elapsed - since;
+        quiet >= Duration::from_secs(3)
+            || (elapsed >= Duration::from_secs(4) && quiet >= Duration::from_millis(250))
+    }
+}
 
 /// Whether the title stands in [`wait_until_all_made`] (its watchdog is
 /// fed meanwhile, [`feeder`]).
@@ -1839,20 +1865,13 @@ pub fn wait_until_all_made() {
     // After 60 s without a pipeline or translation finishing, the title goes on: the remaining pipelines are made
     // when drawn.
     let mut moved = (preload_progress(), Instant::now());
-    // Hard cap: after this long, let the game start regardless. Pipelines that are
-    // still missing will be compiled on-demand at first draw (a hitch, or pop-in
-    // with smooth compiles). This prevents the multi-hour menu hold on cold caches.
-    let hard_cap = std::env::var("JAXE_HOLD_MAX_S")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(Duration::from_secs)
-        .unwrap_or(Duration::from_secs(120));
+    let hard_cap = hold_limit();
     while WAITING.load(Ordering::Relaxed) > 0 || translations_pending() {
         std::thread::sleep(Duration::from_millis(50));
         let progress = preload_progress();
         if progress != moved.0 {
             moved = (progress, Instant::now());
-        } else if !strict_start() && moved.1.elapsed() > Duration::from_secs(60) {
+        } else if !strict_start() && moved.1.elapsed() >= STALLED {
             tracing::warn!(
                 left = WAITING.load(Ordering::Relaxed),
                 "pipelines: no pipeline or shader translation completed for 60 s; remaining pipelines will be made later"
@@ -1999,7 +2018,8 @@ fn progress() {
         let mut batch_from = 0;
         let began = Instant::now();
         let mut eta = Estimate::default();
-        let mut empty_since: Option<Instant> = None;
+        let hard_cap = hold_limit();
+        let mut drain = MenuDrain::default();
         let mut shown = None;
         let mut stuck = (preload_progress(), Instant::now());
         let mut recorded = false;
@@ -2027,25 +2047,14 @@ fn progress() {
             let batch = current_progress(batch_from);
             let p = batch.active;
             let made = p.done;
-            let waiting = p.total.saturating_sub(p.done);
-            let hold = HOLD.load(Ordering::Relaxed);
-            // Let the title proceed after 60 s without a completed pipeline or shader translation
-            // (a strict benchmark start keeps waiting and says so).
-            let progress = preload_progress();
-            if progress != stuck.0 {
-                stuck = (progress, Instant::now());
-            } else if hold && waiting > 0 && LISTED_QUEUED.load(Ordering::Acquire) && stuck.1.elapsed() > Duration::from_secs(60) {
-                if strict_start() {
-                    tracing::warn!(left = waiting, "pipelines: still waiting before menu input");
-                    stuck.1 = Instant::now();
-                } else {
-                    HOLD.store(false, Ordering::Release);
-                    tracing::warn!(left = waiting, "pipelines: no pipeline or shader translation completed for 60 s; remaining pipelines will be made later");
+            if holding_input() {
+                let progress = preload_progress();
+                if progress != stuck.0 {
+                    stuck = (progress, Instant::now());
                 }
-            }
-            if p.complete() {
-                let since = *empty_since.get_or_insert_with(Instant::now);
-                if hold && since.elapsed() >= HOLD_EMPTY {
+                let elapsed = began.elapsed();
+                let stalled = stuck.1.elapsed() >= STALLED;
+                if drain.settled(elapsed, batch) {
                     HOLD.store(false, Ordering::Release);
                     tracing::info!(
                         jobs = made,
@@ -2054,25 +2063,35 @@ fn progress() {
                         skipped_on_disk = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
                         "pipelines: startup preparation complete, the title gets its input"
                     );
+                } else if !strict_start() && (elapsed >= hard_cap || stalled) {
+                    HOLD.store(false, Ordering::Release);
+                    tracing::warn!(
+                        elapsed_s = elapsed.as_secs(), stalled, left = waiting(),
+                        translations_pending = translations_pending(),
+                        listed = LISTED_QUEUED.load(Ordering::Acquire),
+                        "pipelines: menu input released at wait limit, preparation continues"
+                    );
+                } else if stalled {
+                    tracing::warn!(left = waiting(), "pipelines: still waiting before menu input");
+                    stuck.1 = Instant::now();
                 }
-                if !HOLD.load(Ordering::Relaxed) {
-                    batch_from += made;
-                    if shown.take().is_some() {
-                        eta = Estimate::default();
-                        crate::overlay::hide_top();
-                    }
-                    continue;
-                }
-            } else {
-                empty_since = None;
             }
-            if hold || p.total >= SHOWN_FROM {
-                let remaining = eta.remaining(began.elapsed(), p, COMPUTE_PENDING.load(Ordering::Relaxed));
-                let display = (batch, remaining);
-                if shown.as_ref() != Some(&display) {
-                    crate::overlay::show_at_top(progress_panel(batch, display.1.as_deref()));
-                    shown = Some(display);
+            let hold = holding_input();
+            if !hold && (p.complete() || p.total < SHOWN_FROM) {
+                if p.complete() {
+                    batch_from += made;
                 }
+                if shown.take().is_some() {
+                    eta = Estimate::default();
+                    crate::overlay::hide_top();
+                }
+                continue;
+            }
+            let remaining = eta.remaining(began.elapsed(), p, COMPUTE_PENDING.load(Ordering::Relaxed));
+            let display = (batch, remaining);
+            if shown.as_ref() != Some(&display) {
+                crate::overlay::show_at_top(progress_panel(batch, display.1.as_deref()));
+                shown = Some(display);
             }
             // The driver's own compile of a pipeline, said every 10 s while
             // they are being made: the count, the total and the longest, by
@@ -2919,7 +2938,9 @@ fn ret_b_mode(switch: Option<&str>, amd: Option<&std::ffi::OsStr>) -> RetBMode {
         .as_str()
     {
         "0" | "off" | "false" | "no" => RetBMode::Off,
-        "extended" => RetBMode::Extended,
+        // The launcher's previous Fixes button persisted "1" for the default.
+        "" | "auto" | "1" | "on" | "true" | "yes" | "extended" => RetBMode::Extended,
+        // "standard" and unrecognized values retain the original RX 9000 pair.
         _ => RetBMode::Standard,
     }
 }
@@ -2941,6 +2962,26 @@ fn ret_b_profile(key: &str) -> Option<usize> {
     RET_B_PROFILES.iter().position(|entry| entry.key == key)
 }
 
+fn ret_b_supported(
+    mode: RetBMode,
+    ids: Option<(u32, u32)>,
+    name: &str,
+    wine: bool,
+    wave32: bool,
+) -> RetBMode {
+    let Some((0x1002, device)) = ids else {
+        return RetBMode::Off;
+    };
+    if wine || wave32 {
+        return RetBMode::Off;
+    }
+    if amd_rx9000(device) || (mode == RetBMode::Extended && ret_b_older_rx(name)) {
+        mode
+    } else {
+        RetBMode::Off
+    }
+}
+
 // Each color variant needs the mask for its own mesh. A missing or refused
 // variant must never disable a working pair or borrow another mesh's mask.
 fn ret_b_paired(index: usize, built: usize) -> bool {
@@ -2951,25 +2992,43 @@ fn ret_b_paired(index: usize, built: usize) -> bool {
         })
 }
 
-fn ret_b_setting() -> RetBMode {
-    let switch = std::env::var_os("JAXE_ASTRA_RETICLE_RELAY")
-        .or_else(|| std::env::var_os("LARP_ASTRA_RETICLE_RELAY"));
-    ret_b_mode(
-        switch.as_deref().and_then(|v| v.to_str()),
-        std::env::var_os("JAXE_AMD_LEAVE_OUT").as_deref(),
-    )
+// Decide once, after device creation. The queue and the worker must agree even
+// when the launcher's preferred adapter differs from the one D3D12 selected.
+fn ret_b_selected(key: &str) -> Option<usize> {
+    static MODE: OnceLock<RetBMode> = OnceLock::new();
+    let index = ret_b_profile(key)?;
+    let mode = *MODE.get_or_init(|| {
+        let Some(host) = crate::host::host() else {
+            return RetBMode::Off;
+        };
+        let switch = std::env::var_os("JAXE_ASTRA_RETICLE_RELAY")
+            .or_else(|| std::env::var_os("LARP_ASTRA_RETICLE_RELAY"));
+        let requested = ret_b_mode(
+            switch.as_deref().and_then(|v| v.to_str()),
+            std::env::var_os("JAXE_AMD_LEAVE_OUT").as_deref(),
+        );
+        let mode = ret_b_supported(
+            requested,
+            host.adapter_ids(),
+            &host.adapter_name(),
+            crate::host::on_wine(),
+            jaxe_shader::emit::host_uses_wave32(),
+        );
+        tracing::info!(?requested, ?mode, "RET-B: reticle relay selection");
+        mode
+    });
+    match mode {
+        RetBMode::Off => None,
+        RetBMode::Standard if RET_B_PROFILES[index].extended_only => None,
+        _ => Some(index),
+    }
 }
 
 fn ret_b_worker(p: &Arc<Pending>, reason: &str) {
-    let Some(index) = ret_b_profile(&p.key) else {
+    let Some(index) = ret_b_selected(&p.key) else {
         return;
     };
-    let mode = ret_b_setting();
-    if mode == RetBMode::Off || (mode == RetBMode::Standard && RET_B_PROFILES[index].extended_only)
-    {
-        return;
-    }
-    if let Err(why) = ret_b_compile(p, reason, index, mode) {
+    if let Err(why) = ret_b_compile(p, reason, index) {
         tracing::warn!(
             pipeline = %p.key,
             why,
@@ -2978,12 +3037,7 @@ fn ret_b_worker(p: &Arc<Pending>, reason: &str) {
     }
 }
 
-fn ret_b_compile(
-    p: &Arc<Pending>,
-    reason: &str,
-    index: usize,
-    mode: RetBMode,
-) -> Result<(), &'static str> {
+fn ret_b_compile(p: &Arc<Pending>, reason: &str, index: usize) -> Result<(), &'static str> {
     if PREWARMING.load(Ordering::Relaxed) {
         return Err("not an active gameplay worker");
     }
@@ -2997,13 +3051,6 @@ fn ret_b_compile(
         || amd_leave_out() != amd_leave_out_list(None, true).as_slice()
     {
         return Err("not a sole default AMD omission");
-    }
-    let host = crate::host::host().ok_or("no current host")?;
-    if crate::host::on_wine()
-        || !host.is_amd()
-        || !(host.is_rdna4() || mode == RetBMode::Extended && ret_b_older_rx(&host.adapter_name()))
-    {
-        return Err("wrong hardware scope");
     }
     let g = p
         .graphics
@@ -3129,10 +3176,12 @@ mod tests {
     }
 
     #[test]
-    fn reticle_extended_requires_opt_in_and_default_amd_omissions() {
+    fn reticle_defaults_to_both_meshes_and_respects_overrides() {
         use RetBMode::*;
-        assert_eq!(ret_b_mode(None, None), Standard);
-        assert_eq!(ret_b_mode(Some("1"), None), Standard);
+        for switch in [None, Some(""), Some(" Auto "), Some("1"), Some("extended")] {
+            assert_eq!(ret_b_mode(switch, None), Extended);
+        }
+        assert_eq!(ret_b_mode(Some("standard"), None), Standard);
         assert_eq!(ret_b_mode(Some("unknown"), None), Standard);
         assert_eq!(
             ret_b_mode(Some(" Extended "), Some("default".as_ref())),
@@ -3146,7 +3195,9 @@ mod tests {
             "default,06a8af4c912176a2",
             "06a8af4c912176a2,d36148c34da53e8c",
         ] {
-            assert_eq!(ret_b_mode(Some("extended"), Some(custom.as_ref())), Off);
+            for switch in [None, Some("1"), Some("extended")] {
+                assert_eq!(ret_b_mode(switch, Some(custom.as_ref())), Off);
+            }
         }
         let standard: Vec<_> = RET_B_PROFILES
             .iter()
@@ -3160,13 +3211,40 @@ mod tests {
                 "ece0eb43e4bfacb0961ac6859b9b097b"
             ]
         );
-        assert!(ret_b_older_rx("AMD Radeon RX 6800 XT"));
-        assert!(ret_b_older_rx("AMD Radeon RX 7900 XTX"));
-        assert!(!ret_b_older_rx("AMD Radeon RX 5700 XT"));
-        assert!(!ret_b_older_rx("AMD Radeon 680M"));
+    }
+
+    #[test]
+    fn reticle_auto_uses_the_selected_windows_radeon_with_wave64() {
+        use RetBMode::*;
+        let auto = ret_b_mode(None, None);
+        for (device, name) in [
+            (0x73bf, "AMD Radeon RX 6800 XT"),
+            (0x73f0, "Radeon RX7600M XT"),
+            (0x744c, "AMD Radeon RX 7900 XTX"),
+            (0x7550, "AMD Radeon RX 9070 XT"),
+            (0x7590, "AMD Radeon RX 9060 XT"),
+        ] {
+            let ids = Some((0x1002, device));
+            assert_eq!(ret_b_supported(auto, ids, name, false, false), Extended);
+            assert_eq!(ret_b_supported(auto, ids, name, true, false), Off);
+            assert_eq!(ret_b_supported(auto, ids, name, false, true), Off);
+            assert_eq!(ret_b_supported(Off, ids, name, false, false), Off);
+            let legacy = if device >= 0x7500 { Standard } else { Off };
+            assert_eq!(ret_b_supported(Standard, ids, name, false, false), legacy);
+        }
+        for (ids, name) in [
+            (None, "RX 7900 XT"),
+            (Some((0x10de, 0x7550)), "RX 6800 XT"),
+            (Some((0x1002, 0x731f)), "AMD Radeon RX 5700 XT"),
+            (Some((0x1002, 0x1681)), "AMD Radeon 680M"),
+            (Some((0x1002, 0)), "RX 70000"),
+        ] {
+            assert_eq!(ret_b_supported(auto, ids, name, false, false), Off);
+        }
     }
 
     // Run alone. Uses two copied created-*.bin files and never dispatches a mesh.
+    // Repeat with JAXE_MESH_COUNTS=exact and JAXE_HEAP_FIRST_LANE=1 (RX 6000 Auto).
     #[test]
     #[ignore = "requires an isolated AMD D3D12 host and copied lists in JAXE_TEST_RETICLE_CACHE"]
     fn reticle_device_accepts_paired_alternatives_and_keeps_native_draws_excluded() {
@@ -3180,9 +3258,21 @@ mod tests {
         let h = crate::host::host().expect("D3D12 host");
         eprintln!("RET-B on {}", h.adapter_name());
         assert!(h.is_amd());
-        let relay = std::env::var("JAXE_ASTRA_RETICLE_RELAY").unwrap_or_default();
-        assert!(matches!(relay.as_str(), "" | "0" | "1" | "extended"));
-        let extended = relay == "extended";
+        let relay = std::env::var("JAXE_ASTRA_RETICLE_RELAY")
+            .or_else(|_| std::env::var("LARP_ASTRA_RETICLE_RELAY"))
+            .unwrap_or_default();
+        assert!(matches!(
+            relay.as_str(),
+            "" | "auto" | "0" | "1" | "extended" | "standard"
+        ));
+        let enabled =
+            relay != "0" && !jaxe_shader::emit::host_uses_wave32() && !crate::host::on_wine();
+        let extended = enabled
+            && relay != "standard"
+            && (h.is_rdna4() || ret_b_older_rx(&h.adapter_name()));
+        let standard_color = "72e1239a2ae1e2d154d70f61968d01a4";
+        let standard_mask = "ece0eb43e4bfacb0961ac6859b9b097b";
+        let standard = enabled && h.is_rdna4() && relay == "standard";
         assert_eq!(amd_leave_out(), amd_leave_out_list(None, true));
         let bytes = created::container_bytes();
         let mut stored = created::ListedShaders::new(&bytes);
@@ -3219,12 +3309,14 @@ mod tests {
                 assert!(left_out(&p.shaders).is_some());
                 let mut queue = Queue::new();
                 assert_eq!(queue.push(&p, REQUESTED), Some(true));
-                if extended && ret_b_profile(&p.key).is_some() {
+                if (extended && ret_b_profile(&p.key).is_some())
+                    || (standard && [standard_color, standard_mask].contains(&p.key.as_str()))
+                {
                     // A first draw can race the worker. An inline refusal
                     // would leave made = Some(None) with no relay for this run.
                     assert!(!claim(&p), "title thread took reticle {}", p.key);
                 } else {
-                    // The title can still claim unrelated work and standard-mode requests.
+                    // The title can still claim unrelated work and disabled profiles.
                     let control = Pending::with_key(p.shaders.clone(), None, p.key.clone());
                     control.queue_state.store(REQUESTED, Ordering::Relaxed);
                     assert!(claim(&control));
@@ -3251,16 +3343,11 @@ mod tests {
         }
         assert!(excluded > 0);
         assert_eq!(candidates.len(), 6 + promoted);
-        let standard_color = "72e1239a2ae1e2d154d70f61968d01a4";
-        let standard_mask = "ece0eb43e4bfacb0961ac6859b9b097b";
-        let standard_pair = relay != "0"
-            && h.is_rdna4()
-            && candidates.iter().any(|p| p.key == standard_color);
+        let standard_pair = standard && candidates.iter().any(|p| p.key == standard_color);
         let mut accepted = 0;
         for p in candidates {
-            let expected = !jaxe_shader::emit::host_uses_wave32()
-                && (extended
-                    || (standard_pair && [standard_color, standard_mask].contains(&p.key.as_str())));
+            let expected = extended
+                || (standard_pair && [standard_color, standard_mask].contains(&p.key.as_str()));
             if !expected {
                 assert!(ret_b_ready_at(&p, u64::MAX).is_none());
                 continue;

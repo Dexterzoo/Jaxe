@@ -1,6 +1,7 @@
 // Adapted for Jaxe from xmorvay/Morfin 596682cc (GPL-3.0), 2026-12-16.
-//! Optional spatial outlier rejection between the reflection spatial filter
-//! and the opaque temporal resolve. Never sample the composite or albedo.
+//! Spatial outlier rejection between the spatial filter and the opaque
+//! temporal resolve. The Radeon and hybrid passes share the same dispatch
+//! and scratch image. Never sample the composite or albedo.
 //! See jaxe-shader/src/emit/by_hash/reflection_code.rs for the producer/consumer pair.
 pub(crate) mod convert;
 use crate::{barriers, host::HostList, resource::HostTexture};
@@ -236,6 +237,50 @@ pub(crate) fn table_texture(table: u64, word: u32, producer: bool) -> Option<Arc
     Some(copy)
 }
 
+// Both programs read scene depth at table 0, descriptor 56. This is a
+// typeless resource with a typed depth SRV, unlike the colour pair.
+pub(crate) fn scene_depth(
+    table: u64,
+    used: &[jaxe_shader::UsedResource],
+) -> Option<Arc<HostTexture>> {
+    use crate::descriptor::{self, View};
+    use jaxe_shader::{ResourceType, RootType};
+    const WORD: u32 = 56 * 8;
+    if table == 0
+        || !used.iter().any(|u| {
+            u.kind == ResourceType::Srv
+                && u.root == RootType::Table
+                && (u.slot, u.table_offset_dwords) == (0, WORD)
+        })
+    {
+        return None;
+    }
+    let view = descriptor::view(table.checked_add(u64::from(WORD) * 4)?)?;
+    let View::Shader(resource, Some(words)) =
+        descriptor::host::placed_texture(&view).unwrap_or(view)
+    else {
+        return None;
+    };
+    let copy = crate::resource::host_copy_made(resource as crate::object::This)?;
+    // SAFETY: the retained copy owns the resource.
+    let d = unsafe { copy.texture.GetDesc() };
+    let format = depth_format(d.Format)?;
+    (words[1] == D3D12_SRV_DIMENSION_TEXTURE2D.0 as u32
+        && words[4] == 0
+        && words[6] == 0
+        && crate::resource::pc_format(words[0]) == format.0 as u32)
+        .then_some(copy)
+}
+
+fn depth_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+    match format {
+        DXGI_FORMAT_R32G8X24_TYPELESS => Some(DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS),
+        DXGI_FORMAT_R24G8_TYPELESS => Some(DXGI_FORMAT_R24_UNORM_X8_TYPELESS),
+        DXGI_FORMAT_R32_TYPELESS => Some(DXGI_FORMAT_R32_FLOAT),
+        _ => None,
+    }
+}
+
 // The packed guide has a full-sized allocation even when the producer
 // only writes one hit per 2x2 color block. Use the actual radiance SRV
 // extent (t1+8), never the allocation's aspect ratio or a hit histogram.
@@ -257,6 +302,7 @@ pub(crate) struct Pair {
     gate: Option<Gate>,
     color: Weak<HostTexture>,
     hit: Weak<HostTexture>,
+    depth: Option<Weak<HostTexture>>,
     guide_shift: u32,
     size: [u32; 2],
 }
@@ -271,6 +317,7 @@ impl Pair {
     pub(crate) fn from_outputs(
         outputs: impl Iterator<Item = (u8, u32, Arc<HostTexture>)>,
         radiance: Option<[u32; 2]>,
+        depth: Option<&Arc<HostTexture>>,
     ) -> Option<Self> {
         let outputs: Vec<_> = outputs.collect();
         let unique = |word| {
@@ -291,6 +338,10 @@ impl Pair {
             }
             (c, h)
         } else {
+            // The final-light pass only targets the known packed layout.
+            if depth.is_some() {
+                return None;
+            }
             let h = unique(56)?;
             let hd = unsafe { h.texture.GetDesc() };
             let size = [u32::try_from(hd.Width).ok()?, hd.Height];
@@ -322,6 +373,7 @@ impl Pair {
             gate: None,
             color: Arc::downgrade(color),
             hit: Arc::downgrade(hit),
+            depth: depth.map(Arc::downgrade),
             size: [cd.Width as u32, cd.Height],
         })
     }
@@ -347,6 +399,7 @@ impl Pair {
         self,
         list: &HostList,
         inputs: impl Iterator<Item = (u8, u32, Arc<HostTexture>)>,
+        depth: Option<&Arc<HostTexture>>,
     ) -> bool {
         if self.frame != crate::queue::presented() {
             return false;
@@ -362,7 +415,8 @@ impl Pair {
             signed |= (slot, word) == (1, 16)
                 && Arc::ptr_eq(&tex, &hit)
                 && unsafe { tex.texture.GetDesc() }.Format == COLOR;
-            matched[0] |= Arc::ptr_eq(&tex, &color);
+            matched[0] |=
+                Arc::ptr_eq(&tex, &color) && (self.depth.is_none() || (slot, word) == (1, 104));
             matched[1] |= Arc::ptr_eq(&tex, &hit);
         }
         if matched != [true, true] || color.rest().is_some() || hit.rest().is_some() {
@@ -380,26 +434,56 @@ impl Pair {
         }) {
             return false;
         }
+        // Xiaohu uses scene depth, never the reflection hit distance. Require
+        // the same depth plane on both sides of the spatial/resolve boundary.
+        let guide = match (&self.depth, depth) {
+            (None, None) => Guide::Hit {
+                signed,
+                shift: self.guide_shift,
+            },
+            (Some(producer), Some(scene)) if signed && producer.ptr_eq(&Arc::downgrade(scene)) => {
+                // SAFETY: both resources remain live through recording.
+                let d = unsafe { scene.texture.GetDesc() };
+                let Some(format) = depth_format(d.Format) else {
+                    return false;
+                };
+                if d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+                    || d.Width != u64::from(self.size[0])
+                    || d.Height != self.size[1]
+                    || d.SampleDesc.Count != 1
+                    || d.DepthOrArraySize != 1
+                    || d.Flags.contains(D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE)
+                    || scene.rest().is_some()
+                {
+                    return false;
+                }
+                Guide::Scene(format)
+            }
+            _ => return false,
+        };
         match record(
             list,
             &color.texture,
-            &hit.texture,
+            &depth.unwrap_or(&hit).texture,
             self.size,
             layout,
             self.gate.as_ref(),
-            signed,
-            self.guide_shift,
+            guide,
         ) {
             Ok(()) => {
                 static ONCE: std::sync::Once = std::sync::Once::new();
-                ONCE.call_once(
-                    || tracing::info!(size = ?self.size, "Radeon reflection filter recorded"),
-                );
+                ONCE.call_once(|| {
+                    if depth.is_some() {
+                        tracing::info!(size = ?self.size, "hybrid final-light despeckle recorded");
+                    } else {
+                        tracing::info!(size = ?self.size, "Radeon reflection filter recorded");
+                    }
+                });
                 true
             }
             Err(why) => {
                 static WARN: std::sync::Once = std::sync::Once::new();
-                WARN.call_once(|| tracing::warn!(%why, "Radeon reflection filter skipped"));
+                WARN.call_once(|| tracing::warn!(%why, "radiance filter skipped"));
                 false
             }
         }
@@ -456,7 +540,7 @@ fn scratch(
         return Ok(t.clone());
     }
     // Bound the retained scratch allocation to 96 MiB across slots.
-    let bytes = u64::from(size[0]) * u64::from(size[1]) * 8;
+    let bytes = u64::from(size[0]) * u64::from(size[1]) * if format == PACKED { 4 } else { 8 };
     if pool.1.len() >= 3 || bytes * (pool.1.len() as u64 + 1) > 96 << 20 {
         return Err("all scratch textures busy".into());
     }
@@ -482,15 +566,22 @@ fn filter_source(signed: bool, stats: bool, shift: u32) -> String {
     )
 }
 
+const DESPECKLE: &str = include_str!("reflection/despeckle.hlsl");
+
+#[derive(Clone, Copy)]
+enum Guide {
+    Hit { signed: bool, shift: u32 },
+    Scene(DXGI_FORMAT),
+}
+
 fn record(
     list: &HostList,
     color: &ID3D12Resource,
-    hit: &ID3D12Resource,
+    guide_image: &ID3D12Resource,
     size: [u32; 2],
     layout: u32,
     gate: Option<&Gate>,
-    signed: bool,
-    shift: u32,
+    guide: Guide,
 ) -> Result<(), String> {
     static PASSES: [OnceLock<Result<Pass, String>>; 8] = [const { OnceLock::new() }; 8];
     let device = &crate::host::host().ok_or("no device")?.device;
@@ -501,25 +592,33 @@ fn record(
             std::env::var("JAXE_FILTER_STATS").as_deref() == Ok("1"),
         )
     });
-    let signed = signed && enable;
-    let counter = if stats && crate::lighting_probe::chain_enabled() {
-        Gate::new(list)
-    } else {
-        None
-    };
-    let pass = PASSES
-        [usize::from(signed) + 2 * usize::from(counter.is_some()) + 4 * shift as usize]
-        .get_or_init(|| {
-            tracing::info!(
-                signed,
-                stats = counter.is_some(),
-                guide_shift = shift,
-                "AMD resolve guide binding verified by resource and slot"
-            );
-            build(device, &filter_source(signed, counter.is_some(), shift))
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
+    let counter =
+        if matches!(guide, Guide::Hit { .. }) && stats && crate::lighting_probe::chain_enabled() {
+            Gate::new(list)
+        } else {
+            None
+        };
+    let pass = match guide {
+        Guide::Hit { signed, shift } => {
+            let signed = signed && enable;
+            PASSES[usize::from(signed) + 2 * usize::from(counter.is_some()) + 4 * shift as usize]
+                .get_or_init(|| {
+                    tracing::info!(
+                        signed,
+                        stats = counter.is_some(),
+                        guide_shift = shift,
+                        "AMD resolve guide binding verified by resource and slot"
+                    );
+                    build(device, &filter_source(signed, counter.is_some(), shift))
+                })
+        }
+        Guide::Scene(_) => {
+            static FINAL: OnceLock<Result<Pass, String>> = OnceLock::new();
+            FINAL.get_or_init(|| build(device, DESPECKLE))
+        }
+    }
+    .as_ref()
+    .map_err(Clone::clone)?;
     static CHECK_PASS: OnceLock<Result<Pass, String>> = OnceLock::new();
     let check = gate
         .map(|g| {
@@ -564,7 +663,7 @@ fn record(
     }
     list.keep(&heap);
     list.keep(color);
-    list.keep(hit);
+    list.keep(guide_image);
     list.hold(Box::new(temp.clone()));
     let [write, read] = barriers::srv_to_uav_around(&temp);
     let all = [u32::MAX, 0, 0, 0, 0, 0];
@@ -583,7 +682,23 @@ fn record(
             ptr: start + i * step,
         };
         device.CreateShaderResourceView(color, None, at(0));
-        device.CreateShaderResourceView(hit, None, at(1));
+        match guide {
+            Guide::Hit { .. } => device.CreateShaderResourceView(guide_image, None, at(1)),
+            Guide::Scene(format) => {
+                let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                    Format: format,
+                    ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                        Texture2D: D3D12_TEX2D_SRV {
+                            MipLevels: 1,
+                            ..Default::default()
+                        },
+                    },
+                };
+                device.CreateShaderResourceView(guide_image, Some(&view), at(1));
+            }
+        }
         device.CreateUnorderedAccessView(temp.as_ref(), None, None, at(2));
         let table = D3D12_GPU_DESCRIPTOR_HANDLE {
             ptr: heap.GetGPUDescriptorHandleForHeapStart().ptr + offset as u64,
@@ -681,7 +796,7 @@ mod tests {
                 }
             }
         }
-        for source in [CHECK, include_str!("reflection.hlsl")] {
+        for source in [CHECK, include_str!("reflection.hlsl"), DESPECKLE] {
             crate::host::compile(
                 source,
                 windows::core::s!("main"),
@@ -690,6 +805,24 @@ mod tests {
             .unwrap();
         }
     }
+    #[test]
+    fn final_light_uses_depth_views_and_rejects_stencil_and_colour() {
+        assert_eq!(
+            depth_format(DXGI_FORMAT_R32G8X24_TYPELESS),
+            Some(DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS)
+        );
+        assert_eq!(
+            depth_format(DXGI_FORMAT_R24G8_TYPELESS),
+            Some(DXGI_FORMAT_R24_UNORM_X8_TYPELESS)
+        );
+        assert_eq!(
+            depth_format(DXGI_FORMAT_R32_TYPELESS),
+            Some(DXGI_FORMAT_R32_FLOAT)
+        );
+        assert_eq!(depth_format(DXGI_FORMAT_X32_TYPELESS_G8X24_UINT), None);
+        assert_eq!(depth_format(PACKED), None);
+    }
+
     #[test]
     fn rejects_wrong_size_format_and_multisampling() {
         let mut d = D3D12_RESOURCE_DESC {

@@ -53,7 +53,7 @@ try {
     }
     # Omit desktop integration, hardware probes and the main message loop.
     Add-Type -TypeDefinition 'namespace jaxeLauncher { public static class DiscordPresence {} }'
-    $source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Launcher))
+    $source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
     $source = $source.Substring(0,$source.IndexOf('$script:uiWin.Show()'))
     $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
     $source = $source.Remove($handler,$source.IndexOf('$script:ready = $true',$handler) - $handler)

@@ -14,7 +14,7 @@ function Wait-Ui([scriptblock]$until) {
 try {
     $env:LOCALAPPDATA = $fixture
     foreach ($sub in 'logs','mods','bin\scripts','jaxe\cache') { [void][IO.Directory]::CreateDirectory("$fixture\$sub") }
-    [IO.File]::WriteAllText("$fixture\jaxe.ini", "SmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nLanguage=English")
+    [IO.File]::WriteAllText("$fixture\jaxe.ini", "SmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nLanguage=English`nDiscordPresence=Off")
     [IO.File]::WriteAllText("$fixture\mods\example.asi", 'mod')
     [IO.File]::WriteAllText("$fixture\bin\scripts\example.luau", 'script')
     # A nested shaders folder in an unrelated cache belongs to Other, as do root files.
@@ -28,8 +28,11 @@ try {
     [IO.File]::WriteAllText("$fixture\RELEASE.md", 'Sample release')
     [IO.File]::WriteAllText("$fixture\logs\run-20260101-120000.log.err", '2026-01-01T12:00:00Z INFO jaxe_gpu::host 72 fps, test, 8000 draws/frame')
     # Trim before Show(), skip desktop integration, and let failures reach the test.
-    $source = [IO.File]::ReadAllText("$PSScriptRoot\..\release\jaxe.ps1")
-    $source = $source.Substring(0, $source.IndexOf('$script:uiWin.Show()'))
+    $source = & "$PSScriptRoot\Export-Launcher.ps1"
+    # Ignore the inline Show() that restores a hidden window after Play.
+    $show = [regex]::Matches($source, '(?m)^\$script:uiWin\.Show\(\)\r?$')
+    if ($show.Count -ne 1) { throw 'Expected one launcher startup Show call.' }
+    $source = $source.Substring(0, $show[0].Index)
     # Keep both modal dialogs off screen but build the controls and run the actual handlers.
     $source = $source.Replace('$dlg.Win.ShowDialog() -eq $true', '$script:previewDialog = $dlg; $false')
     $start = $source.IndexOf('function Show-IdentityPicker')
@@ -41,7 +44,10 @@ try {
     $tools = $source.Substring($start, $end - $start).Replace('[void]$dlg.Win.ShowDialog()', '$script:toolDialog = $dlg')
     $source = $source.Substring(0,$start) + $tools + $source.Substring($end)
     $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
-    $source = $source.Remove($handler, $source.IndexOf('$script:ready = $true', $handler) - $handler)
+    if ($handler -lt 0) { throw 'Missing launcher exception handler.' }
+    $ready = $source.IndexOf('$script:ready = $true', $handler)
+    if ($ready -lt 0) { throw 'Missing launcher ready marker.' }
+    $source = $source.Remove($handler, $ready - $handler)
     $source = $source -replace '(?m)^if \(-not \$NoGui\) \{ \[void\]\[jaxeLauncher.Con\]::ShowWindow.*', ''
     $source = $source.Replace('New-DesktopShortcut $s', '').Replace('$hw = Get-Hardware', '$hw = @{ Gen="RDNA3"; VramGB=16; RamGB=32; IsAMD=$true }')
     $source = $source.Replace('try { Update-GameRunning } catch { }', '')
@@ -54,7 +60,19 @@ try {
     function Show-Msg { throw "Unexpected message $args" }
     function Show-AmdNrDownloadDialog { throw 'Unexpected download dialog' }
 
+    foreach ($attempt in 1,2) {
+        Start-UiRead 'TestRead' { throw 'sensitive fixture text' } @() { param($value) $script:usedFallback = $null -eq $value }
+        Wait-Ui { !$script:uiReads.ContainsKey('TestRead') }
+    }
+    $diagnostic = [IO.File]::ReadAllText("$fixture\logs\launcher\ui.log")
+    Assert-Ui ($script:usedFallback -and [regex]::Matches($diagnostic, 'TestRead').Count -eq 1) 'Record a failed read once and deliver the fallback'
+    Assert-Ui (!$diagnostic.Contains('sensitive fixture text') -and !$diagnostic.Contains($fixture)) 'Diagnostic leaked private text'
+
+    Assert-Ui ($script:i18n.Count -eq 1) 'English startup decoded unused translations'
+    $s.Language = $LangRu
+    Assert-Ui ((T 'lbl.ModMenu') -and $script:i18n.Count -eq 2) 'First live switch should load just the selected language'
     foreach ($lang in $LangShow.Keys) {
+        Initialize-LauncherLanguage $lang
         $s.Language = $lang
         foreach ($key in 'help.Compile','help.CompileThreads','tooldesc.Compile Shaders','tooldesc.Fix Shaders','tooldesc.Shader Cache Folder') {
             Assert-Ui ($script:i18n[$lang][$key] -and (T $key) -eq $script:i18n[$lang][$key]) "Missing $key in $lang"
@@ -134,7 +152,24 @@ try {
     Update-GlobalSearch 'Upscale quality'
     Assert-Ui ($boxes.UpscaleQuality -and !$boxes.UpscaleQuality.IsEnabled -and $boxes.Count -lt $choices.Count) 'Search must build only matching rows and respect dependencies'
     Stop-GlobalSearch $true
+    $uiSearchText.Text = 'shader'
+    Assert-Ui $script:searchTimer.IsEnabled 'Expected pending search'
+    $pGr.Nav.IsChecked = $true
+    Assert-Ui (!$script:searchTimer.IsEnabled -and !$uiSearchText.Text -and !$script:searchActive) 'A delayed search must not replace the selected tab'
+    $uiSearchText.Text = 'shader'
+    Wait-Ui { $script:searchActive }
+    $pGr.Nav.IsChecked = $true
+    $visible = @($script:uiPages | Where-Object { $_.Panel.Visibility -eq 'Visible' })
+    Assert-Ui ($visible.Count -eq 1 -and $visible[0] -eq $pGr) 'Only the chosen page should remain after search'
+    $motion = $script:uiNoAnim
+    $script:uiNoAnim = $true
     Select-Page $pGr.Index
+    $border = $script:uiRows.Upscaler.Border
+    Set-RowHover $border 1
+    Assert-Ui ($border.Background.Opacity -eq 1 -and !$border.Background.HasAnimatedProperties -and $pGr.Panel.Opacity -eq 1) 'Reduced motion hover and navigation'
+    Set-RowHover $border 0
+    Assert-Ui ($border.Background.Opacity -eq 0) 'Reduced motion hover exit'
+    $script:uiNoAnim = $motion
     $boxes.Upscaler.SelectedIndex = 2
     Assert-Ui ($s.Upscaler -eq 'FSR' -and $boxes.UpscaleQuality.IsEnabled) 'Update dependent setting'
     Initialize-SettingRow $script:uiRows.FrameGen
@@ -303,6 +338,7 @@ try {
     [IO.File]::WriteAllText("$Bin\jaxe.exe", 'engine')
     [IO.File]::WriteAllText("$fixture\compiler.ps1", @'
 [IO.File]::WriteAllText("$PSScriptRoot\compiler-opt.txt", "$env:JAXE_PROBE_OPT")
+Start-Sleep -Milliseconds 500  # Let the launcher poll the empty log before the first progress line.
 [Console]::WriteLine('precompile: Preparing shaders 1 / 4  25% | Preparing pipelines 0 / 9  0%')
 $end = [DateTime]::UtcNow.AddSeconds(20)
 while (![IO.File]::Exists("$PSScriptRoot\compiler-exit.txt") -and [DateTime]::UtcNow -lt $end) { Start-Sleep -Milliseconds 50 }
@@ -325,7 +361,8 @@ exit [int][IO.File]::ReadAllText("$PSScriptRoot\compiler-exit.txt")
             $probe = New-Object Windows.Threading.DispatcherTimer
             $probe.Interval = [TimeSpan]::FromMilliseconds(50)
             $probe.Add_Tick({
-                if ($script:compileSeen -or $uiCompileSub.Text -notmatch '1 / 4') { return }
+                if ($script:compileSeen -or $uiCompileSub.Text -eq '...') { return }
+                Assert-Ui ($uiCompileSub.Text -match '1 / 4') 'Keep the placeholder until the first progress line'
                 $seen = @{ Bar=$uiCompileBar.Visibility; Overlay=$uiBusy.Visibility; Play=$uiPlayBtn.IsEnabled; Tool=$compileTool.IsEnabled
                     Browse=$gb.IsEnabled; Part=$uiCompileDone.Width.Value; Row=$boxes.ShaderOptimizer.IsEnabled }
                 $boxes.ShaderOptimizer.SelectedIndex = 1

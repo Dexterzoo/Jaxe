@@ -50,8 +50,8 @@
 //! Which passes run is `emit::shader_opt()` (`JAXE_SHADER_OPT`), part of
 //! the translation and so of the shader cache's key.
 
+mod ped_search;
 mod place;
-
 mod road;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -725,12 +725,20 @@ impl Module {
             }
             return self.old_optimise(passes & !NEW_PASSES);
         }
+        let mut ped_search = crate::emit::by_hash::ped_skinning(
+            crate::emit::by_hash::current_hash(),
+            || passes,
+        );
         if passes & (MODULE & !DEAD & !WIDE) != 0 {
             // Values merged in one round can make two joins the same in
             // the next (a loop's registers that only go round), and a
             // branch that goes one way leaves blocks with one way in.
             for _ in 0..6 {
                 let mut changed = self.merge(passes);
+                if ped_search && self.fold_ped_search() {
+                    ped_search = false;
+                    changed = true;
+                }
                 if passes & FOLD != 0 {
                     changed |= self.simplify_select_trees();
                     changed |= self.narrow_guarded_selects();

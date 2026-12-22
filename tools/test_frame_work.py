@@ -1,7 +1,12 @@
 """Local fixtures for the frame and cache tools."""
+import io
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import shader_corpus
 
 from drive_soak import measure
 from gpu_replay import recurring_sequences
@@ -56,6 +61,38 @@ class FrameTools(unittest.TestCase):
             self.assertEqual([r["state"] for r in coverage(report)],
                              ["missing", "duplicate", "complete"])
 
+    def test_shader_checker_requires_matching_input_records_even_with_identical_dxil(self):
+        complete = "JAXE_COVERAGE first 1 1 0 0\n"
+        duplicate = "JAXE_COVERAGE second 0 0 1 0\n"
+        good = complete + duplicate
+        cases = [
+            (good, duplicate + complete, 0),
+            (good, complete, 1),
+            (complete, good, 1),
+            (good, good.replace("second", "third"), 1),
+            (good, complete + duplicate * 2, 1),
+            (good.replace("1 1", "1 0"), good, 1),
+            (good, "", 2),
+            ("", good, 2),
+            (complete, complete, 1),
+            (good, good.replace(" 0 0 1 0", " 1 1 0 0"), 1),
+            (good, good + "containers   2 (1 duplicates skipped)\n", 1),
+        ]
+        with tempfile.TemporaryDirectory() as work:
+            for i, (a, b, expected) in enumerate(cases):
+                def translate(args, *, env, stdout, **kwargs):
+                    (Path(env["JAXE_EMIT_DUMP"]) / "identical.dxil").write_bytes(b"same")
+                    rows = a if Path(stdout.name).stem == "a" else b
+                    stdout.write((rows + "containers   2 (1 duplicates skipped)\n").encode())
+                out = Path(work) / str(i)
+                args = ["shader_corpus.py", sys.executable, sys.executable, work,
+                        "--expected", "1", "--output", str(out)]
+                with self.subTest(case=i), patch.object(sys, "argv", args), \
+                        patch.object(shader_corpus.subprocess, "run", translate), \
+                        patch("sys.stdout", new=io.StringIO()):
+                    self.assertEqual(shader_corpus.main(), expected)
+                    self.assertTrue((out / "coverage.json").exists())
+
     def test_endurance_detects_growth_and_rejects_lost_laps(self):
         log = "\n".join(f"lap {i} start unix={10*i}\nlap {i} end unix={10*i+9}" for i in range(1, 4))
         rows = [dict(unix_ms=(10*i+j)*1000, ram_private_mb=2000+100*i, vram_used_mb=8000)
@@ -63,6 +100,9 @@ class FrameTools(unittest.TestCase):
         report = measure(log, rows)["growth"]
         self.assertTrue(report["ram_private_mb"]["investigate"])
         self.assertFalse(report["vram_used_mb"]["investigate"])
+        for broken in (rows[:1] + rows, [rows[1], rows[0], *rows[2:]]):
+            with self.assertRaisesRegex(ValueError, "timestamp"):
+                measure(log, broken)
         for bad in (log.replace("lap 2 end", "lost"), log + "DEATH/RESPAWN"):
             with self.assertRaises(ValueError):
                 measure(bad, rows)

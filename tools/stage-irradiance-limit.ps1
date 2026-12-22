@@ -92,6 +92,6 @@ foreach ($prefix in '', 'vignette\') {
     Build-LightingShader "${prefix}7c649c422f6208e4.pixel" "${prefix}soft-bloom\7c649c422f6208e4.pixel" @('-DJAXE_SOFT_BLOOM=1')
 }
 Copy-Item -LiteralPath $exe -Destination "$out\bin\jaxe-irradiance-limit.exe"
-Copy-Item -LiteralPath "$root\release\jaxe.ps1" -Destination "$out\jaxe-irradiance-limit.ps1"
+& "$PSScriptRoot\Export-Launcher.ps1" -OutputPath "$out\jaxe-irradiance-limit.ps1"
 Copy-Item -LiteralPath "$root\release\Jaxe-Irradiance-Limit.cmd" -Destination $out
 Write-Output $out

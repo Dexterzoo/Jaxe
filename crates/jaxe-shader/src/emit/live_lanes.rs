@@ -75,14 +75,12 @@ impl Shader {
         // The reserved null view is not a sampler index. Use a valid sampler
         // slot for inactive lanes. Both original heap clamps still apply.
         let fallback = self.m.i32(if sampler { 0 } else { view_heap_limit() });
-        let (index, usable) = if let Some(helper) = source.helper {
+        let index = if let Some(helper) = source.helper {
             // Keep the input lane-dependent, otherwise the driver can turn
             // this back into a scalar read from a helper's stale register.
-            let index = self.m.select(b, helper, fallback, index);
-            let no = self.m.bool(false);
-            (index, self.m.select(b, helper, no, source.any))
+            self.m.select(b, helper, fallback, index)
         } else {
-            (index, source.any)
+            index
         };
         let slot = self.op(
             b,
@@ -92,8 +90,10 @@ impl Shader {
             117,
             &[index, source.lane],
         );
-        // Wave results in helper lanes are undefined.
-        self.m.select(b, usable, slot, fallback)
+        // The handle is uniform. Masking the broadcast per helper would let
+        // a whole-quad scalar read pick the first helper's fallback for live
+        // pixels too (#516). Only an empty ballot needs the fallback here.
+        self.m.select(b, source.any, slot, fallback)
     }
 }
 

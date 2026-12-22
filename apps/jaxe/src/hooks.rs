@@ -2977,6 +2977,8 @@ extern "C" fn first_person_selecting() {
         unsafe {
             jaxe_hle::firstperson::selecting(
                 (state + layout.view_mode_at) as *mut u32,
+                (state + layout.resume_first_person_at) as *mut u8,
+                jaxe_hle::mousehook::gameplay_camera_in(base),
                 || {
                     let distance = (state + layout.distance_at) as *mut u32;
                     let hood = (state + layout.hood_at) as *mut u8;
@@ -3034,10 +3036,6 @@ extern "C" fn first_person_select() {
     )
 }
 
-/// Detours the title's camera selector in the image at `base`, if it is a
-/// build we have it for: the `first_person` option (the settings file, the
-/// menu's row, F7) then switches the title's first-person view. Call
-/// before the title runs.
 static ORIG_PED_DESIRED_SCALE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_PED_DENSITY: AtomicUsize = AtomicUsize::new(0);
 static ORIG_PED_SCENARIO_DENSITY: AtomicUsize = AtomicUsize::new(0);
@@ -3127,6 +3125,7 @@ pub fn population(blake3_hex: &str, base: usize) {
     }
 }
 
+/// Install the camera selector for the camera key and F10 before the title runs.
 pub fn first_person(blake3_hex: &str, base: usize) {
     let Some(p) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.first_person.as_ref()) else {
         tracing::warn!(
@@ -3149,7 +3148,7 @@ pub fn first_person(blake3_hex: &str, base: usize) {
         )
     } {
         Ok(()) => tracing::debug!(
-            "hook: the camera selector at title+{:#x} (first-person view, F7 or the menu)",
+            "hook: the camera selector at title+{:#x} (camera key or F10)",
             f.rva
         ),
         Err(e) => tracing::warn!(

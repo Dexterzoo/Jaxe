@@ -1,11 +1,10 @@
 //! Our own compiled shaders in place of the translator's output, chosen by
 //! the title program's hash (the binding contract: `shaders/replace/README.md`).
 //!
-//! The folder ([`folder`]) is `JAXE_SHADER_REPLACE=<folder>` when that is
-//! set, else the first that exists of `shader-replace` in the executable's
-//! folder (a distribution's layout) and `..\..\shader-replace` from it (the
-//! build tree: the executable is `target\<target>\<profile>\jaxe.exe`,
-//! and the build compiles the replacements into `target\shader-replace`).
+//! An explicit `JAXE_SHADER_REPLACE` folder takes precedence. Automatic
+//! discovery tries the selected installed pack first, then usable bundled
+//! shaders next to the executable. Cargo builds also look in
+//! `target/shader-replace` for both native and target-specific profiles.
 //! `jaxe run` and `translate` stop at their start, with the folders
 //! they looked for, when none is found or it cannot be read ([`open`]):
 //! the programs the layer runs are those with their replacements.
@@ -137,6 +136,8 @@ impl std::fmt::Display for Binding {
 /// A usable file of the folder.
 struct File {
     measured: Option<Box<File>>,
+    // Only the bundled hybrid temporal program opts in to the later light pass.
+    final_light: bool,
     instrumented: std::sync::atomic::AtomicBool,
     path: PathBuf,
     /// The container, its digest set if the file's did not match.
@@ -200,26 +201,14 @@ pub use updates::update_pack;
 pub fn open() -> Result<(), String> {
     FOLDER
         .get_or_init(|| {
-            let folder = folder()?;
-            let active = if std::env::var_os("JAXE_SHADER_REPLACE").is_none() {
-                folder.parent().and_then(updates::selected)
+            let (files, lit_atlas) = if let Some(dir) = std::env::var_os("JAXE_SHADER_REPLACE") {
+                read(Path::new(&dir))?
             } else {
-                None
-            };
-            let (files, lit_atlas) = if let Some(dir) = active {
-                let before = REFUSED.load(Relaxed);
-                match read(&dir) {
-                    Ok(pack) if !pack.0.is_empty() && REFUSED.load(Relaxed) == before => {
-                        tracing::info!("using independently installed shader pack");
-                        pack
-                    }
-                    _ => {
-                        tracing::warn!("installed shaders unavailable, using bundled pack");
-                        read(&folder)?
-                    }
-                }
-            } else {
-                read(&folder)?
+                let exe = std::env::current_exe().map_err(|e| {
+                    format!("no replacement shaders: the executable's folder is not known ({e})")
+                })?;
+                let at = exe.parent().unwrap_or(Path::new("."));
+                read_candidates(&candidates(at))?
             };
             // Both the translated stores and their cache keys must agree with the selected pack.
             jaxe_shader::native::set_lit_shadow_atlas(lit_atlas);
@@ -238,29 +227,48 @@ fn files() -> &'static HashMap<(String, &'static str), File> {
         .expect("shader_replace::open succeeded at the start")
 }
 
-/// The replacements' folder: `JAXE_SHADER_REPLACE` when set, else the
-/// first that exists of `<executable's folder>\shader-replace` and
-/// `<executable's folder>\..\..\shader-replace`.
-fn folder() -> Result<PathBuf, String> {
-    if let Some(dir) = std::env::var_os("JAXE_SHADER_REPLACE") {
-        return Ok(PathBuf::from(dir));
+/// Check the user's installed pack before the bundle, even if the bundled
+/// directory is empty. A stray file or a rejected DXIL must not count as a
+/// usable bundle. Keep explicit overrides separate from automatic discovery.
+fn read_candidates(looked: &[PathBuf]) -> Result<(Files, bool), String> {
+    for folder in looked {
+        if let Some(dir) = folder.parent().and_then(updates::selected) {
+            let before = REFUSED.load(Relaxed);
+            match read(&dir) {
+                Ok(pack) if !pack.0.is_empty() && REFUSED.load(Relaxed) == before => {
+                    tracing::info!("using independently installed shader pack");
+                    return Ok(pack);
+                }
+                _ => tracing::warn!("installed shaders unavailable, trying bundled pack"),
+            }
+        }
+        if folder.is_dir() {
+            let pack = read(folder)?;
+            if !pack.0.is_empty() {
+                return Ok(pack);
+            }
+        }
     }
-    let exe = std::env::current_exe().map_err(|e| {
-        format!("no replacement shaders: the executable's folder is not known ({e})")
-    })?;
-    let at = exe.parent().unwrap_or(Path::new("."));
-    let looked: Vec<PathBuf> = [Some(at), at.parent().and_then(Path::parent)]
+    let names: Vec<_> = looked.iter().map(|d| d.display().to_string()).collect();
+    Err(format!(
+        "no replacement shaders: no usable DXIL in {} (JAXE_SHADER_REPLACE=<folder> names another)",
+        names.join(", ")
+    ))
+}
+
+/// Limit ancestor discovery to Cargo's target/<profile> and
+/// target/<triple>/<profile> layouts (build-tree guard by DexterZoo).
+fn candidates(at: &Path) -> Vec<PathBuf> {
+    let build_tree = at.ancestors().skip(1).take(2).find(|d| {
+        d.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("target"))
+    });
+    [Some(at), build_tree]
         .into_iter()
         .flatten()
         .map(|d| d.join("shader-replace"))
-        .collect();
-    looked.iter().find(|d| d.is_dir()).cloned().ok_or_else(|| {
-        let looked: Vec<String> = looked.iter().map(|d| d.display().to_string()).collect();
-        format!(
-            "no replacement shaders: none of these folders exists: {} (JAXE_SHADER_REPLACE=<folder> names another)",
-            looked.join(", ")
-        )
-    })
+        .collect()
 }
 
 // These earlier translations override the current ray-query sites in
@@ -550,7 +558,7 @@ fn rx6000_package_3_uses_only_the_ray_and_shadow_fixes_from_the_main_pack() {
     let rx = root.join("shader-replace-rx6000");
     let main = root.join("shader-replace");
     // Isolate the original ray and shadow overlays from the temporal filter.
-    let (files, lit_atlas) = read_with_motion(&rx, false).unwrap();
+    let (files, lit_atlas) = read_with_filter(&rx, None).unwrap();
     assert!(lit_atlas);
     assert_eq!(files.len(), 86);
     for hash in [
@@ -652,8 +660,25 @@ fn rx6000_incomplete_or_custom_shadows_keep_the_entire_original_set() {
 // Only replace the temporal pass. Keep the selected variant (including its
 // guarded companion) intact on missing files, custom overrides or old packs.
 const MOTION_DIR: &str = "motion-denoise";
+const SPATIAL_DIR: &str = "spatial-denoise";
+const HYBRID_DIR: &str = "hybrid-denoise";
 
-fn motion_denoise(dir: &Path, files: &mut Files, guard: bool) -> Result<(), String> {
+static FINAL_LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn final_light_active() -> bool {
+    FINAL_LIGHT.load(Relaxed)
+}
+
+fn denoise_folder(value: Option<&str>) -> Option<&'static str> {
+    match value {
+        Some("0") => None,
+        Some("motion") => Some(MOTION_DIR),
+        Some("spatial") => Some(SPATIAL_DIR),
+        _ => Some(HYBRID_DIR),
+    }
+}
+
+fn motion_denoise(dir: &Path, files: &mut Files, guard: bool, mode: &str) -> Result<(), String> {
     let hash = crate::lighting_probe::guard::TEMPORAL;
     let key = (hash.to_owned(), "compute");
     let name = format!("{hash}.compute.dxil");
@@ -667,25 +692,35 @@ fn motion_denoise(dir: &Path, files: &mut Files, guard: bool) -> Result<(), Stri
             return Err("custom temporal shader or diagnostic counters selected".into());
         }
     }
-    let mut folder = dir.join(MOTION_DIR);
+    let mut folder = dir.join(mode);
     // Package 3 normally translates this pass. Its standard sibling supplies
     // the same bindless interface, without changing any RX ray shaders.
     if dir.file_name().is_some_and(|n| n == "shader-replace-rx6000")
         && selected.is_none() && !folder.exists()
     {
-        folder = dir.with_file_name("shader-replace").join(MOTION_DIR);
+        folder = dir.with_file_name("shader-replace").join(mode);
     }
     if fast && !guard {
         folder.push("fast");
     }
     let (_, mut filter) = load(&folder.join(&name))?;
+    filter.final_light = mode == HYBRID_DIR;
     if guard {
         let (_, guarded) = load(&folder.join("stability").join(&name))?;
         filter.measured = Some(Box::new(guarded));
     }
-    tracing::info!(hash, guard, file = %filter.path.display(), "motion denoise selected");
+    tracing::info!(hash, guard, mode, file = %filter.path.display(), "motion denoise selected");
     files.insert(key, filter);
     Ok(())
+}
+
+#[test]
+fn denoise_defaults_to_hybrid_and_preserves_opt_out() {
+    assert_eq!(denoise_folder(None), Some(HYBRID_DIR));
+    assert_eq!(denoise_folder(Some("1")), Some(HYBRID_DIR));
+    assert_eq!(denoise_folder(Some("motion")), Some(MOTION_DIR));
+    assert_eq!(denoise_folder(Some("spatial")), Some(SPATIAL_DIR));
+    assert_eq!(denoise_folder(Some("0")), None);
 }
 
 #[test]
@@ -706,57 +741,88 @@ fn motion_denoise_keeps_the_selected_temporal_path_and_falls_back_atomically() {
     };
     let default = copy(MOTION_DIR);
     let stability = copy("motion-denoise/stability");
-    let (enabled, _) = read_with_motion(&dir, true).unwrap();
+    let (enabled, _) = read_with_filter(&dir, Some(MOTION_DIR)).unwrap();
     assert_eq!(enabled[&key].path, default);
-    let (disabled, _) = read_with_motion(&dir, false).unwrap();
+    let (disabled, _) = read_with_filter(&dir, None).unwrap();
     assert!(!disabled.contains_key(&key));
+    let (old, _) = read_with_filter(&dir, denoise_folder(None)).unwrap();
+    assert_eq!(old[&key].path, default);
+    assert!(!old[&key].final_light);
+    for mode in [SPATIAL_DIR, HYBRID_DIR] {
+        let shader = copy(mode);
+        let (active, _) = read_with_filter(&dir, Some(mode)).unwrap();
+        assert_eq!(active[&key].path, shader);
+        assert_eq!(active[&key].final_light, mode == HYBRID_DIR);
+        assert_ne!(active[&key].bytes, old[&key].bytes);
+        let mut guarded = Files::new();
+        assert!(motion_denoise(&dir, &mut guarded, true, mode).is_err());
+        assert!(guarded.is_empty());
+        let companion = copy(&format!("{mode}/stability"));
+        motion_denoise(&dir, &mut guarded, true, mode).unwrap();
+        assert_eq!(guarded[&key].measured.as_ref().unwrap().path, companion);
+        assert_eq!(guarded[&key].final_light, mode == HYBRID_DIR);
+    }
     std::fs::remove_file(stability).unwrap();
 
     let fast = copy("motion-denoise/fast");
     let original = copy("fast-cs");
     let base = copy("radeon-lighting/lighting-history");
     let mut files = Files::new();
-    motion_denoise(&dir, &mut files, false).unwrap();
+    motion_denoise(&dir, &mut files, false, MOTION_DIR).unwrap();
     assert_eq!(files[&key].path, default);
     assert_eq!(files[&key].bindings, load(&base).unwrap().1.bindings);
 
     files.clear();
     let rx = temp.join("shader-replace-rx6000");
-    motion_denoise(&rx, &mut files, false).unwrap();
+    motion_denoise(&rx, &mut files, false, MOTION_DIR).unwrap();
     assert_eq!(files[&key].path, default);
 
     files.insert(key.clone(), load(&original).unwrap().1);
-    motion_denoise(&dir, &mut files, false).unwrap();
+    motion_denoise(&dir, &mut files, false, MOTION_DIR).unwrap();
     assert_eq!(files[&key].path, fast);
+    for mode in [SPATIAL_DIR, HYBRID_DIR] {
+        let path = copy(&format!("{mode}/fast"));
+        let mut selected = Files::new();
+        selected.insert(key.clone(), load(&original).unwrap().1);
+        motion_denoise(&dir, &mut selected, false, mode).unwrap();
+        assert_eq!(selected[&key].path, path);
+        assert_eq!(selected[&key].final_light, mode == HYBRID_DIR);
+        assert_eq!(selected[&key].bindings, files[&key].bindings);
+        assert_ne!(selected[&key].bytes, files[&key].bytes);
+        selected.clear();
+        motion_denoise(&rx, &mut selected, false, mode).unwrap();
+        assert_eq!(selected[&key].path, dir.join(mode).join(name));
+    }
     assert_eq!(files[&key].bindings, load(&original).unwrap().1.bindings);
     assert_ne!(files[&key].bytes, load(&original).unwrap().1.bytes);
 
     files.insert(key.clone(), load(&base).unwrap().1);
-    assert!(motion_denoise(&dir, &mut files, true).is_err());
+    assert!(motion_denoise(&dir, &mut files, true, MOTION_DIR).is_err());
     assert_eq!(files[&key].path, base);
     let guarded = copy("motion-denoise/stability");
-    motion_denoise(&dir, &mut files, true).unwrap();
+    motion_denoise(&dir, &mut files, true, MOTION_DIR).unwrap();
     assert_eq!(files[&key].path, default);
     assert_eq!(files[&key].measured.as_ref().unwrap().path, guarded);
 
     let mut custom = load(&base).unwrap().1;
     custom.path = dir.join(name);
     files.insert(key.clone(), custom);
-    assert!(motion_denoise(&dir, &mut files, false).is_err());
+    assert!(motion_denoise(&dir, &mut files, false, MOTION_DIR).is_err());
     assert_eq!(files[&key].path, dir.join(name));
 
     files.insert(key.clone(), load(&original).unwrap().1);
     std::fs::write(&fast, b"broken").unwrap();
-    assert!(motion_denoise(&dir, &mut files, false).is_err());
+    assert!(motion_denoise(&dir, &mut files, false, MOTION_DIR).is_err());
     assert_eq!(files[&key].path, original);
     std::fs::remove_dir_all(temp).unwrap();
 }
 
 fn read(dir: &Path) -> Result<(Files, bool), String> {
-    read_with_motion(dir, std::env::var("JAXE_MOTION_DENOISE").as_deref() != Ok("0"))
+    let setting = std::env::var("JAXE_MOTION_DENOISE").ok();
+    read_with_filter(dir, denoise_folder(setting.as_deref()))
 }
 
-fn read_with_motion(dir: &Path, motion: bool) -> Result<(Files, bool), String> {
+fn read_with_filter(dir: &Path, filter: Option<&str>) -> Result<(Files, bool), String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
     let entries = std::fs::read_dir(dir).map_err(|e| {
@@ -1056,10 +1122,17 @@ fn read_with_motion(dir: &Path, motion: bool) -> Result<(Files, bool), String> {
             }
         }
     }
-    if motion
-        && let Err(why) = motion_denoise(dir, &mut files, crate::lighting_probe::guard::enabled())
-    {
-        tracing::warn!(%why, "motion denoise unavailable, keeping previous temporal shader");
+    if let Some(mode) = filter {
+        let guard = crate::lighting_probe::guard::enabled();
+        if let Err(why) = motion_denoise(dir, &mut files, guard, mode) {
+            // Old packs still contain the original moving-vehicle filter.
+            // Never mix a new shader with another mode's guarded companion.
+            if mode == HYBRID_DIR && motion_denoise(dir, &mut files, guard, MOTION_DIR).is_ok() {
+                tracing::warn!(%why, "hybrid denoise unavailable, using motion only");
+            } else {
+                tracing::warn!(%why, mode, "motion denoise unavailable, keeping previous temporal shader");
+            }
+        }
     }
     if radeon {
         let guarded = files
@@ -1254,6 +1327,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
     }
     let file = File {
         measured: None,
+        final_light: false,
         instrumented: Default::default(),
         path: path.to_owned(),
         bytes,
@@ -1455,7 +1529,9 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
     let file = file(hash, stage)?;
     if hash == crate::lighting_probe::guard::TEMPORAL
-        && file.path.ancestors().take(3).any(|p| p.file_name().is_some_and(|n| n == MOTION_DIR))
+        && file.path.ancestors().take(3).any(|p| {
+            matches!(p.file_name().and_then(|n| n.to_str()), Some(MOTION_DIR | SPATIAL_DIR | HYBRID_DIR))
+        })
     {
         use jaxe_shader::emit::{view_heap_limit, view_title_limit};
         if view_heap_limit() != 999999 || view_title_limit() != 606782 {
@@ -1524,6 +1600,11 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     }
     *host = with;
     host.dxil = file.bytes.clone();
+    // Selection alone is insufficient. A refused binding must leave the
+    // whole feature off. Guarded shaders share the original file's policy.
+    if original.final_light {
+        FINAL_LIGHT.store(true, Relaxed);
+    }
     if !std::ptr::eq(original, file) {
         original.instrumented.store(true, std::sync::atomic::Ordering::Release);
         if crate::lighting_probe::guard::enabled() && hash == crate::lighting_probe::guard::TEMPORAL {
@@ -1852,4 +1933,47 @@ mod fast_compute_tests {
 pub(crate) fn measured(hash: &str) -> bool {
     crate::lighting_probe::stats::ready()
         && file(hash, "compute").is_some_and(|f| f.instrumented.load(std::sync::atomic::Ordering::Acquire))
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::{candidates, read_candidates};
+    use std::path::Path;
+
+    #[test]
+    fn the_folder_two_up_is_looked_at_in_the_build_tree_only() {
+        let built = Path::new(r"C:\src\jaxe\target\x86_64-pc-windows-msvc\release");
+        assert_eq!(
+            candidates(built),
+            [
+                built.join("shader-replace"),
+                Path::new(r"C:\src\jaxe\target\shader-replace").to_path_buf()
+            ]
+        );
+        let native = Path::new(r"C:\src\jaxe\target\release");
+        assert_eq!(
+            candidates(native),
+            [
+                native.join("shader-replace"),
+                Path::new(r"C:\src\jaxe\target\shader-replace").to_path_buf()
+            ]
+        );
+        let shipped = Path::new(r"C:\Games\jaxe\old\new\bin");
+        assert_eq!(candidates(shipped), [shipped.join("shader-replace")]);
+    }
+
+    #[test]
+    fn empty_or_unusable_bundles_cannot_silently_disable_replacements() {
+        let root = std::env::temp_dir().join(format!("jaxe-replace-{}", std::process::id()));
+        let dir = root.join("shader-replace");
+        let choices = std::slice::from_ref(&dir);
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        assert!(read_candidates(choices).is_err());
+        std::fs::write(dir.join("readme.txt"), "").unwrap();
+        std::fs::write(dir.join("0123456789abcdef.compute.dxil"), "").unwrap();
+        let err = read_candidates(choices).err().unwrap();
+        assert!(err.contains(&dir.display().to_string()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
