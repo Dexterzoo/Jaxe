@@ -7,7 +7,7 @@
 //! @Strykus for the drill-specific control hashes.
 //!
 //! On each of the title's input updates, under its control system's own lock, the
-//! active and enabled mappings of both sticks and the triggers are read, nothing
+//! active and enabled mappings of the triggers and the left stick are read, nothing
 //! is written. `INPUT_SCRIPT_LT` on LT with `INPUT_SCRIPT_RT` on RT is a scripted
 //! trigger minigame; with one of [`DRILL_MARKERS`] beside them it is the drill
 //! (workouts have the pair alone). Every change is logged.
@@ -212,7 +212,6 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
             unlock(base + SYSTEM_LOCK);
             found
         };
-        crate::snapgun::update(&seen, on_foot, paused);
         let previous = context();
         let next = found.classify(on_foot, paused, previous);
         if !paused {

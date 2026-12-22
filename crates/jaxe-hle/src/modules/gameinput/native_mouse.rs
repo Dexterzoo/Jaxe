@@ -138,13 +138,6 @@ static RIGHT_STICK_STATE: Mutex<RightStickMouseState> = Mutex::new(RightStickMou
     cy: 0.0,
     motion_until_us: 0,
 });
-/// The mouse's left stick while the door snap gun's step runs ([`crate::snapgun`]).
-static SNAP_GUN_STICK: Mutex<RightStickMouseState> = Mutex::new(RightStickMouseState {
-    active: false,
-    cx: 0.0,
-    cy: 0.0,
-    motion_until_us: 0,
-});
 static LAST_LOOK_PULL_US: AtomicU64 = AtomicU64::new(0);
 static RIGHT_STICK_MOUSE_HELD: AtomicBool = AtomicBool::new(false);
 static CACHED_RADIAL_WHEEL_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -1397,11 +1390,10 @@ pub fn on_mouse_wheel(delta: i16) {
     queue_wheel_scroll(&mut ws, delta, wheel_scroll_invert());
 }
 
-/// Returns `true` while the mouse steers a stick instead of the camera: the player is holding the
-/// `RightStickMouse` modifier (default `Alt`) to steer the analog Right Stick, or the door snap gun's
-/// step runs and the mouse is its Left Stick ([`crate::snapgun`]). The camera takes no mouse movement.
+/// Returns `true` while the player is holding the `RightStickMouse` modifier
+/// (default `Alt`) to steer the analog Right Stick with the mouse.
 pub fn right_stick_mouse_active() -> bool {
-    RIGHT_STICK_MOUSE_HELD.load(Ordering::Relaxed) || crate::snapgun::active()
+    RIGHT_STICK_MOUSE_HELD.load(Ordering::Relaxed)
 }
 
 fn step_right_stick_mouse(
@@ -1434,19 +1426,6 @@ fn step_right_stick_mouse(
         rs.cy /= r;
     }
     (rs.cx, rs.cy)
-}
-
-/// The left stick for the snap gun step: the mouse moves the stick and it stays where it was moved,
-/// until the mouse moves it back (no key held, and no centring while the mouse rests). It starts
-/// centred on the frame the step starts.
-fn snap_gun_stick(
-    rs: &mut RightStickMouseState,
-    dx: i32,
-    dy: i32,
-    sens: f32,
-    invert_y: bool,
-) -> (f32, f32) {
-    step_right_stick_mouse(rs, true, true, dx, dy, sens, invert_y)
 }
 
 /// Drains `(dx, dy)` mouse counts once per frame tick while still sharing the
@@ -2522,49 +2501,25 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                 }
             };
 
-            // The snap gun's step: the mouse is the left stick, with no key held, and
-            // not the right one. WASD still reaches the left stick (`merged`).
-            let snap_gun = !wheel_active && seat == VehicleSeat::None && crate::snapgun::active();
-            let (snap_x, snap_y) = {
-                let mut ls = lock(&SNAP_GUN_STICK);
-                if snap_gun {
-                    let dx = RAW_DX.swap(0, Ordering::AcqRel);
-                    let dy = RAW_DY.swap(0, Ordering::AcqRel);
-                    *lock(&BLEND_LATCH) = (0, 0, 0, 0);
-                    // Keep the camera look from reading this as an idle one.
-                    LAST_LOOK_PULL_US.store(now_us, Ordering::Relaxed);
-                    // The stick is held where the mouse leaves it, so this is the right stick's
-                    // held-modifier sensitivity (the radial wheel's), not the per-flick one.
-                    let sens = DEFAULT_WHEEL_SENS
-                        * (mouse_sensitivity() / mnk::DEFAULT_NATIVE_SENS).clamp(0.4, 2.5);
-                    snap_gun_stick(&mut ls, dx, dy, sens, mouse_invert_y())
-                } else {
-                    *ls = RightStickMouseState::default();
-                    (0.0, 0.0)
-                }
-            };
             let (right_x, right_y) = if wheel_active {
                 RIGHT_STICK_MOUSE_HELD.store(false, Ordering::Relaxed);
                 *lock(&RIGHT_STICK_STATE) = RightStickMouseState::default();
                 (wheel.right_x, wheel.right_y)
             } else {
-                // The garage door's step steers the right stick with the mouse as if the modifier
-                // were held (so the camera stands down too); holding it works as well.
-                let manual_rs = crate::snapgun::garage_active()
-                    || b.right_stick_mouse.iter().copied().any(|vk| {
-                        if mnk::is_mouse_button(vk) {
-                            mnk::mouse_or_wheel_held(vk, None, sw_lmb, sw_rmb, sw_mmb)
-                        } else {
-                            keys.iter().any(|k| binding_held(vk, k))
-                        }
-                    });
+                let manual_rs = b.right_stick_mouse.iter().copied().any(|vk| {
+                    if mnk::is_mouse_button(vk) {
+                        mnk::mouse_or_wheel_held(vk, None, sw_lmb, sw_rmb, sw_mmb)
+                    } else {
+                        keys.iter().any(|k| binding_held(vk, k))
+                    }
+                });
                 RIGHT_STICK_MOUSE_HELD.store(manual_rs || script_look, Ordering::Relaxed);
                 if manual_rs || script_look {
                     // Refresh so releasing the modifier returns cleanly to camera aiming
                     // instead of tripping `auto_rs` before the next `look_pull` frame.
                     LAST_LOOK_PULL_US.store(now_us, Ordering::Relaxed);
                 }
-                let active_rs = !snap_gun && (manual_rs || script_look || auto_rs);
+                let active_rs = manual_rs || script_look || auto_rs;
                 let mut rs = lock(&RIGHT_STICK_STATE);
                 if active_rs {
                     let dx = RAW_DX.swap(0, Ordering::AcqRel);
@@ -2610,8 +2565,8 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                     buttons,
                     left_trigger,
                     right_trigger,
-                    left_x: aircraft.left_x + snap_x,
-                    left_y: aircraft.left_y + snap_y,
+                    left_x: aircraft.left_x,
+                    left_y: aircraft.left_y,
                     right_x,
                     right_y,
                     ..Default::default()
@@ -2653,34 +2608,6 @@ mod tests {
         mnk::note_key(b' ', false, false);
         mnk::forget_buttons();
         assert_eq!(poll(), 0);
-    }
-
-    #[test]
-    fn snap_gun_stick_follows_the_mouse_and_stays_where_it_is_left() {
-        let mut rs = RightStickMouseState::default();
-        // The first frame of the step is centred, whatever the mouse did.
-        assert_eq!(snap_gun_stick(&mut rs, 500, -500, 0.01, false), (0.0, 0.0));
-        // Mouse right and up: the left stick goes right and up, not the other way.
-        let (x, y) = snap_gun_stick(&mut rs, 10, -10, 0.01, false);
-        assert!(x > 0.0 && y > 0.0, "{x} {y}");
-        // The mouse rests: the stick stays, however long.
-        for _ in 0..100 {
-            assert_eq!(snap_gun_stick(&mut rs, 0, 0, 0.01, false), (x, y));
-        }
-        // Moving the mouse back brings it back.
-        let (x2, y2) = snap_gun_stick(&mut rs, -10, 10, 0.01, false);
-        assert!(x2.abs() < 1e-5 && y2.abs() < 1e-5, "{x2} {y2}");
-        // Never past the unit circle, however far the mouse moved.
-        let (x, y) = snap_gun_stick(&mut rs, 5_000, 5_000, 1.0, false);
-        assert!(x.hypot(y) <= 1.0001, "{x} {y}");
-        // The step ending (state reset) centres it for the next one.
-        rs = RightStickMouseState::default();
-        assert_eq!(snap_gun_stick(&mut rs, 10, 10, 0.01, false), (0.0, 0.0));
-        // Inverted vertical flips only y.
-        let mut inv = RightStickMouseState::default();
-        snap_gun_stick(&mut inv, 0, 0, 0.01, true);
-        let (ix, iy) = snap_gun_stick(&mut inv, 10, -10, 0.01, true);
-        assert!(ix > 0.0 && iy < 0.0, "{ix} {iy}");
     }
 
     #[test]
