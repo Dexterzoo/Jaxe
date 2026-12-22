@@ -12754,16 +12754,13 @@ impl Host {
                 | crate::queues::SEND_MIP_HANDLES
         );
         let decided = self.flights(crate::queues::COMPUTE, 0, |flights, waited| {
-            let mut latest = None;
-            let mut named = false;
-            for f in flights.iter().filter(|f| f.0 > waited) {
-                let names = f.1.is_none_or(&touches);
-                named |= names;
-                if names || !textures {
-                    latest = Some(f.0);
-                }
-            }
-            latest.map(|l| (l, named))
+            let named = newest_naming(flights, waited, &touches);
+            let latest = if textures {
+                named
+            } else {
+                newest_naming(flights, waited, |_| true)
+            };
+            latest.map(|l| (l, named.is_some()))
         });
         if let Some(Some((latest, named))) = decided {
             let why = if named {
@@ -21960,6 +21957,27 @@ mod copy_runs_tests {
         assert_eq!(newest_naming(&[(1, w), (2, None), (3, o)], 0, writes), Some(2));
         // What is waited for already is not waited for again.
         assert_eq!(newest_naming(&[(1, w), (2, o)], 1, writes), None);
+    }
+
+    #[test]
+    fn a_send_goes_behind_the_newest_flight_that_names_it() {
+        let names = |t: &Touch| t.textures.contains_key(&7);
+        let other = Touch::default();
+        let mut reader = Touch::default();
+        let used = TexUse {
+            write: false,
+            bracket: false,
+        };
+        reader.textures.insert(7, used);
+        let (r, o) = (Some(&reader), Some(&other));
+        // None names it: no wait, whatever the card still runs.
+        assert_eq!(newest_naming(&[(1, o), (2, o)], 0, names), None);
+        // The newest that names it, not the newest sent.
+        assert_eq!(newest_naming(&[(1, r), (2, r), (3, o)], 0, names), Some(2));
+        // One whose uses are not known may name it.
+        assert_eq!(newest_naming(&[(1, r), (2, None), (3, o)], 0, names), Some(2));
+        // The queue waits for that one already.
+        assert_eq!(newest_naming(&[(1, r), (2, o)], 1, names), None);
     }
 
     #[test]
