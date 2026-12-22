@@ -24,7 +24,7 @@ With the game closed, run `jaxe pack-shaders` to rebuild the snapshot from check
 
 For a deeper audit, set `JAXE_SHADER_AUDIT=1` for one run of `jaxe precompile`. It retranslates cache hits and compares encoded program bytes and interfaces. A comparison with no hits fails. This diagnostic intentionally adds work.
 
-For a cross-build comparison of emitted DXIL, give each executable its matching replacement files. Use the same translation settings in both builds. Set the expected count from the reference corpus. The script compares emitted filenames and exact bytes. Programs that neither build emits are outside the comparison.
+For a cross-build comparison of emitted DXIL, give each executable its matching replacement files. Use the same translation settings in both builds. Set the expected count from the reference corpus. Both builds must report per-input coverage and container totals. The script compares input identities and counts, emitted filenames and exact bytes. Supply `--inventory` with an independent list of DXIL filenames to detect expected outputs missing from both builds.
 
 ```powershell
 python -B tools/shader_corpus.py $oldEngine $newEngine $shaderArchive --output $privateReport --expected 25692

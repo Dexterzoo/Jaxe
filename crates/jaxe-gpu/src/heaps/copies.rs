@@ -655,6 +655,12 @@ mod tests {
             }
         }
         copy(host, &upload, &back, STEP);
+        // The fence covers the copy. The release worker may still own the
+        // cleared placements after that fence completes.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while usage().1 != 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         assert_eq!(usage().1, 0);
         assert_eq!(SAVED.load(Ordering::Relaxed), 0);
         assert_eq!(TIGHT_RETRIES.load(Ordering::Relaxed), 0);

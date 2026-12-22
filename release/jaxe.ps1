@@ -6005,8 +6005,14 @@ function Invoke-ShaderUpdate([switch]$Rollback, [string]$Folder) {
                 $zip = [IO.Compression.ZipFile]::OpenRead($archive)
                 try {
                     if ($zip.Entries.Count -gt 4096 -or ($zip.Entries | Measure-Object Length -Sum).Sum -gt 512MB) { throw 'Shader package exceeds limits.' }
+                    $seen = @{}
                     foreach ($entry in $zip.Entries) {
-                        if ($entry.FullName -notmatch '^shader-replace/(?:[A-Za-z0-9_-]+/)*(?:[a-zA-Z0-9_.-]+\.(?:dxil|views|lit-v1|interface))?$' -or $entry.Length -gt 64MB) { throw 'Invalid shader package layout.' }
+                        # Windows PowerShell 5.1 emits backslashes. Check the same
+                        # relative layout and destination uniqueness for both writers.
+                        $name = $entry.FullName.Replace('\', '/')
+                        if ($seen.ContainsKey($name)) { throw 'Duplicate shader package entry.' }
+                        $seen[$name] = $true
+                        if ($name -notmatch '^shader-replace/(?:[A-Za-z0-9_-]+/)*(?:[a-zA-Z0-9_.-]+\.(?:dxil|views|lit-v1|interface))?$' -or $entry.Length -gt 64MB) { throw 'Invalid shader package layout.' }
                     }
                 } finally { $zip.Dispose() }
                 [IO.Compression.ZipFile]::ExtractToDirectory($archive, "$staging\unpacked")

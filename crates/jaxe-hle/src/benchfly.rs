@@ -2060,7 +2060,7 @@ pub(crate) fn position() -> Option<[f32; 3]> {
     in_world(p).then_some(p)
 }
 
-fn scene(text: &str) -> Option<[[f32; 3]; 4]> {
+pub(crate) fn scene(text: &str) -> Option<[[f32; 3]; 4]> {
     let mut parts = text.split_ascii_whitespace();
     let [x, y, z]: [f32; 3] = [
         parts.next()?.parse().ok()?,
