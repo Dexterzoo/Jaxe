@@ -10326,13 +10326,28 @@ impl Host {
 
             let batch = (has_mips || has_drain_uploads) && crate::perf_flags::aim_streaming();
             if has_mips || has_drain_uploads {
+                // One filled again is moved out of the state running lists
+                // may read it in.
+                let refills =
+                    drained.as_ref().is_some_and(|d| d.uploads.iter().any(|u| u.hosted.ready()));
+                // TEMP-DIAG
+                {
+                    static N: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+                    let n = N[0].fetch_add(1, Ordering::Relaxed) + 1;
+                    N[1].fetch_add(has_mips as u64, Ordering::Relaxed);
+                    N[2].fetch_add(has_drain_uploads as u64, Ordering::Relaxed);
+                    N[3].fetch_add(refills as u64, Ordering::Relaxed);
+                    if n % 500 == 0 && std::env::var_os("JAXE_OBJ_SENDS").is_some() {
+                        tracing::info!("texture-send: {n} sends, with mips {}, with event uploads {}, with refills {}", N[1].load(Ordering::Relaxed), N[2].load(Ordering::Relaxed), N[3].load(Ordering::Relaxed));
+                    }
+                }
                 self.graphics_send(
                     if has_mips {
                         crate::queues::SEND_MIP_HANDLES
                     } else {
                         crate::queues::SEND_EVENT_TEXTURES
                     },
-                    |_| false,
+                    |_| refills,
                 );
                 // A fresh COPY batch that can wait for its first reader has
                 // no graphics work. Allocate and instrument a list only when
@@ -10529,7 +10544,7 @@ impl Host {
                                     continue;
                                 };
                                 if (sc.seen[f].batch_gen == batch_gen
-                                    && sc.seen[f].state != D3D12_RESOURCE_STATE_COPY_SOURCE)
+                                    && sc.seen[f].state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0 == 0)
                                     || (sc.seen[i].batch_gen == batch_gen
                                         && sc.seen[i].state != D3D12_RESOURCE_STATE_COPY_DEST)
                                 {
@@ -10547,12 +10562,16 @@ impl Host {
                                     }
                                     batch_gen = batch_gen.wrapping_add(1).max(1);
                                 }
-                                move_to(
-                                    &mut sc.seen,
-                                    f,
-                                    D3D12_RESOURCE_STATE_COPY_SOURCE,
-                                    &mut sc.barriers,
-                                );
+                                // (A shown one rests in a state that holds the
+                                // read: the compute queue may be reading it.)
+                                if sc.seen[f].state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0 == 0 {
+                                    move_to(
+                                        &mut sc.seen,
+                                        f,
+                                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                        &mut sc.barriers,
+                                    );
+                                }
                                 move_to(
                                     &mut sc.seen,
                                     i,
@@ -10884,6 +10903,32 @@ impl Host {
         let uploads = crate::texevents::take_objects();
         if uploads.is_empty() {
             return;
+        }
+        // TEMP-DIAG
+        if std::env::var_os("JAXE_OBJ_SENDS").is_some() {
+            static SEEN: Mutex<std::collections::BTreeMap<String, (u64, u64)>> = Mutex::new(std::collections::BTreeMap::new());
+            static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+            let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            for u in &uploads {
+                // SAFETY: a live texture.
+                let d = unsafe { u.host.texture.GetDesc() };
+                let bytes: u64 = u.copies.iter().map(|(_, f)| u64::from(f.Footprint.RowPitch) * u64::from(f.Footprint.Height) * u64::from(f.Footprint.Depth)).sum();
+                let layouts: Vec<u32> = u.host.layouts().iter().map(|l| l.1).collect();
+                let named = self.flights(crate::queues::COMPUTE, 0, |f, _| f.iter().filter(|f| f.1.is_some_and(|t| t.textures.contains_key(&(std::sync::Arc::as_ptr(&u.host) as usize)))).count());
+                let key = format!("{:?} {}x{}x{} dim {} format {} mips {} flags {:#x} subs {} layouts {:?} compute-flights-naming {:?}", std::sync::Arc::as_ptr(&u.host), d.Width, d.Height, d.DepthOrArraySize, d.Dimension.0, d.Format.0, d.MipLevels, d.Flags.0, u.copies.len(), &layouts[..layouts.len().min(3)], named);
+                let e = seen.entry(key).or_default();
+                e.0 += 1;
+                e.1 += bytes;
+            }
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if last.is_none_or(|l| l.elapsed().as_secs() >= 5) {
+                *last = Some(std::time::Instant::now());
+                for (k, (n, b)) in std::mem::take(&mut *seen) {
+                    if n > 20 {
+                        tracing::info!("obj-send: {n} times, {:.3} MB each: {k}", b as f64 / 1e6 / n as f64);
+                    }
+                }
+            }
         }
         self.graphics_send(crate::queues::SEND_OBJECT_TEXTURES, |t| {
             uploads.iter().any(|u| {
@@ -12530,7 +12575,10 @@ impl Host {
         }
         waited[queue] = value;
         crate::queues::waited(queue, why);
-        crate::cardzones::behind(queue, crate::cardzones::WAIT_OTHER);
+        crate::cardzones::behind(
+            queue,
+            crate::cardzones::WAIT_OTHER | 1 << (crate::cardzones::WAIT_WHY + why),
+        );
         // For the card's clock: the queue stands at this wait once what
         // was sent to it so far has run, until the other reaches `value`.
         if Self::card_clock_held_enabled()
@@ -12686,7 +12734,11 @@ impl Host {
     /// Before a send of the layer's to the graphics queue (title bytes,
     /// textures, tile mappings, copies on the card): behind every compute
     /// flight in the air, as what the title's shaders read through views
-    /// picked from a heap is not tracked. Counted as a send if `touches`
+    /// picked from a heap is not tracked. A texture filled from title memory
+    /// goes behind the flights `touches` names only: a new one no flight can
+    /// reach, and before the title writes a shown one's memory it waits
+    /// itself for the lists that read it (on the console its write lands at
+    /// once). Counted as a send if `touches`
     /// says a flight names what it writes, else as could not tell, by the
     /// send's `kind` (a `SEND_` place of `crate::queues`). The send is
     /// marked for the compute queue's lists ([`Host::sends_signal`]).
@@ -12695,13 +12747,20 @@ impl Host {
             return;
         }
         self.sends_made.store(true, Ordering::Relaxed);
+        let textures = matches!(
+            kind,
+            crate::queues::SEND_OBJECT_TEXTURES
+                | crate::queues::SEND_EVENT_TEXTURES
+                | crate::queues::SEND_MIP_HANDLES
+        );
         let decided = self.flights(crate::queues::COMPUTE, 0, |flights, waited| {
             let mut latest = None;
             let mut named = false;
             for f in flights.iter().filter(|f| f.0 > waited) {
-                latest = Some(f.0);
-                if f.1.is_none_or(&touches) {
-                    named = true;
+                let names = f.1.is_none_or(&touches);
+                named |= names;
+                if names || !textures {
+                    latest = Some(f.0);
                 }
             }
             latest.map(|l| (l, named))
@@ -12712,8 +12771,14 @@ impl Host {
             } else {
                 crate::queues::WHY_UNTOLD
             };
-            if self.order(crate::queues::GRAPHICS, latest, why) && !named {
-                crate::queues::untold_send(kind);
+            if self.order(crate::queues::GRAPHICS, latest, why) {
+                crate::cardzones::behind(
+                    crate::queues::GRAPHICS,
+                    1 << (crate::cardzones::WAIT_SEND + kind),
+                );
+                if !named {
+                    crate::queues::untold_send(kind);
+                }
             }
         }
     }
