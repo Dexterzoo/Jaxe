@@ -6,7 +6,7 @@ pub(crate) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     !cfg!(feature = "diagnostics")
         && crate::frame_work::enabled()
-        && *ENABLED.get_or_init(|| std::env::var("JAXE_STATIC_BLAS_REUSE").as_deref() == Ok("1"))
+        && *ENABLED.get_or_init(|| jaxe_core::config::frame_feature("JAXE_STATIC_BLAS_REUSE"))
 }
 
 pub(super) fn epoch() -> Option<u64> {
@@ -166,6 +166,17 @@ pub(super) fn reuse_or_track(job: &mut Job, first: usize, since: u64) -> bool {
 }
 
 #[test]
+fn normal_build_uses_the_default_unless_frame_work_or_reuse_is_disabled() {
+    let expected = !cfg!(feature = "diagnostics")
+        && crate::frame_work::enabled()
+        && jaxe_core::config::frame_feature("JAXE_STATIC_BLAS_REUSE");
+    assert_eq!(enabled(), expected);
+    if !expected {
+        assert!(epoch().is_none());
+    }
+}
+
+#[test]
 fn retained_recipe_needs_completion_and_unchanged_inputs() {
     let make = || Recipe {
         flags: 4,
@@ -220,7 +231,7 @@ fn retained_recipe_excludes_updates_posts_and_incomplete_inputs() {
 }
 
 #[test]
-#[ignore = "isolated D3D12 ray tracing device with JAXE_STATIC_BLAS_REUSE=1"]
+#[ignore = "isolated D3D12 ray tracing device with default frame settings"]
 fn completed_blas_is_reused_until_a_piece_is_replaced_or_written() {
     let host = host().unwrap();
     let ready = make_ready().unwrap();
