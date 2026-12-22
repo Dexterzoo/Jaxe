@@ -22,6 +22,16 @@ Use **F10 > Picture > Lens flare intensity** to fine-tune the master level durin
 * FSR and DLSS keep finite positive pre-exposure. Zero, negative, infinite and NaN inputs use 1.0. Occurrences are counted by category and logged at powers of two.
 * The Native lens preset keeps the game’s original glare, ghosts and bloom. The AMD lamp workaround and rendering fixes apply independently.
 
+## Investigating flicker on approaching vehicles
+
+Keep the lens preset and flare intensity fixed. With frame generation off, park facing traffic at night. Watch each lamp, its halo and the beam on the road separately. Compare the same camera and resolution with FSR on and off. Check a stationary lamp and a daytime drive as controls.
+
+FSR uses reactive and transparency masks to decide how much of a previous frame to keep. When a mask uses a separate texture for a different format, Jaxe refreshes the copy before changing the source texture’s state. If the copy fails, FSR runs without that mask for the frame. A failed color, depth or motion input skips the dispatch. The next valid frame starts fresh history for both FSR and frame generation. These checks are automatic and leave the lens controls alone.
+
+With `JAXE_OPTICS_TRACE` enabled, find `optics FSR` in the engine log. The six `aliases` entries cover color, depth, motion, exposure, reactive and transparency in that order. `Copied` means a separate view was prepared. `Failed` marks an unusable input, including a conflict with the output. Check `reactive` and `transparency` for actual presence. A slot can read `Direct` when the game supplied no texture. If both masks are present and direct throughout a flicker, investigate another cause.
+
+The copy order and failure handling draw on [VGLALALA’s VODKA change](https://github.com/skuza-oss/vodka/pull/3606) and [LarpCity’s FSR work](https://git.larpcity.xyz/larpcity/larp/commit/3e602471c3dae6c6d4d3a67ad089ed9ca4280a49).
+
 ## ZonX 1.3.3 changes
 
 The **Newest** engine includes the [ZonX 1.3.3 rendering and frame pacing changes](https://github.com/zounio/ZonX/commit/539c2dcd5d8b674de360ce15c577672fd29dea51). The separately distributed RX 6000 engines are unchanged.
