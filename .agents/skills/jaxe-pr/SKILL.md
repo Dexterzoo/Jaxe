@@ -52,9 +52,10 @@ Confirm the intended path ran and inspect test counts and skips. Separate your o
 |---|---|
 | Request changes | A defect, exceeded performance limit, other regression or unsupported closing claim needs correction. |
 | Hold for verification | A required outcome, check or integration result is unknown, including missing, stale or inconclusive benchmarks when required. Give the next specific check. |
+| Waived — performance unverified | Only the missing measurements covered by a valid [explicit performance waiver](../jaxe-performance/SKILL.md#explicit-performance-waiver) remain. Record the risk and rollback. This is not a passing check. |
 | Ready to merge | The reviewed result matches the intended target, required checks passed, claims are supported and no blocker remains. Disclose remaining risks. |
 
-A recommendation grants no permission to approve, post, push or merge. For an authorized merge, recheck branch rules, unresolved threads and both SHAs immediately beforehand. If either revision moved, review the delta, repeat required benchmarks on the new pair and rerun affected checks first. Merge only a verified pair. After merging, confirm the resulting commit and linked issue states.
+A recommendation grants no permission to approve, post, push or merge. For an authorized merge, recheck branch rules, unresolved threads and both SHAs immediately beforehand. If either revision moved, review the delta, repeat required benchmarks on the new pair and rerun affected checks first. Merge only a verified pair unless the target rules permit the explicit performance waiver above for that exact pair and every other requirement is met. After merging, confirm the resulting commit and linked issue states.
 
 ## Name new work
 
