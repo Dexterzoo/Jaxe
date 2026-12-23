@@ -350,6 +350,8 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_NATIVE_OUTPUT` | [settings.rs](../crates/jaxe-hle/src/settings.rs) |
 | `JAXE_NATIVE_SIZE` | [settings.rs](../crates/jaxe-hle/src/settings.rs) |
 | `JAXE_NOOP_TEX_DROP` | [barriers.rs](../crates/jaxe-gpu/src/barriers.rs) |
+| `JAXE_NOTED_LISTS` | [noted.rs](../crates/jaxe-gpu/src/list/noted.rs) |
+| `JAXE_NOTED_THREADS` | [noted.rs](../crates/jaxe-gpu/src/list/noted.rs) |
 | `JAXE_NOTE_BUFFERS` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_NO_ADVISOR` | [advisor.rs](../apps/jaxe/src/advisor.rs) |
 | `JAXE_NO_LIVE_QUADS` | [host.rs](../crates/jaxe-gpu/src/host.rs), [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [tinted_glass.rs](../crates/jaxe-shader/tests/tinted_glass.rs), [jaxe.ps1](../release/jaxe.ps1) |

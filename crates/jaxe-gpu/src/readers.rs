@@ -102,75 +102,6 @@ impl<T> DerefMut for Write<'_, T> {
     }
 }
 
-/// Keeps short looks of many threads and one thread's short change apart
-/// without a system call: a `RwLock` puts who finds it taken to sleep, which
-/// takes longer than what is waited for here.
-pub(crate) struct Gate {
-    shut: AtomicBool,
-    inside: [Apart<AtomicUsize>; PLACES],
-}
-pub(crate) struct Inside<'a>(&'a AtomicUsize);
-pub(crate) struct Shut<'a>(&'a Gate);
-
-impl Gate {
-    pub(crate) const fn new() -> Self {
-        Self {
-            shut: AtomicBool::new(false),
-            inside: [const { Apart(AtomicUsize::new(0)) }; PLACES],
-        }
-    }
-
-    /// Looks, once nobody changes.
-    #[inline(always)]
-    pub(crate) fn enter(&self) -> Inside<'_> {
-        let own = &self.inside[place()].0;
-        // (Both sides write theirs, then read the other's, in one order.)
-        loop {
-            own.fetch_add(1, SeqCst);
-            if !self.shut.load(SeqCst) {
-                return Inside(own);
-            }
-            own.fetch_sub(1, SeqCst);
-            until(|| !self.shut.load(Relaxed));
-        }
-    }
-
-    /// Changes, once nobody looks. One thread at a time (the caller's lock).
-    pub(crate) fn shut(&self) -> Shut<'_> {
-        self.shut.store(true, SeqCst);
-        for place in &self.inside {
-            until(|| place.0.load(SeqCst) == 0);
-        }
-        Shut(self)
-    }
-}
-
-impl Drop for Inside<'_> {
-    #[inline(always)]
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, SeqCst);
-    }
-}
-
-impl Drop for Shut<'_> {
-    fn drop(&mut self) {
-        self.0.shut.store(false, SeqCst);
-    }
-}
-
-/// Looks again until `done`, giving the processor away in between if long.
-fn until(done: impl Fn() -> bool) {
-    let mut looks = 0u32;
-    while !done() {
-        looks += 1;
-        match looks {
-            0..2000 => std::hint::spin_loop(),
-            2000..4000 => std::thread::yield_now(),
-            _ => std::thread::sleep(std::time::Duration::from_micros(500)),
-        }
-    }
-}
-
 /// A count many threads add to and few read.
 pub(crate) struct Tally([Apart<AtomicU64>; PLACES]);
 
@@ -261,29 +192,6 @@ impl<T> DerefMut for Latched<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// No look meets a change.
-    #[test]
-    fn a_gate_keeps_looks_and_changes_apart() {
-        static GATE: Gate = Gate::new();
-        static PAIR: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
-        std::thread::scope(|s| {
-            for _ in 0..4 {
-                s.spawn(|| {
-                    for _ in 0..20_000 {
-                        let _in = GATE.enter();
-                        assert_eq!(PAIR[0].load(Relaxed), PAIR[1].load(Relaxed));
-                    }
-                });
-            }
-            for n in 1..2_000 {
-                let _alone = GATE.shut();
-                PAIR[0].store(n, Relaxed);
-                std::hint::spin_loop();
-                PAIR[1].store(n, Relaxed);
-            }
-        });
-    }
 
     /// One holder at a time, let go also by a holder that panics.
     #[test]

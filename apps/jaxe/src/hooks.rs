@@ -1780,10 +1780,7 @@ fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
     };
     GLOBAL_TABLE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
     GLOBAL_TABLE_INSIDE.set(true);
-    // (The rewrite shows a null entry for a moment.)
-    let reading = jaxe_hle::noted::rewriting();
     let result = original(context, block);
-    drop(reading);
     GLOBAL_TABLE_INSIDE.set(false);
     drop(held);
     result

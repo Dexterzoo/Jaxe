@@ -1,5 +1,5 @@
 //! List calls written down on the title's threads and run on threads of ours
-//! (`JAXE_NOTED_LISTS=1`).
+//! (`JAXE_NOTED_LISTS=0` turns it off).
 //!
 //! The title's recording threads otherwise do the whole host side of each
 //! draw inside its call, and where a frame has nine thousand draws the title
@@ -17,9 +17,11 @@
 //! (`crate::tablefill`) and the size the engine set for a root view
 //! (`crate::rootsize`). What D3D12 reads when the list runs (descriptor
 //! tables, constants, upload memory) the title must leave alone until then,
-//! which is later than any stream runs. The one exception is the title's
-//! rewrite of a global table, which shows a null entry for a moment: it and
-//! the calls exclude one another ([`rewriting`]).
+//! which is later than any stream runs. The title's rewrites of its global
+//! tables keep to that too: a block has one table for each half of the frame,
+//! written at its first bind in a frame, before the draws that read it are
+//! written down and after those of two frames ago were submitted (none met
+//! another in 88 million binds of a lap).
 
 use super::*;
 use std::cell::UnsafeCell;
@@ -33,16 +35,18 @@ use crate::descriptor::RtvRecord;
 /// records (some sixty calls).
 const CHUNK: usize = 512;
 
-/// Whether list calls are written down (`JAXE_NOTED_LISTS=1`).
+/// Whether list calls are written down (unless `JAXE_NOTED_LISTS=0`; not with
+/// fewer than eight processors, where the threads would take the title's).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
+        let processors = std::thread::available_parallelism().map_or(8, |n| n.get());
         let on = std::env::var("JAXE_NOTED_LISTS")
-            .is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"))
+            .map_or(processors >= 8, |v| matches!(v.trim(), "1" | "on" | "true" | "yes"))
             && crate::host::host().is_some();
         if on {
             let asked = std::env::var("JAXE_NOTED_THREADS").ok().and_then(|v| v.trim().parse().ok());
-            let n = threads(asked, std::thread::available_parallelism().map_or(8, |n| n.get()));
+            let n = threads(asked, processors);
             for i in 0..n {
                 if let Err(e) = std::thread::Builder::new().name(format!("jaxe-noted-{i}")).spawn(worker) {
                     tracing::warn!(error = %e, "noted lists: a thread did not start");
@@ -87,30 +91,13 @@ static JOBS: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
 static GIVEN: Condvar = Condvar::new();
 /// Streams' memory, to be used again.
 static SPARE: Mutex<Vec<Vec<u64>>> = Mutex::new(Vec::new());
-/// Entered by each draw and dispatch made (which read the tables bound), shut
-/// around a rewrite of a global table.
-static TABLES: crate::readers::Gate = crate::readers::Gate::new();
 
-/// Calls made, streams a submission ran itself, submissions' waits in
-/// microseconds, table rewrites, and their waits in nanoseconds, since the
-/// last report.
-static COUNTS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+/// Calls made, streams a submission ran itself, and submissions' waits in
+/// microseconds, since the last report.
+static COUNTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Held by the title's thread while it rewrites a global block's table: no
-/// call reads tables meanwhile (none held unless lists are written down).
-/// One thread at a time: the caller holds a lock of its own.
-pub fn rewriting() -> Option<impl Sized> {
-    on().then(|| {
-        let began = std::time::Instant::now();
-        let shut = TABLES.shut();
-        COUNTS[3].fetch_add(1, Relaxed);
-        COUNTS[4].fetch_add(began.elapsed().as_nanos() as u64, Relaxed);
-        shut
-    })
 }
 
 fn stream<'a>(this: This) -> &'a Arc<Stream> {
@@ -244,11 +231,10 @@ pub(crate) fn submitted(lists: &[This]) {
 /// The report line, over `frames` frames.
 pub(crate) fn line(frames: f64) {
     if on() && frames > 0.0 {
-        let [calls, own, us, tables, ns] = std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed) as f64 / frames);
+        let [calls, own, us] = std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed) as f64 / frames);
         tracing::info!(
-            "noted lists (JAXE_NOTED_LISTS), a frame: {calls:.0} calls written down and made, {own:.1} streams made by the submitting thread, {:.2} ms in submissions until all were made, {tables:.0} table rewrites that waited {:.2} ms",
-            us / 1000.0,
-            ns / 1e6
+            "noted lists (JAXE_NOTED_LISTS), a frame: {calls:.0} calls written down and made, {own:.1} streams made by the submitting thread, {:.2} ms in submissions until all were made",
+            us / 1000.0
         );
     }
 }
@@ -313,22 +299,21 @@ fn push_items<T: Copy>(w: &mut Vec<u64>, items: *const T, count: usize) {
     unsafe { std::ptr::copy_nonoverlapping(items.cast::<u8>(), w[at..].as_mut_ptr().cast::<u8>(), bytes) };
 }
 
-/// A call with plain arguments, made later as it came, holding `$held`.
+/// A call with plain arguments, made later as it came.
 macro_rules! plain {
-    ($held:expr; $($name:ident = $real:path, ($($a:ident: $t:ty),*);)*) => { $(
+    ($($name:ident = $real:path, ($($a:ident: $t:ty),*);)*) => { $(
         extern "system" fn $name(this: This, $($a: $t),*) {
             unsafe fn run(this: This, w: *mut u64) {
                 let mut i = 0..;
                 // SAFETY: the words pushed below, in the same order.
                 $(let $a = unsafe { <$t as Word>::unword(*w.add(i.next().unwrap_or(0))) };)*
-                let _held = $held;
                 $real(this, $($a),*);
             }
             note(this, run, |w| w.extend([$($a.word()),*]));
         }
     )* };
 }
-plain! { TABLES.enter();
+plain! {
     draw = state::draw, (vertices: u32, instances: u32, first: u32, base: u32);
     draw_indexed = state::draw_indexed, (indices: u32, instances: u32, first: u32, base: i32, instance: u32);
     dispatch = state::dispatch, (x: u32, y: u32, z: u32);
@@ -336,8 +321,6 @@ plain! { TABLES.enter();
     dispatch_mesh = state::dispatch_mesh, (x: u32, y: u32, z: u32);
     dispatch_mesh_x = state::dispatch_mesh_x, (x: u32, flags: u64, indirect: u64, payload: u64);
     indirect = execute_indirect, (signature: This, max: u32, arguments: This, at: u64, count: This, count_at: u64);
-}
-plain! { ();
     copy_buffer = copy_buffer_region, (dst: This, dst_at: u64, src: This, src_at: u64, len: u64);
     copy_whole = copy_resource, (dst: This, src: This);
     copy_whole_x = copy_resource_x, (dst: This, src: This, flags: u32);
