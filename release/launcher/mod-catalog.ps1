@@ -4,16 +4,17 @@
 #   Vise: 'Needed' (Mod menu must be on), 'Optional', or '' (loads by itself from the mods folder).
 #   Map: which files of the zip are installed, and where. Copies of VISE inside a mod's zip are never installed.
 #   Made: scripts the mod writes itself in play. They go with it.
-#   Pin: on by default. Play installs exactly this file, checked by us; newer ones only by Update or automatic updates.
+#   Pin: on by default and preinstalled: the package has its files in preinstalled\<key>.zip (Packed is that zip's hash).
+#   Without the zip Play fetches the author's file. Newer ones come only by Update or automatic updates.
 #   Loses: what a save made without the mod loses for good. Play asks before it leaves the mod out.
 $ModCatalog = [ordered]@{
     AddProne       = @{ Name = 'Prone Firing'; Repo = 'StuartVoid/prone-firing'; Asset = '^prone-firing\.zip$'; Vise = ''; Map = @(
         ,@('^(prone-firing\.asi)$', 'mods/$1'))
-        Pin = @{ Tag = 'v1.0.1'; Name = 'prone-firing.zip'; Url = 'https://github.com/StuartVoid/prone-firing/releases/download/v1.0.1/prone-firing.zip'
+        Pin = @{ Tag = 'v1.0.1'; Packed = 'b56308fc8ab9300ffd8663325ff6b0b0f85e2dcfbc77b383ddfccf621586662c'; Name = 'prone-firing.zip'; Url = 'https://github.com/StuartVoid/prone-firing/releases/download/v1.0.1/prone-firing.zip'
             Sha = '77c0982ba3b8e202f4d345526f700cfc05ed74514e419c8d2c4aa8045f0384c4' } }
     AddSpotify     = @{ Name = 'Spotify Radio'; Repo = 'Geovannisz/Spotify-Radio-Bridge'; Asset = '^SpotifyRadioBridgeCLI-v[\d.]+\.zip$'; Vise = ''; App = 'spotify'; Map = @(
         ,@('^engine/mods/([^/]+)$', 'bin/mods/$1'))
-        Pin = @{ Tag = 'v1.9.3'; Name = 'SpotifyRadioBridgeCLI-v1.9.3.zip'; Url = 'https://github.com/Geovannisz/Spotify-Radio-Bridge/releases/download/v1.9.3/SpotifyRadioBridgeCLI-v1.9.3.zip'
+        Pin = @{ Tag = 'v1.9.3'; Packed = '469bc7468bcd456aaef8b3e2561e7f61beafbe1231fccd0facc2ff596120a9c7'; Name = 'SpotifyRadioBridgeCLI-v1.9.3.zip'; Url = 'https://github.com/Geovannisz/Spotify-Radio-Bridge/releases/download/v1.9.3/SpotifyRadioBridgeCLI-v1.9.3.zip'
             Sha = '4abf29de51ee85865a372e65788be923da37f648085fd764ea4aa7cc42b0d5cf' } }
     AddEmotes      = @{ Name = 'VI Emotes'; Repo = 'skicarver522/VI-Emotes'; Asset = '^VI-Emotes-v[\d.]+\.zip$'; Vise = 'Needed'; Map = @(
         ,@('^(plugins|scripts)/(.+)$', 'bin/$1/$2')) }
@@ -150,6 +151,8 @@ function Install-Addon($key, [switch]$Pinned) {
     $m = $ModCatalog[$key]
     $r = if ($Pinned -and $m.Pin) { [pscustomobject]$m.Pin } else { Invoke-Background $AddonCheck @($m.Repo, $m.Asset, [bool]$m.Pre) 25 }
     if (!$r) { return 'GitHub did not answer in time' }
+    $packed = "$Root\preinstalled\$key.zip"
+    if ($Pinned -and $m.Pin -and [IO.File]::Exists($packed)) { $r.Url = $packed; $r.Sha = $m.Pin.Packed }
     if ($r.Why) { return $r.Why }
     $dir = "$AddonDir\$key"; $have = Get-AddonVersion $key
     if ($have -ne $r.Tag) {
@@ -243,7 +246,7 @@ function Update-AddonButton($key) {
     $b = $script:addonButtons[$key]
     if (!$b) { return }
     $have = Get-AddonVersion $key
-    $b.Label.Text = if ($have) { TL 'btn.update' 'Update' } else { TL 'btn.install' 'Install' }
+    $b.Label.Text = if ($have -or $ModCatalog[$key].Pin) { TL 'btn.update' 'Update' } else { TL 'btn.install' 'Install' }
     $b.ToolTip = if ($have) { "$have, github.com/$($ModCatalog[$key].Repo)" } else { "github.com/$($ModCatalog[$key].Repo)" }
 }
 $script:addonButtons = @{}

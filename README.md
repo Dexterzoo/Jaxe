@@ -288,7 +288,7 @@ Close the game and compiler. **Tools → Repair Pipelines** checks the lengths a
 - **Tools → Open VISE Scripts Folder** opens `bin\scripts\` for Luau scripts. **Get Custom Radio** adds a station for your own music and requires VISE.
 - **Mods → Mods (mods folder)** loads `.dll` and `.asi` files from `mods\` at startup. Only install mods you trust.
 - **Tools → Mod Order** lists DLLs and ASIs loaded directly by Jaxe. Check the ones to enable, move them with the arrows and enter prerequisite filenames separated by commas. The launcher writes `mods/order.ini`. For example, `map.asi=on,base.dll` requires `base.dll` to load first. Missing, disabled, failed and circular dependencies block their dependents. ViceHook still manages its own plugins.
-- **Community mods** on the **Mods** page are off by default, except [Prone Firing](https://github.com/StuartVoid/prone-firing) (<kbd>F3</kbd>) and [Spotify Radio](https://github.com/Geovannisz/Spotify-Radio-Bridge) (only while the Spotify desktop app is installed; it takes the WKTT station's place). Both work without VISE. Turn one on and Jaxe downloads it from its author's GitHub release and checks the file. Each has its own **Update** button. **Update community mods by themselves** checks at Play. All of them stay out while **Multiplayer** is on.
+- **Community mods** on the **Mods** page are off by default, except [Prone Firing](https://github.com/StuartVoid/prone-firing) (<kbd>F3</kbd>) and [Spotify Radio](https://github.com/Geovannisz/Spotify-Radio-Bridge) (only while the Spotify desktop app is installed; it takes the WKTT station's place). Both come preinstalled and work without VISE. The others have an **Install** button. Turn one on and Jaxe downloads it from its author's GitHub release and checks the file. Each has its own **Update** button. **Update community mods by themselves** checks at Play. All of them stay out while **Multiplayer** is on.
   - Need **Mod menu** (VISE) on: [VI Emotes](https://github.com/skicarver522/VI-Emotes), [The Contractor](https://github.com/ZazaTsar/the-contractor), [Leonida Exchange](https://github.com/Geovannisz/leonida-exchange), [ViceNet](https://github.com/trevaun23/ViceNET), [Vice Hustling](https://github.com/Sylvester404/VICEHUSTLING), [ViceGarage](https://github.com/vicegarage/vicegarage). **If the game saves without ViceGarage, cars and boats kept in its lots are gone for good.** Jaxe asks before it starts without it.
   - Load from the mods folder without VISE: [Protagonist Swap](https://github.com/Sweet-Victory/protagonist-swap-mod), [PandaMart](https://github.com/Leering/PandaMart) (its phone icon needs VISE).
 - **Kerosene** and **FasterMP** require **Mods (mods folder)**. Multiplayer disables both VISE and Kerosene unless the patched VISE core is installed.
@@ -571,7 +571,7 @@ Jaxe is a modified version of GPL-3.0 code distributed under the [GNU GPL v3.0 o
 
 ### Community mods
 
-These mods belong to their authors. Jaxe does not include or change them: the launcher downloads each one from its author's own GitHub release. Please report a problem in a mod to its author.
+These mods belong to their authors, and Jaxe does not change them. Prone Firing and Spotify Radio Bridge come with Jaxe, with their licenses and source links in `preinstalled`. The launcher downloads the others from their authors' own GitHub releases when you install them. Please report a problem in a mod to its author.
 
 | Mod | Author | License |
 | --- | --- | --- |

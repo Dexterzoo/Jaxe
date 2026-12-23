@@ -83,6 +83,10 @@ try {
     $good = New-Release 'p1' @{ 'prone-firing.asi' = 'prone' }; $ModCatalog.AddProne.Pin = @{ Tag = 'p1'; Name = $good.Name; Url = $good.Url; Sha = $good.Sha }
     $s.AddProne = 'On'; $before = $script:checks; [void](Set-Addons $s $false)
     Assert ((Test-Path "$Root\mods\prone-firing.asi") -and $script:checks -eq $before) 'on by default: exactly the pinned file'
+    [void](Set-Addon 'AddProne' $false); [IO.Directory]::Move("$AddonDir\AddProne", "$Root\moved"); [void][IO.Directory]::CreateDirectory("$Root\preinstalled")
+    $ModCatalog.AddProne.Pin.Url = 'http://127.0.0.1:9/none'; $ModCatalog.AddProne.Pin.Packed = $good.Sha; [IO.File]::Copy("$Root\p1.zip", "$Root\preinstalled\AddProne.zip")
+    [void](Set-Addons $s $false)
+    Assert (Test-Path "$Root\mods\prone-firing.asi") 'preinstalled: no download needed'
     $s.AddSpotify = 'On'; $script:app = $false; $script:notice = ''; [void](Set-Addons $s $false)
     Assert (!(Get-AddonVersion 'AddSpotify') -and !$script:notice) 'Spotify Radio stays out quietly without Spotify'
     $s._Bench = '1'; [void](Set-Addons $s $false)
