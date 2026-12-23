@@ -1,10 +1,20 @@
-# Community mods with a toggle each on the Mods page, all off by default. Nothing of them is shipped: a mod is fetched
+# Community mods with a toggle each on the Mods page. All are off by default but the two with a Pin. Nothing of them is shipped: a mod is fetched
 # from its author's own GitHub release, checked against the SHA-256 GitHub lists for the file, and kept in
 # addons\<key>\files. Its files are in mods\ or bin\ only while its toggle is on. Multiplayer takes them all out.
 #   Vise: 'Needed' (Mod menu must be on), 'Optional', or '' (loads by itself from the mods folder).
 #   Map: which files of the zip are installed, and where. Copies of VISE inside a mod's zip are never installed.
 #   Made: scripts the mod writes itself in play. They go with it.
+#   Pin: on by default. Play installs exactly this file, checked by us; newer ones only by Update or automatic updates.
+#   Loses: what a save made without the mod loses for good. Play asks before it leaves the mod out.
 $ModCatalog = [ordered]@{
+    AddProne       = @{ Name = 'Prone Firing'; Repo = 'StuartVoid/prone-firing'; Asset = '^prone-firing\.zip$'; Vise = ''; Map = @(
+        ,@('^(prone-firing\.asi)$', 'mods/$1'))
+        Pin = @{ Tag = 'v1.0.1'; Name = 'prone-firing.zip'; Url = 'https://github.com/StuartVoid/prone-firing/releases/download/v1.0.1/prone-firing.zip'
+            Sha = '77c0982ba3b8e202f4d345526f700cfc05ed74514e419c8d2c4aa8045f0384c4' } }
+    AddSpotify     = @{ Name = 'Spotify Radio'; Repo = 'Geovannisz/Spotify-Radio-Bridge'; Asset = '^SpotifyRadioBridgeCLI-v[\d.]+\.zip$'; Vise = ''; App = 'spotify'; Map = @(
+        ,@('^engine/mods/([^/]+)$', 'bin/mods/$1'))
+        Pin = @{ Tag = 'v1.9.3'; Name = 'SpotifyRadioBridgeCLI-v1.9.3.zip'; Url = 'https://github.com/Geovannisz/Spotify-Radio-Bridge/releases/download/v1.9.3/SpotifyRadioBridgeCLI-v1.9.3.zip'
+            Sha = '4abf29de51ee85865a372e65788be923da37f648085fd764ea4aa7cc42b0d5cf' } }
     AddEmotes      = @{ Name = 'VI Emotes'; Repo = 'skicarver522/VI-Emotes'; Asset = '^VI-Emotes-v[\d.]+\.zip$'; Vise = 'Needed'; Map = @(
         ,@('^(plugins|scripts)/(.+)$', 'bin/$1/$2')) }
     AddContractor  = @{ Name = 'The Contractor'; Repo = 'ZazaTsar/the-contractor'; Asset = '^The-Contractor-by-ZazaTsar-.+\.zip$'; Pre = $true; Vise = 'Needed'; Map = @(
@@ -18,6 +28,10 @@ $ModCatalog = [ordered]@{
         @('^Leonida-Exchange/scripts/leonida_exchange/(icon\.png)$', 'bin/scripts/leonida_exchange/$1')) }
     AddPandaMart   = @{ Name = 'PandaMart'; Repo = 'Leering/PandaMart'; Asset = '^PandaMart-v[\d.]+\.zip$'; Vise = 'Optional'; Map = @(
         ,@('^mods/(.+)$', 'mods/$1')) }
+    AddHustling    = @{ Name = 'Vice Hustling'; Repo = 'Sylvester404/VICEHUSTLING'; Asset = '^VICEHUSTLING-[\d.]+\.zip$'; Vise = 'Needed'; Map = @(
+        ,@('^[^/]+/bin/(plugins|scripts)/(.+)$', 'bin/$1/$2')) }
+    AddGarage      = @{ Name = 'ViceGarage'; Repo = 'vicegarage/vicegarage'; Asset = '^ViceGarage-Suite\.zip$'; Vise = 'Needed'; Loses = 'the cars and boats you keep in its lots and marinas'; Map = @(
+        ,@('^(ViceGarage\w*\.asi)$', 'bin/plugins/$1')) }
     AddViceNet     = @{ Name = 'ViceNet'; Repo = 'trevaun23/ViceNET'; Asset = '^ViceNet-[\d.]+-vise\.zip$'; Vise = 'Needed'; Made = @('vicenet_ui.luau', 'vicenet_apps.luau'); Map = @(
         ,@('^[^/]+/bin/(plugins|scripts)/(.+)$', 'bin/$1/$2')) }
 }
@@ -60,7 +74,7 @@ $AddonFetch = {
                 $to = $entry -replace $m[0], $m[1]
                 $parts = $to -split '/'
                 if ($to -match '[\\:*?"<>|]' -or $parts -contains '..' -or $parts -contains '.' -or $parts -contains '' -or
-                    $to -notmatch '^(mods/|bin/(plugins|scripts|LeonidaExchange)/)' -or $parts[-1] -match '^(vise[-_].*\.(asi|dll)|xinput1_4.*\.dll|ViceHook\.dll)$') { throw "unexpected file $entry" }
+                    $to -notmatch '^(mods/|bin/(mods|plugins|scripts|LeonidaExchange)/)' -or $to -ne 'bin/mods/ViceHook.dll' -and $parts[-1] -match '^(vise[-_].*\.(asi|dll)|xinput1_4.*\.dll|ViceHook\.dll)$') { throw "unexpected file $entry" }
                 $path = Join-Path "$New\files" ($to -replace '/', '\')
                 [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
                 return $path
@@ -132,9 +146,9 @@ function Set-Addon($key, $on) {
     $ok
 }
 # Installs a mod, or its newer release. Returns '' or why not. An installed copy stays when anything fails.
-function Install-Addon($key) {
+function Install-Addon($key, [switch]$Pinned) {
     $m = $ModCatalog[$key]
-    $r = Invoke-Background $AddonCheck @($m.Repo, $m.Asset, [bool]$m.Pre) 25
+    $r = if ($Pinned -and $m.Pin) { [pscustomobject]$m.Pin } else { Invoke-Background $AddonCheck @($m.Repo, $m.Asset, [bool]$m.Pre) 25 }
     if (!$r) { return 'GitHub did not answer in time' }
     if ($r.Why) { return $r.Why }
     $dir = "$AddonDir\$key"; $have = Get-AddonVersion $key
@@ -159,36 +173,55 @@ function Install-Addon($key) {
     try { [IO.File]::WriteAllText("$dir\checked.txt", [DateTime]::UtcNow.ToString('o')) } catch { }
     ''
 }
+# The app registers its own link type (spotify:), from the Microsoft Store too.
+function Test-AddonApp($name) { Test-Path "Registry::HKEY_CLASSES_ROOT\$name" }
+function Test-AddonIn($key) {
+    $from = "$AddonDir\$key\files"
+    if (![IO.Directory]::Exists($from)) { return $false }
+    foreach ($f in [IO.Directory]::GetFiles($from, '*', 'AllDirectories')) { if (Test-SameAddonFile $f (Join-Path $Root $f.Substring($from.Length + 1))) { return $true } }
+    $false
+}
 # Why a mod whose toggle is on stays out of this start, or ''.
 function Get-AddonBlock($key, $s, $viseIn) {
     if ($s.Multiplayer -eq 'On') { return 'multiplayer is on' }
     if ($s.Contains('_Bench')) { return 'benchmark' }
+    if ($ModCatalog[$key].App -and !(Test-AddonApp $ModCatalog[$key].App)) { return 'Spotify is not installed' }
     if ($ModCatalog[$key].Vise -eq 'Needed' -and !$viseIn) { return 'it needs Mod menu (VISE) on' }
     if ($ModCatalog[$key].Vise -ne 'Needed' -and $s.Mods -eq 'Off') { return 'it needs Mods (mods folder) on' }
     ''
 }
 # Before the game starts: every mod in or out. $viseIn: VISE's files are in place for this start.
+# $false: the player chose not to start without a mod their save needs.
 function Set-Addons($s, $viseIn) {
     $said = @()
+    foreach ($key in $ModCatalog.Keys) {
+        $m = $ModCatalog[$key]
+        if (!$m.Loses -or !(Test-AddonIn $key)) { continue }
+        $why = if ($s[$key] -eq 'On') { Get-AddonBlock $key $s $viseIn } else { 'it is turned off' }
+        if ($why -and (Show-Msg "$($m.Name) stays out of this start: $why.`n`nIf the game saves without it, $($m.Loses) are gone for good. Move them out first, or back up your saves (Tools > Save Profiles).`n`nStart without it?" 'YesNo' 'Warning') -ne 'Yes') { return $false }
+    }
     foreach ($key in $ModCatalog.Keys) {
         $name = $ModCatalog[$key].Name
         $why = if ($s[$key] -eq 'On') { Get-AddonBlock $key $s $viseIn } else { 'off' }
         if ($why) {
             if (!(Set-Addon $key $false)) { $said += "$name could not be taken out: close programs that use the Jaxe folder." }
-            elseif ($why -notin 'off', 'multiplayer is on', 'benchmark') { $said += "${name}: $why." }
+            elseif (!$ModCatalog[$key].Pin -and $why -notin 'off', 'multiplayer is on', 'benchmark') { $said += "${name}: $why." }
             continue
         }
         $have = Get-AddonVersion $key
         $stamp = [IO.FileInfo]::new("$AddonDir\$key\checked.txt")
         $due = !$stamp.Exists -or ([DateTime]::UtcNow - $stamp.LastWriteTimeUtc).TotalHours -ge $AddonCheckHours
         if (!$have -or ($s.AddAutoUpdate -eq 'On' -and $due)) {
-            $fail = Install-Addon $key
-            if ($script:closing) { return }
+            $fail = Install-Addon $key -Pinned:(!$have)
+            if ($script:closing) { return $false }
+            # One that is on by default is not worth a message at every start without a connection.
+            if ($fail -and !$have -and $ModCatalog[$key].Pin) { continue }
             if ($fail -and !$have) { $said += "$name could not be installed: $fail."; continue }
         }
         if (!(Set-Addon $key $true)) { $said += "$name could not be put in place: close programs that use the Jaxe folder." }
     }
     if ($said) { Show-Msg ("These mods are not in this start:`n`n" + ($said -join "`n")) 'OK' 'Warning' | Out-Null }
+    $true
 }
 # The row's button, and turning a mod on for the first time.
 function Update-Addon($key) {
