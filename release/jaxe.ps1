@@ -1407,6 +1407,8 @@ function Get-CpuWorkerPlan($hw) {
         $flags.JAXE_SUBRENDER_WORKERS = 5
         $flags.JAXE_PRELOAD_THREADS = [int][Math]::Floor($t / 3)
         $flags.JAXE_APU_WORKERS = [int][Math]::Floor($t / 4)
+        # Measured on this model: its job threads no longer hold up command recording.
+        if ($hw.Cpu -match '\b9800X3D\b') { $flags.JAXE_TITLE_PRIO_CLAMP = 'normal' }
     } elseif ($hw.CpuVendor -eq 'GenuineIntel' -and $hw.Cpu -notmatch '\b(Ryzen|Xeon|Pentium|Celeron|Atom)\b') {
         $sku = Get-IntelModel $hw.Cpu
         if (!$sku -or $c.Fast -ne $sku.Fast -or $c.Cores -ne ($sku.Fast + $sku.Efficient + $sku.LP) -or

@@ -652,32 +652,14 @@ impl Sending {
     fn now(host: &crate::host::Host, queue: usize) -> Self {
         static SUBMISSIONS: AtomicU64 = AtomicU64::new(0);
         let submission = SUBMISSIONS.fetch_add(1, Ordering::Relaxed) + 1;
-        if dumping() {
-            DUMPED.lock().unwrap_or_else(|e| e.into_inner()).insert(submission);
-        }
         Sending {
             submission,
             clock: host.queue_clock(queue).map_or(0, |(now, _)| now),
             behind: WAITS[queue].swap(0, Ordering::Relaxed),
         }
     }
-
-    /// TEMP-DIAG: the submission's number.
-    pub(crate) fn number(&self) -> u64 {
-        self.submission
-    }
 }
 
-/// TEMP-DIAG `JAXE_SPANS=1` (with `JAXE_CARD_TIMES=1`): three frames in 600
-/// written out list by list, for a picture of a frame on both queues.
-pub(crate) fn dumping() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("JAXE_SPANS").is_some()) && crate::frame::current() % 600 < 3
-}
-
-/// The submissions sent while [`dumping`].
-static DUMPED: std::sync::LazyLock<Mutex<std::collections::HashSet<u64>>> =
-    std::sync::LazyLock::new(Default::default);
 
 thread_local! {
     /// How the submission this thread prepares was sent, from its first
@@ -863,7 +845,6 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
                 end,
                 sent,
                 last: m.marks[m.marks.len() - 1].name.clone(),
-                first: (m.marks[0].name.clone(), m.marks.len()),
             });
     }
     if !jaxe_tracy::ON || !jaxe_tracy::connected() {
@@ -932,8 +913,6 @@ struct Span {
     end: u64,
     sent: Sending,
     last: Cow<'static, str>,
-    /// TEMP-DIAG: the first mark's name, and how many there are.
-    first: (Cow<'static, str>, usize),
 }
 
 /// A host queue's lists landed since the last report, and of those before
@@ -1009,31 +988,6 @@ fn between(queue: usize, late: u64) -> Gaps {
     let mut spans = SPANS[queue].lock().unwrap_or_else(|e| e.into_inner());
     let mut landed = std::mem::take(&mut spans.spans);
     landed.sort_unstable_by_key(|s| s.start);
-    {
-        let mut dumped = DUMPED.lock().unwrap_or_else(|e| e.into_inner());
-        let mut text = String::new();
-        let mut gone = std::collections::HashSet::new();
-        for s in landed.iter().filter(|s| dumped.contains(&s.sent.submission)) {
-            use std::fmt::Write;
-            gone.insert(s.sent.submission);
-            let _ = writeln!(
-                text,
-                "SPAN|{queue}|{}|{}|{}|{}|{}|{}|{}|{}",
-                s.start,
-                s.end,
-                s.sent.submission,
-                s.sent.clock,
-                behind_name(s.sent.behind),
-                s.first.1,
-                s.first.0,
-                s.last
-            );
-        }
-        dumped.retain(|d| !gone.contains(d));
-        if !text.is_empty() {
-            tracing::info!("spans\n{text}");
-        }
-    }
     let mut gaps = Gaps::default();
     for s in landed {
         if spans.reach != 0 && s.start > spans.reach {

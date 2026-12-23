@@ -923,8 +923,7 @@ fn waited(address: u64, bytes: usize, queue: usize) -> bool {
     let Some(words) = waited.as_ref() else {
         return false;
     };
-    // TEMP-DIAG (`c`): a wait of either queue's, as before.
-    let own = if crate::host::t60_off('c') { 0 } else { 1 << queue };
+    let own = 1 << queue;
     (address & !7..address + bytes as u64)
         .step_by(8)
         .any(|word| words.get(&word).is_some_and(|by| by & !own != 0))

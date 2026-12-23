@@ -269,16 +269,6 @@ pub(crate) fn behind(
         crate::barriers::record_textures(list, &from);
         readbacks::record(list, &buffer_copies);
     });
-    // TEMP-DIAG
-    if crate::cardzones::dumping() {
-        tracing::info!(
-            "BACKS|{number}|runs {}|textures {:?}|buffers {:?}|moved {}",
-            runs.len(),
-            buffers::said(&kept),
-            readbacks::said(&buffer_copies),
-            to.len(),
-        );
-    }
     let Some(list) = list else {
         buffers::not_recorded(&kept);
         readbacks::not_recorded(&buffer_copies);

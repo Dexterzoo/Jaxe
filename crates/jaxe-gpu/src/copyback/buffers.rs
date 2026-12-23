@@ -468,11 +468,6 @@ pub(crate) fn forget(resource: usize) {
     });
 }
 
-/// TEMP-DIAG: what each copy is for, and its bytes.
-pub(super) fn said(work: &[(Arc<Kept>, Arc<HostTexture>)]) -> Vec<(Case, u64)> {
-    work.iter().map(|(k, _)| (k.case, k.size)).collect()
-}
-
 /// Whether a texture (its resource) has a buffer its writes are copied to.
 pub(super) fn kept_of() -> impl Fn(usize) -> bool {
     let kepts = kept();

@@ -6404,15 +6404,6 @@ impl Touch {
     }
 }
 
-/// TEMP-DIAG `JAXE_T60=letters`: turns single changes of this branch off
-/// (`c` cuts at every value write a list waits for, `b` copies back behind
-/// a submission's last list, `s` submissions split however far the card is
-/// behind), to compare them in one build.
-pub(crate) fn t60_off(change: char) -> bool {
-    static OFF: OnceLock<String> = OnceLock::new();
-    OFF.get_or_init(|| std::env::var("JAXE_T60").unwrap_or_default())
-        .contains(change)
-}
 
 /// The submission the last present was sent ahead as (0: none).
 static LAST_PRESENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -6423,12 +6414,6 @@ fn card_behind() -> bool {
     FINISHED.load(Ordering::Acquire) < LAST_PRESENT.load(Ordering::Relaxed)
 }
 
-/// TEMP-DIAG `JAXE_TEX_ORDER=old`: texture sends wait for every compute
-/// flight and copy out of a shown texture through a transition, as before.
-fn textures_as_before() -> bool {
-    static OLD: OnceLock<bool> = OnceLock::new();
-    *OLD.get_or_init(|| std::env::var("JAXE_TEX_ORDER").is_ok_and(|v| v.trim() == "old"))
-}
 
 /// The fence value of the newest of `flights` (oldest first) above `waited`
 /// that `names` what the layer is about to send; one whose uses are not
@@ -10356,17 +10341,6 @@ impl Host {
                 // may read it in.
                 let refills =
                     drained.as_ref().is_some_and(|d| d.uploads.iter().any(|u| u.hosted.ready()));
-                // TEMP-DIAG
-                {
-                    static N: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
-                    let n = N[0].fetch_add(1, Ordering::Relaxed) + 1;
-                    N[1].fetch_add(has_mips as u64, Ordering::Relaxed);
-                    N[2].fetch_add(has_drain_uploads as u64, Ordering::Relaxed);
-                    N[3].fetch_add(refills as u64, Ordering::Relaxed);
-                    if n % 500 == 0 && std::env::var_os("JAXE_OBJ_SENDS").is_some() {
-                        tracing::info!("texture-send: {n} sends, with mips {}, with event uploads {}, with refills {}", N[1].load(Ordering::Relaxed), N[2].load(Ordering::Relaxed), N[3].load(Ordering::Relaxed));
-                    }
-                }
                 self.graphics_send(
                     if has_mips {
                         crate::queues::SEND_MIP_HANDLES
@@ -10570,11 +10544,7 @@ impl Host {
                                     continue;
                                 };
                                 if (sc.seen[f].batch_gen == batch_gen
-                                    && if textures_as_before() {
-                                        sc.seen[f].state != D3D12_RESOURCE_STATE_COPY_SOURCE
-                                    } else {
-                                        sc.seen[f].state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0 == 0
-                                    })
+                                    && sc.seen[f].state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0 == 0)
                                     || (sc.seen[i].batch_gen == batch_gen
                                         && sc.seen[i].state != D3D12_RESOURCE_STATE_COPY_DEST)
                                 {
@@ -10594,9 +10564,7 @@ impl Host {
                                 }
                                 // (A shown one rests in a state that holds the
                                 // read: the compute queue may be reading it.)
-                                if textures_as_before()
-                                    || sc.seen[f].state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0 == 0
-                                {
+                                if sc.seen[f].state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0 == 0 {
                                     move_to(
                                         &mut sc.seen,
                                         f,
@@ -10935,32 +10903,6 @@ impl Host {
         let uploads = crate::texevents::take_objects();
         if uploads.is_empty() {
             return;
-        }
-        // TEMP-DIAG
-        if std::env::var_os("JAXE_OBJ_SENDS").is_some() {
-            static SEEN: Mutex<std::collections::BTreeMap<String, (u64, u64)>> = Mutex::new(std::collections::BTreeMap::new());
-            static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-            let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-            for u in &uploads {
-                // SAFETY: a live texture.
-                let d = unsafe { u.host.texture.GetDesc() };
-                let bytes: u64 = u.copies.iter().map(|(_, f)| u64::from(f.Footprint.RowPitch) * u64::from(f.Footprint.Height) * u64::from(f.Footprint.Depth)).sum();
-                let layouts: Vec<u32> = u.host.layouts().iter().map(|l| l.1).collect();
-                let named = self.flights(crate::queues::COMPUTE, 0, |f, _| f.iter().filter(|f| f.1.is_some_and(|t| t.textures.contains_key(&(std::sync::Arc::as_ptr(&u.host) as usize)))).count());
-                let key = format!("{:?} {}x{}x{} dim {} format {} mips {} flags {:#x} subs {} layouts {:?} compute-flights-naming {:?}", std::sync::Arc::as_ptr(&u.host), d.Width, d.Height, d.DepthOrArraySize, d.Dimension.0, d.Format.0, d.MipLevels, d.Flags.0, u.copies.len(), &layouts[..layouts.len().min(3)], named);
-                let e = seen.entry(key).or_default();
-                e.0 += 1;
-                e.1 += bytes;
-            }
-            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-            if last.is_none_or(|l| l.elapsed().as_secs() >= 5) {
-                *last = Some(std::time::Instant::now());
-                for (k, (n, b)) in std::mem::take(&mut *seen) {
-                    if n > 20 {
-                        tracing::info!("obj-send: {n} times, {:.3} MB each: {k}", b as f64 / 1e6 / n as f64);
-                    }
-                }
-            }
         }
         self.graphics_send(crate::queues::SEND_OBJECT_TEXTURES, |t| {
             uploads.iter().any(|u| {
@@ -12779,7 +12721,7 @@ impl Host {
             return;
         }
         self.sends_made.store(true, Ordering::Relaxed);
-        let textures = !textures_as_before() && matches!(
+        let textures = matches!(
             kind,
             crate::queues::SEND_OBJECT_TEXTURES
                 | crate::queues::SEND_EVENT_TEXTURES
@@ -13656,13 +13598,11 @@ impl Host {
         // run right behind the last list that wrote any of it: behind the
         // submission's last list the card would wait for their bytes to
         // reach the PC's memory with nothing else to run.
-        let mut backs_behind = (late && !own && !fold_barriers && !t60_off('b'))
+        let mut backs_behind = (late && !own && !fold_barriers)
             .then(|| crate::copyback::last_writer(runs))
             .flatten()
             .filter(|&i| i + 1 < runs.len());
         let backs_early = backs_behind.is_some();
-        // TEMP-DIAG
-        let backs_at = crate::cardzones::dumping().then(|| crate::copyback::last_writer(runs)).flatten();
         for (i, list) in runs.iter().enumerate() {
             crate::submitzones::to(crate::submitzones::Place::Steps);
             // Fills of this list to be done on the CPU once the flights
@@ -14119,16 +14059,6 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::copystat::submission_ends(lock, before);
             let sent_at = crate::cardzones::sent_at();
-            // TEMP-DIAG
-            if crate::cardzones::dumping() {
-                tracing::info!(
-                    "FLIGHT|{}|{this_submission}|{queue}|{}|{}|{ends:?}|{after:?}|{layer_count}|{backs_at:?}|{omitted}|{}",
-                    sent_at.number(),
-                    runs.len(),
-                    lists.len(),
-                    card_behind(),
-                );
-            }
             let sent = Sent {
                 number: this_submission,
                 queue,
