@@ -847,13 +847,13 @@ where
 /// list too ([`end_at_write`]), so that a waiter goes behind what was
 /// recorded before the write and nothing after it.
 fn cut(this: This, wait: ValueWait) {
-    waited_at(&wait);
     if this.is_null() {
         return;
     }
     // SAFETY: the title passes one of our lists; a list is recorded by one
     // thread at a time and is not submitted while it records.
     let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+    waited_at(&wait, crate::queues::for_kind(list.kind));
     let Some(current) = list.host.as_ref() else {
         return;
     };
@@ -890,18 +890,21 @@ fn cut(this: This, wait: ValueWait) {
     }
 }
 
-/// The memory value waits have named, as the 8-byte words they read: a
-/// bottom-of-pipe value write into one of them ends its host list
-/// ([`end_at_write`]). The title waits for values in slots it keeps for
-/// the purpose and writes them every frame (its cross-queue fences), so a
-/// slot is named by the first frame's waits; a write into a slot no wait
-/// has named yet counts when its flight has run, later than its place,
-/// never earlier.
-static WAITED: std::sync::Mutex<Option<std::collections::HashSet<u64>>> =
+/// The memory value waits have named, as the 8-byte words they read, each
+/// with the host queues of the lists that wait (a bit each): a
+/// bottom-of-pipe value write into a word the other host queue waits for
+/// ends its host list ([`end_at_write`]); on the queue of the write itself
+/// the queue's order is all such a wait asks for. The title waits for
+/// values in slots it keeps for the purpose and writes them every frame
+/// (its cross-queue fences), so a slot is named by the first frame's
+/// waits; a write into a slot no wait has named yet counts when its flight
+/// has run, later than its place, never earlier.
+static WAITED: std::sync::Mutex<Option<std::collections::HashMap<u64, u8>>> =
     std::sync::Mutex::new(None);
 
-/// Notes the memory `wait` reads ([`WAITED`]).
-fn waited_at(wait: &ValueWait) {
+/// Notes the memory `wait` of a list for host queue `queue` reads
+/// ([`WAITED`]).
+fn waited_at(wait: &ValueWait, queue: usize) {
     let (address, bytes) = wait.place();
     if address == 0 {
         return;
@@ -909,20 +912,35 @@ fn waited_at(wait: &ValueWait) {
     let mut waited = WAITED.lock().unwrap_or_else(|e| e.into_inner());
     let words = waited.get_or_insert_with(Default::default);
     for word in (address as u64 & !7..address as u64 + bytes as u64).step_by(8) {
-        words.insert(word);
+        *words.entry(word).or_default() |= 1 << queue;
     }
 }
 
-/// Whether a value wait has named any of the `bytes` at `address`
-/// ([`WAITED`]).
-fn waited(address: u64, bytes: usize) -> bool {
+/// Whether a value wait of a list for the other host queue than `queue`
+/// has named any of the `bytes` at `address` ([`WAITED`]).
+fn waited(address: u64, bytes: usize, queue: usize) -> bool {
     let waited = WAITED.lock().unwrap_or_else(|e| e.into_inner());
     let Some(words) = waited.as_ref() else {
         return false;
     };
+    // TEMP-DIAG (`c`): a wait of either queue's, as before.
+    let own = if crate::host::t60_off('c') { 0 } else { 1 << queue };
     (address & !7..address + bytes as u64)
         .step_by(8)
-        .any(|word| words.contains(&word))
+        .any(|word| words.get(&word).is_some_and(|by| by & !own != 0))
+}
+
+#[test]
+fn only_the_other_queues_waits_cut_a_list_at_a_write() {
+    use crate::queues::{COMPUTE, GRAPHICS};
+    let wait = |address| ValueWait { address, comparison: 3, reference: 1, wide: false };
+    let at = 0x7fff_1234_0000;
+    waited_at(&wait(at), COMPUTE);
+    assert!(waited(at, 4, GRAPHICS) && !waited(at, 4, COMPUTE));
+    // The other half of the 8-byte word counts too; the next word does not.
+    assert!(waited(at + 4, 4, GRAPHICS) && !waited(at + 8, 8, GRAPHICS));
+    waited_at(&wait(at), GRAPHICS);
+    assert!(waited(at, 4, GRAPHICS) && waited(at, 4, COMPUTE));
 }
 
 /// A bottom-of-pipe value write into memory a value wait has named
@@ -3304,7 +3322,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
 /// 64 bits: made when the work recorded before them has run. Flag 1 writes
 /// the GPU timestamp instead (64-bit form), flag 2 the system timestamp.
 ///
-/// A value write into memory a value wait has named ends its host list
+/// A value write into memory a list for the other host queue waits for ends its host list
 /// there ([`end_at_write`]): a queue waiting for it goes on when the work
 /// recorded before it has run. Every write is stored in title memory when
 /// its flight has run, later than its place and never earlier; for the
@@ -3338,15 +3356,17 @@ extern "system" fn write64(this: This, address: u64, value: u64, _flush: u32, fl
     }
 }
 
-/// A bottom-of-pipe value write: at its place if a value wait has named
-/// its memory ([`end_at_write`]), else when its flight has run. Only where
+/// A bottom-of-pipe value write: at its place if a list for the other host
+/// queue waits for it ([`end_at_write`]), else when its flight has run. Only where
 /// submissions are sent ahead (`crate::host::late`): a submission that
 /// runs at once has nothing in the air for a queue to wait behind.
 fn write_value(this: This, address: u64, what: Written, bytes: usize) {
     if crate::lighting_probe::trace::enabled() && let Some(list) = host_list(this) {
         crate::lighting_probe::trace::write(list, "immediate_write", address, bytes as u64, None);
     }
-    if address != 0 && crate::host::late() && host_list(this).is_some() && waited(address, bytes) {
+    // SAFETY: (with a host list) one of our lists.
+    let queue = || crate::queues::for_kind(unsafe { &*this.cast::<List>() }.kind);
+    if address != 0 && crate::host::late() && host_list(this).is_some() && waited(address, bytes, queue()) {
         crate::queues::write(crate::queues::WRITE_WAITED);
         end_at_write(this, address, what, bytes);
         return;

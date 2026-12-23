@@ -210,6 +210,14 @@ pub(crate) fn mapped(
 
 // ----- The copies -----
 
+/// The place in `runs` of the last list that wrote something [`behind`]
+/// copies: the copies can run right behind it, and the lists after it
+/// beside them.
+pub(crate) fn last_writer(runs: &[&HostList]) -> Option<usize> {
+    let texture = buffers::kept_of();
+    runs.iter().rposition(|run| run.wrote_any(|resource| texture(resource)))
+}
+
 /// The list behind submission `number` of `runs` that copies each texture
 /// read through a readback buffer that their lists wrote (and each asked
 /// for since the last submission) into its buffer (`buffers`), and the
@@ -261,6 +269,16 @@ pub(crate) fn behind(
         crate::barriers::record_textures(list, &from);
         readbacks::record(list, &buffer_copies);
     });
+    // TEMP-DIAG
+    if crate::cardzones::dumping() {
+        tracing::info!(
+            "BACKS|{number}|runs {}|textures {:?}|buffers {:?}|moved {}",
+            runs.len(),
+            buffers::said(&kept),
+            readbacks::said(&buffer_copies),
+            to.len(),
+        );
+    }
     let Some(list) = list else {
         buffers::not_recorded(&kept);
         readbacks::not_recorded(&buffer_copies);

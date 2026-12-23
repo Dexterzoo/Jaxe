@@ -6404,6 +6404,25 @@ impl Touch {
     }
 }
 
+/// TEMP-DIAG `JAXE_T60=letters`: turns single changes of this branch off
+/// (`c` cuts at every value write a list waits for, `b` copies back behind
+/// a submission's last list, `s` submissions split however far the card is
+/// behind), to compare them in one build.
+pub(crate) fn t60_off(change: char) -> bool {
+    static OFF: OnceLock<String> = OnceLock::new();
+    OFF.get_or_init(|| std::env::var("JAXE_T60").unwrap_or_default())
+        .contains(change)
+}
+
+/// The submission the last present was sent ahead as (0: none).
+static LAST_PRESENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether the card has yet to finish the frame presented last: what is
+/// sent now waits behind it, however soon it is sent.
+fn card_behind() -> bool {
+    FINISHED.load(Ordering::Acquire) < LAST_PRESENT.load(Ordering::Relaxed)
+}
+
 /// TEMP-DIAG `JAXE_TEX_ORDER=old`: texture sends wait for every compute
 /// flight and copy out of a shown texture through a transition, as before.
 fn textures_as_before() -> bool {
@@ -13633,6 +13652,17 @@ impl Host {
             }))
         .then(Vec::new);
         let mut title_tail: Option<&HostList> = None;
+        // Copies of what the title reads by raw address (`crate::copyback`)
+        // run right behind the last list that wrote any of it: behind the
+        // submission's last list the card would wait for their bytes to
+        // reach the PC's memory with nothing else to run.
+        let mut backs_behind = (late && !own && !fold_barriers && !t60_off('b'))
+            .then(|| crate::copyback::last_writer(runs))
+            .flatten()
+            .filter(|&i| i + 1 < runs.len());
+        let backs_early = backs_behind.is_some();
+        // TEMP-DIAG
+        let backs_at = crate::cardzones::dumping().then(|| crate::copyback::last_writer(runs)).flatten();
         for (i, list) in runs.iter().enumerate() {
             crate::submitzones::to(crate::submitzones::Place::Steps);
             // Fills of this list to be done on the CPU once the flights
@@ -13778,6 +13808,14 @@ impl Host {
             if write_mark {
                 ends.push(lists.len());
             }
+            if backs_behind == Some(i) {
+                backs_behind = None;
+                lists.extend(
+                    crate::copyback::behind(self, &runs[..=i], this_submission, &mut noted.moves)
+                        .map(Some),
+                );
+                crate::cardzones::layers_before(i + 1, queue);
+            }
         }
         if omitted != 0 {
             crate::allocators::skipped_empty(omitted);
@@ -13793,7 +13831,7 @@ impl Host {
         // Copies of the textures the title reads by raw address
         // (`crate::copyback`), behind the lists that wrote them; every
         // host texture's layouts are as the lists leave them.
-        if !own {
+        if !own && !backs_early {
             if let Some(behind) =
                 crate::copyback::behind(self, runs, this_submission, &mut noted.moves)
             {
@@ -14080,6 +14118,17 @@ impl Host {
             submitting(0, 0);
             #[cfg(feature = "diagnostics")]
             crate::copystat::submission_ends(lock, before);
+            let sent_at = crate::cardzones::sent_at();
+            // TEMP-DIAG
+            if crate::cardzones::dumping() {
+                tracing::info!(
+                    "FLIGHT|{}|{this_submission}|{queue}|{}|{}|{ends:?}|{after:?}|{layer_count}|{backs_at:?}|{omitted}|{}",
+                    sent_at.number(),
+                    runs.len(),
+                    lists.len(),
+                    card_behind(),
+                );
+            }
             let sent = Sent {
                 number: this_submission,
                 queue,
@@ -14091,7 +14140,7 @@ impl Host {
                 writes,
                 touch,
                 layers: crate::cardzones::layers_sent(runs.len(), queue),
-                sent_at: crate::cardzones::sent_at(),
+                sent_at,
             };
             working(was_working);
             return Some((submitted, sent));
@@ -16016,6 +16065,14 @@ impl HostList {
             .iter()
             .map(|(&k, c)| (k, c.clone()))
             .collect()
+    }
+
+    /// Whether the list moved a texture into a write state since its reset
+    /// that `texture` names (by resource), or declared a range of a
+    /// readback object written.
+    pub(crate) fn wrote_any(&self, texture: impl Fn(usize) -> bool) -> bool {
+        let d = self.deferred();
+        !d.readbacks.is_empty() || d.wrote.keys().any(|&k| texture(k))
     }
 
     /// For `crate::copyback`: records the list that runs behind the
@@ -19687,6 +19744,7 @@ impl Host {
             let flown = match slot {
                 Some(i) => {
                     let flown = self.execute_own(copy);
+                    LAST_PRESENT.store(flown, Ordering::Relaxed);
                     p.ahead[i].1 = flown;
                     flown
                 }

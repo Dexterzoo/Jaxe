@@ -458,6 +458,11 @@ pub(super) fn copies(host: &Host, runs: &[&HostList], number: u64) -> Vec<Copy> 
     out
 }
 
+/// TEMP-DIAG: per object its ranges and bytes.
+pub(super) fn said(copies: &[Copy]) -> Vec<(usize, u64)> {
+    copies.iter().map(|c| (c.ranges.len(), c.bytes())).collect()
+}
+
 /// Records `copies` on `list`, behind what the submission's shaders wrote.
 pub(super) fn record(list: &ID3D12GraphicsCommandList, copies: &[Copy]) {
     if copies.is_empty() {
