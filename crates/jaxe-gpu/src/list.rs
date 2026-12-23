@@ -116,7 +116,7 @@ struct List {
     /// calls record into (decision 0007), and the draw state the title set.
     uploads: std::sync::Mutex<Vec<Vec<u8>>>,
     host: Option<crate::host::HostList>,
-    state: std::sync::Mutex<crate::draw::State>,
+    state: crate::readers::Latch<crate::draw::State>,
     /// The parts of the recording before `host`, in order, each closed: the
     /// list is cut at its waits for memory values ([`cut`]).
     earlier: Vec<Part>,
@@ -173,7 +173,7 @@ pub(crate) fn with_state(
     let t0 = rdtsc_now();
     // SAFETY: the title passes one of our lists.
     let state = unsafe { &(*this.cast::<List>()).state };
-    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = state.lock();
     let t1 = rdtsc_now();
     f(list, &mut guard);
     let t2 = rdtsc_now();
@@ -196,10 +196,7 @@ pub(crate) fn tables_done(lists: &[This]) {
         // SAFETY: the title passes our lists.
         let list = unsafe { &*this.cast::<List>() };
         if !waits_in(list) {
-            list.state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .tables_done();
+            list.state.lock().tables_done();
         }
     }
 }
@@ -272,7 +269,7 @@ pub(crate) fn with_recording<R>(
     // SAFETY: one of our lists, by its table.
     let list = unsafe { &*this.cast::<List>() };
     let host = list.host.as_ref()?;
-    let mut state = list.state.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = list.state.lock();
     Some(f(host, &mut state))
 }
 
@@ -888,10 +885,7 @@ fn cut(this: This, wait: ValueWait) {
     }
     // What the title set so far, on the new host list.
     if let Some(host) = list.host.as_ref() {
-        list.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .replay(host);
+        list.state.lock().replay(host);
         crate::query::take_over(host, open);
     }
 }
@@ -994,10 +988,7 @@ fn end_at_write(this: This, address: u64, what: Written, bytes: usize) {
     }
     // What the title set so far, on the new host list.
     if let Some(host) = list.host.as_ref() {
-        list.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .replay(host);
+        list.state.lock().replay(host);
         crate::query::take_over(host, open);
     }
     write(WRITE_ENDED);
@@ -1076,7 +1067,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
         let uploads = std::mem::take(&mut *list.uploads.lock().unwrap_or_else(|e| e.into_inner()));
         let spare = spare_state();
         let state = std::mem::replace(
-            &mut *list.state.lock().unwrap_or_else(|e| e.into_inner()),
+            &mut *list.state.lock(),
             spare,
         );
         let single = gate.is_empty() && earlier.iter().all(|part| part.waits.is_empty());
@@ -1173,7 +1164,7 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
         let uploads = std::mem::take(&mut *list.uploads.lock().unwrap_or_else(|e| e.into_inner()));
         let spare = spare_state();
         let state = std::mem::replace(
-            &mut *list.state.lock().unwrap_or_else(|e| e.into_inner()),
+            &mut *list.state.lock(),
             spare,
         );
         let mut places = Vec::with_capacity(earlier.len() + 1);
@@ -1289,7 +1280,7 @@ fn new_list(
         state: {
             let mut state = crate::draw::State::default();
             state.set_pipeline(pipeline);
-            std::sync::Mutex::new(state)
+            crate::readers::Latch::new(state)
         },
         earlier: Vec::new(),
         gate: Vec::new(),

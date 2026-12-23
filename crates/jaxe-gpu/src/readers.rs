@@ -4,10 +4,12 @@
 //! memory travels between the processors that read. In a [`Table`] a reader counts itself at a
 //! place of its own thread's, and a writer takes every place, in order: the rule of a `RwLock`,
 //! with cheap reads and dear writes. A [`Tally`] is a count kept the same way.
+//!
+//! A [`Latch`] is a lock for what one thread takes many thousand times a frame.
 
 use std::cell::{Cell, UnsafeCell};
 use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::*};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::descriptor::stage::Apart;
@@ -117,9 +119,104 @@ impl Tally {
     }
 }
 
+/// A lock that one thread takes over and over and another almost never: a title list's draw
+/// state, taken at every call that records. Taking it is one atomic instruction, and letting go
+/// a plain store: a `Mutex` needs a second one there, to see whether anybody sleeps at it. Who
+/// finds it taken looks again, and soon sleeps in between, so that a holder of any priority
+/// comes to run.
+pub(crate) struct Latch<T> {
+    taken: AtomicBool,
+    value: UnsafeCell<T>,
+}
+
+// SAFETY: as for `Mutex<T>`: the value is lent to one holder at a time.
+unsafe impl<T: Send> Sync for Latch<T> {}
+
+pub(crate) struct Latched<'a, T> {
+    latch: &'a Latch<T>,
+}
+
+impl<T> Latch<T> {
+    pub(crate) const fn new(value: T) -> Self {
+        Self {
+            taken: AtomicBool::new(false),
+            value: UnsafeCell::new(value),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn lock(&self) -> Latched<'_, T> {
+        if self.taken.swap(true, Acquire) {
+            self.wait();
+        }
+        Latched { latch: self }
+    }
+
+    #[cold]
+    fn wait(&self) {
+        let mut looks = 0u32;
+        while self.taken.load(Relaxed) || self.taken.swap(true, Acquire) {
+            looks += 1;
+            if looks < 200 {
+                std::hint::spin_loop();
+            } else {
+                std::thread::sleep(std::time::Duration::from_micros(500));
+            }
+        }
+    }
+}
+
+impl<T> Drop for Latched<'_, T> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.latch.taken.store(false, Release);
+    }
+}
+
+impl<T> Deref for Latched<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: one holder at a time.
+        unsafe { &*self.latch.value.get() }
+    }
+}
+
+impl<T> DerefMut for Latched<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as above.
+        unsafe { &mut *self.latch.value.get() }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One holder at a time, let go also by a holder that panics.
+    #[test]
+    fn a_latch_lends_to_one_at_a_time() {
+        static PAIR: Latch<(u64, u64)> = Latch::new((0, 0));
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for _ in 0..20_000 {
+                        let mut pair = PAIR.lock();
+                        assert_eq!(pair.0, pair.1);
+                        pair.0 += 1;
+                        std::hint::spin_loop();
+                        pair.1 += 1;
+                    }
+                });
+            }
+        });
+        let gone = std::thread::spawn(|| {
+            let _held = PAIR.lock();
+            std::panic::resume_unwind(Box::new(()));
+        });
+        assert!(gone.join().is_err());
+        assert_eq!(*PAIR.lock(), (160_000, 160_000));
+    }
 
     /// More threads than places: a reader never sees a change half made, and
     /// no write and no count is lost.

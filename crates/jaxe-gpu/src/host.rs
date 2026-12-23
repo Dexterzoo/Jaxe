@@ -2686,23 +2686,27 @@ pub fn on_report(report: fn()) {
 /// The controller reporter and optional import ledger both run in release builds.
 static ON_EVERY_REPORT: Mutex<Vec<fn()>> = Mutex::new(Vec::new());
 
-/// Opt-in recording and submission hot-path fast paths (`JAXE_DRAW_FAST=1`,
-/// off by default): calls cached `HostList::list7` directly instead of
+/// A hold on `object`, whichever of its interfaces names it: every interface begins with
+/// `IUnknown`'s methods, so nothing is asked of the object but to count one holder more.
+fn held(object: &impl Interface) -> windows::core::IUnknown {
+    let raw = object.as_raw();
+    // SAFETY: a live interface, whose table begins with `IUnknown`'s.
+    let unknown = unsafe { windows::core::IUnknown::from_raw_borrowed(&raw) };
+    unknown.expect("an interface is never null").clone()
+}
+
+/// Recording and submission hot-path fast paths (`JAXE_DRAW_FAST=0` turns
+/// them off): calls cached `HostList::list7` directly instead of
 /// per-draw COM `QueryInterface` casts, combines pipeline+root keeps under
 /// one lock, and reuses the per-submission `sent_objects` set.
 #[inline]
 pub(crate) fn draw_fast() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = matches!(
-            std::env::var("JAXE_DRAW_FAST").ok().as_deref().map(str::trim),
-            Some("1" | "on" | "ON" | "true" | "TRUE")
-        );
-        if on {
-            tracing::info!("gpu: cached list7 calls, paired keeps, and reused submit set enabled (JAXE_DRAW_FAST)");
-        }
-        on
-    })
+    crate::perf_flags::env_bool(
+        &ON,
+        "JAXE_DRAW_FAST",
+        "cached list7 calls, paired keeps and a reused submit set",
+    )
 }
 
 /// Adds a periodic reporter in every build, in registration order.
@@ -14779,7 +14783,7 @@ impl HostList {
             self.note_gpu_work();
             return;
         }
-        self.dirty.fetch_or(1 << 8, Ordering::Relaxed);
+        self.mark_dirty(1 << 8);
         self.barrier_batches
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -15019,7 +15023,7 @@ impl HostList {
         let write = wanted & WRITE_STATES != 0;
         let class = use_class(wanted);
         let (before, _new) = {
-            self.dirty.fetch_or(1 << 0, Ordering::Relaxed);
+            self.mark_dirty(1 << 0);
             let mut named = self.named.lock().unwrap_or_else(|e| e.into_inner());
             let n = named
                 .entry(std::sync::Arc::as_ptr(copy) as usize)
@@ -15108,7 +15112,7 @@ impl HostList {
         written: bool,
     ) {
         {
-            self.dirty.fetch_or((1 << 0) | (1 << 1), Ordering::Relaxed);
+            self.mark_dirty((1 << 0) | (1 << 1));
             let mut named = self.named.lock().unwrap_or_else(|e| e.into_inner());
             named
                 .entry(std::sync::Arc::as_ptr(copy) as usize)
@@ -15214,7 +15218,7 @@ impl HostList {
         let wanted = legal_for(copy.flags(), wanted);
         let to = if wanted & !rest == 0 { rest } else { wanted };
         let from = {
-            self.dirty.fetch_or(1 << 2, Ordering::Relaxed);
+            self.mark_dirty(1 << 2);
             let mut away = self.away.lock().unwrap_or_else(|e| e.into_inner());
             let at = away
                 .iter()
@@ -15267,7 +15271,7 @@ impl HostList {
     /// The list's commands name the twin of a depth texture (a view of it,
     /// a copy): held until the list is reset, whatever the title releases.
     pub(crate) fn holds_twin(&self, twin: &std::sync::Arc<crate::resource::Twin>) {
-        self.dirty.fetch_or(1 << 3, Ordering::Relaxed);
+        self.mark_dirty(1 << 3);
         self.twins
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -15306,7 +15310,7 @@ impl HostList {
         }
         self.holds_twin(twin);
         if !colour {
-            self.dirty.fetch_or(1 << 0, Ordering::Relaxed);
+            self.mark_dirty(1 << 0);
             let mut named = self.named.lock().unwrap_or_else(|e| e.into_inner());
             named
                 .entry(std::sync::Arc::as_ptr(depth) as usize)
@@ -15525,7 +15529,7 @@ impl HostList {
             self.list
                 .SetMarker(UNICODE, Some(text.as_ptr().cast()), 2 * text.len() as u32)
         };
-        self.dirty.fetch_or(1 << 7, Ordering::Relaxed);
+        self.mark_dirty(1 << 7);
         self.notes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -15592,7 +15596,7 @@ impl HostList {
 
     /// Notes a pipeline the list binds.
     pub(crate) fn used_pipeline(&self, name: &str) {
-        self.dirty.fetch_or(1 << 4, Ordering::Relaxed);
+        self.mark_dirty(1 << 4);
         let mut pipelines = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
         if !pipelines.contains(name) {
             pipelines.insert(name.to_owned());
@@ -15660,7 +15664,7 @@ impl HostList {
             return None;
         }
         let room = len.next_multiple_of(256);
-        self.dirty.fetch_or(1 << 6, Ordering::Relaxed);
+        self.mark_dirty(1 << 6);
         let mut c = self
             .card_constants
             .lock()
@@ -15708,7 +15712,7 @@ impl HostList {
                 constants,
             )]);
             *readable = true;
-            self.dirty.fetch_or(1 << 5, Ordering::Relaxed);
+            self.mark_dirty(1 << 5);
             self.card_reads
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -15738,7 +15742,7 @@ impl HostList {
         }
         let mut root = crate::heaps::copies::Root::take()?;
         self.note_gpu_work();
-        self.dirty.fetch_or(1 << 5, Ordering::Relaxed);
+        self.mark_dirty(1 << 5);
         self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).push((
             std::ptr::from_ref(shadow) as usize,
             (start + from) as usize,
@@ -16545,15 +16549,22 @@ impl HostList {
         self.deferred().rt_scratch.push((bytes, resource));
     }
 
+    /// Notes what this recording left for the reset to empty (`dirty`'s bits): written at the
+    /// first of a kind only, as draws ask over and over.
+    #[inline]
+    fn mark_dirty(&self, bits: u16) {
+        if self.dirty.load(Ordering::Relaxed) & bits != bits {
+            self.dirty.fetch_or(bits, Ordering::Relaxed);
+        }
+    }
+
     /// Keeps `object` alive until the list is reset.
     pub(crate) fn keep(&self, object: &impl Interface) {
         let mut deferred = self.deferred();
         // Once per list: a pipeline and its root signature are named at
         // every change of pipeline, and one hold keeps them.
-        if deferred.kept_ids.insert(object.as_raw() as usize)
-            && let Ok(object) = object.cast::<windows::core::IUnknown>()
-        {
-            deferred.kept.push(object);
+        if deferred.kept_ids.insert(object.as_raw() as usize) {
+            deferred.kept.push(held(object));
         }
     }
 
@@ -16561,15 +16572,11 @@ impl HostList {
     /// acquisition, avoiding back-to-back deferred mutex locks on pipeline binds.
     pub(crate) fn keep_pair(&self, first: &impl Interface, second: &impl Interface) {
         let mut deferred = self.deferred();
-        if deferred.kept_ids.insert(first.as_raw() as usize)
-            && let Ok(object) = first.cast::<windows::core::IUnknown>()
-        {
-            deferred.kept.push(object);
+        if deferred.kept_ids.insert(first.as_raw() as usize) {
+            deferred.kept.push(held(first));
         }
-        if deferred.kept_ids.insert(second.as_raw() as usize)
-            && let Ok(object) = second.cast::<windows::core::IUnknown>()
-        {
-            deferred.kept.push(object);
+        if deferred.kept_ids.insert(second.as_raw() as usize) {
+            deferred.kept.push(held(second));
         }
     }
 

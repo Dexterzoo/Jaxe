@@ -662,12 +662,18 @@ static SHAPE_INDEX: [std::sync::atomic::AtomicU32; SHAPES * 2] =
     [const { std::sync::atomic::AtomicU32::new(0) }; SHAPES * 2];
 
 /// A shape's hash: its low bits place it in a thread's [`SHAPE_NUMBERS`],
-/// its high bits in [`SHAPE_INDEX`].
+/// its high bits in [`SHAPE_INDEX`]. Four words a step, as it is made at
+/// every view of placed memory the title creates.
 fn shape_hash(shape: &Shape) -> u64 {
+    let mut words = [0u32; 28];
+    words[..14].copy_from_slice(&shape.1);
+    words[14..].copy_from_slice(&shape.2);
+    let two = |lo: u32, hi: u32| u64::from(lo) | u64::from(hi) << 32;
     let mut h = u64::from(shape.0);
-    for &word in shape.1.iter().chain(&shape.2) {
-        h = (h ^ u64::from(word)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        h ^= h >> 29;
+    for &[a, b, c, d] in words.as_chunks::<4>().0 {
+        let product = u128::from(two(a, b) ^ 0x9E37_79B9_7F4A_7C15)
+            * u128::from(two(c, d) ^ h ^ 0xC2B2_AE3D_27D4_EB4F);
+        h = product as u64 ^ (product >> 64) as u64;
     }
     h
 }
