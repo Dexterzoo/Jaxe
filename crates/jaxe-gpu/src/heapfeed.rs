@@ -790,10 +790,7 @@ pub fn cards_own(ranges: &[(usize, usize)]) {
             _ => joined.push((a, b)),
         }
     }
-    CARDS_OWN
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone_from(&joined);
+    CARDS_OWN.write().clone_from(&joined);
     feed().cards_own = joined;
 }
 
@@ -2215,7 +2212,8 @@ fn direct() -> Option<usize> {
 
 /// Read-mostly copy of `Feed::cards_own` held across direct-feed writes so
 /// frame flips cannot transfer a range to the card while a write is active.
-static CARDS_OWN: std::sync::RwLock<Vec<(usize, usize)>> = std::sync::RwLock::new(Vec::new());
+static CARDS_OWN: crate::readers::Table<Vec<(usize, usize)>> =
+    crate::readers::Table::new(Vec::new());
 
 /// Striped locks over 64 KiB heap segments, acquired in ascending order so
 /// concurrent overlapping announcements never interleave.
@@ -2327,7 +2325,7 @@ fn written_direct(address: usize, end: usize, event: Event, base: usize) {
     if from >= to {
         return;
     }
-    let own = CARDS_OWN.read().unwrap_or_else(|e| e.into_inner());
+    let own = CARDS_OWN.read();
     #[cfg(feature = "diagnostics")]
     let mut checked = if check_on() { Some(feed()) } else { None };
     let mut kept = 0;

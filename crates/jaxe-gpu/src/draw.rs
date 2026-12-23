@@ -2241,11 +2241,11 @@ fn program_of(pipeline: usize, t: &crate::pipeline::Translated) -> String {
 }
 
 /// Draws recorded on the host GPU since the last frame line.
-static DRAWN: AtomicU64 = AtomicU64::new(0);
+static DRAWN: crate::readers::Tally = crate::readers::Tally::new();
 
 /// Draws run on the host so far.
 pub(crate) fn drawn() -> u64 {
-    DRAWN.load(Ordering::Relaxed)
+    DRAWN.get()
 }
 
 /// The draws traced since the last present (diagnostics builds, with
@@ -2734,10 +2734,10 @@ fn dropped(pipeline: usize) {
 }
 
 /// Dispatches run on the host so far.
-static DISPATCHED: AtomicU64 = AtomicU64::new(0);
+static DISPATCHED: crate::readers::Tally = crate::readers::Tally::new();
 
 pub(crate) fn dispatched() -> u64 {
-    DISPATCHED.load(Ordering::Relaxed)
+    DISPATCHED.get()
 }
 
 /// The host address of a root constant buffer view: its buffer's host
@@ -5837,7 +5837,7 @@ impl State {
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
-        DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        DISPATCHED.add(1);
     }
 
     /// With the pass recorder on (`crate::passrec`), before an execution of
@@ -6912,7 +6912,7 @@ impl State {
         self.cells_after(list, cells);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, false, None);
-        DRAWN.fetch_add(1, Ordering::Relaxed);
+        DRAWN.add(1);
     }
 
     /// Whether this indirect dispatch of `p` is the reflections' miss program
@@ -8969,7 +8969,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            DRAWN.add(1);
         }
         self.queried(list, ran);
         if !ran {
@@ -9176,7 +9176,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            DRAWN.add(1);
         }
         self.queried(list, ran);
         if !ran {
@@ -9743,9 +9743,9 @@ impl State {
             }),
         );
         if kind == DISPATCH {
-            DISPATCHED.fetch_add(1, Ordering::Relaxed);
+            DISPATCHED.add(1);
         } else {
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            DRAWN.add(1);
         }
         Ok(())
     }

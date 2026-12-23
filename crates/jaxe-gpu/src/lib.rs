@@ -159,6 +159,7 @@ pub mod framewarp;
 pub mod planes;
 mod primitive;
 pub mod query;
+mod readers;
 pub mod queue;
 mod queues;
 mod submitahead;
