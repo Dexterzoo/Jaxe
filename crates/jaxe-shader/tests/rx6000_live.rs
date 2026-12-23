@@ -20,6 +20,10 @@ const ALPHA: [&str; 9] = [
     "b8ca32a6899b87fb",
 ];
 const FALLBACK: [&str; 3] = ["4bb6ceeea27c569d", "617abdf6d571589a", "cf6a7269ef722b15"];
+const EDGES: [(&str, &str); 2] = [
+    ("45f081396c2c59ba", "59b1ba494f18c894"),
+    ("63083c777948927a", "b8ca32a6899b87fb"),
+];
 const LOADING: [(&str, &str); 3] = [
     ("b33a788ba3adc9bf", "7b5e713a559fc728"),
     ("c6181160bd6502cd", "2cbe6dcb808ceb68"),
@@ -54,6 +58,8 @@ fn rx6000_live_views_reach_the_driver() {
         let hash = blake3::hash(input).to_hex();
         let id = &hash[..16];
         if ALPHA.contains(&id)
+            || EDGES.iter().any(|&(mesh, _)| id == mesh)
+            || id == "16400b2f082a2006"
             || FALLBACK.contains(&id)
             || COMPUTE.contains(&id)
             || id == "012a82c089afd62f"
@@ -72,19 +78,74 @@ fn rx6000_live_views_reach_the_driver() {
     emit::set_view_title_limit(606_782);
     let host = Host::new().unwrap();
     let mut validator = Validator::load(Validator::default_path().as_deref()).unwrap();
-    let mut translate = |id: &str| {
-        let shader = emit::translate(samples[id]).unwrap();
+    let mut checked = |id: &str, masked: bool| {
+        let shader = if masked {
+            emit::translate_quad_masked(samples[id])
+        } else {
+            emit::translate(samples[id])
+        }
+        .unwrap();
         validator.validate(&mut shader.dxil.clone()).unwrap();
         shader
     };
     // A forced profile on another adapter must not activate the RX 6000 path.
     emit::set_host_rx6000(false);
     assert!(!emit::guard_pixel_lanes());
-    let control = translate("012a82c089afd62f");
-    let prior = translate(ALPHA[0]);
+    let control = checked("012a82c089afd62f", false);
+    let prior = checked(ALPHA[0], false);
+    let keys = EDGES.map(|(_, ps)| emit::rules_for(samples[ps]));
+    let neighbor = emit::rules_for(samples["b37565055f2f7d3b"]);
     emit::set_host_rx6000(true);
     assert!(emit::guard_pixel_lanes());
-    assert_ne!(prior.dxil, translate(ALPHA[0]).dxil);
+    assert_ne!(prior.dxil, checked(ALPHA[0], false).dxil);
+    let edges = std::env::var("JAXE_RX6000_QUAD_EDGES").is_ok_and(|s| s.trim() == "1");
+    assert_eq!(neighbor, emit::rules_for(samples["b37565055f2f7d3b"]));
+    for ((mesh, ps), key) in EDGES.into_iter().zip(keys) {
+        let mesh = checked(mesh, false);
+        for masked in [false, true] {
+            let pixel = checked(ps, masked);
+            assert!(emit::live_quads_fell_back().is_none(), "{ps}");
+            assert_eq!(
+                emit::live_quads_lowered(),
+                if edges { [2, 0] } else { [0, 1] },
+                "{ps} masked={masked}"
+            );
+            assert_eq!(key != emit::rules_for(samples[ps]), edges, "{ps}");
+            let asm = dump(&pixel.dxil);
+            assert_eq!(
+                asm.matches("call i32 @dx.op.waveReadLaneFirst").count(),
+                1,
+                "{ps}"
+            );
+            let sample = "call %dx.types.ResRet.f32 @dx.op.sample.";
+            let bias = "call %dx.types.ResRet.f32 @dx.op.sampleBias.";
+            assert_eq!(asm.matches(sample).count(), 9, "{ps}");
+            assert_eq!(asm.matches(bias).count(), 3, "{ps}");
+            assert_eq!(
+                asm.matches("call void @dx.op.storeOutput").count(),
+                11,
+                "{ps}"
+            );
+            assert!(asm.contains("call i32 @dx.op.waveReadLaneAt"));
+            // The old form has six unrelated quad reads late in the shader.
+            // Check the actual cut between bias samples and the next texture.
+            let before_sample = asm.split_once(sample).unwrap().0;
+            let cut = before_sample.rsplit_once(bias).unwrap().1;
+            assert_eq!(
+                cut.matches("call i32 @dx.op.quadReadLaneAt").count(),
+                if edges { 4 } else { 0 }
+            );
+            assert_eq!(cut.contains("call void @dx.op.discard"), edges, "{ps}");
+            host.mesh_pipeline(&mesh, &pixel).unwrap();
+        }
+    }
+    let mut translate = |id: &str| checked(id, false);
+    let small = translate("16400b2f082a2006");
+    assert_eq!(
+        emit::live_quads_lowered(),
+        if edges { [2, 0] } else { [0, 1] }
+    );
+    host.pipeline(&stub_vs(&small).unwrap(), &small).unwrap();
     for ps in FALLBACK {
         let shader = translate(ps);
         assert!(emit::live_quads_fell_back().is_some(), "{ps}");

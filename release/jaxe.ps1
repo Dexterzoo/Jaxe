@@ -1725,6 +1725,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     if (!$oldEngine -and $hw.Gen -eq 'RDNA2' -and $hw.IsAMD -and
         $s.CrashFix -in 'Auto','On (all AMD cards)') {
         $e.JAXE_RX6000_LIVE_LANES = 1
+        $e.JAXE_RX6000_QUAD_EDGES = 1
     }
 
     if ($s.MeshGuard -eq 'On' -or ($s.MeshGuard -eq 'Auto' -and (Test-MeshGuardGpu $hw))) {
@@ -10299,9 +10300,26 @@ $autoBtn = New-Btn (TL 'ui.detectBtn' 'Detect now') 'Btn' 'E9D9'
 Reg-T $autoBtn.Label 'ui.detectBtn' 'Detect now'
 $autoBtn.Add_Click({
     $confirm = TL 'ui.confirmDetect' 'Apply Updated profiles and reset your graphics, detail, frame rate and frame generation settings? To keep your choices, change Automatic profiles under Graphics instead.'
+    # Detect selects Updated even when the current Classic profile names another GPU.
+    $detected = if ($script:updatedHardware) { $script:updatedHardware } else { $hw }
+    $rx = $detected.IsAMD -and $detected.Gen -eq 'RDNA2'
+    if ($rx) {
+        $extra = if ($xt) { $xt.Text } else { $s.Extra }
+        $guard = '^\s*JAXE_(RX6000_QUAD_EDGES|RX6000_LIVE_LANES|HEAP_FIRST_LANE|KILLS_GO_ON|NO_LIVE_QUADS)\s*='
+        $reset = @($extra -split ';' -match $guard)
+        $confirm += "`n`nRX 6000: $(TL 'lbl.Engine' 'Engine') / $(TL 'lbl.CrashFix' 'AMD crash fix') → $(TL 'opt.Auto' 'Auto')"
+        if ($reset.Count) { $confirm += "`n$((($reset -replace '=.*$','') -join ', ')) → $(TL 'opt.Auto' 'Auto')" }
+    }
     if ((Show-Msg $confirm 'YesNo' 'Question') -ne 'Yes') { return }
     Reset-AutoSettings $s
     $s.ProfileRules = 'Updated'
+    if ($rx) {
+        $s.Engine = $Defaults.Engine
+        if ($reset.Count) {
+            $s.Extra = ($extra -split ';' -notmatch $guard) -join ';'
+            if ($xt) { $xt.Text = $s.Extra }
+        }
+    }
     foreach ($k in @($boxes.Keys)) { Set-Val $k }
     Save-Settings $s; Show-Tier
     $summary = (Get-Launch $hw $s).Summary

@@ -75,9 +75,10 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.18.7/native.rs.txt"),
         upstream_fnv: 0xb95622a16e5d0c34,
     },
+    // RX 6000 quad edges: rules_for includes the trial source only for selected programs.
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0x961510d99ec42ad8,
+        ours: 0xb164839ae14653ee,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
@@ -100,13 +101,13 @@ const KEPT: &[Kept] = &[
     // lib.rs adds per-program switches to the test allowlist.
     Kept {
         path: "lib.rs",
-        ours: 0xbd51dc01fa9e7345,
+        ours: 0x0cd01c31b0411a7d,
         upstream: include_str!("../key-sources/v2026.12.22.3/lib.rs.txt"),
         upstream_fnv: 0xab11cfb7d02ff7f9,
     },
     Kept {
         path: "emit/mod.rs",
-        ours: 0xc6ecc6422c637938,
+        ours: 0x6bb46fdc795d3f04,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
         upstream_fnv: 0xdfe8dedf6d1e83a7,
     },

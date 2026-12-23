@@ -254,6 +254,12 @@ impl Shader {
                             "Radeon shader guard: immediate discard selected"
                         );
                     }
+                    if jaxe_shader::emit::rx6000_quad_edges(hash) {
+                        tracing::info!(
+                            hash = %self.hash,
+                            "Radeon shader guard: quad edge trial requested (JAXE_RX6000_QUAD_EDGES=1)"
+                        );
+                    }
                     if jaxe_shader::emit::amd_lod_fix(hash) {
                         tracing::info!(
                             hash = %self.hash,

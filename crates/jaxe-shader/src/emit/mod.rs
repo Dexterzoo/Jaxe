@@ -99,6 +99,7 @@
 mod alike;
 mod bitcode;
 pub(crate) mod by_hash;
+pub use by_hash::quad_edges::selected as rx6000_quad_edges;
 pub use by_hash::{amd_lod_fix, code_key, fog_coordinate, rules_for, set_host_rdna3};
 mod container;
 mod counted;
@@ -1388,6 +1389,11 @@ fn translate_built(
     let host = live_quads_host();
     let mode = kills_go_on();
     if guard_pixel_lanes() && live_kills(p) != 0 {
+        if rx6000_quad_edges(hash)
+            && let Some(shader) = by_hash::quad_edges::translate(c, native, hash)
+        {
+            return Ok(shader);
+        }
         // Keep the original per-program AMD fallback, including all six
         // immediate discards, if the guarded translation cannot be emitted.
         match translate_pixel_guarded(c, native, p) {
