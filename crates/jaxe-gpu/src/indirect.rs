@@ -607,6 +607,8 @@ const OVER: &[&str] = &[
 
 /// The programs whose record's bound is read ([`Bound`]), by hash, in
 /// order.
+///
+/// Not the reflections' spatial filters: [`REFLECTION_FILTERS`].
 const BOUNDED: &[(&str, Bound)] = &[
     ("0184869d6e47e5fa", Bound::Writer), // Gather_Classified_8
     ("037ba4fa5aecbf89", Bound::Writer), // Gather_Classified_15
@@ -634,7 +636,6 @@ const BOUNDED: &[(&str, Bound)] = &[
     ("5d31643ffcd84085", Bound::Writer), // Gather_Classified_27
     ("5d6ccbb896943e8f", Bound::Screen), // NearPlaneTileClassificationSingleRender
     ("5e197ce95da2d6ad", Bound::Writer), // GatherRaymarchedLocalLightsClassified22
-    ("63381c3250b287fa", Bound::Screen), // SpatialFilter_Std
     ("6697dff15287e544", Bound::Writer), // GatherRaymarchedLocalLightsClassified16
     ("6f47c21364591991", Bound::Screen), // NearPlaneTileClassificationSingleRender_BoundsCheck
     ("7398df71d31fc190", Bound::Writer), // GatherRaymarchedLocalLightsClassified4
@@ -690,14 +691,80 @@ const BOUNDED: &[(&str, Bound)] = &[
     ("ede59e0c382bd4d9", Bound::Writer), // Gather_Classified_30
     ("fb251bdc3c450bd3", Bound::Writer), // GatherRaymarchedLocalLightsClassified25
     ("fc5e66f8f873d3bb", Bound::Cpu),    // BatchCullMeshlets_Prev
-    ("ff6fdf23ce0b9048", Bound::Screen), // SpatialFilter
 ];
 
+/// The reflections' spatial filters. Their list has one entry per 16x16 tile
+/// of the screen, and their code takes entry `group / (k * k)`, with `k` 1 on
+/// a half-size reflection grid and 2 on a full-size one (global illumination
+/// Ultra, or full-size reflections at High): up to 4 groups for each tile
+/// ([`filter_groups`]). By hash, in order. (By DexterZoo.)
+const REFLECTION_FILTERS: &[&str] = &[
+    "63381c3250b287fa", // SpatialFilter_Std
+    "ff6fdf23ce0b9048", // SpatialFilter
+];
+
+/// Whether the title's reflections run on a half-size grid, as its last
+/// reflection setup made them ([`set_reflection_grid`]). Until one is seen,
+/// a full-size grid is taken: the most groups.
+static HALF_GRID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The title's reflection setup makes a grid of the full render size for one
+/// of its layers (`full`: global illumination Ultra, or full-size reflections
+/// at High), or half-size ones only (`jaxe_hle::reflections`).
+pub fn set_reflection_grid(full: bool) {
+    if HALF_GRID.swap(!full, std::sync::atomic::Ordering::Relaxed) == full {
+        tracing::info!(full, "indirect: the reflections' grid size changed");
+    }
+}
+
+/// The output size, and whether the reflections' grid is a full-size one.
+type Grid = ((u32, u32), bool);
+
+fn grid() -> Grid {
+    let half = HALF_GRID.load(std::sync::atomic::Ordering::Relaxed);
+    (crate::dxgi::display_size(), !half)
+}
+
+/// The most groups one of [`REFLECTION_FILTERS`] runs on `grid`, each side
+/// rounded up to 32 pixels: the title's grids can be (its screen probes'
+/// filter ran 216 x 90 groups at 3440x1440, not 215 x 90).
+fn filter_groups(((width, height), full): Grid) -> u32 {
+    let tiles = |side: u32| u64::from(side.div_ceil(32)) * 2;
+    let of_a_tile = if full { 4 } else { 1 };
+    u32::try_from(of_a_tile * tiles(width) * tiles(height)).unwrap_or(u32::MAX)
+}
+
+/// How many of the [`SPLIT`] parts of a dispatch of program `hash` are
+/// executed: for [`REFLECTION_FILTERS`] those its most groups fill, and one
+/// to spare; for the others all.
+pub(crate) fn parts(hash: &str) -> u32 {
+    parts_at(hash, grid())
+}
+
+/// [`parts`], with the grid given.
+fn parts_at(hash: &str, grid: Grid) -> u32 {
+    if REFLECTION_FILTERS.binary_search(&hash).is_err() {
+        return SPLIT;
+    }
+    (filter_groups(grid).div_ceil(PART) + 1).min(SPLIT)
+}
+
 /// Whether an indirect dispatch of program `hash` is executed as the title
-/// made it, and why: every program but those of [`OVER`].
+/// made it, and why: every program but those of [`OVER`], and of
+/// [`REFLECTION_FILTERS`] on a grid where they can pass [`PART`].
 pub(crate) fn bounded(hash: &str) -> Option<Bound> {
+    bounded_at(hash, grid(), big_render)
+}
+
+/// [`bounded`], with the grid and whether the render size is a big one
+/// given. The filters go by the output's size: the render size is never
+/// over it, and can change during the run.
+fn bounded_at(hash: &str, grid: Grid, big_render: impl FnOnce() -> bool) -> Option<Bound> {
     if OVER.binary_search(&hash).is_ok() {
         return None;
+    }
+    if REFLECTION_FILTERS.binary_search(&hash).is_ok() {
+        return (filter_groups(grid) <= PART).then_some(Bound::Screen);
     }
     match BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)) {
         Ok(i) => Some(BOUNDED[i].1),
@@ -950,7 +1017,101 @@ mod clamp_shader_tests {
     use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
     use windows::core::{Interface, PCSTR, s};
 
-    use super::{IN_PARTS, MESH, SOURCE, MeshWatch, make_for, mesh_bytes, record_clamp_at};
+    use super::{
+        BOUNDED, Bound, IN_PARTS, MESH, MeshWatch, OVER, PART, REFLECTION_FILTERS, SOURCE, SPLIT,
+        bounded_at, filter_groups, make_for, mesh_bytes, parts_at, record_clamp_at,
+    };
+
+    /// The groups of x that part `part` of a dispatch of `x` groups runs, as the clamp makes them.
+    fn part_groups(x: u32, part: u32) -> u32 {
+        x.saturating_sub(part * PART).min(PART)
+    }
+
+    #[test]
+    fn reflection_filters_keep_every_group_at_each_size_and_quality() {
+        // Output size, then the most groups and the parts executed (none: as
+        // made) on a half-size grid (1 for each 16x16 tile) and a full-size
+        // one (4).
+        for (output, half, full) in [
+            ((1280, 720), (3_680, None), (14_720, None)),
+            ((1920, 1080), (8_160, None), (32_640, None)),
+            ((2560, 1440), (14_400, None), (57_600, None)),
+            ((2560, 1600), (16_000, None), (64_000, None)),
+            ((3440, 1440), (19_440, None), (77_760, Some(3))),
+            ((3840, 1600), (24_000, None), (96_000, Some(3))),
+            ((5120, 1440), (28_800, None), (115_200, Some(3))),
+            ((3840, 2160), (32_640, None), (130_560, Some(3))),
+            ((5120, 2160), (43_520, None), (174_080, Some(4))),
+            ((5120, 2880), (57_600, None), (230_400, Some(5))),
+            ((7680, 4320), (129_600, Some(3)), (518_400, Some(8))),
+        ] {
+            for (is_full, (groups, parts)) in [(false, half), (true, full)] {
+                let grid = (output, is_full);
+                assert_eq!(filter_groups(grid), groups, "{grid:?}");
+                for hash in REFLECTION_FILTERS {
+                    // Whatever JAXE_SPLIT_UNREAD says.
+                    for big in [false, true] {
+                        let as_made = bounded_at(hash, grid, || big).is_some();
+                        assert_eq!(as_made, parts.is_none(), "{hash} {grid:?}");
+                    }
+                    if let Some(parts) = parts {
+                        assert_eq!(parts_at(hash, grid), parts, "{grid:?}");
+                        let run: u32 = (0..parts).map(|p| part_groups(groups, p)).sum();
+                        assert_eq!(run, groups, "{grid:?}: groups lost");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reflection_filters_lose_no_group_at_any_size_and_quality() {
+        let hash = REFLECTION_FILTERS[0];
+        for full in [false, true] {
+            for w in (320..=7680).step_by(8) {
+                for h in (200..=4320).step_by(8) {
+                    let grid = ((w, h), full);
+                    let groups = filter_groups(grid);
+                    if bounded_at(hash, grid, || false).is_some() {
+                        assert!(groups <= PART, "{grid:?}");
+                    } else {
+                        assert!(groups <= parts_at(hash, grid) * PART, "{grid:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_grid_is_a_full_one_until_a_setup_says_otherwise() {
+        // The only test that touches the state.
+        assert!(super::grid().1);
+        super::set_reflection_grid(false);
+        assert!(!super::grid().1);
+        super::set_reflection_grid(true);
+        assert!(super::grid().1);
+    }
+
+    #[test]
+    fn the_other_programs_split_as_before() {
+        let grid = ((3440, 1440), true);
+        for (hash, bound) in BOUNDED {
+            assert!(REFLECTION_FILTERS.binary_search(hash).is_err());
+            assert_eq!(bounded_at(hash, grid, || true), Some(*bound), "{hash}");
+        }
+        for hash in OVER {
+            assert_eq!(bounded_at(hash, grid, || false), None, "{hash}");
+            assert_eq!(parts_at(hash, grid), SPLIT, "{hash}");
+        }
+        // CS_ScreenProbes_ActivateRays, in no table: by the render size.
+        let unread = "39f0e9aeb156a61c";
+        assert_eq!(bounded_at(unread, grid, || true), None);
+        assert_eq!(bounded_at(unread, grid, || false), Some(Bound::Unread));
+        assert_eq!(parts_at(unread, grid), SPLIT);
+        assert!(OVER.windows(2).all(|w| w[0] < w[1]));
+        assert!(REFLECTION_FILTERS.windows(2).all(|w| w[0] < w[1]));
+        assert!(BOUNDED.windows(2).all(|w| w[0].0 < w[1].0));
+    }
 
     #[test]
     fn mesh_guard_checks_layout_and_dispatch_limit() {
