@@ -6404,6 +6404,13 @@ impl Touch {
     }
 }
 
+/// TEMP-DIAG `JAXE_TEX_ORDER=old`: texture sends wait for every compute
+/// flight and copy out of a shown texture through a transition, as before.
+fn textures_as_before() -> bool {
+    static OLD: OnceLock<bool> = OnceLock::new();
+    *OLD.get_or_init(|| std::env::var("JAXE_TEX_ORDER").is_ok_and(|v| v.trim() == "old"))
+}
+
 /// The fence value of the newest of `flights` (oldest first) above `waited`
 /// that `names` what the layer is about to send; one whose uses are not
 /// known counts.
@@ -10544,7 +10551,11 @@ impl Host {
                                     continue;
                                 };
                                 if (sc.seen[f].batch_gen == batch_gen
-                                    && sc.seen[f].state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0 == 0)
+                                    && if textures_as_before() {
+                                        sc.seen[f].state != D3D12_RESOURCE_STATE_COPY_SOURCE
+                                    } else {
+                                        sc.seen[f].state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0 == 0
+                                    })
                                     || (sc.seen[i].batch_gen == batch_gen
                                         && sc.seen[i].state != D3D12_RESOURCE_STATE_COPY_DEST)
                                 {
@@ -10564,7 +10575,9 @@ impl Host {
                                 }
                                 // (A shown one rests in a state that holds the
                                 // read: the compute queue may be reading it.)
-                                if sc.seen[f].state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0 == 0 {
+                                if textures_as_before()
+                                    || sc.seen[f].state.0 & D3D12_RESOURCE_STATE_COPY_SOURCE.0 == 0
+                                {
                                     move_to(
                                         &mut sc.seen,
                                         f,
@@ -12747,7 +12760,7 @@ impl Host {
             return;
         }
         self.sends_made.store(true, Ordering::Relaxed);
-        let textures = matches!(
+        let textures = !textures_as_before() && matches!(
             kind,
             crate::queues::SEND_OBJECT_TEXTURES
                 | crate::queues::SEND_EVENT_TEXTURES
