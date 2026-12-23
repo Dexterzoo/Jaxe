@@ -87,12 +87,14 @@ static JOBS: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
 static GIVEN: Condvar = Condvar::new();
 /// Streams' memory, to be used again.
 static SPARE: Mutex<Vec<Vec<u64>>> = Mutex::new(Vec::new());
-/// Read around each call made, written around a rewrite of a global table.
-static TABLES: crate::readers::Table<()> = crate::readers::Table::new(());
+/// Entered by each draw and dispatch made (which read the tables bound), shut
+/// around a rewrite of a global table.
+static TABLES: crate::readers::Gate = crate::readers::Gate::new();
 
-/// Calls made, streams a submission ran itself, and submissions' waits in
-/// microseconds, since the last report.
-static COUNTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// Calls made, streams a submission ran itself, submissions' waits in
+/// microseconds, table rewrites, and their waits in nanoseconds, since the
+/// last report.
+static COUNTS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -100,8 +102,15 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 /// Held by the title's thread while it rewrites a global block's table: no
 /// call reads tables meanwhile (none held unless lists are written down).
+/// One thread at a time: the caller holds a lock of its own.
 pub fn rewriting() -> Option<impl Sized> {
-    on().then(|| TABLES.write())
+    on().then(|| {
+        let began = std::time::Instant::now();
+        let shut = TABLES.shut();
+        COUNTS[3].fetch_add(1, Relaxed);
+        COUNTS[4].fetch_add(began.elapsed().as_nanos() as u64, Relaxed);
+        shut
+    })
 }
 
 fn stream<'a>(this: This) -> &'a Arc<Stream> {
@@ -185,7 +194,6 @@ fn make(this: This, words: &mut [u64]) {
         // arguments that function takes.
         unsafe {
             let run: Run = std::mem::transmute::<usize, Run>(*base.add(at) as usize);
-            let _tables = TABLES.read();
             run(this, base.add(at + 2));
             at = *base.add(at + 1) as usize;
         }
@@ -236,10 +244,11 @@ pub(crate) fn submitted(lists: &[This]) {
 /// The report line, over `frames` frames.
 pub(crate) fn line(frames: f64) {
     if on() && frames > 0.0 {
-        let [calls, own, us] = std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed) as f64 / frames);
+        let [calls, own, us, tables, ns] = std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed) as f64 / frames);
         tracing::info!(
-            "noted lists (JAXE_NOTED_LISTS), a frame: {calls:.0} calls written down and made, {own:.1} streams made by the submitting thread, {:.2} ms in submissions until all were made",
-            us / 1000.0
+            "noted lists (JAXE_NOTED_LISTS), a frame: {calls:.0} calls written down and made, {own:.1} streams made by the submitting thread, {:.2} ms in submissions until all were made, {tables:.0} table rewrites that waited {:.2} ms",
+            us / 1000.0,
+            ns / 1e6
         );
     }
 }
@@ -304,21 +313,22 @@ fn push_items<T: Copy>(w: &mut Vec<u64>, items: *const T, count: usize) {
     unsafe { std::ptr::copy_nonoverlapping(items.cast::<u8>(), w[at..].as_mut_ptr().cast::<u8>(), bytes) };
 }
 
-/// A call with plain arguments, made later as it came.
+/// A call with plain arguments, made later as it came, holding `$held`.
 macro_rules! plain {
-    ($($name:ident = $real:path, ($($a:ident: $t:ty),*);)*) => { $(
+    ($held:expr; $($name:ident = $real:path, ($($a:ident: $t:ty),*);)*) => { $(
         extern "system" fn $name(this: This, $($a: $t),*) {
             unsafe fn run(this: This, w: *mut u64) {
                 let mut i = 0..;
                 // SAFETY: the words pushed below, in the same order.
                 $(let $a = unsafe { <$t as Word>::unword(*w.add(i.next().unwrap_or(0))) };)*
+                let _held = $held;
                 $real(this, $($a),*);
             }
             note(this, run, |w| w.extend([$($a.word()),*]));
         }
     )* };
 }
-plain! {
+plain! { TABLES.enter();
     draw = state::draw, (vertices: u32, instances: u32, first: u32, base: u32);
     draw_indexed = state::draw_indexed, (indices: u32, instances: u32, first: u32, base: i32, instance: u32);
     dispatch = state::dispatch, (x: u32, y: u32, z: u32);
@@ -326,6 +336,8 @@ plain! {
     dispatch_mesh = state::dispatch_mesh, (x: u32, y: u32, z: u32);
     dispatch_mesh_x = state::dispatch_mesh_x, (x: u32, flags: u64, indirect: u64, payload: u64);
     indirect = execute_indirect, (signature: This, max: u32, arguments: This, at: u64, count: This, count_at: u64);
+}
+plain! { ();
     copy_buffer = copy_buffer_region, (dst: This, dst_at: u64, src: This, src_at: u64, len: u64);
     copy_whole = copy_resource, (dst: This, src: This);
     copy_whole_x = copy_resource_x, (dst: This, src: This, flags: u32);
