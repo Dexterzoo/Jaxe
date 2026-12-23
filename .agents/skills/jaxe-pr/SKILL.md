@@ -40,7 +40,7 @@ Ask what could still be broken if every submitted test passed. Check for mocks t
 
 **3. Run an independent check.** Use the [regression guide](../jaxe-regression/SKILL.md#select-and-run-checks). For a fix, reproduce on the original baseline and repeat on the candidate with the same inputs. Try a failure the author's tests might miss and a nearby control. For a resolution change, save a new choice over an older profile, restart and inspect both the emitted setting and the engine's active resolution. Repeat with a fresh profile and an existing choice.
 
-Confirm the intended path ran and inspect test counts and skips. Separate your observations from author reports and CI. If hardware is missing, complete the available checks and identify the exact device, steps and expected result still needed.
+Confirm the intended path ran and inspect test counts and skips. Separate your observations from author reports and CI. [Testing on the exact hardware](../jaxe-performance/SKILL.md#hardware-testing) is optional. Complete the available checks and report any untested devices. If required evidence is missing, specify the remaining test and expected result.
 
 **4. Check what will land.** Use an isolated checkout of the proposed result on the current target. Compare it with the target SHA using `git diff $base --` and inspect untracked files with `git status --short`. For cherry-picks and copied files, check for missing callers, initialization, configuration, migrations, tests, licenses and attribution. Inspect conflict resolutions and rerun affected checks on this tree. If you only reviewed the source patch, say so.
 
