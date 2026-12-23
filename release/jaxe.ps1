@@ -1861,6 +1861,9 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     # Native half multiply-add on current RX 7000 builds. Keep the RX 6000
     # mask intact. The engine checks native 16-bit support before lowering.
     if ($rdna -and $hw.Gen -eq 'RDNA3') { $e.JAXE_SHADER_OPT = $e.JAXE_SHADER_OPT -bor 0x1000000 }
+    # RX 9000: the card's own multiply for the console's legacy one (bit 256), 60 against 54 fps on an RX 9070 XT
+    # (2026-12-23). Not on other cards: there an infinity times zero could spread through the indirect light.
+    if ($rdna -and $hw.Gen -eq 'RDNA4') { $e.JAXE_SHADER_OPT = $e.JAXE_SHADER_OPT -bor 256 }
     # Extra still wins below. These passes affect only the screen probe shader.
     if (!$oldEngine) {
         $e.JAXE_PROBE_OPT = switch ([string]$s.ShaderOptimizer) {

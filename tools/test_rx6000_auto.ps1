@@ -198,7 +198,7 @@ try {
     $guards.Extra = 'JAXE_RX6000_LIVE_LANES=0'
     if ((Get-Launch $hw $guards -ForGame).Env.JAXE_RX6000_LIVE_LANES -ne '0') { throw 'Live lane rollback' }
     if ($Defaults.ShaderOptimizer -cne 'Auto') { throw 'New profiles must use Auto' }
-    foreach ($case in @(@('RDNA2',196863), @('RDNA3',33493247), @('RDNA4',16716031), @('Other',200959))) {
+    foreach ($case in @(@('RDNA2',196863), @('RDNA3',33493247), @('RDNA4',16716287), @('Other',200959))) {
         $cardHw = $hw.Clone()
         $cardHw.Gen = $case[0]
         $cardHw.IsAMD = $case[0] -ne 'Other'
