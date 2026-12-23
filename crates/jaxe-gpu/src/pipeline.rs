@@ -254,6 +254,13 @@ impl Shader {
                             "Radeon shader guard: immediate discard selected"
                         );
                     }
+                    if let Some(passes) = jaxe_shader::emit::rx6000_glass_passes(hash) {
+                        tracing::info!(
+                            hash = %self.hash,
+                            passes,
+                            "Radeon shader guard: glass optimizer requested (JAXE_RX6000_GLASS_OPT)"
+                        );
+                    }
                     if jaxe_shader::emit::rx6000_quad_edges(hash) {
                         tracing::info!(
                             hash = %self.hash,

@@ -197,7 +197,7 @@ if ($Wpf) {
         }
         $s.Engine = 'RX 6000 build'; Set-Val Engine
         $s.CrashFix = 'Off'; Set-Val CrashFix
-        $xt.Text = 'JAXE_RX6000_QUAD_EDGES=0;JAXE_RX6000_LIVE_LANES=0;JAXE_NO_LIVE_QUADS=all;JAXE_HEAT_HAZE=0'
+        $xt.Text = 'JAXE_RX6000_GLASS_OPT=off;JAXE_RX6000_QUAD_EDGES=0;JAXE_RX6000_LIVE_LANES=0;JAXE_NO_LIVE_QUADS=all;JAXE_HEAT_HAZE=0'
         Read-Form; Save-Settings $s
         $before = [IO.File]::ReadAllText($Ini)
         $answer = 'No'
@@ -208,7 +208,8 @@ if ($Wpf) {
         $saved = Load-Settings
         $launch = Get-Launch $hw $saved
         if ($saved.Engine -ne 'Auto' -or $saved.CrashFix -ne 'Auto' -or $saved.Extra -ne 'JAXE_HEAT_HAZE=0' -or
-            $xt.Text -ne $saved.Extra -or $launch.Env.JAXE_RX6000_QUAD_EDGES -ne 1 -or
+            $xt.Text -ne $saved.Extra -or $launch.Env.JAXE_RX6000_GLASS_OPT -cne 'both' -or
+            $launch.Env.JAXE_RX6000_QUAD_EDGES -ne 1 -or
             (Get-Launch $hw $saved -ForGame).Env.JAXE_RX6000_QUAD_EDGES -ne 1) {
             throw 'RX 6000 Detect did not restore automatic edge protection on restart'
         }
@@ -219,7 +220,7 @@ if ($Wpf) {
         $record = ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t1002:7480`t8192`tyes`tAMD Radeon RX 7600")
         Set-RebarStatus $record @{Build=26100; Windows='Windows'; Boot='UEFI'}
         $launch = Get-Launch $hw $s
-        if ($launch.Env.Contains('JAXE_RX6000_QUAD_EDGES') -or
+        if ($launch.Env.Contains('JAXE_RX6000_GLASS_OPT') -or $launch.Env.Contains('JAXE_RX6000_QUAD_EDGES') -or
             $boxes.AmdNrQuickNr.Items.Count -ne 3 -or $smallCardBtn.Visibility -ne 'Collapsed' -or
             $launch.Game.resolution -ne '1664x936' -or $launch.Game.upscaler_mode -ne 'balanced') {
             throw 'GPU correction changed manual choices or left stale controls'

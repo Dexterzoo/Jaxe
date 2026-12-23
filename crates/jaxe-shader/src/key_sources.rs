@@ -75,10 +75,11 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.18.7/native.rs.txt"),
         upstream_fnv: 0xb95622a16e5d0c34,
     },
-    // RX 6000 quad edges: rules_for includes the trial source only for selected programs.
+    // RX 6000 quad edges and glass optimization: rules_for includes each
+    // trial's source only for selected programs.
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0xb164839ae14653ee,
+        ours: 0xbe018bb119507935,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
@@ -101,13 +102,15 @@ const KEPT: &[Kept] = &[
     // lib.rs adds per-program switches to the test allowlist.
     Kept {
         path: "lib.rs",
-        ours: 0x0cd01c31b0411a7d,
+        ours: 0x50107bbd4792c099,
         upstream: include_str!("../key-sources/v2026.12.22.3/lib.rs.txt"),
         upstream_fnv: 0xab11cfb7d02ff7f9,
     },
+    // Only the opt-in guarded glass attempt changes the optimizer mask.
+    // The per-program key includes that mask, including on cache hits.
     Kept {
         path: "emit/mod.rs",
-        ours: 0x6bb46fdc795d3f04,
+        ours: 0xdc344bcc529d6000,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
         upstream_fnv: 0xdfe8dedf6d1e83a7,
     },

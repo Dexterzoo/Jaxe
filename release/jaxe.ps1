@@ -1726,6 +1726,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         $s.CrashFix -in 'Auto','On (all AMD cards)') {
         $e.JAXE_RX6000_LIVE_LANES = 1
         $e.JAXE_RX6000_QUAD_EDGES = 1
+        $e.JAXE_RX6000_GLASS_OPT = 'both'
     }
 
     if ($s.MeshGuard -eq 'On' -or ($s.MeshGuard -eq 'Auto' -and (Test-MeshGuardGpu $hw))) {
@@ -10305,7 +10306,7 @@ $autoBtn.Add_Click({
     $rx = $detected.IsAMD -and $detected.Gen -eq 'RDNA2'
     if ($rx) {
         $extra = if ($xt) { $xt.Text } else { $s.Extra }
-        $guard = '^\s*JAXE_(RX6000_QUAD_EDGES|RX6000_LIVE_LANES|HEAP_FIRST_LANE|KILLS_GO_ON|NO_LIVE_QUADS)\s*='
+        $guard = '^\s*JAXE_(RX6000_GLASS_OPT|RX6000_QUAD_EDGES|RX6000_LIVE_LANES|HEAP_FIRST_LANE|KILLS_GO_ON|NO_LIVE_QUADS)\s*='
         $reset = @($extra -split ';' -match $guard)
         $confirm += "`n`nRX 6000: $(TL 'lbl.Engine' 'Engine') / $(TL 'lbl.CrashFix' 'AMD crash fix') → $(TL 'opt.Auto' 'Auto')"
         if ($reset.Count) { $confirm += "`n$((($reset -replace '=.*$','') -join ', ')) → $(TL 'opt.Auto' 'Auto')" }

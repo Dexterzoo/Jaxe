@@ -94,12 +94,28 @@ fn rx6000_live_views_reach_the_driver() {
     let control = checked("012a82c089afd62f", false);
     let prior = checked(ALPHA[0], false);
     let keys = EDGES.map(|(_, ps)| emit::rules_for(samples[ps]));
-    let neighbor = emit::rules_for(samples["b37565055f2f7d3b"]);
+    let windows = emit::rules_for(samples["b37565055f2f7d3b"]);
+    let plain_key = emit::rules_for(samples["012a82c089afd62f"]);
+    let base_mask = emit::shader_opt();
     emit::set_host_rx6000(true);
     assert!(emit::guard_pixel_lanes());
     assert_ne!(prior.dxil, checked(ALPHA[0], false).dxil);
     let edges = std::env::var("JAXE_RX6000_QUAD_EDGES").is_ok_and(|s| s.trim() == "1");
-    assert_eq!(neighbor, emit::rules_for(samples["b37565055f2f7d3b"]));
+    let glass = std::env::var("JAXE_RX6000_GLASS_OPT").unwrap_or_default();
+    for (hash, word) in [
+        (0xb375_6505_5f2f_7d3b, "windows"),
+        (0xc5d4_ff74_b695_d1f2, "vehicle"),
+    ] {
+        let enabled = (glass.trim() == word || glass.trim() == "both")
+            && base_mask == 196_863
+            && !emit::heap_nonuniform_programs().contains(&hash);
+        assert_eq!(emit::rx6000_glass_passes(hash).is_some(), enabled);
+    }
+    assert_eq!(
+        windows != emit::rules_for(samples["b37565055f2f7d3b"]),
+        emit::rx6000_glass_passes(0xb375_6505_5f2f_7d3b).is_some()
+    );
+    assert_eq!(plain_key, emit::rules_for(samples["012a82c089afd62f"]));
     for ((mesh, ps), key) in EDGES.into_iter().zip(keys) {
         let mesh = checked(mesh, false);
         for masked in [false, true] {
@@ -153,6 +169,7 @@ fn rx6000_live_views_reach_the_driver() {
     }
     for ps in ALPHA {
         let shader = translate(ps);
+        assert_eq!(emit::shader_opt(), base_mask, "{ps}");
         assert!(emit::live_quads_fell_back().is_none(), "{ps}");
         let asm = dump(&shader.dxil);
         assert!(asm.contains("call i32 @dx.op.waveReadLaneAt.i32"), "{ps}");

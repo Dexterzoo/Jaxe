@@ -201,7 +201,8 @@ try {
                 foreach ($game in $false,$true) {
                     $map = (Get-Launch $card $guards -ForGame:$game).Env
                     if (($map.JAXE_RX6000_LIVE_LANES -eq '1') -ne $want -or
-                        ($map.JAXE_RX6000_QUAD_EDGES -eq '1') -ne $want) {
+                        ($map.JAXE_RX6000_QUAD_EDGES -eq '1') -ne $want -or
+                        ($map.JAXE_RX6000_GLASS_OPT -ceq 'both') -ne $want) {
                         throw "Live lanes selection: $gen / $engine / $fix / Play=$game"
                     }
                     if ($want -and ($map.JAXE_HEAP_FIRST_LANE -ne 1 -or $map.JAXE_MESH_COUNTS -ne 'exact')) {
@@ -214,6 +215,14 @@ try {
     $guards = @{} + $Defaults
     $guards.Extra = 'JAXE_RX6000_LIVE_LANES=0'
     if ((Get-Launch $hw $guards -ForGame).Env.JAXE_RX6000_LIVE_LANES -ne '0') { throw 'Live lane rollback' }
+    $guards.Extra = 'JAXE_RX6000_GLASS_OPT=off'
+    foreach ($game in $false,$true) {
+        $map = (Get-Launch $hw $guards -ForGame:$game).Env
+        if ($map.JAXE_RX6000_GLASS_OPT -ne 'off' -or $map.JAXE_RX6000_LIVE_LANES -ne 1 -or
+            $map.JAXE_RX6000_QUAD_EDGES -ne 1 -or $map.JAXE_SHADER_OPT -ne 196863) {
+            throw 'Glass rollback changed RX 6000 guards or the base optimizer mask'
+        }
+    }
     if ($Defaults.ShaderOptimizer -cne 'Auto') { throw 'New profiles must use Auto' }
     foreach ($case in @(@('RDNA2',196863), @('RDNA3',33493247), @('RDNA4',16716031), @('Other',200959))) {
         $cardHw = $hw.Clone()
