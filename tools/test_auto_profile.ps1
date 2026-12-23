@@ -195,9 +195,24 @@ if ($Wpf) {
         if ('series-s' -notin $launch.Cmd -or $launch.Game.frame_gen -ne 'off' -or $launch.Game.frame_rate -ne '30') {
             throw 'Small-card choice lost after restart'
         }
+        $s.Engine = 'RX 6000 build'; Set-Val Engine
+        $s.CrashFix = 'Off'; Set-Val CrashFix
+        $xt.Text = 'JAXE_RX6000_GLASS_OPT=off;JAXE_RX6000_QUAD_EDGES=0;JAXE_RX6000_LIVE_LANES=0;JAXE_NO_LIVE_QUADS=all;JAXE_HEAT_HAZE=0'
+        Read-Form; Save-Settings $s
+        $before = [IO.File]::ReadAllText($Ini)
+        $answer = 'No'
+        $autoBtn.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        if ([IO.File]::ReadAllText($Ini) -cne $before) { throw 'Cancelled Detect changed the RX 6000 overrides' }
+        $answer = 'Yes'
         $autoBtn.RaiseEvent([Windows.RoutedEventArgs]::new($click))
         $saved = Load-Settings
         $launch = Get-Launch $hw $saved
+        if ($saved.Engine -ne 'Auto' -or $saved.CrashFix -ne 'Auto' -or $saved.Extra -ne 'JAXE_HEAT_HAZE=0' -or
+            $xt.Text -ne $saved.Extra -or $launch.Env.JAXE_RX6000_GLASS_OPT -cne 'both' -or
+            $launch.Env.JAXE_RX6000_QUAD_EDGES -ne 1 -or
+            (Get-Launch $hw $saved -ForGame).Env.JAXE_RX6000_QUAD_EDGES -ne 1) {
+            throw 'RX 6000 Detect did not restore automatic edge protection on restart'
+        }
         if ($launch.Game.resolution -ne '1920x1080' -or $launch.Game.upscaler_mode -ne 'quality' -or
             $lastMessage -notlike '*1080p*' -or $lastMessage -notlike '*FSR Quality*') { throw 'Detect output disagrees with Play' }
         $s.Resolution='936p'; Set-Val Resolution
@@ -205,7 +220,8 @@ if ($Wpf) {
         $record = ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t1002:7480`t8192`tyes`tAMD Radeon RX 7600")
         Set-RebarStatus $record @{Build=26100; Windows='Windows'; Boot='UEFI'}
         $launch = Get-Launch $hw $s
-        if ($boxes.AmdNrQuickNr.Items.Count -ne 3 -or $smallCardBtn.Visibility -ne 'Collapsed' -or
+        if ($launch.Env.Contains('JAXE_RX6000_GLASS_OPT') -or $launch.Env.Contains('JAXE_RX6000_QUAD_EDGES') -or
+            $boxes.AmdNrQuickNr.Items.Count -ne 3 -or $smallCardBtn.Visibility -ne 'Collapsed' -or
             $launch.Game.resolution -ne '1664x936' -or $launch.Game.upscaler_mode -ne 'balanced') {
             throw 'GPU correction changed manual choices or left stale controls'
         }
@@ -332,15 +348,18 @@ try {
         if (![IO.File]::Exists($Ini)) { throw "First start failed for $gpu" }
         $s = Load-Settings
         Assert-Pick ($s.ProfileRules -eq 'Classic') "$gpu fresh setup keeps Classic"
+        Assert-Pick (((Get-Launch $hw $s -ForGame).Env.JAXE_RX6000_QUAD_EDGES -eq 1) -eq ($gen -eq 'RDNA2')) "$gpu fresh edge policy"
         $s.ProfileRules = 'Updated'
         $original = Get-Launch $hw $s
         $s.D_lod_scale = '1.5'
+        $s.CrashFix = 'Off'
         $s.Taa = 'Native TAA (no upscaler)'
         $script:message = ''
         . $detect
         $s = Load-Settings
         $again = Get-Launch $hw $s
         $id = "$gpu $gb GB / $ram GB RAM / $h"
+        Assert-Pick ($s.CrashFix -eq 'Auto' -and ($again.Env.JAXE_RX6000_QUAD_EDGES -eq 1) -eq ($gen -eq 'RDNA2')) "$id Detect edge policy"
         Assert-Pick ($original.Game.resolution -eq $expected -and $again.Game.resolution -eq $expected -and
             $original.Game.upscaler_mode -eq $quality -and $again.Game.upscaler_mode -eq $quality) "$id output and FSR $expected $quality"
         Assert-Pick ($message -and $again.Env.JAXE_UPSCALER -eq 'fsr' -and $again.Game.frame_gen -eq 'off' -and

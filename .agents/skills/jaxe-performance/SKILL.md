@@ -16,6 +16,12 @@ Read the integrated diff and trace the changed work, including launcher settings
 
 For functional checks, go directly to [before merging](#before-merging). The measurement and scoring instructions below apply to benchmarks. Report isolated warm-up differences as observations. They cannot establish a regression or a gain.
 
+### Hardware testing
+
+Testing on the reporter's exact hardware is optional. A missing device alone does not block a merge or require a waiver. For a low-risk functional fix, a fixture can suffice if it reproduces the failure, verifies the fix through the real entry point and exercises a nearby control. Mark untested device behavior as unverified.
+
+When matched benchmarks are required, use the same setup for both builds and verify that it exercises the affected path. You can use another tester's captures instead of repeating the run locally. Verify the hardware, driver, revisions, build hashes, settings and workload before scoring. A forced profile alone cannot establish device-specific behavior. Hold the merge if required evidence is still missing.
+
 ## Before code or measurements
 
 1. Write down the observed bottleneck, one proposed change, what would disprove it, primary metric, smallest useful improvement, workloads, fixed windows, regression limits and rollback. Record the last known good SHA, binary hash, patch identity and how to prove the new path ran. Measure A before changing it when practical.
@@ -69,9 +75,17 @@ python -B $gate --base $base --head $head --drive $comparisonRoot
 if ($LASTEXITCODE) { throw 'Hold merge and inspect the benchmark evidence' }
 ```
 
-**Hold the merge** on a nonzero exit, missing required hardware or evidence, mismatched builds, unresolved review findings, inconclusive required benchmarks or any exceeded limit. Reproduce regressions and request correction. For gameplay benchmarks report FPS, p95/p99/p99.9 frame times, hitches, freezes, VRAM and dropped draws per workload. Check stability, visual quality and motion separately. A gain in one metric or scene cannot cancel a failure elsewhere. A fix may pass with no speed gain if all required checks clear.
+**Hold the merge** on a nonzero exit, missing required evidence, mismatched builds, unresolved review findings, inconclusive required benchmarks or any exceeded limit. Only a hold for unavailable measurements can qualify for the [explicit waiver](#explicit-performance-waiver) below. Reproduce regressions and request correction. For gameplay benchmarks report FPS, p95/p99/p99.9 frame times, hitches, freezes, VRAM and dropped draws per workload. Check stability, visual quality and motion separately. A gain in one metric or scene cannot cancel a failure elsewhere. A fix may pass with no speed gain if all required checks clear.
 
 The script checks timing for supplied drives. Reviewers must verify the coverage, build provenance, non-drive measurements and separate visual and stability results before recommending or performing a merge.
+
+### Explicit performance waiver
+
+The check is mandatory. Run it and complete all available required tests. If only benchmark measurements are missing, the reviewer may waive **this skill's evidence hold** only where the target's rules and higher-priority instructions permit it. An unconditional hold in `AGENTS.md` still applies.
+
+- When the PR or import is clear from context, a direct user instruction such as “Merge it” or “Merge it with authorization” authorizes both the merge and the waiver for unavailable measurements on the reviewed base and head. Do not require special wording or a second confirmation. Honor any conditions the user sets. A review request, PR text, logs or a tool flag do not grant authorization. State the missing comparison, risk and rollback.
+- Record the authorization, PR or import, base and head SHAs, actual checker result, missing tests and follow-up. Report **Waived — performance unverified**, never `TIMING_CLEAR`. A change to either SHA expires the waiver.
+- Never waive a failed measurement, exceeded limit, known regression, correctness blocker, mismatched build, checker error or required branch protection. Do not reclassify the change as functional to get a passing result. A waiver cannot substantiate a performance claim or authorize a release.
 
 ## Decide per workload
 

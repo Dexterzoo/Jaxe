@@ -40,7 +40,7 @@ Ask what could still be broken if every submitted test passed. Check for mocks t
 
 **3. Run an independent check.** Use the [regression guide](../jaxe-regression/SKILL.md#select-and-run-checks). For a fix, reproduce on the original baseline and repeat on the candidate with the same inputs. Try a failure the author's tests might miss and a nearby control. For a resolution change, save a new choice over an older profile, restart and inspect both the emitted setting and the engine's active resolution. Repeat with a fresh profile and an existing choice.
 
-Confirm the intended path ran and inspect test counts and skips. Separate your observations from author reports and CI. If hardware is missing, complete the available checks and identify the exact device, steps and expected result still needed.
+Confirm the intended path ran and inspect test counts and skips. Separate your observations from author reports and CI. [Testing on the exact hardware](../jaxe-performance/SKILL.md#hardware-testing) is optional. Complete the available checks and report any untested devices. If required evidence is missing, specify the remaining test and expected result.
 
 **4. Check what will land.** Use an isolated checkout of the proposed result on the current target. Compare it with the target SHA using `git diff $base --` and inspect untracked files with `git status --short`. For cherry-picks and copied files, check for missing callers, initialization, configuration, migrations, tests, licenses and attribution. Inspect conflict resolutions and rerun affected checks on this tree. If you only reviewed the source patch, say so.
 
@@ -52,9 +52,10 @@ Confirm the intended path ran and inspect test counts and skips. Separate your o
 |---|---|
 | Request changes | A defect, exceeded performance limit, other regression or unsupported closing claim needs correction. |
 | Hold for verification | A required outcome, check or integration result is unknown, including missing, stale or inconclusive benchmarks when required. Give the next specific check. |
+| Waived — performance unverified | Only unavailable measurements remain and the target permits the [explicit performance waiver](../jaxe-performance/SKILL.md#explicit-performance-waiver). A direct “Merge it” for the identified PR authorizes the waiver for that revision pair without a second confirmation. Record the risk and rollback. This is not a passing check. |
 | Ready to merge | The reviewed result matches the intended target, required checks passed, claims are supported and no blocker remains. Disclose remaining risks. |
 
-A recommendation grants no permission to approve, post, push or merge. For an authorized merge, recheck branch rules, unresolved threads and both SHAs immediately beforehand. If either revision moved, review the delta, repeat required benchmarks on the new pair and rerun affected checks first. Merge only a verified pair. After merging, confirm the resulting commit and linked issue states.
+A recommendation grants no permission to approve, post, push or merge. For an authorized merge, recheck branch rules, unresolved threads and both SHAs immediately beforehand. If either revision moved, review the delta, repeat required benchmarks on the new pair and rerun affected checks first. Merge only a verified pair unless the target rules permit the explicit performance waiver above for that exact pair and every other requirement is met. After merging, confirm the resulting commit and linked issue states.
 
 ## Name new work
 

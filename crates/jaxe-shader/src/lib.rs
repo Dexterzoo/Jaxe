@@ -181,6 +181,8 @@ mod switches_tests {
         "JAXE_PROBE_OPT",
         "JAXE_REFLECTION_RULES",
         "JAXE_ROAD_GRADIENTS",
+        "JAXE_RX6000_GLASS_OPT",
+        "JAXE_RX6000_QUAD_EDGES",
         "JAXE_STARBURST",
         "JAXE_TINTED_GLASS_FIX",
         "JAXE_UNMASKED_GLARE",

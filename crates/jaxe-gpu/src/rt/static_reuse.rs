@@ -106,7 +106,9 @@ pub(super) fn reuse_or_track(job: &mut Job, first: usize, since: u64) -> bool {
     let next = COPIES.with_borrow(|copies| {
         let src = &copies[first..];
         let placed = src.first().is_some_and(|(s, _, _)| s.pieces_buffer());
-        let mut sources = Vec::with_capacity(src.len());
+        // Most misses here are source rejections. Don't allocate a recipe's
+        // source list before the first copy has a usable allocation identity.
+        let mut sources = Vec::new();
         for (s, at, n) in src {
             let id = if placed && s.pieces_buffer() {
                 crate::pieces::static_input(*at, *n)
@@ -119,6 +121,9 @@ pub(super) fn reuse_or_track(job: &mut Job, first: usize, since: u64) -> bool {
                 crate::work::STATIC_SOURCE.fetch_add(1, Ordering::Relaxed);
                 return None;
             };
+            if sources.is_empty() {
+                sources.reserve_exact(src.len());
+            }
             sources.push((id, *at, *n));
         }
         let mut next = Recipe::capture(job, sources);

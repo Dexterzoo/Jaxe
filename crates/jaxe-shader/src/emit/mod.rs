@@ -99,6 +99,8 @@
 mod alike;
 mod bitcode;
 pub(crate) mod by_hash;
+pub use by_hash::glass_opt::passes as rx6000_glass_passes;
+pub use by_hash::quad_edges::selected as rx6000_quad_edges;
 pub use by_hash::{amd_lod_fix, code_key, fog_coordinate, rules_for, set_host_rdna3};
 mod container;
 mod counted;
@@ -612,6 +614,10 @@ const FOLDED_PROGRAMS: &[u64] = &[
 /// Part of the translation: the shader cache keys on it (`jaxe-gpu`'s
 /// does), so a run with an extra bit keeps translations of its own.
 pub fn shader_opt() -> u32 {
+    by_hash::glass_opt::active().unwrap_or_else(base_shader_opt)
+}
+
+fn base_shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     let asked =
         *PASSES.get_or_init(|| parse_shader_opt(std::env::var("JAXE_SHADER_OPT").ok().as_deref()));
@@ -1388,6 +1394,20 @@ fn translate_built(
     let host = live_quads_host();
     let mode = kills_go_on();
     if guard_pixel_lanes() && live_kills(p) != 0 {
+        if rx6000_quad_edges(hash)
+            && let Some(shader) = by_hash::quad_edges::translate(c, native, hash)
+        {
+            return Ok(shader);
+        }
+        // A failed optimizer trial must try the original guarded form first.
+        // Its mask must not leak into the fallback or the next translation.
+        if let Some(passes) = by_hash::glass_opt::passes(hash)
+            && let Ok(shader) = by_hash::glass_opt::with_passes(hash, passes, || {
+                translate_pixel_guarded(c, native, p)
+            })
+        {
+            return Ok(shader);
+        }
         // Keep the original per-program AMD fallback, including all six
         // immediate discards, if the guarded translation cannot be emitted.
         match translate_pixel_guarded(c, native, p) {
