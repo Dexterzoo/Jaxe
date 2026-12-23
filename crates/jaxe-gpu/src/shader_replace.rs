@@ -742,7 +742,7 @@ pub(crate) fn final_light_active() -> bool {
 
 fn denoise_folder(value: Option<&str>) -> Option<&'static str> {
     match value {
-        Some("0") => None,
+        None | Some("0") => None,
         Some("motion") => Some(MOTION_DIR),
         Some("spatial") => Some(SPATIAL_DIR),
         _ => Some(HYBRID_DIR),
@@ -786,8 +786,8 @@ fn motion_denoise(dir: &Path, files: &mut Files, guard: bool, mode: &str) -> Res
 }
 
 #[test]
-fn denoise_defaults_to_hybrid_and_preserves_opt_out() {
-    assert_eq!(denoise_folder(None), Some(HYBRID_DIR));
+fn denoise_is_opt_in() {
+    assert_eq!(denoise_folder(None), None);
     assert_eq!(denoise_folder(Some("1")), Some(HYBRID_DIR));
     assert_eq!(denoise_folder(Some("motion")), Some(MOTION_DIR));
     assert_eq!(denoise_folder(Some("spatial")), Some(SPATIAL_DIR));
