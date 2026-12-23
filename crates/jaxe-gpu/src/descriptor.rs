@@ -1324,8 +1324,9 @@ fn write_words(handle: u64, i: u32, generation: u32, carried: Option<[u32; 5]>) 
 /// keeps what it read only if no write was under way and none finished
 /// meanwhile; else it reads again. The reader pays two loads and takes no
 /// lock; writers in a stripe count with no lock either, and the stripes
-/// are a line of memory each, so writers of slots apart do not share one
-/// (each aligned group of 4096 slots visits every stripe once).
+/// are a line of memory each, so writers of slots apart do not share one.
+/// Eight slots in a row share a stripe: a copied table then counts one write
+/// for each eight records (as Vodka 0.9 does, GPL-3.0).
 ///
 /// The title's own stores into records are not counted: the pool's push
 /// of a freed slot (`crate::slotfree`) stores one word, the free list's
@@ -1344,11 +1345,14 @@ static STRIPE: [Stripe; STRIPES] =
 /// units of it.
 const STRIPE_DONE: u64 = 1 << 16;
 
-/// The stripe of the record at `handle`: by its 32-byte slot.
+/// A stripe's slots in a row, in bytes.
+const STRIPE_SPAN: u64 = 8 * 32;
+
+/// The stripe of the record at `handle`: by its [`STRIPE_SPAN`].
 fn stripe(handle: u64) -> &'static std::sync::atomic::AtomicU64 {
     // Fold in the page bits so the same offset in different descriptor
     // heaps does not always wait on the same writer.
-    let slot = (handle >> 5) as usize;
+    let slot = (handle / STRIPE_SPAN) as usize;
     &STRIPE[(slot ^ (slot >> 12) ^ (slot >> 24)) % STRIPES].0
 }
 
@@ -1913,13 +1917,19 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
     let step = u64::from(increment(kind).unwrap_or(0));
     let len = u64::from(count) * step;
     if dst != 0 && src != 0 {
-        // Slot by slot, each write counted in its stripe ([`writing`]); from
-        // the last slot back where the destination overlaps the source past
-        // its start, as a copy of the whole range would.
+        // Slot by slot, the writes to one stripe counted as one ([`writing`]);
+        // from the last slot back where the destination overlaps the source
+        // past its start, as a copy of the whole range would.
         let back = dst > src && dst < src + len;
+        let mut guard: Option<(u64, Writing)> = None;
         for k in 0..u64::from(count) {
             let at = (if back { u64::from(count) - 1 - k } else { k }) * step;
-            let _writing = writing(dst + at);
+            let span = (dst + at) / STRIPE_SPAN;
+            if guard.as_ref().is_none_or(|g| g.0 != span) {
+                // The one before counts done first: at most one is held.
+                drop(guard.take());
+                guard = Some((span, writing(dst + at)));
+            }
             // SAFETY: both ranges are descriptor slots the title owns.
             unsafe {
                 std::ptr::copy(
@@ -1929,6 +1939,7 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
                 )
             };
         }
+        drop(guard);
         for i in 0..u64::from(count) {
             mirror(dst + i * step, host::By::Write);
         }
@@ -2106,13 +2117,14 @@ mod tests {
 
     #[test]
     fn stripes_separate_slots_and_repeated_heap_offsets() {
-        let stripe = |slot: u64| std::ptr::from_ref(super::stripe(slot << 5));
+        let stripe = |span: u64| std::ptr::from_ref(super::stripe(span * super::STRIPE_SPAN));
         let group: std::collections::HashSet<_> = (0..4096).map(stripe).collect();
         assert_eq!(group.len(), 4096);
         for stride in [1, 64, 4096, 1 << 24] {
             assert_ne!(stripe(0), stripe(stride));
         }
-        assert!(std::ptr::eq(super::stripe(32), super::stripe(63)));
+        assert!(std::ptr::eq(super::stripe(0), super::stripe(255)));
+        assert!(!std::ptr::eq(super::stripe(0), super::stripe(256)));
     }
 
     #[test]
