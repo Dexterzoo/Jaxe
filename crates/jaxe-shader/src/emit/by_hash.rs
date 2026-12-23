@@ -66,6 +66,8 @@ pub(crate) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
 
 const FOG_CODE: &[Code] = include!("by_hash/fog.rs");
 mod fog_fix;
+pub(super) mod glass_opt;
+pub(super) mod quad_edges;
 pub use fog_fix::fog_coordinate;
 
 fn fog_enabled() -> bool {
@@ -897,6 +899,17 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     }
     if super::tinted_glass(h) {
         f.0.update(b"tinted-glass-immediate-discard-v1");
+        any = true;
+    }
+    if let Some(passes) = glass_opt::passes(h) {
+        f.0.update(b"rx6000-glass-opt-v1");
+        f.u32(passes);
+        f.0.update(include_bytes!("by_hash/glass_opt.rs"));
+        any = true;
+    }
+    if quad_edges::selected(h) {
+        f.0.update(b"rx6000-quad-edges-v1");
+        f.0.update(include_bytes!("by_hash/quad_edges.rs"));
         any = true;
     }
     if road_gradients(h) {

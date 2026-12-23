@@ -122,7 +122,10 @@ fn legacy_road_identity_rejects_live_lane_translations() {
 fn live_lane_cache_hit_matches_fresh_translation() {
     use jaxe_shader::emit;
     let input = std::fs::read(std::env::var_os("JAXE_TEST_RX6000_PIXEL").unwrap()).unwrap();
-    assert!(blake3::hash(&input).to_hex().starts_with("f1406e86aae17e7e"));
+    assert!(matches!(
+        &blake3::hash(&input).to_hex()[..16],
+        "f1406e86aae17e7e" | "59b1ba494f18c894"
+    ));
     // The first limit probe initializes the real adapter. Set the test
     // identity afterwards so that probing cannot silently overwrite it.
     crate::descriptor::host::probe_view_limit();
