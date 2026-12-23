@@ -1495,6 +1495,10 @@ fn was_used(key: &str) -> bool {
 /// the workers. The first creation starts the listed ones ([`listed`]).
 pub(crate) fn created(p: Pending) -> Arc<Pending> {
     static LISTED: std::sync::Once = std::sync::Once::new();
+    if on_demand() {
+        CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
+        return shared(p);
+    }
     if preload() {
         LISTED.call_once(listed);
     }
@@ -1864,8 +1868,18 @@ fn strict_start() -> bool {
     })
 }
 
+/// `JAXE_BENCH_ON_DEMAND=1`: nothing is made ahead, not even in a benchmark. For comparing shader translations with a
+/// cold cache: warm-up laps make what the route draws. Laps scored this way must show no draw without a pipeline.
+fn on_demand() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("JAXE_BENCH_ON_DEMAND").is_some_and(|v| v == "1"))
+}
+
 /// A benchmark must see the list queued and the queue drained before it starts.
 pub(super) fn ready_for_benchmark() -> bool {
+    if on_demand() {
+        return !holding_input() && WAITING.load(Ordering::Relaxed) == 0;
+    }
     !holding_input() && current_progress(0).active.complete()
 }
 
@@ -1922,7 +1936,7 @@ static AT_PHASES: AtomicBool = AtomicBool::new(false);
 /// returns at once; in a first run the title stands on its loading screen
 /// until the batch is made, the count at the top ([`progress`]).
 pub fn wait_until_all_made() {
-    if !preload() {
+    if !preload() || on_demand() {
         return;
     }
     let began = Instant::now();
