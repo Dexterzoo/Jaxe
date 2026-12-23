@@ -66,6 +66,7 @@ pub use jaxe_gpu::dlssfg;
 pub use jaxe_gpu::ffx;
 pub use jaxe_gpu::fsr;
 pub use jaxe_gpu::heapfeed;
+pub use jaxe_gpu::list::noted;
 pub use jaxe_gpu::mips;
 pub use jaxe_gpu::pager;
 pub use jaxe_gpu::pieces;

@@ -3641,13 +3641,19 @@ impl State {
     /// persistent tables are read once the title has made them).
     #[inline]
     pub(crate) fn set_table(&mut self, compute: bool, slot: u32, handle: u64) {
+        self.set_table_as(compute, slot, handle, crate::tablefill::noted(handle));
+    }
+
+    /// [`Self::set_table`] with the layout the table's fill on the binding
+    /// thread left, if one did.
+    pub(crate) fn set_table_as(&mut self, compute: bool, slot: u32, handle: u64, filled: Option<u64>) {
         let slots = &mut self.table_slots[usize::from(compute)];
         let s = slot as usize;
         if slots.len() <= s {
             slots.resize_with(s + 1, SlotTable::default);
         }
         let at = &mut slots[s];
-        if let Some(layout) = crate::tablefill::noted(handle) {
+        if let Some(layout) = filled {
             // (Whether the list of the fill before stands: a build from it.)
             at.built.prior = at.built.made;
             (at.table, at.described, at.built.made) = (handle, Described::Transient(layout), false);
@@ -3707,6 +3713,19 @@ impl State {
 
     /// Render targets and depth, set on the host list at once.
     pub(crate) fn set_targets(&mut self, list: &HostList, handles: &[u64], depth: u64) {
+        let view = |i: usize| crate::descriptor::rtv_record(handles[i]);
+        self.set_targets_as(list, handles, view, depth, crate::descriptor::dsv_record(depth));
+    }
+
+    /// [`Self::set_targets`] with the views the slots held at the call.
+    pub(crate) fn set_targets_as(
+        &mut self,
+        list: &HostList,
+        handles: &[u64],
+        view: impl Fn(usize) -> Option<crate::descriptor::RtvRecord>,
+        depth: u64,
+        depth_view: Option<crate::descriptor::RtvRecord>,
+    ) {
         if crate::host::host().is_none() {
             return;
         }
@@ -3716,10 +3735,10 @@ impl State {
             && self.target_handles.as_slice() == handles
             && self.target_views.len() == handles.len()
         {
-            let mut same = crate::descriptor::dsv_record(depth) == self.depth_view;
+            let mut same = depth_view == self.depth_view;
             if same {
-                for (&h, old) in handles.iter().zip(&self.target_views) {
-                    if crate::descriptor::rtv_record(h).as_ref() != Some(old) {
+                for (i, old) in self.target_views.iter().enumerate() {
+                    if view(i).as_ref() != Some(old) {
                         same = false;
                         break;
                     }
@@ -3735,8 +3754,8 @@ impl State {
         self.depth_handle = depth;
         self.targets_set = true;
         self.target_views.clear();
-        for &h in handles {
-            match crate::descriptor::rtv_record(h) {
+        for (i, &h) in handles.iter().enumerate() {
+            match view(i) {
                 Some(record) => self.target_views.push(record),
                 None => once!(
                     handle = format_args!("{h:#x}"),
@@ -3744,7 +3763,7 @@ impl State {
                 ),
             }
         }
-        self.depth_view = crate::descriptor::dsv_record(depth);
+        self.depth_view = depth_view;
         if self
             .depth_view
             .is_some_and(|record| crate::resource::depth_and_unordered(record.resource))

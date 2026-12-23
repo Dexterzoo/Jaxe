@@ -438,6 +438,19 @@ const RTV_TAG: u32 = u32::from_le_bytes(*b"vRTV");
 const _: () = assert!(size_of::<RtvRecord>() <= 112);
 
 impl RtvRecord {
+    /// A recorded view as plain words, zeros for none.
+    pub(crate) fn words(view: Option<Self>) -> [u64; 5] {
+        // SAFETY: plain words of the same size, no padding.
+        view.map_or([0; 5], |v| unsafe { std::mem::transmute::<Self, [u64; 5]>(v) })
+    }
+
+    /// The view [`Self::words`] was given.
+    pub(crate) fn from_words(words: [u64; 5]) -> Option<Self> {
+        // SAFETY: plain words of the same size.
+        let view = unsafe { std::mem::transmute::<[u64; 5], Self>(words) };
+        (view.tag != 0).then_some(view)
+    }
+
     /// The view description in the host's type (the same layout).
     pub(crate) fn desc(
         &self,

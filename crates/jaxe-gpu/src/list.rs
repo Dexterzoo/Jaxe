@@ -131,6 +131,8 @@ struct List {
     /// The title's waits for earlier work (pipeline sync 0x420) recorded
     /// since its last reset ([`sync_wait`]).
     syncs: std::sync::atomic::AtomicU32,
+    /// Its calls written down and not yet made ([`noted`]).
+    noted: std::sync::Arc<noted::Stream>,
 }
 
 /// One part of a title list cut at its waits: the waits the queue stands
@@ -160,10 +162,20 @@ pub(crate) fn take_state_profile() -> (u64, u64, u64) {
     )
 }
 
+/// [`with_state`] for work of the layer's between the title's calls: those
+/// written down so far are made first ([`noted`]).
+pub(crate) fn with_state_now(
+    this: This,
+    f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State),
+) {
+    noted::drain(this);
+    with_state(this, f);
+}
+
 /// Runs `f` with the host list and draw state of a title list, if there
 /// is a host GPU.
 #[inline(always)]
-pub(crate) fn with_state(
+fn with_state(
     this: This,
     f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State),
 ) {
@@ -262,10 +274,11 @@ pub(crate) fn with_recording<R>(
     // SAFETY: the title passes a command list, ours or not: an object whose first field is
     // its function table.
     let table = unsafe { this.cast::<*const ()>().read() };
-    if table != LIST_FUNCTIONS.0.as_ptr().cast() && table != NEWER_LIST_FUNCTIONS.0.as_ptr().cast()
-    {
+    let ours = [&LIST_FUNCTIONS, &NEWER_LIST_FUNCTIONS, &noted::FUNCTIONS, &noted::NEWER_FUNCTIONS];
+    if !ours.iter().any(|f| table == f.0.as_ptr().cast()) {
         return None;
     }
+    noted::drain(this);
     // SAFETY: one of our lists, by its table.
     let list = unsafe { &*this.cast::<List>() };
     let host = list.host.as_ref()?;
@@ -1272,11 +1285,12 @@ fn new_list(
     }
     tracing::debug!(kind, "command lists: made");
     let list = Box::new(List {
-        object: if crate::device::newer() {
-            Object::new(&NEWER_LIST_FUNCTIONS)
-        } else {
-            Object::new(&LIST_FUNCTIONS)
-        },
+        object: Object::new(match (crate::device::newer(), noted::on()) {
+            (true, false) => &NEWER_LIST_FUNCTIONS,
+            (false, false) => &LIST_FUNCTIONS,
+            (true, true) => &noted::NEWER_FUNCTIONS,
+            (false, true) => &noted::FUNCTIONS,
+        }),
         kind,
         put: [0; 5],
         reserved: [0; 64],
@@ -1304,6 +1318,7 @@ fn new_list(
         taken: std::sync::atomic::AtomicBool::new(false),
         worked: std::sync::atomic::AtomicBool::new(false),
         syncs: std::sync::atomic::AtomicU32::new(0),
+        noted: Default::default(),
     });
     object::hand_out(LIST, list, iid, &LIST_IIDS, out)
 }
@@ -2310,6 +2325,7 @@ extern "system" fn resolve(
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct Rect {
     left: i32,
     top: i32,
@@ -2324,9 +2340,23 @@ extern "system" fn clear_rtv(
     count: u32,
     rects: *const Rect,
 ) {
+    // SAFETY: the title passes four floats (null is tolerated).
+    let color = unsafe { color.as_ref() };
+    if let (Some(record), Some(color)) = (crate::descriptor::rtv_record(handle), color) {
+        clear_rtv_as(this, record, color, count, rects);
+    }
+}
+
+/// [`clear_rtv`] of the view recorded in the slot at the call.
+fn clear_rtv_as(
+    this: This,
+    record: crate::descriptor::RtvRecord,
+    color: &[f32; 4],
+    count: u32,
+    rects: *const Rect,
+) {
     let _zone = jaxe_tracy::zone_fine!("list: clear");
-    let (Some(list), Some(record)) = (host_list(this), crate::descriptor::rtv_record(handle))
-    else {
+    let Some(list) = host_list(this) else {
         return;
     };
     crate::cardzones::title(list, crate::cardzones::TITLE_CLEARS);
@@ -2334,10 +2364,6 @@ extern "system" fn clear_rtv(
         crate::resource::host_resource(record.resource),
         crate::host::host(),
     ) else {
-        return;
-    };
-    // SAFETY: the title passes four floats (null is tolerated).
-    let Some(color) = (unsafe { color.as_ref() }) else {
         return;
     };
     let rects = (count > 0 && !rects.is_null()).then(|| {
@@ -2378,6 +2404,21 @@ extern "system" fn clear_dsv(
     count: u32,
     rects: *const Rect,
 ) {
+    if let Some(record) = crate::descriptor::dsv_record(handle) {
+        clear_dsv_as(this, record, flags, depth, stencil, count, rects);
+    }
+}
+
+/// [`clear_dsv`] of the view recorded in the slot at the call.
+fn clear_dsv_as(
+    this: This,
+    record: crate::descriptor::RtvRecord,
+    flags: u32,
+    depth: f32,
+    stencil: u8,
+    count: u32,
+    rects: *const Rect,
+) {
     let _zone = jaxe_tracy::zone_fine!("list: clear");
     use windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_FLAGS;
     // Neither depth nor stencil: nothing to clear, and D3D12 refuses a
@@ -2386,8 +2427,7 @@ extern "system" fn clear_dsv(
         guarded(Guard::ClearWithoutFlags);
         return;
     }
-    let (Some(list), Some(record)) = (host_list(this), crate::descriptor::dsv_record(handle))
-    else {
+    let Some(list) = host_list(this) else {
         return;
     };
     crate::cardzones::title(list, crate::cardzones::TITLE_CLEARS);
@@ -2720,6 +2760,15 @@ extern "system" fn reset_x(this: This, allocator: This, pipeline: This, _flags: 
 /// its range, and a root view bound inside it takes the block's bytes
 /// (`crate::draw::State::upload_block`).
 extern "system" fn allocate_upload(this: This, size: u32, alignment: u32) -> *mut u8 {
+    let at = upload_memory(this, size, alignment);
+    if !at.is_null() {
+        with_state(this, |_, s| s.upload_block(at as u64, u64::from(size)));
+    }
+    at
+}
+
+/// The memory of [`allocate_upload`], kept by the list; null on failure.
+fn upload_memory(this: This, size: u32, alignment: u32) -> *mut u8 {
     let _zone = jaxe_tracy::zone_fine!("list: allocate upload");
     // (both 32 bits wide: the upper halves of their registers are not the title's)
     let (size, align) = (u64::from(size), (alignment as usize).max(16));
@@ -2743,7 +2792,6 @@ extern "system" fn allocate_upload(this: This, size: u32, alignment: u32) -> *mu
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push(block);
-    with_state(this, |_, s| s.upload_block(at as u64, size));
     at
 }
 
@@ -2866,7 +2914,7 @@ mod state {
     /// use it. Diagnostics: the bind is counted, and with
     /// `JAXE_WRITERS=1` its binder noted, apart if the hooks are in and
     /// gave no size.
-    fn root_size(compute: bool, uav: bool, slot: u32, address: u64) -> u64 {
+    pub(super) fn root_size(compute: bool, uav: bool, slot: u32, address: u64) -> u64 {
         let size = crate::rootsize::bound(compute, uav, slot, address);
         #[cfg(feature = "diagnostics")]
         {
@@ -3545,3 +3593,5 @@ const fn list_table(newer: bool) -> [*const (); 160] {
 /// titles add.
 static LIST_FUNCTIONS: Table<160> = Table(list_table(false));
 static NEWER_LIST_FUNCTIONS: Table<160> = Table(list_table(true));
+
+pub mod noted;
