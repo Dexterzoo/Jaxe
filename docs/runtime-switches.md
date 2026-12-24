@@ -145,6 +145,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_DLSS_PATH` | [dlss.rs](../crates/jaxe-gpu/src/dlss.rs), [dlssfg.rs](../crates/jaxe-gpu/src/dlssfg.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DLSS_PRESET` | [dlss.rs](../crates/jaxe-gpu/src/dlss.rs) |
 | `JAXE_DOF` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_DOF_COMPOSITE` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs) |
 | `JAXE_DOF_DUMP` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs) |
 | `JAXE_DOF_TEST` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs) |
 | `JAXE_DRAW_FAST` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
@@ -349,6 +350,8 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_NATIVE_OUTPUT` | [settings.rs](../crates/jaxe-hle/src/settings.rs) |
 | `JAXE_NATIVE_SIZE` | [settings.rs](../crates/jaxe-hle/src/settings.rs) |
 | `JAXE_NOOP_TEX_DROP` | [barriers.rs](../crates/jaxe-gpu/src/barriers.rs) |
+| `JAXE_NOTED_LISTS` | [noted.rs](../crates/jaxe-gpu/src/list/noted.rs) |
+| `JAXE_NOTED_THREADS` | [noted.rs](../crates/jaxe-gpu/src/list/noted.rs) |
 | `JAXE_NOTE_BUFFERS` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_NO_ADVISOR` | [advisor.rs](../apps/jaxe/src/advisor.rs) |
 | `JAXE_NO_LIVE_QUADS` | [host.rs](../crates/jaxe-gpu/src/host.rs), [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [tinted_glass.rs](../crates/jaxe-shader/tests/tinted_glass.rs), [jaxe.ps1](../release/jaxe.ps1) |

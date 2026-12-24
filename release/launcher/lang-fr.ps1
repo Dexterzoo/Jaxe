@@ -33,7 +33,7 @@ nav.Tools|Outils
 nav.Changelog|Nouveaut\u00e9s
 btn.play|JOUER - F5
 btn.resetTab|R\u00e9initialiser
-btn.controls|? Commandes
+btn.controls|? Touches
 btn.switches|Variables
 footer.launchWith|LANCER AVEC
 footer.tweak|r\u00e9glage personnalis\u00e9
@@ -172,7 +172,7 @@ help.Compile|Les deux modes utilisent le m\u00eame cache de shaders. Smooth limi
 help.Theme|Les couleurs de ce launcher, du menu F10 et du panneau F1 du jeu.\nPurple : nuit n\u00e9on avec silhouettes de palmiers. Red : noir et rouge avec un l\u00e9ger tramage carbone. Midnight : bleu ardoise et cyan \u00e9lectrique avec une grille de micro-points. Santos : graphite et vert \u00e9meraude avec des silhouettes de l'horizon de Los Santos sur les c\u00f4t\u00e9s. Gold : obsidienne et or luxueux avec un motif dor\u00e9 discret. Synth : prune nocturne et rose n\u00e9on avec des lignes de grille r\u00e9tro. Slate : gris studio neutre et net avec des accents argent\u00e9s froids, sans motif. Red, Santos et Gold donnent aux menus du jeu l'aspect sombre (JAXE_THEME red) ; les autres gardent les couleurs du jeu. Le launcher change de couleur aussit\u00f4t, sans red\u00e9marrer.
 help.AutoHideHelp|Off (par d\u00e9faut) : garde la barre d'aide du bas visible sur les onglets de r\u00e9glages. On : la masque jusqu'\u00e0 ce que la souris survole directement une option.
 help.Language|La langue des textes du launcher lui-m\u00eame : onglets, titres, libell\u00e9s, aide et boutons. Elle change aussit\u00f4t, sans red\u00e9marrer. Les textes sans traduction restent en anglais.
-help.ModMenu|Menu de mods VISE et extension de scripts (tiers, MIT ; t\u00e9l\u00e9charg\u00e9 une fois). Insert l'ouvre. Inclut 3 mods Luau dans bin\\scripts (Autosave toutes les 5 min, succ\u00e8s EarnedIt, Nap Mod sur bancs/chaises ; Outils > Ouvrir les scripts VISE). Solo hors ligne uniquement.\nOff : pas charg\u00e9 du tout.
+help.ModMenu|Menu de mods VISE et extension de scripts (tiers, MIT ; t\u00e9l\u00e9charg\u00e9 une fois). Insert l'ouvre. Vos mods Luau vont dans bin\\scripts (Outils > Ouvrir les scripts VISE). Solo hors ligne uniquement.\nOff : pas charg\u00e9 du tout.
 help.Ultrawide|Rend en taille ultra-large avec le bon champ de vision et le bon HUD (les patchs de VI-Ultrawide, int\u00e9gr\u00e9s \u00e0 jaxe : rien \u00e0 t\u00e9l\u00e9charger).\nAuto conserve le format de cet \u00e9cran et limite la hauteur \u00e0 la r\u00e9solution choisie (seulement s'il est plus large que 16:9). Off : 16:9 avec bandes noires sur les c\u00f4t\u00e9s. Plus lourd que le 16:9 : \u00e0 associer \u00e0 FSR ou XeSS.\nPeut casser la carte de pause ; mettez Off si quelque chose semble anormal.
 help.D_texture_detail|Nettet\u00e9 des textures. Moins \u00e9conomise la m\u00e9moire vid\u00e9o.
 help.D_texture_streaming_quality|Vitesse et quantit\u00e9 de textures charg\u00e9es en continu. Plus exige plus de m\u00e9moire vid\u00e9o et de vitesse de disque.

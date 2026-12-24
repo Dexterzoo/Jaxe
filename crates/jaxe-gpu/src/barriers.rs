@@ -167,8 +167,8 @@ const LAYOUTS: [u32; 5] = [
 
 /// The most groups a title call has (its batch holds 256), and records of
 /// one kind (1,024).
-const MOST_GROUPS: u32 = 256;
-const MOST_RECORDS: u32 = 1024;
+pub(crate) const MOST_GROUPS: u32 = 256;
+pub(crate) const MOST_RECORDS: u32 = 1024;
 
 const GROUP_TEXTURE: u32 = 1;
 const GROUP_BUFFER: u32 = 2;
@@ -179,6 +179,15 @@ struct Group {
     kind: u32,
     count: u32,
     records: *const u8,
+}
+
+/// The words of one record of a group of `kind`, if its records are read.
+pub(crate) fn record_words(kind: u32) -> Option<usize> {
+    match kind {
+        GROUP_BUFFER => Some(size_of::<BufferRecord>() / 8),
+        GROUP_TEXTURE => Some(size_of::<TextureRecord>() / 8),
+        _ => None,
+    }
 }
 
 /// `D3D12_BUFFER_BARRIER`.

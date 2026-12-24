@@ -438,10 +438,10 @@ $Defaults = [ordered]@{
     LensBloom = 'Native'; LensPrecision = 'Default'; LensExposure = 'Default'
     ShadowDistance = 'Auto'; ShadowCascades = 'Auto'
     GameDir = ''; ProfileRules = 'Classic'; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
-    FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
+    FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'Off'; Window = 'Borderless'
     D_full_size_glass = 'Profile'; D_full_size_water = 'Profile'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
-    CrashReports = 'Ask'; Anisotropy = 'Game'; HdrPaperWhite = '200'; BackgroundFps = '15'; PauseFps = '60'; LoadingFps = '60'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; CheckUpdatesOnPlay = 'Off'; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; HeatHaze = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
+    CrashReports = 'Ask'; Anisotropy = 'Game'; HdrPaperWhite = '200'; BackgroundFps = '15'; PauseFps = '60'; LoadingFps = '60'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; CheckUpdatesOnPlay = 'Off'; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Red'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; AddProne = 'On'; AddSpotify = 'On'; AddHustling = 'Off'; AddGarage = 'Off'; AddEmotes = 'Off'; AddContractor = 'Off'; AddProtagonist = 'Off'; AddLeonida = 'Off'; AddPandaMart = 'Off'; AddViceNet = 'Off'; AddAutoUpdate = 'Off'; DepthOfField = 'Off'; SpeckleFilter = 'Off'; HeatHaze = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
     AmdNrFgMode = 'Off'; AmdNrDynamicMfg = 'Off'; AmdNrMfgTargetFps = 'Auto'; AmdNrFgPacing = 'Auto'
     AmdNrRayRegen = 'Off'; AmdNrRrPreRdna4 = 'Auto'; AmdNrRrPathTraced = 'Auto'; AmdNrRrSkinSmooth = 'Auto'; AmdNrRrStability = 'Auto'
@@ -813,7 +813,7 @@ function Get-ThemeHex($name) {
         Purple = @('#FFA846', '#3A1A5C'); Red = @('#ED1C24', '#161619'); Midnight = @('#38BDF8', '#131A24')
         Santos = @('#34D399', '#161B19'); Gold = @('#EAB308', '#121216'); Synth = @('#EC4899', '#180E26'); Slate = @('#CBD5E1', '#1C1D21')
     }
-    $v = if ($tbl.ContainsKey("$name")) { $tbl["$name"] } else { $tbl['Purple'] }
+    $v = if ($tbl.ContainsKey("$name")) { $tbl["$name"] } else { $tbl['Red'] }
     [pscustomobject]@{ Accent = $v[0]; Bg = $v[1] }
 }
 # Whether Windows has HDR on for an active display (DisplayConfig advanced colour, bit 1 = enabled).
@@ -1407,6 +1407,8 @@ function Get-CpuWorkerPlan($hw) {
         $flags.JAXE_SUBRENDER_WORKERS = 5
         $flags.JAXE_PRELOAD_THREADS = [int][Math]::Floor($t / 3)
         $flags.JAXE_APU_WORKERS = [int][Math]::Floor($t / 4)
+        # Measured on this model: its job threads no longer hold up command recording.
+        if ($hw.Cpu -match '\b9800X3D\b') { $flags.JAXE_TITLE_PRIO_CLAMP = 'normal' }
     } elseif ($hw.CpuVendor -eq 'GenuineIntel' -and $hw.Cpu -notmatch '\b(Ryzen|Xeon|Pentium|Celeron|Atom)\b') {
         $sku = Get-IntelModel $hw.Cpu
         if (!$sku -or $c.Fast -ne $sku.Fast -or $c.Cores -ne ($sku.Fast + $sku.Efficient + $sku.LP) -or
@@ -1863,6 +1865,9 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     # Native half multiply-add on current RX 7000 builds. Keep the RX 6000
     # mask intact. The engine checks native 16-bit support before lowering.
     if ($rdna -and $hw.Gen -eq 'RDNA3') { $e.JAXE_SHADER_OPT = $e.JAXE_SHADER_OPT -bor 0x1000000 }
+    # RX 9000: the card's own multiply for the console's legacy one (bit 256), 60 against 54 fps on an RX 9070 XT
+    # (2026-12-23). Not on other cards: there an infinity times zero could spread through the indirect light.
+    if ($rdna -and $hw.Gen -eq 'RDNA4') { $e.JAXE_SHADER_OPT = $e.JAXE_SHADER_OPT -bor 256 }
     # Extra still wins below. These passes affect only the screen probe shader.
     if (!$oldEngine) {
         $e.JAXE_PROBE_OPT = switch ([string]$s.ShaderOptimizer) {
@@ -1894,6 +1899,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     if ($s.Vignette -eq 'On') { $e.JAXE_VIGNETTE = 'on' }
     # Depth of field: off by default (JAXE_DOF=on keeps the title's): a few programs translate again once.
     if ($s.DepthOfField -eq 'On') { $e.JAXE_DOF = 'on' }
+    if ($s.SpeckleFilter -eq 'On') { $e.JAXE_MOTION_DENOISE = '1' }
     # Heat haze (ported from VODKA, skuza, GPL-3.0): off by default (fps); Off takes the game's own no-haze path (JAXE_HEAT_HAZE=0).
     if ($s.HeatHaze -eq 'Off') { $e.JAXE_HEAT_HAZE = '0' }
     # Dynamic weather & season fix (VODKA / sov87/larp-weather-fix, GPL-3.0-or-later): on by default; Off sets 0.
@@ -2451,6 +2457,24 @@ function Remove-OldMods {
     foreach ($old in (Join-Path $Bin 'menyooStuff'), (Join-Path $Root 'menyoo'), (Join-Path $Bin 'scripts\SprintEverywhere.luau'), (Join-Path $Root 'vise-scripts\SprintEverywhere.luau')) {
         if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
     }
+    Remove-BundledScripts
+}
+# The VISE scripts older releases shipped in vise-scripts\ (Autosave, EarnedIt, Nap Mod) are no longer part of Jaxe. A
+# copy in bin\scripts goes only while it is still the shipped file: what the player changed or added stays.
+function Remove-BundledScripts {
+    $from = Join-Path $Root 'vise-scripts'
+    if (!(Test-Path -LiteralPath $from -PathType Container)) { return }
+    foreach ($f in @(Get-ChildItem -LiteralPath $from -Recurse -File -ErrorAction SilentlyContinue)) {
+        $rel = $f.FullName.Substring($from.Length).TrimStart('\')
+        if ($rel -notmatch '^(autosave\.luau|hotel_dialog\.luau|earnedit\.luau|earnedit_(icons|sounds)\\.+|lib\\earnedit_\w+\.luau)$') { continue }
+        $copy = Join-Path $Bin "scripts\$rel"
+        if ((Test-Path -LiteralPath $copy) -and (Get-Sha256 $copy) -eq (Get-Sha256 $f.FullName)) {
+            Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
+            # Still in use: the shipped file stays too, so the next start finds both again.
+            if (Test-Path -LiteralPath $copy) { continue }
+        }
+        Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # VISE (MIT; github.com/letilav0/VISE): the mod menu (Insert) and a script extender for Luau mods. Fetched once
@@ -2908,19 +2932,14 @@ function Set-Vise($on) {
         # Not its sample trainer (F4-F11 and Page Up/Down quick actions: F10 teleported to the waypoint) or the reminder (a log line a second).
         & robocopy (Join-Path $ViseDir 'scripts') (Join-Path $Bin 'scripts') /E /XD examples /XF vise_trainer.luau reminder.luau /XC /XN /XO /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
         foreach ($old in 'vise_trainer.luau', 'reminder.luau') { Remove-Item -LiteralPath (Join-Path $Bin "scripts\$old") -Force -ErrorAction SilentlyContinue }
-        # Bundled community Luau mods (vise-scripts\): copied without overwriting player edits.
-        $bundled = Join-Path $Root 'vise-scripts'
-        if (Test-Path -LiteralPath $bundled) {
-            & robocopy $bundled (Join-Path $Bin 'scripts') /E /XC /XN /XO /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
-        }
-        # Ensure EarnedIt's overlay and Luau script watcher are enabled unless the player set them explicitly. A vise.ini
+        # Ensure VISE's overlay and Luau script watcher are enabled unless the player set them explicitly. A vise.ini
         # that cannot be read or written (held by an antivirus tool, say) is left as it is: it must not end the Play click.
         $viseIni = Join-Path $Bin 'vise.ini'
         if (Test-Path -LiteralPath $viseIni) {
             try {
                 $iniText = [IO.File]::ReadAllText($viseIni)
                 $changedIni = $false
-                foreach ($pair in @(@('enable_overlay', 'true'), @('enable_luau_watch', 'true'))) {
+                foreach ($pair in @(@('enable_overlay', 'true'), @('enable_luau_watch', 'true'), @('max_scripts', '64'))) {
                     $k = $pair[0]; $val = $pair[1]
                     if ($iniText -notmatch "(?m)^[ \t]*$k[ \t]*=") {
                         if ($iniText -match '(?m)^\[vise\][ \t]*\r?$') {
@@ -3198,6 +3217,8 @@ function Update-Kerosene {
     } catch {}
     Show-Msg (((TL 'pkg.menuReady' 'Kerosene {0} is installed and checked.') -f $KeroseneTag) + $newer) | Out-Null
 }
+
+. "$PSScriptRoot\launcher\mod-catalog.ps1"
 
 # DirectX 12 Agility SDK runtime (Microsoft, redistributable) in bin\D3D12. jaxe.exe names the one version it runs with
 # (its D3D12SDKVersion export): another D3D12Core.dll there gives no device at all, so the files are kept at exactly
@@ -4451,7 +4472,7 @@ function Install-Radio($RadioUrl, $RadioSha, $Bin) {
 $BenchPreset = [ordered]@{
     Profile = 'High end'; Console = 'Series X'; Resolution = '1080p'; Upscaler = 'FSR'; UpscaleQuality = 'Native'; FsrVersion = '4.1 (FSR 4)'; Taa = 'Default'
     FrameRate = '60'; FrameGen = 'Off'; AntiLag = 'Off'; Hdr = 'Off'; Ultrawide = 'Off'; Window = 'Borderless'; RayTracing = 'Profile'
-    MemoryManagement = 'Auto'; StreamBudget = 'Auto'; Vignette = 'Off'; DepthOfField = 'Off'; HeatHaze = 'Off'; ModMenu = 'Off'; Kerosene = 'Off'; Multiplayer = 'Off'; Overlay = 'Off'
+    MemoryManagement = 'Auto'; StreamBudget = 'Auto'; Vignette = 'Off'; DepthOfField = 'Off'; SpeckleFilter = 'Off'; HeatHaze = 'Off'; ModMenu = 'Off'; Kerosene = 'Off'; Multiplayer = 'Off'; Overlay = 'Off'
     D_full_size_glass = 'Profile'; D_full_size_water = 'Profile'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'
     D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'
@@ -4802,7 +4823,7 @@ function Get-RecipeId($settings, $hw, $engineHash) {
     # to the same session inputs without copying private values into JSON.
     $inputs = @('launch-v1',$TitleId,$game.FullName,$game.Length,$game.LastWriteTimeUtc.Ticks,
         $DataRoot,$Cache,$hw.Gpu,$engineHash,$settings.Extra,$settings.Mods,$settings.Multiplayer,
-        $settings.ModMenu,$settings.Kerosene,$settings.Engine) -join [char]0
+        $settings.ModMenu,$settings.Kerosene,$settings.Engine,$(foreach ($k in $ModCatalog.Keys) { $settings[$k] })) -join [char]0
     $sha = [Security.Cryptography.SHA256]::Create()
     try { [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($inputs))).Replace('-','') }
     finally { $sha.Dispose() }
@@ -4810,7 +4831,7 @@ function Get-RecipeId($settings, $hw, $engineHash) {
 
 function Get-RecipeKeys($settings) {
     foreach ($k in $choices.Keys) {
-        if ($k -match '^(?:D_\w+|Console|Resolution|Upscaler|UpscaleQuality|Taa|FrameRate|FrameGen|AntiLag|Profile|ProfileRules|Window|CameraFov|DrawDistance|CrowdDensity|Anisotropy|Hdr|HdrPaperWhite|VSync|Ultrawide|FsrVersion|RayTracing|StreamBudget|Compile|CompileThreads|MemoryManagement|ShaderOptimizer|WaveWidth|Intro|FsrFgPacing|Vignette|DepthOfField|HeatHaze|LensEffects|WeatherFix|RainFix|Ultimate|TrafficDensity|BackgroundFps|PauseFps|LoadingFps|Controls|CrashFix|DirectObjects|FirstPerson|Fw\w+|MeshGuard|Overlay|OverlayCorner|Prompts|SmoothOnce|UploadMode)$' -and
+        if ($k -match '^(?:D_\w+|Console|Resolution|Upscaler|UpscaleQuality|Taa|FrameRate|FrameGen|AntiLag|Profile|ProfileRules|Window|CameraFov|DrawDistance|CrowdDensity|Anisotropy|Hdr|HdrPaperWhite|VSync|Ultrawide|FsrVersion|RayTracing|StreamBudget|Compile|CompileThreads|MemoryManagement|ShaderOptimizer|WaveWidth|Intro|FsrFgPacing|Vignette|DepthOfField|SpeckleFilter|HeatHaze|LensEffects|WeatherFix|RainFix|Ultimate|TrafficDensity|BackgroundFps|PauseFps|LoadingFps|Controls|CrashFix|DirectObjects|FirstPerson|Fw\w+|MeshGuard|Overlay|OverlayCorner|Prompts|SmoothOnce|UploadMode)$' -and
             $settings.Contains($k) -and $settings[$k] -in $choices[$k]) { $k }
     }
 }
@@ -4980,6 +5001,7 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     $keroInstalled = $keroOn -and (Set-Kerosene $true)
     if ($keroOn -and !$keroInstalled) { Show-Msg 'Kerosene could not be installed or activated. Close the game and retry Tools > Update Kerosene.' | Out-Null }
     if (-not $keroOn) { [void](Set-Kerosene $false) }
+    if ((Set-Addons $s $viseDeployed) -eq $false -or $script:closing) { return }
     if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with. The game may not start. Check your connection and folder permissions, then retry Tools > Update DirectX." 'OK' 'Warning' | Out-Null }
     if (-not $TuneInput) { Initialize-Cache }
     # Sync-FromGame reads the window, which would replace the current Tune step with the player's picks.
@@ -7521,7 +7543,7 @@ $i18n['English'] = @{
     'shadow.both' = 'PS5 Pro with Medium sun shadows and Low RT sun shadows.'
     'shadow.moving' = 'Test with RT moving shadows off. Moving objects may lose shadows.'
     'nav.Play' = 'Play'; 'nav.Fixes' = 'Fixes'; 'nav.Graphics' = 'Graphics'; 'nav.Detail' = 'Detail'; 'nav.Neural' = 'Neural Rendering'; 'nav.Frame warp' = 'Frame warp'; 'nav.Frame generation' = 'Frame generation'; 'nav.Controls' = 'Controls'; 'nav.Mods' = 'Mods'; 'nav.System' = 'System'; 'nav.Tools' = 'Tools'; 'nav.Changelog' = 'Changelog'
-    'btn.play' = 'PLAY - F5'; 'btn.resetTab' = 'Reset tab'; 'btn.controls' = '? Controls'; 'btn.switches' = 'Switches'
+    'btn.play' = 'PLAY - F5'; 'btn.resetTab' = 'Reset tab'; 'btn.controls' = '? Keybinds'; 'btn.switches' = 'Switches'
     'footer.launchWith' = 'LAUNCH WITH'; 'footer.tweak' = 'custom tweak'; 'footer.tweaks' = 'custom tweaks'
     'search.placeholder' = 'Search settings, tools and fixes...'
     'slot.Load' = 'Load'; 'slot.Save' = 'Save'; 'slot.word' = 'Slot'
@@ -7647,6 +7669,7 @@ $help = @{
     ShaderOptimizer = "On every GPU, Auto and Combined apply PLACE followed by Split Joins to the screen probe lighting shader. Original disables both passes."
     WaveWidth      = "Advanced. How many lanes each shader wave uses on your card (Radeon runs 32 or 64, NVIDIA and Intel only 32).`nAuto: the widest your card runs (64 on Radeon), what every build has used so far. 32: shaders translated for 32-lane waves; on some Radeon cards and drivers this changes speed or fixes shader glitches (flicker, blocky reflections), on others it is slower.`nWARNING: changing this rebuilds every shader once (the first start after it takes as long as a fresh install), and again when you change it back. Leave it on Auto unless you are testing a shader problem."
     Multiplayer    = "FasterMP online multiplayer (formerly sixm; jaxe's own build with story-mode traffic, people and police shared; GPL-3.0; downloaded from the jaxe release). On: in free roam its server browser opens by itself, or press F7 (controller: RB + d-pad up). Up/Down choose, Enter joins, R refreshes. F8 opens its console (it also toggles the car camera's auto-center). Story missions are off while it is on (console: story on). The mod menu (VISE) is not loaded while it is on (the two together crash at start).`nTools > Update Multiplayer gets its newest version. Turn on Mods (mods folder) on the Mods page. Off: not loaded."
+    SpeckleFilter  = "Smooths dots under moving vehicles and in shade. Off by default. On costs about 2 fps on an RX 9070 XT, and small details can look a little softer."
     DepthOfField   = "The game's depth of field (the background or foreground blurred around what is in focus, in aiming, cutscenes and the phone camera). Off by default: everything sharp. Changing it rebuilds a few shaders once (seconds)."
     HeatHaze       = "The shimmer over hot roads and engines (heat haze). On by default, as the game has it. Off takes the game's own no-haze path: the picture and the sky stay as they were, without the wobble. Changing it rebuilds a few shaders once (seconds). Ported from VODKA (skuza)."
     Window         = "Fullscreen uses Borderless.`nWindowed opens a framed window. Alt+Enter switches between windowed and full screen.`nIf a 240 Hz or faster monitor loses signal, try Borderless (No Signal fix). It makes the window one pixel shorter and the taskbar may stay visible."
@@ -7659,8 +7682,19 @@ $help = @{
     ShowUltraPill  = "Off (default): keeps Graphics > Console profile to Profile, Series X, and Series S. On: adds a purely visual ★ Ultra PC pill to Console profile (runs the game's native Series X mode under the hood)."
     Language       = "The language of the launcher's own text: tabs, titles, labels, help and buttons. It changes at once, without restarting. Texts that have no translation yet stay in English."
     UiScale        = "Scales the entire launcher UI (fonts, row heights, sidebar, cards, and buttons) for 1080p, 1440p, or 4K displays. Auto scales smoothly with window width."
-    ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). Insert opens it. Includes 3 bundled Luau mods in bin\scripts (Autosave every 5 min, EarnedIt achievements, Nap Mod on benches/chairs; Tools > Open VISE Scripts Folder). Offline single player only.`nOff: not loaded at all."
+    ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). Insert opens it. Your own Luau mods go in bin\scripts (Tools > Open VISE Scripts Folder). Offline single player only.`nOff: not loaded at all."
     Kerosene       = "Kerosene mod menu (third-party, MIT; downloaded once). F12 opens it; on a pad it is navigated once open (no pad combo opens it). Its quick actions have no key unless you pick one in its own settings. Needs Mods > Mods On; stays off while Multiplayer is on."
+    AddProne       = "Lie down, crawl and shoot while lying down (Prone Firing by StuartVoid, from Zyder's and worldsmithh's work, GPL-3.0). F3, or hold A and press the left stick. Works without VISE. On by default and preinstalled. Off while Multiplayer is on. Third-party."
+    AddSpotify     = "Your Spotify on the car radio, in place of the WKTT station (Spotify Radio Bridge by Geovannisz, GPL-3.0). Needs the Spotify desktop app, signed in and playing on This computer; without the app it stays out. Ctrl+Shift+O opens its panel. The radio wheel still says WKTT: no game files are changed. Works without VISE. On by default and preinstalled. Off while Multiplayer is on. Third-party."
+    AddHustling    = "A street dealing career run from a phone app (Vice Hustling by sylvester, CC BY-NC 4.0). NEEDS Mod menu (VISE) ON. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (1 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
+    AddGarage      = "Four parking lots to buy for your cars, marinas for your boats and pictures in the delivery app (ViceGarage suite, MIT). NEEDS Mod menu (VISE) ON. WARNING: if the game saves without this mod, the cars and boats you keep in its lots and marinas are gone for good. Move them out before you turn it off, or turn on Multiplayer. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (4 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
+    AddEmotes      = "An emote wheel with over 150 dances and group emotes (VI Emotes by skicarver522, MIT). NEEDS Mod menu (VISE) ON. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (594 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
+    AddContractor  = "Hit contracts, disguises and stealth from a phone app (The Contractor by ZazaTsar, GPL-3.0, beta). NEEDS Mod menu (VISE) ON. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (4 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
+    AddProtagonist = "Play as a side character in place of either lead; F5 opens its menu (Protagonist Swap by Sweet-Victory, GPL-3.0). Works without VISE: Mods (mods folder), on by default, loads it. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (798 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
+    AddLeonida     = "A stock and crypto market on the phone (Leonida Exchange by Geovannisz, MIT). Its save repair helper is not installed. NEEDS Mod menu (VISE) ON. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (43 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
+    AddPandaMart   = "Buy houses, vehicles, pets, guards and furniture from a phone shop (PandaMart by Leering). Works without VISE: Mods (mods folder), on by default, loads it. Its phone icon needs Mod menu (VISE) on; without it, press Y on the phone home screen. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (291 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
+    AddViceNet     = "Talk to people in the city and they answer (ViceNet by trevaun23, MIT). Needs an AI provider key or a local AI model, set up at http://localhost:8080 while the game runs. With an online provider, what you say and type is sent to that provider. NEEDS Mod menu (VISE) ON. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (14 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
+    AddAutoUpdate  = "On: Play checks GitHub at most every 6 hours for newer releases of the community mods you have turned on, and installs them. Off: they change only when you press Update."
     Ultrawide      = "Renders at an ultrawide size with the right field of view and HUD (VI-Ultrawide's patches, built into jaxe: nothing to download).`nAuto uses this monitor's aspect ratio and caps its height at the selected resolution (only if wider than 16:9). Off: 16:9 with black bars at the sides. Heavier than 16:9: pair with FSR or XeSS.`nCan break the pause map; turn Off if something looks wrong."
     D_texture_detail = "Texture sharpness. Lower settings save video memory."
     D_texture_streaming_quality = "How fast and how much the game streams textures in. Higher needs more video memory and disk speed."
@@ -8621,7 +8655,7 @@ function New-UiBrush([string]$hex, [int]$alpha = 255) {
     $b.Freeze(); $b
 }
 function Set-UiTheme([string]$name) {
-    if (-not $script:uiThemes.Contains($name)) { $name = 'Purple' }
+    if (-not $script:uiThemes.Contains($name)) { $name = 'Red' }
     $p = $script:uiThemes[$name]; $r = $script:uiApp.Resources
     $roles = 'Bg', 'Side', 'Surface', 'Surface2', 'Surface3', 'Line', 'Line2', 'Text', 'Muted', 'Faint', 'Accent', 'Accent2', 'AccentFg'
     for ($i = 0; $i -lt $roles.Count; $i++) { $r[$roles[$i] + 'Brush'] = [Windows.Media.Brush](New-UiBrush $p[$i]) }
@@ -8640,7 +8674,7 @@ function Set-UiTheme([string]$name) {
     $r['BadBrush'] = [Windows.Media.Brush](New-UiBrush '#E5646A'); $r['BadSoftBrush'] = [Windows.Media.Brush](New-UiBrush '#E5646A' 0x1F)
     $script:CurTheme = $name
 }
-Set-UiTheme $(if ($s.Theme -in $script:uiThemes.Keys) { [string]$s.Theme } else { 'Purple' })
+Set-UiTheme $(if ($s.Theme -in $script:uiThemes.Keys) { [string]$s.Theme } else { 'Red' })
 
 # ---- small builders ----
 # A colour role (DynamicResource) on any element's property: Res $el 'Foreground' 'MutedBrush'.
@@ -9197,7 +9231,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_PRIORITY_BOOST', 'keep', 'Testing: keeps Windows'' thread priority boost on (the game turns it off at start). Aimed at fewer short hitches.')
         ,@('JAXE_D3D12_BACKGROUND', '0', 'Testing: stops the driver re-optimizing shaders in the background during play. Aimed at fewer hitches; shaders may run a little less optimized.')
         ,@('JAXE_COLD_SKIP', '0', 'Turns off skipping memory checks for data that has not changed (on by default; off is slower). Only to test a problem.')
-        ,@('JAXE_MOTION_DENOISE', '0', 'On by default. Filters dots in motion and in shade. Set motion for the previous filter, spatial for shade alone or 0 to disable if details look soft or GPU time increases.')
+        ,@('JAXE_MOTION_DENOISE', '1', 'Off by default (Speckle filter in Settings). Filters dots in motion and in shade. Set 1 for both, motion for the previous filter, spatial for shade alone.')
         ,@('JAXE_FOG_FIX', '0', 'On by default. Reduces light trails in fog and keeps fog tile coordinates as integers on AMD. Set 0 to disable, history for trails only or coords for AMD tile coordinates only.')
         ,@('JAXE_RADEON_LIGHTING', '0', 'Off by default. Set 1 to enable or 0 to disable. Requires bundled shaders. The RX 9070 XT test used about 1.3 GB more VRAM.')
         ,@('JAXE_LIGHTING_MONITOR', '0', 'AMD test: disable automatic bright and dark flicker sampling in the play log.')
@@ -9445,7 +9479,7 @@ $uiWinXaml = @'
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <Button x:Name="VersionsBtn" Style="{StaticResource BtnGhost}" HorizontalContentAlignment="Left" Padding="0,3" MinHeight="36">
+            <Button x:Name="VersionsBtn" Style="{StaticResource BtnGhost}" HorizontalContentAlignment="Left" Padding="10,6" Margin="-10,0,6,0" MinHeight="36">
               <StackPanel>
                 <StackPanel Orientation="Horizontal">
                   <TextBlock x:Name="VerLabel" Text="Version" FontSize="11.5" Foreground="{DynamicResource FaintBrush}"/>
@@ -9457,7 +9491,7 @@ $uiWinXaml = @'
             <Button x:Name="UpdBtn" Grid.Column="1" Style="{StaticResource BtnGhost}" MinHeight="32" Padding="9,0" VerticalAlignment="Center">
               <TextBlock Text="&#xE895;" FontFamily="{StaticResource Icons}" FontSize="13"/>
             </Button>
-            <Button x:Name="FluxerBtn" Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource BtnGhost}" HorizontalContentAlignment="Left" Padding="0,3" MinHeight="32" Margin="0,6,0,0">
+            <Button x:Name="FluxerBtn" Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource BtnGhost}" HorizontalContentAlignment="Left" Padding="10,6" MinHeight="32" Margin="-10,6,0,0">
               <StackPanel Orientation="Horizontal">
                 <TextBlock Text="&#xE8BD;" FontFamily="{StaticResource Icons}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}"/>
                 <TextBlock x:Name="FluxerText" Text="Fluxer server" FontSize="12.5" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
@@ -9888,6 +9922,11 @@ function Invoke-RowChanged([string]$key) {
     if ($script:searchActive -and $key -in 'LensEffects','Engine','Vignette','AmdNrQuickNr','AmdNrQuickPreset','AmdNrEnabled') {
         Update-LensEffectsView
         Update-GlobalSearch $uiSearchText.Text
+    }
+    # A community mod turned on for the first time is fetched now, after this click has ended.
+    if ($ModCatalog.Contains($key) -and $s[$key] -eq 'On' -and !$script:compiling) {
+        if (!(Get-AddonVersion $key)) { [void]$script:uiApp.Dispatcher.BeginInvoke([Action[string]]{ param($k) Update-Addon $k }, $key) }
+        elseif ($why = Get-AddonBlock $key $s ($s.ModMenu -eq 'On')) { Show-Toast "$($ModCatalog[$key].Name) stays out of the game for now: $why." }
     }
     if ($key -eq 'AmdNrOtterRR' -and $s.AmdNrOtterRR -eq 'On' -and !$script:compiling) {
         if (-not (Test-OtterRR)) {
@@ -10780,6 +10819,7 @@ $sec = New-UiSection $pDe 'Camera and picture'
 Add-Choice $sec 'Motion blur' 'D_motion_blur' @('Profile', 'off', 'on')
 Add-Choice $sec 'Vignette' 'Vignette' @('Off', 'On')
 Add-Choice $sec 'Depth of field' 'DepthOfField' @('Off', 'On')
+Add-Choice $sec 'Speckle filter' 'SpeckleFilter' @('Off', 'On')
 Add-Choice $sec 'Heat haze' 'HeatHaze' @('On', 'Off')
 Add-Slider $sec 'Sharpening' 'D_upscaler_sharpening' (@('Profile') + $LinkedSharpening)
 Add-Slider $sec 'Exposure (brightness)' 'D_exposure' @('Profile', '-1.0', '-0.75', '-0.5', '-0.25', '0.0', '+0.25', '+0.5', '+0.75', '+1.0')
@@ -11163,6 +11203,18 @@ Add-Choice $sec 'Multiplayer (FasterMP, F7)' 'Multiplayer' @('Off', 'On')
 Add-Choice $sec 'Mods (mods folder)' 'Mods' @('Off', 'On')
 Add-Choice $sec 'Ultimate edition' 'Ultimate' @('Off', 'On')
 Add-Choice $sec 'Repair own OptiScaler (XeSS)' 'FixOwnOpti' @('On', 'Off')
+$sec = New-UiSection $pMo 'Community mods'
+Add-Choice $sec 'Prone Firing (F3)' 'AddProne' @('Off', 'On')
+Add-Choice $sec 'Spotify Radio' 'AddSpotify' @('Off', 'On')
+Add-Choice $sec 'VI Emotes (needs VISE)' 'AddEmotes' @('Off', 'On')
+Add-Choice $sec 'The Contractor (needs VISE)' 'AddContractor' @('Off', 'On')
+Add-Choice $sec 'Protagonist Swap (F5)' 'AddProtagonist' @('Off', 'On')
+Add-Choice $sec 'Leonida Exchange (needs VISE)' 'AddLeonida' @('Off', 'On')
+Add-Choice $sec 'PandaMart' 'AddPandaMart' @('Off', 'On')
+Add-Choice $sec 'Vice Hustling (needs VISE)' 'AddHustling' @('Off', 'On')
+Add-Choice $sec 'ViceGarage (needs VISE)' 'AddGarage' @('Off', 'On')
+Add-Choice $sec 'ViceNet (needs VISE)' 'AddViceNet' @('Off', 'On')
+Add-Choice $sec 'Update community mods by themselves' 'AddAutoUpdate' @('Off', 'On')
 
 $pSy = New-UiPage 'System' 'Window, overlay, shaders and advanced switches.' 'E713' $true
 $sec = New-UiSection $pSy 'Launcher'
@@ -11220,12 +11272,17 @@ foreach ($rp in $pGr, $pDe, $pNr, $pSy) {
     $rb.Add_Click({ Reset-Tab (Get-PageByKey ([string]$this.Tag)) })
     [void]$rp.Acts.Children.Add($rb)
 }
-$ctlBtn = New-Btn 'Controls' 'Btn' 'E765'; $ctlBtn.Margin = '0,0,8,0'
+$ctlBtn = New-Btn 'Keybinds' 'Btn' 'E765'; $ctlBtn.Margin = '0,0,8,0'
 Reg-T $ctlBtn.Label 'btn.controls' $null '' 'Text' { param($v) ($v -replace '^\?\s*', '') }
 $ctlBtn.Add_Click({ Show-ControlsGuide })
 $swBtn = New-Btn 'Switches' 'Btn' 'E8FD'; $swBtn.Margin = '0,0,8,0'; Reg-T $swBtn.Label 'btn.switches'
 $swBtn.Add_Click({ Show-SwitchesGuide })
 $pSy.Acts.Children.Insert(0, $ctlBtn); $pSy.Acts.Children.Insert(1, $swBtn)
+# The same ? Keybinds guide from the Controls page, where players look for the keys.
+$ctBtn = New-Btn 'Keybinds' 'Btn' 'E765'; $ctBtn.Margin = '0,0,8,0'
+Reg-T $ctBtn.Label 'btn.controls' $null '' 'Text' { param($v) ($v -replace '^\?\s*', '') }
+$ctBtn.Add_Click({ Show-ControlsGuide })
+$pCt.Acts.Children.Insert(0, $ctBtn)
 
 
 # =============================== Tools ===============================

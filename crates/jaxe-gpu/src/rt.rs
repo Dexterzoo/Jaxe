@@ -5017,7 +5017,8 @@ fn say_summary(when: &str) {
         .into_iter()
         .map(c)
         .sum::<u64>();
-    let [held, mapped, spans_refused, maps, unmaps] = crate::sparse::totals(Class::Structures);
+    let ([reserved, held, mapped, spans_refused, maps, unmaps], sends) =
+        crate::sparse::totals(Class::Structures);
     tracing::info!(
         calls = c(C_CALL_BUILDS),
         builds = c(C_BUILDS),
@@ -5033,8 +5034,10 @@ fn say_summary(when: &str) {
         scratch_short = c(C_SCRATCH_SHORT),
         no_memory = c(C_NO_MEMORY),
         tiles = format_args!(
-            "{} MB held, {mapped} chunks mapped, {maps} maps, {unmaps} unmaps, {spans_refused} spans refused",
-            held >> 20
+            "{} MB held of {} MB, {mapped} chunks mapped, {maps} maps, {unmaps} unmaps, {spans_refused} spans \
+             refused; submissions that mapped or unmapped anything {sends}",
+            held >> 20,
+            reserved >> 20
         ),
         "host ray tracing, {when}"
     );

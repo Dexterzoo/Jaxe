@@ -33,7 +33,7 @@ nav.Tools|Tools
 nav.Changelog|\u00c4nderungen
 btn.play|SPIELEN - F5
 btn.resetTab|Tab zur\u00fccksetzen
-btn.controls|? Steuerung
+btn.controls|? Tastenbelegung
 btn.switches|Schalter
 footer.launchWith|STARTEN MIT
 footer.tweak|eigene Anpassung
@@ -187,7 +187,7 @@ help.Compile|Beide Modi nutzen denselben Shader-Cache. Smooth begrenzt die Warte
 help.Theme|Die Farben dieses Launchers sowie des F10-Men\u00fcs und F1-Panels im Spiel.\nPurple: Neonnacht mit Palmensilhouetten. Red: Schwarz und Rot mit schwachem Carbon-Geflecht. Midnight: Schiefer-Marineblau und elektrisches Cyan mit Mikropunkt-Raster. Santos: Graphit und Smaragdgr\u00fcn mit Los-Santos-Skyline-Silhouetten an den Seiten. Gold: Obsidian und edles Gold mit schwachem Goldmuster. Synth: Mitternachtspflaume und Neonrosa mit Retro-Gitterlinien. Slate: sauberes neutrales Studiograu mit k\u00fchlen Silberakzenten, ohne Muster. Red, Santos und Gold geben den Spielmen\u00fcs den dunklen Look (JAXE_THEME red); die anderen behalten die Farben des Spiels. Der Launcher wechselt die Farbe sofort, ohne Neustart.
 help.AutoHideHelp|Off (Standard): Die untere Hilfeleiste bleibt auf den Einstellungs-Tabs sichtbar. On: Sie bleibt ausgeblendet, bis die Maus direkt \u00fcber einer Einstellung steht.
 help.Language|Die Sprache der Launcher-Texte: Tabs, Titel, Beschriftungen, Hilfe und Buttons. Sie wechselt sofort, ohne Neustart. Texte ohne \u00dcbersetzung bleiben auf Englisch.
-help.ModMenu|VISE-Mod-Men\u00fc und Script-Extender (von Dritten, MIT; wird einmal geladen). Insert \u00f6ffnet es. Enth\u00e4lt 3 mitgelieferte Luau-Mods in bin\\scripts (Autosave alle 5 Min., EarnedIt-Erfolge, Nap Mod auf B\u00e4nken/St\u00fchlen; Tools > VISE-Skripte \u00f6ffnen). Nur Offline-Einzelspieler.\nOff: wird gar nicht geladen.
+help.ModMenu|VISE-Mod-Men\u00fc und Script-Extender (von Dritten, MIT; wird einmal geladen). Insert \u00f6ffnet es. Eigene Luau-Mods kommen in bin\\scripts (Tools > VISE-Skripte \u00f6ffnen). Nur Offline-Einzelspieler.\nOff: wird gar nicht geladen.
 help.Ultrawide|Rendert in Ultrawide-Gr\u00f6\u00dfe mit passendem Sichtfeld und HUD (eine kostenlose Community-Mod, wird einmal vom Autor geladen).\nAuto: die eigene Gr\u00f6\u00dfe dieses Monitors (nur wenn breiter als 16:9). Off: 16:9 mit schwarzen Balken an den Seiten. Schwerer als 16:9: mit FSR oder XeSS kombinieren.\nKann die Pausenkarte kaputt machen; bei Auff\u00e4lligkeiten auf Off stellen.
 help.D_texture_detail|Textursch\u00e4rfe. Niedriger spart Videospeicher.
 help.D_texture_streaming_quality|Wie schnell und wie viel das Spiel Texturen nachl\u00e4dt. H\u00f6her braucht mehr Videospeicher und Festplattentempo.

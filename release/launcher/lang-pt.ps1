@@ -33,7 +33,7 @@ nav.Tools|Ferramentas
 nav.Changelog|Novidades
 btn.play|JOGAR - F5
 btn.resetTab|Redefinir
-btn.controls|? Controles
+btn.controls|? Mapeamento de teclas
 btn.switches|Vari\u00e1veis
 footer.launchWith|INICIAR COM
 footer.tweak|ajuste personalizado
@@ -172,7 +172,7 @@ help.Compile|Os dois modos usam o mesmo cache de shaders. Smooth limita a espera
 help.Theme|As cores deste launcher e do menu F10 e do painel F1 do jogo.\nPurple: noite neon com silhuetas de palmeiras. Red: preto e vermelho com uma trama de carbono discreta. Midnight: azul-ard\u00f3sia e ciano el\u00e9trico com grade de micropontos. Santos: grafite e verde-esmeralda com silhuetas do horizonte de Los Santos nas laterais. Gold: obsidiana e dourado de luxo com padr\u00e3o dourado discreto. Synth: ameixa da meia-noite e rosa neon com linhas de grade retr\u00f4. Slate: cinza de est\u00fadio neutro e limpo com detalhes prateados frios, sem padr\u00e3o. Red, Santos e Gold d\u00e3o aos menus do jogo o visual escuro (JAXE_THEME red); os demais mant\u00eam as cores do jogo. O launcher muda de cor na hora, sem reiniciar.
 help.AutoHideHelp|Off (padr\u00e3o): mant\u00e9m a barra de ajuda inferior vis\u00edvel nas abas de ajustes. On: oculta a barra at\u00e9 o mouse passar diretamente sobre uma op\u00e7\u00e3o.
 help.Language|O idioma dos textos do pr\u00f3prio launcher: abas, t\u00edtulos, r\u00f3tulos, ajuda e bot\u00f5es. Muda na hora, sem reiniciar. Textos ainda sem tradu\u00e7\u00e3o continuam em ingl\u00eas.
-help.ModMenu|Menu de mods VISE e extensor de scripts (de terceiros, MIT; baixado uma vez). Insert abre. Inclui 3 mods Luau em bin\\scripts (Autosave a cada 5 min, conquistas EarnedIt, Nap Mod em bancos/cadeiras; Ferramentas > Abrir scripts VISE). S\u00f3 single player offline.\nOff: n\u00e3o carrega de jeito nenhum.
+help.ModMenu|Menu de mods VISE e extensor de scripts (de terceiros, MIT; baixado uma vez). Insert abre. Seus mods Luau v\u00e3o em bin\\scripts (Ferramentas > Abrir scripts VISE). S\u00f3 single player offline.\nOff: n\u00e3o carrega de jeito nenhum.
 help.Ultrawide|Renderiza em tamanho ultrawide com o campo de vis\u00e3o e a HUD corretos (um mod gratuito da comunidade, baixado uma vez do autor).\nAuto: o tamanho deste monitor (s\u00f3 se for mais largo que 16:9). Off: 16:9 com barras pretas nas laterais. Mais pesado que 16:9: combine com FSR ou XeSS.\nPode quebrar o mapa de pausa; deixe em Off se algo parecer errado.
 help.D_texture_detail|Nitidez das texturas. Menos economiza mem\u00f3ria de v\u00eddeo.
 help.D_texture_streaming_quality|Com que rapidez e quantidade o jogo carrega texturas. Mais exige mais mem\u00f3ria de v\u00eddeo e velocidade de disco.

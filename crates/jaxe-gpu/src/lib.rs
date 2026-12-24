@@ -61,6 +61,7 @@ pub mod copyback;
 mod cullfirst;
 mod copyheaps;
 mod corona;
+pub use indirect::set_reflection_grid;
 pub use corona::set_flare_percent;
 #[cfg(feature = "diagnostics")]
 mod copystat;
@@ -158,6 +159,7 @@ pub mod framewarp;
 pub mod planes;
 mod primitive;
 pub mod query;
+mod readers;
 pub mod queue;
 mod queues;
 mod submitahead;

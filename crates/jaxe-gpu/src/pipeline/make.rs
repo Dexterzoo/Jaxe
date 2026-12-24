@@ -1495,6 +1495,16 @@ fn was_used(key: &str) -> bool {
 /// the workers. The first creation starts the listed ones ([`listed`]).
 pub(crate) fn created(p: Pending) -> Arc<Pending> {
     static LISTED: std::sync::Once = std::sync::Once::new();
+    if on_demand() {
+        CREATED[usize::from(p.computes())].fetch_add(1, Ordering::Relaxed);
+        static RAN: OnceLock<HashSet<String>> = OnceLock::new();
+        let ran = RAN.get_or_init(|| &super::created::used() | &super::created::drawn()).contains(&p.key);
+        let p = shared(p);
+        if ran && !p.shaders.is_empty() {
+            start(&p, QUEUED);
+        }
+        return p;
+    }
     if preload() {
         LISTED.call_once(listed);
     }
@@ -1864,8 +1874,18 @@ fn strict_start() -> bool {
     })
 }
 
+/// `JAXE_BENCH_ON_DEMAND=1`: only the pipelines earlier runs used are made ahead, in a benchmark too. For comparing
+/// shader translations with a cold cache: warm-up laps make the rest of what the route draws. Laps scored this way must show no draw without a pipeline.
+fn on_demand() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("JAXE_BENCH_ON_DEMAND").is_some_and(|v| v == "1"))
+}
+
 /// A benchmark must see the list queued and the queue drained before it starts.
 pub(super) fn ready_for_benchmark() -> bool {
+    if on_demand() {
+        return !holding_input() && WAITING.load(Ordering::Relaxed) == 0;
+    }
     !holding_input() && current_progress(0).active.complete()
 }
 
@@ -2959,6 +2979,9 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
             .any(|h| s.hash.eq_ignore_ascii_case(h))
     }) {
         return Some(AMD_OMISSION);
+    }
+    if let Some(why) = crate::nodof::composite_left_out(shaders.iter().map(|s| s.hash.as_str())) {
+        return Some(why);
     }
     if amd_lens_left_out(shaders) {
         return Some("AMD lamp lens prepass (JAXE_AMD_SKIP_LENS_PREPASS=0 keeps it)");

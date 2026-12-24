@@ -116,6 +116,8 @@ For the mechanic's rev gauge, release **W** and hold the letter **O** for half t
 
 In the door snap gun and in the garage door, safe and truck trunk break-ins, the mouse steers the puzzle's stick by itself, with no key held. The prompt shows a mouse in place of the keys. WASD still works in the snap gun, and holding the **Mouse -> Right stick** key (Alt by default) still works in the others. This follows the game's own controls and is not a setting.
 
+When a mission has you rev a car's engine, the throttle stays where you put it: **W** (or your throttle key) raises it and **S** (or your brake key) lowers it, and the prompt shows both keys. Tap for a small step or hold to move slowly. Starting the engine just before is a normal hold of **W**.
+
 Jaxe keeps up to eight short keyboard presses for 100 ms so a tap between input polls can still reach the game. A held key keeps its usual behavior. Switching focus clears the pending taps. System shortcuts, modifiers and function keys use their regular input path.
 
 In **F10 → Controls**, highlight an action to see which other actions share its keys. The hints skip intentional default overlaps and separate driving and aircraft contexts. Press **Home** before entering rebind mode to restore just the highlighted action.
@@ -278,7 +280,7 @@ Close the game and compiler. **Tools → Repair Pipelines** checks the lengths a
 
 ## Mods and multiplayer
 
-- **[VISE](https://github.com/letilav0/VISE)** is on by default for single-player and downloads on demand. New profiles and the exact old launcher default move to <kbd>Insert</kbd>. Jaxe keeps customized profiles. Check **Mods → Mod menu** for your key.
+- **[VISE](https://github.com/letilav0/VISE)** is off by default. Turn it on in **Mods → Mod menu**; it then downloads on demand, for single-player. New profiles and the exact old launcher default move to <kbd>Insert</kbd>. Jaxe keeps customized profiles. Check **Mods → Mod menu** for your key.
 - If another mod uses `bin\xinput1_4.dll` or `bin\vise_core.dll`, Jaxe keeps the unrecognized file and skips VISE. Turn **Mod menu** off to keep using the other loader. To switch to VISE, close the game, move the conflicting file outside `bin` and press **Play** again. Only one loader can use a given filename.
 - **[Story Quicksave](tools/quicksave/README.md)** requires a package with the mod, game version 1.0.2.1, **Mods** on and **Multiplayer** off. Free up both <kbd>F5</kbd> and <kbd>F6</kbd> in VISE to use it. Set `JAXE_QUICKSAVE=0` in Advanced to disable it.
 - **F5 uses the game's autosave slot.** A later autosave can replace it. F6 loads the active slot and can discard progress. Wait for the save confirmation and allow 10 seconds between actions. An early press shows the time left in gameplay.
@@ -286,6 +288,9 @@ Close the game and compiler. **Tools → Repair Pipelines** checks the lengths a
 - **Tools → Open VISE Scripts Folder** opens `bin\scripts\` for Luau scripts. **Get Custom Radio** adds a station for your own music and requires VISE.
 - **Mods → Mods (mods folder)** loads `.dll` and `.asi` files from `mods\` at startup. Only install mods you trust.
 - **Tools → Mod Order** lists DLLs and ASIs loaded directly by Jaxe. Check the ones to enable, move them with the arrows and enter prerequisite filenames separated by commas. The launcher writes `mods/order.ini`. For example, `map.asi=on,base.dll` requires `base.dll` to load first. Missing, disabled, failed and circular dependencies block their dependents. ViceHook still manages its own plugins.
+- **Community mods** on the **Mods** page are off by default, except [Prone Firing](https://github.com/StuartVoid/prone-firing) (<kbd>F3</kbd>) and [Spotify Radio](https://github.com/Geovannisz/Spotify-Radio-Bridge) (only while the Spotify desktop app is installed; it takes the WKTT station's place). Both come preinstalled and work without VISE. The others have an **Install** button. Turn one on and Jaxe downloads it from its author's GitHub release and checks the file. Each has its own **Update** button. **Update community mods by themselves** checks at Play. All of them stay out while **Multiplayer** is on.
+  - Need **Mod menu** (VISE) on: [VI Emotes](https://github.com/skicarver522/VI-Emotes), [The Contractor](https://github.com/ZazaTsar/the-contractor), [Leonida Exchange](https://github.com/Geovannisz/leonida-exchange), [ViceNet](https://github.com/trevaun23/ViceNET), [Vice Hustling](https://github.com/Sylvester404/VICEHUSTLING), [ViceGarage](https://github.com/vicegarage/vicegarage). **If the game saves without ViceGarage, cars and boats kept in its lots are gone for good.** Jaxe asks before it starts without it.
+  - Load from the mods folder without VISE: [Protagonist Swap](https://github.com/Sweet-Victory/protagonist-swap-mod), [PandaMart](https://github.com/Leering/PandaMart) (its phone icon needs VISE).
 - **Kerosene** and **FasterMP** require **Mods (mods folder)**. Multiplayer disables both VISE and Kerosene unless the patched VISE core is installed.
 
 To join a server, enable both **Mods → Mods (mods folder)** and **Mods → Multiplayer**, enter free roam and press <kbd>F7</kbd>. Press <kbd>R</kbd> to refresh and <kbd>Enter</kbd> to join.
@@ -563,6 +568,23 @@ Jaxe is a modified version of GPL-3.0 code distributed under the [GNU GPL v3.0 o
 - **Texture streaming** uses Sergey Aksenov’s [fast-bcpack](https://github.com/SergeAx/fast-bcpack), based on Ahmet Dedeler’s [bcpack-rs](https://github.com/Ahmet-Dedeler/bcpack-rs). See the [decoder notices](release/fast-bcpack-notices.md).
 - **Ultrawide support** integrates [VI-Ultrawide by PicaroDL](crates/jaxe-ultrawide/README.md) under the MIT licence.
 - **PS5 Pro graphics** use the preset selector identified by Hufflez and documented in [PengVIn](https://git.gtahub.st/Panzanella/PengVIn/src/commit/709744f53c56551fbba6647fec31e7b763bd25b0/crates/pengvin-game/src/console_preset.rs) and [VIne-xmem](https://git.gtahub.st/Wellearned/VIne-xmem/src/commit/75244757e6ed9692b555bcf55261f839f03e1c36/crates/victory-loader/src/console_preset.rs).
+
+### Community mods
+
+These mods belong to their authors, and Jaxe does not change them. Prone Firing and Spotify Radio Bridge come with Jaxe, with their licenses and source links in `preinstalled`. The launcher downloads the others from their authors' own GitHub releases when you install them. Please report a problem in a mod to its author.
+
+| Mod | Author | License |
+| --- | --- | --- |
+| [Prone Firing](https://github.com/StuartVoid/prone-firing) | StuartVoid, from the prone work by [Zyder](https://github.com/Zyder99/worldsmith-prone-firing) and worldsmith by [worldsmithh](https://github.com/worldsmithh/WorldSmithTrainerVI) | GPL-3.0-or-later |
+| [Spotify Radio Bridge](https://github.com/Geovannisz/Spotify-Radio-Bridge) | Geovannisz, forked from [LARP-SpotifyRadio](https://github.com/alexguale0508/LARP-SpotifyRadio) by Alex Guale Muñoz and contributors | GPL-3.0-or-later |
+| [VI Emotes](https://github.com/skicarver522/VI-Emotes) | skicarver522 | MIT |
+| [The Contractor by ZazaTsar](https://github.com/ZazaTsar/the-contractor) | ZazaTsar | GPL-3.0 with additional terms |
+| [Protagonist Swap](https://github.com/Sweet-Victory/protagonist-swap-mod) | Sweet-Victory | GPL-3.0 |
+| [Leonida Exchange](https://github.com/Geovannisz/leonida-exchange) | Geovannisz | MIT |
+| [PandaMart](https://github.com/Leering/PandaMart) | Leering and contributors | See its [notices](https://github.com/Leering/PandaMart/blob/HEAD/PandaMartDLL/NOTICE.txt) |
+| [ViceNet](https://github.com/trevaun23/ViceNET) | trevaun23 | MIT |
+| [Vice Hustling](https://github.com/Sylvester404/VICEHUSTLING) | sylvester | CC BY-NC 4.0 |
+| [ViceGarage suite](https://github.com/vicegarage/vicegarage) | vicegarage | MIT |
 
 ### AMD-NR
 

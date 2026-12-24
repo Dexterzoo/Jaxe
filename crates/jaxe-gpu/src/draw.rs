@@ -851,6 +851,8 @@ struct MemoRefresher {
 struct Memo {
     slots: MemoSlots,
     refresher: MemoRefresher,
+    /// The copy the last indirect execution read ([`Memo::lend`]).
+    lent: Option<std::sync::Arc<crate::shadow::Shadow>>,
 }
 
 impl MemoRefresher {
@@ -1094,6 +1096,7 @@ impl MemoSlots {
 impl Memo {
     fn clear(&mut self) {
         self.slots.clear();
+        self.lent = None;
     }
 
     fn clear_refreshed(&mut self) {
@@ -1122,6 +1125,24 @@ impl Memo {
         self.slots
             .find_ref(address, len, asker)
             .map(|(s, _)| s.clone())
+    }
+
+    /// [`Memo::find`] for one who gives the answer back (`lent`) when done:
+    /// the title's indirect draws read their arguments from the same few
+    /// buffers on every recording thread, whose count of holders then stays
+    /// as it is from one draw to the next.
+    #[track_caller]
+    fn lend(
+        &mut self,
+        address: u64,
+        len: u64,
+        asker: Asker,
+    ) -> Option<std::sync::Arc<crate::shadow::Shadow>> {
+        let (found, _) = self.slots.find_ref(address, len, asker)?;
+        match self.lent.take() {
+            Some(s) if std::sync::Arc::ptr_eq(&s, found) => Some(s),
+            _ => Some(found.clone()),
+        }
     }
 }
 
@@ -2241,11 +2262,11 @@ fn program_of(pipeline: usize, t: &crate::pipeline::Translated) -> String {
 }
 
 /// Draws recorded on the host GPU since the last frame line.
-static DRAWN: AtomicU64 = AtomicU64::new(0);
+static DRAWN: crate::readers::Tally = crate::readers::Tally::new();
 
 /// Draws run on the host so far.
 pub(crate) fn drawn() -> u64 {
-    DRAWN.load(Ordering::Relaxed)
+    DRAWN.get()
 }
 
 /// The draws traced since the last present (diagnostics builds, with
@@ -2734,10 +2755,10 @@ fn dropped(pipeline: usize) {
 }
 
 /// Dispatches run on the host so far.
-static DISPATCHED: AtomicU64 = AtomicU64::new(0);
+static DISPATCHED: crate::readers::Tally = crate::readers::Tally::new();
 
 pub(crate) fn dispatched() -> u64 {
-    DISPATCHED.load(Ordering::Relaxed)
+    DISPATCHED.get()
 }
 
 /// The host address of a root constant buffer view: its buffer's host
@@ -3620,13 +3641,19 @@ impl State {
     /// persistent tables are read once the title has made them).
     #[inline]
     pub(crate) fn set_table(&mut self, compute: bool, slot: u32, handle: u64) {
+        self.set_table_as(compute, slot, handle, crate::tablefill::noted(handle));
+    }
+
+    /// [`Self::set_table`] with the layout the table's fill on the binding
+    /// thread left, if one did.
+    pub(crate) fn set_table_as(&mut self, compute: bool, slot: u32, handle: u64, filled: Option<u64>) {
         let slots = &mut self.table_slots[usize::from(compute)];
         let s = slot as usize;
         if slots.len() <= s {
             slots.resize_with(s + 1, SlotTable::default);
         }
         let at = &mut slots[s];
-        if let Some(layout) = crate::tablefill::noted(handle) {
+        if let Some(layout) = filled {
             // (Whether the list of the fill before stands: a build from it.)
             at.built.prior = at.built.made;
             (at.table, at.described, at.built.made) = (handle, Described::Transient(layout), false);
@@ -3686,6 +3713,19 @@ impl State {
 
     /// Render targets and depth, set on the host list at once.
     pub(crate) fn set_targets(&mut self, list: &HostList, handles: &[u64], depth: u64) {
+        let view = |i: usize| crate::descriptor::rtv_record(handles[i]);
+        self.set_targets_as(list, handles, view, depth, crate::descriptor::dsv_record(depth));
+    }
+
+    /// [`Self::set_targets`] with the views the slots held at the call.
+    pub(crate) fn set_targets_as(
+        &mut self,
+        list: &HostList,
+        handles: &[u64],
+        view: impl Fn(usize) -> Option<crate::descriptor::RtvRecord>,
+        depth: u64,
+        depth_view: Option<crate::descriptor::RtvRecord>,
+    ) {
         if crate::host::host().is_none() {
             return;
         }
@@ -3695,10 +3735,10 @@ impl State {
             && self.target_handles.as_slice() == handles
             && self.target_views.len() == handles.len()
         {
-            let mut same = crate::descriptor::dsv_record(depth) == self.depth_view;
+            let mut same = depth_view == self.depth_view;
             if same {
-                for (&h, old) in handles.iter().zip(&self.target_views) {
-                    if crate::descriptor::rtv_record(h).as_ref() != Some(old) {
+                for (i, old) in self.target_views.iter().enumerate() {
+                    if view(i).as_ref() != Some(old) {
                         same = false;
                         break;
                     }
@@ -3714,8 +3754,8 @@ impl State {
         self.depth_handle = depth;
         self.targets_set = true;
         self.target_views.clear();
-        for &h in handles {
-            match crate::descriptor::rtv_record(h) {
+        for (i, &h) in handles.iter().enumerate() {
+            match view(i) {
                 Some(record) => self.target_views.push(record),
                 None => once!(
                     handle = format_args!("{h:#x}"),
@@ -3723,7 +3763,7 @@ impl State {
                 ),
             }
         }
-        self.depth_view = crate::descriptor::dsv_record(depth);
+        self.depth_view = depth_view;
         if self
             .depth_view
             .is_some_and(|record| crate::resource::depth_and_unordered(record.resource))
@@ -5837,7 +5877,7 @@ impl State {
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
-        DISPATCHED.fetch_add(1, Ordering::Relaxed);
+        DISPATCHED.add(1);
     }
 
     /// With the pass recorder on (`crate::passrec`), before an execution of
@@ -6912,7 +6952,7 @@ impl State {
         self.cells_after(list, cells);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, false, None);
-        DRAWN.fetch_add(1, Ordering::Relaxed);
+        DRAWN.add(1);
     }
 
     /// Whether this indirect dispatch of `p` is the reflections' miss program
@@ -7495,7 +7535,7 @@ impl State {
             // The words already encode the final slots after residency and view
             // checks. Only share immutable stage lists within this recording.
             let got = if let Some(place) = self.local_scratch.existing_group(list.id(), heap_key, words) {
-                crate::work::GROUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                crate::work::GROUPED.add(1);
                 Some(place)
             } else {
                 let put = self.put(list, heap_key, host, words);
@@ -8969,7 +9009,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            DRAWN.add(1);
         }
         self.queried(list, ran);
         if !ran {
@@ -9176,7 +9216,7 @@ impl State {
             self.cells_after(list, cells);
             #[cfg(feature = "diagnostics")]
             self.note_views(list, false, None);
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            DRAWN.add(1);
         }
         self.queried(list, ran);
         if !ran {
@@ -9279,7 +9319,7 @@ impl State {
             return Err("pipeline mismatch");
         }
         let len = u64::from(stride) * u64::from(max.max(1));
-        let Some(args) = self.memo.find(arguments, len, Asker::Indirect) else {
+        let Some(args) = self.memo.lend(arguments, len, Asker::Indirect) else {
             return dropped("arguments outside title buffers");
         };
         let counter = match count {
@@ -9313,7 +9353,8 @@ impl State {
         let parts = based
             .filter(|_| exempt.is_none())
             .zip(host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
-        let (bounded, at, mesh_guarded) = {
+        use std::borrow::Cow;
+        let (reads_from, at, mesh_guarded) = {
             args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
             if let Some((s, at)) = &counter {
                 s.refresh(list, *at, 4, Ask::sized(Who::Indirect, 4));
@@ -9329,6 +9370,7 @@ impl State {
             let mut mesh_guarded = false;
             let bounded = if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset))
+                    .map(|(scratch, at)| (Cow::Owned(scratch), at))
             } else if kind == MESH && max != 0 && crate::indirect::mesh_guard_enabled() {
                 let count_arg = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
                 let src = (&args.buffer, offset);
@@ -9355,7 +9397,7 @@ impl State {
                                 "indirect mesh guard recorded (JAXE_GUARD_MESH_INDIRECT=1)"
                             )
                         });
-                        Some(scratch)
+                        Some((Cow::Owned(scratch.0), scratch.1))
                     }
                     None => {
                         if let Some(probe) = crate::mesh_report::probe(watch) {
@@ -9366,11 +9408,11 @@ impl State {
                             stride, max, offset,
                             "indirect mesh guard unavailable for this draw, using original arguments (reported once)"
                         ));
-                        Some((args.buffer.clone(), offset))
+                        Some((Cow::Borrowed(&args.buffer), offset))
                     }
                 }
             } else {
-                Some((args.buffer.clone(), offset))
+                Some((Cow::Borrowed(&args.buffer), offset))
             };
             let Some((bounded, at)) = bounded else {
                 return dropped("not bounded (no clamp, or arguments not 4-byte aligned)");
@@ -9399,6 +9441,7 @@ impl State {
             // scratch buffer, or in the host copy itself.
             (bounded, at, mesh_guarded)
         };
+        let bounded: &ID3D12Resource = &reads_from;
         let ready = match kind {
             DRAW | INDEXED => self.prepare(list, kind == INDEXED),
             MESH => self.prepare_for(list, false, true),
@@ -9685,7 +9728,10 @@ impl State {
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
             if let Some(((param, dword), signature)) = &parts {
-                for part in 0..crate::indirect::SPLIT {
+                let count = p.stages.first().map_or(crate::indirect::SPLIT, |stage| {
+                    crate::indirect::parts(&stage.shader.hash)
+                });
+                for part in 0..count {
                     list.list.SetComputeRoot32BitConstant(
                         *param,
                         part * crate::indirect::PART,
@@ -9694,16 +9740,16 @@ impl State {
                     let at = at + u64::from(part) * crate::indirect::PART_BYTES;
                     note_indirect(Some(part), at);
                     list.list
-                        .ExecuteIndirect(signature, 1, &bounded, at, None, 0);
+                        .ExecuteIndirect(*signature, 1, bounded, at, None, 0);
                 }
                 list.list.SetComputeRoot32BitConstant(*param, 0, *dword);
                 self.sent.forget(true, *param);
             } else {
                 note_indirect(None, at);
                 list.list.ExecuteIndirect(
-                    &signature,
+                    signature,
                     max,
-                    &bounded,
+                    bounded,
                     at,
                     counter.as_ref().map(|(s, _)| &s.buffer),
                     counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
@@ -9740,10 +9786,12 @@ impl State {
             }),
         );
         if kind == DISPATCH {
-            DISPATCHED.fetch_add(1, Ordering::Relaxed);
+            DISPATCHED.add(1);
         } else {
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            DRAWN.add(1);
         }
+        drop(reads_from);
+        self.memo.lent = Some(args);
         Ok(())
     }
 }
@@ -9891,9 +9939,11 @@ fn group_base(p: &crate::pipeline::host::HostPipeline) -> Option<(u32, u32)> {
 
 /// The host command signature for one argument of `kind` with records
 /// `stride` bytes apart (no root arguments, so no root signature), made
-/// once.
-fn host_signature(kind: u32, stride: u32) -> Option<ID3D12CommandSignature> {
-    type Made = Vec<((u32, u32), ID3D12CommandSignature)>;
+/// once and never let go: every recording thread executes with the same one
+/// at every indirect draw, and a count of holders they all write cost 2% of
+/// their time.
+fn host_signature(kind: u32, stride: u32) -> Option<&'static ID3D12CommandSignature> {
+    type Made = Vec<((u32, u32), &'static ID3D12CommandSignature)>;
     // Each thread keeps the ones it asked for: the lock is taken at a
     // thread's first ask of a kind only.
     thread_local! {
@@ -9902,23 +9952,23 @@ fn host_signature(kind: u32, stride: u32) -> Option<ID3D12CommandSignature> {
     let mine = MINE.with_borrow(|m| {
         m.iter()
             .find(|(k, _)| *k == (kind, stride))
-            .map(|(_, s)| s.clone())
+            .map(|&(_, s)| s)
     });
     if mine.is_some() {
         return mine;
     }
     let signature = host_signature_made(kind, stride)?;
-    MINE.with_borrow_mut(|m| m.push(((kind, stride), signature.clone())));
+    MINE.with_borrow_mut(|m| m.push(((kind, stride), signature)));
     Some(signature)
 }
 
 /// [`host_signature`], from the signatures every thread shares.
-fn host_signature_made(kind: u32, stride: u32) -> Option<ID3D12CommandSignature> {
-    static MADE: std::sync::Mutex<Vec<((u32, u32), ID3D12CommandSignature)>> =
+fn host_signature_made(kind: u32, stride: u32) -> Option<&'static ID3D12CommandSignature> {
+    static MADE: std::sync::Mutex<Vec<((u32, u32), &'static ID3D12CommandSignature)>> =
         std::sync::Mutex::new(Vec::new());
     let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, s)) = made.iter().find(|(k, _)| *k == (kind, stride)) {
-        return Some(s.clone());
+    if let Some(&(_, s)) = made.iter().find(|(k, _)| *k == (kind, stride)) {
+        return Some(s);
     }
     let argument = D3D12_INDIRECT_ARGUMENT_DESC {
         Type: D3D12_INDIRECT_ARGUMENT_TYPE(kind as i32),
@@ -9943,10 +9993,10 @@ fn host_signature_made(kind: u32, stride: u32) -> Option<ID3D12CommandSignature>
         once!(error = %e, kind, stride, "host command signature: refused");
         return None;
     }
-    let signature = signature?;
+    let signature: &'static ID3D12CommandSignature = Box::leak(Box::new(signature?));
     #[cfg(feature = "diagnostics")]
-    crate::passes::signature(&signature, kind);
-    made.push(((kind, stride), signature.clone()));
+    crate::passes::signature(signature, kind);
+    made.push(((kind, stride), signature));
     Some(signature)
 }
 
