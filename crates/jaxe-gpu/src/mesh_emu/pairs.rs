@@ -96,15 +96,61 @@ impl Result {
     }
 }
 
+/// Only CPU-side graphics-root writes may separate two prepared mesh jobs.
+/// A three-word encoding fits even the shortest original view record.
+#[derive(Clone, Copy)]
+pub(crate) enum Edit {
+    Constant(u32, u32, u32),
+    View(u32, u64, u64),
+    Table(u32, u64, Option<u64>),
+}
+
+impl Edit {
+    pub(crate) fn words(self) -> [u64; 3] {
+        let (kind, slot, a, b) = match self {
+            Self::Constant(s, v, at) => (0u64, s, u64::from(v), u64::from(at)),
+            Self::View(s, address, size) => (1, s, address, size),
+            Self::Table(s, handle, None) => (2, s, handle, 0),
+            Self::Table(s, handle, Some(layout)) => (3, s, handle, layout),
+        };
+        [(kind << 32) | u64::from(slot), a, b]
+    }
+}
+
+// Taking the slice before applying it prevents a failed second bind
+// from applying transient table fills again during serial recovery.
+#[derive(Default)]
+pub(crate) struct Edits<'a>(pub(crate) &'a [[u64; 3]]);
+
+impl Edits<'_> {
+    pub(crate) fn apply(&mut self, state: &mut crate::draw::State) {
+        for &[key, a, b] in std::mem::take(&mut self.0) {
+            let slot = key as u32;
+            match key >> 32 {
+                0 => state.set_constants(false, slot, &[a as u32], b as u32),
+                1 => state.set_view(false, slot, a, b),
+                2 => state.set_table_as(false, slot, a, None),
+                3 => state.set_table_as(false, slot, a, Some(b)),
+                _ => unreachable!("invalid recorded mesh binding"),
+            }
+        }
+    }
+}
+
+pub(crate) static WITH_EDITS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static BATCHED: AtomicU64 = AtomicU64::new(0);
+
 static COUNTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
 pub(crate) static REUSED: AtomicU64 = AtomicU64::new(0);
 static SINGLES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// Partition the existing counter without another atomic per indirect.
-pub(crate) fn single(words: &[u64], end: usize) {
+pub(crate) fn single(words: &[u64], end: usize, edits: usize) {
     // A recorded entry begins with a function and its exclusive end.
     let bucket = if end == 0 {
         0
+    } else if edits > 0 {
+        if edits == 1 && end + 4 == words.len() { 2 } else { 3 }
     } else if end == words.len() {
         1
     } else if words.get(end + 1) == Some(&(words.len() as u64)) {
@@ -131,6 +177,8 @@ pub(crate) fn report() {
         one_between,
         multiple_between,
         reused_mesh_slices = REUSED.swap(0, Relaxed),
+        binding_candidates = WITH_EDITS.swap(0, Relaxed),
+        binding_pairs = BATCHED.swap(0, Relaxed),
         state,
         pipeline,
         arguments,

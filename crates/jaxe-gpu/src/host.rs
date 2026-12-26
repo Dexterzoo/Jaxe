@@ -18951,6 +18951,7 @@ impl Meter {
         late_line(frames);
         crate::submitahead::line(frames);
         crate::list::noted::line(frames);
+        crate::list::native::report();
         let paging = crate::paging::async_counts();
         if paging != [0; 4] {
             tracing::info!(

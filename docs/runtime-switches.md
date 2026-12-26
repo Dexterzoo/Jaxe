@@ -351,6 +351,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_NATIVE_MOUSE` | [mnk.rs](../crates/jaxe-hle/src/modules/gameinput/mnk.rs), [lifecycle.rs](../crates/jaxe-hle/src/modules/lifecycle.rs), [mousehook.rs](../crates/jaxe-hle/src/mousehook.rs) |
 | `JAXE_NATIVE_NR` | [nr.rs](../crates/jaxe-gpu/src/nr.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_NATIVE_OUTPUT` | [settings.rs](../crates/jaxe-hle/src/settings.rs) |
+| `JAXE_NATIVE_RENDER` | [native_render.rs](../apps/jaxe/src/native_render.rs) |
 | `JAXE_NATIVE_SIZE` | [settings.rs](../crates/jaxe-hle/src/settings.rs) |
 | `JAXE_NOOP_TEX_DROP` | [barriers.rs](../crates/jaxe-gpu/src/barriers.rs) |
 | `JAXE_NOTED_LISTS` | [noted.rs](../crates/jaxe-gpu/src/list/noted.rs) |
@@ -398,6 +399,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_PIPELINE_WAIT_MS` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs) |
 | `JAXE_PIX` | [pix.rs](../crates/jaxe-gpu/src/pix.rs) |
 | `JAXE_PLACE_AT_RESET` | [cardmem.rs](../crates/jaxe-gpu/src/cardmem.rs) |
+| `JAXE_POLARIS_TIMES` | [cardzones.rs](../crates/jaxe-gpu/src/cardzones.rs) |
 | `JAXE_POOL_REFILL` | [refill.rs](../crates/jaxe-gpu/src/host/refill.rs) |
 | `JAXE_PRELOAD` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [startup_tests.rs](../crates/jaxe-gpu/src/pipeline/make/startup_tests.rs) |
 | `JAXE_PRELOAD_COLD` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs) |
@@ -422,6 +424,10 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_RAIN_FIX` | [rain.rs](../apps/jaxe/src/rain.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RAYMISS_KEEP` | [draw.rs](../crates/jaxe-gpu/src/draw.rs) |
 | `JAXE_RAY_BINNING_GUARD` | [build.rs](../apps/jaxe/build.rs), [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs) |
+| `JAXE_RDNA1_BATCH` | [mesh_pair.rs](../crates/jaxe-gpu/src/list/noted/mesh_pair.rs) |
+| `JAXE_RDNA1_MESH_COMMANDS` | [mesh_emu.rs](../crates/jaxe-gpu/src/mesh_emu.rs), [rdna1_tests.rs](../crates/jaxe-gpu/src/pipeline/host/rdna1_tests.rs) |
+| `JAXE_RDNA1_TIMES` | [cardzones.rs](../crates/jaxe-gpu/src/cardzones.rs), [mesh_emu.rs](../crates/jaxe-gpu/src/mesh_emu.rs) |
+| `JAXE_RDNA1_WIDE_MESH` | [mesh_emu.rs](../crates/jaxe-gpu/src/mesh_emu.rs) |
 | `JAXE_RDNA2_RT_GUARD` | [rt.rs](../crates/jaxe-gpu/src/rt.rs) |
 | `JAXE_RDNA_FLOAT` | [host.rs](../crates/jaxe-gpu/src/host.rs), [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RDNA_REFLECTIONS` | [reflection.rs](../crates/jaxe-gpu/src/reflection.rs) |

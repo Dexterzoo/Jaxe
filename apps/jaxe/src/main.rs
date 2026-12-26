@@ -12,6 +12,7 @@ mod hooks;
 mod inspect;
 mod mips;
 mod mods;
+mod native_render;
 #[cfg(windows)]
 mod nvprofile;
 mod phase_order;

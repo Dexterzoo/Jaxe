@@ -348,6 +348,10 @@ pub fn run(
     crate::hooks::speech(&hash, image.base());
     crate::hooks::video_planes(&hash, image.base());
     crate::heap_events::heap_events(&hash, image.base());
+    // SAFETY: mapped and bound, the gameplay adapter has been selected and no title thread runs.
+    unsafe {
+        crate::native_render::install(&hash, image.base(), image.info().size_of_image as usize)
+    }?;
     let late = LateDlls {
         host: resolver.host.clone(),
         title_dir: title_dir.to_owned(),

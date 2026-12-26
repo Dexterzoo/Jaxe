@@ -280,6 +280,7 @@ pub(crate) fn with_recording<R>(
     ];
     if !ours.into_iter()
         .chain(noted::COMPACT.iter().flatten())
+        .chain(noted::BATCHED.iter().flatten())
         .any(|f| table == f.0.as_ptr().cast())
     {
         return None;
@@ -3044,7 +3045,7 @@ mod state {
         with_state(this, |list, s| s.dispatch(list, x, y, z, threads));
     }
     /// Retain the direct/indirect distinction before `with_state` borrows the state mutably.
-    fn ret_b_direct(this: This) -> bool {
+    pub(super) fn ret_b_direct(this: This) -> bool {
         if this.is_null() {
             return false;
         }
@@ -3599,4 +3600,5 @@ const fn list_table(newer: bool) -> [*const (); 160] {
 static LIST_FUNCTIONS: Table<160> = Table(list_table(false));
 static NEWER_LIST_FUNCTIONS: Table<160> = Table(list_table(true));
 
+pub mod native;
 pub(crate) mod noted;

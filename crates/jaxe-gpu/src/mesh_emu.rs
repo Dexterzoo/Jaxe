@@ -92,6 +92,7 @@ pub(crate) struct Scratch {
     pub indexed: Option<Indexed>,
     rdna1: bool,
     pub time_passes: bool,
+    pub compact_commands: bool,
     second: OnceLock<Option<ID3D12Resource>>,
     output_bytes: u32,
     max_groups: u32,
@@ -142,19 +143,87 @@ fn indirect_continuation_defaults_to_two_and_is_bounded() {
     assert_eq!(parse_chunks(Some("64")), 64);
 }
 
+const WIDE_OUTPUT: u32 = 384 << 20;
+
+// A mapped stream can contain multiple valid records whose total exceeds
+// 65,535 groups. Its aggregate limit depends on rounding to a whole number
+// of slices. Preserve the original boundaries and map offsets for that case.
+fn stock_capacity(output: u32, group_bytes: u32, max_groups: u32) -> u32 {
+    output.min(256 << 20).checked_div(group_bytes).unwrap_or(0).min(max_groups)
+}
+
+#[test]
+fn wider_scratch_keeps_the_original_group_limit_for_multiple_records() {
+    // Two 40k records fit two stock slices. A single wider slice would
+    // silently discard the last 14,465 groups of the second record.
+    let cap = stock_capacity(WIDE_OUTPUT, 5632, 65535);
+    assert_eq!((cap & !3) * rx_passes(cap), 95320);
+    for stride in (2560..=35840).step_by(512) {
+        let c = stock_capacity(WIDE_OUTPUT, stride, 65535);
+        assert_eq!(c, ((256 << 20) / stride).min(65535));
+        assert_eq!(stock_capacity(128 << 20, stride, 65535), (128 << 20) / stride);
+    }
+}
+
+// Allocate once at startup. Keep the existing index budget. A failed
+// experiment must retry the exact stock size before the normal halving path.
+fn wide_allowed(profile: Budget, level: u8, room: Option<u64>) -> bool {
+    profile.fast && profile.output == 256 << 20 && level == 0
+        && room.is_some_and(|bytes| bytes >= 1024 << 20)
+}
+
+fn allocate_output<T>(stock: u32, wide: bool, mut allocate: impl FnMut(u32) -> Option<T>)
+    -> Option<(T, u32)>
+{
+    if wide && let Some(output) = allocate(WIDE_OUTPUT) {
+        return Some((output, WIDE_OUTPUT));
+    }
+    let mut bytes = stock;
+    loop {
+        if let Some(output) = allocate(bytes) {
+            return Some((output, bytes));
+        }
+        if bytes <= BYTES { return None; }
+        bytes /= 2;
+    }
+}
+
+#[test]
+fn wide_mesh_respects_pressure_and_restores_the_original_retry_sequence() {
+    let high = budget(8192, true);
+    assert!(wide_allowed(high, 0, Some(1 << 30)));
+    for b in [budget(8192, false), budget(6144, true), budget(4096, true)] {
+        assert!(!wide_allowed(b, 0, Some(4 << 30)));
+    }
+    assert!(!wide_allowed(high, 1, Some(4 << 30)));
+    assert!(!wide_allowed(high, 0, None));
+    assert!(!wide_allowed(high, 0, Some((1 << 30) - 1)));
+    let mut attempts = Vec::new();
+    let result = allocate_output(high.output, true, |bytes| {
+        attempts.push(bytes >> 20);
+        (bytes == 128 << 20).then_some(())
+    });
+    assert_eq!(attempts, [384, 256, 128]);
+    assert_eq!(result, Some(((), 128 << 20)));
+    assert_eq!(allocate_output(high.output, false, Some), Some((256 << 20, 256 << 20)));
+    assert_eq!(allocate_output::<()>(high.output, true, |_| None), None);
+}
+
 impl Scratch {
     fn new(h: &Host) -> Result<Option<Self>, ()> {
         let rdna = RDNA1.get();
         let requested = if rdna.is_some() { 1 } else { chunks() };
         let wide = requested == 2;
-        let mut bytes = rdna.map_or(if wide { BYTES * 2 } else { BYTES }, |b| b.output);
-        let output = loop {
-            if let Some(output) = h.uav_buffer(Pool::Bind, u64::from(bytes)) {
-                break output;
-            }
-            if bytes == BYTES { return Err(()); }
-            bytes /= 2;
-        };
+        let stock = rdna.map_or(if wide { BYTES * 2 } else { BYTES }, |b| b.output);
+        let larger = rdna.is_some_and(|b| {
+            std::env::var("JAXE_RDNA1_WIDE_MESH").as_deref() == Ok("1")
+                && !crate::barriers::legacy::enabled()
+                && wide_allowed(*b, crate::cardmem::auto::level(),
+                    crate::cardmem::figures().map(|f| f.target().saturating_sub(f.used)))
+        });
+        let (output, bytes) = allocate_output(stock, larger, |n| {
+            h.uav_buffer(Pool::Bind, u64::from(n))
+        }).ok_or(())?;
         // At most two full 64K maps after rounding up to a whole final pass.
         let size = if rdna.is_some() {
             RX_INDIRECT_BYTES
@@ -168,9 +237,11 @@ impl Scratch {
         scratch.chunks = requested;
         if let Some(b) = rdna {
             scratch.rdna1 = true;
+            scratch.compact_commands = b.fast && !crate::barriers::legacy::enabled()
+                && std::env::var("JAXE_RDNA1_MESH_COMMANDS").as_deref() == Ok("1");
             scratch.max_groups = 65535;
             if b.fast && bytes >= 128 << 20 {
-                scratch.indexed = Indexed::new(h, bytes / 4);
+                scratch.indexed = Indexed::new(h, bytes.min(stock) / 4);
             }
         } else if wide && scratch.output_bytes >= BYTES * 2 {
             scratch.max_groups = MAX_GROUPS * 2;
@@ -181,6 +252,8 @@ impl Scratch {
             groups = scratch.max_groups,
             indexed = scratch.indexed.is_some(),
             rdna1 = scratch.rdna1,
+            time_passes = scratch.time_passes,
+            compact_commands = scratch.compact_commands,
             "mesh scratch ready"
         );
         Ok(Some(scratch))
@@ -192,7 +265,11 @@ impl Scratch {
 
     pub(crate) fn can_index(&self, group_bytes: u32, primitives: u32) -> bool {
         self.indexed.as_ref().is_some_and(|idx| {
-            fits_index_passes(self.capacity(group_bytes), idx.capacity(primitives))
+            // Select the unpack shader with the original budget. At 384 MiB
+            // some layouts fit the output in one pass but still need two
+            // index slices. draw.rs clamps the actual slices to both buffers.
+            let output = stock_capacity(self.output_bytes, group_bytes, self.max_groups);
+            fits_index_passes(output, idx.capacity(primitives))
         })
     }
 
@@ -245,8 +322,8 @@ impl Scratch {
         Some(Self {
             indexed: None,
             rdna1: false,
-            time_passes: std::env::var("JAXE_POLARIS_TIMES").as_deref() == Ok("1")
-                && crate::cardzones::draws_by_pipeline(),
+            time_passes: crate::cardzones::mesh_times(),
+            compact_commands: false,
             second: OnceLock::new(),
             output_bytes,
             max_groups: MAX_GROUPS,
@@ -274,6 +351,14 @@ impl Scratch {
             }
         })
     }
+    pub(crate) fn draw_capacity(&self, bytes: u32, mapped: bool) -> u32 {
+        if mapped && self.rdna1 {
+            stock_capacity(self.output_bytes, bytes, self.max_groups)
+        } else {
+            self.capacity(bytes)
+        }
+    }
+
     pub fn capacity(&self, bytes: u32) -> u32 {
         self.output_bytes.checked_div(bytes).unwrap_or(0).min(self.max_groups)
     }
@@ -298,6 +383,26 @@ fn indexing_never_adds_a_pass_for_small_vertex_layouts() {
     assert!(fits_index_passes(43690, 43690));
     assert!(fits_index_passes(7490, 43690));
     assert!(!fits_index_passes(7490, 0));
+}
+
+#[test]
+#[ignore = "isolated RX 5000 enhanced mode with JAXE_RDNA1_WIDE_MESH=1 and JAXE_RDNA1_TIMES=1"]
+fn rx5000_wide_scratch_and_mesh_marks_reach_the_device() {
+    let _h = host().unwrap();
+    jaxe_shader::emit::set_rdna1(false, true, true, false);
+    set_rdna1(8192, true);
+    let s = Scratch::get().unwrap();
+    assert_eq!(s.output_bytes, 384 << 20);
+    assert_eq!(s.passes(s.draw_capacity(35840, false)), 6);
+    assert_eq!(s.passes(s.draw_capacity(35840, true)), 9);
+    assert_eq!(s.draw_capacity(5632, true) & !3, 47660);
+    assert_eq!(s.draw_capacity(5632, false), 65535);
+    assert!(s.indexed.is_some());
+    // Widening the output must not switch indexed shaders to serial unpack.
+    assert!(s.can_index(5632, 128));
+    assert!(!s.can_index(2560, 128));
+    assert!(s.time_passes);
+    assert_eq!(crate::cardzones::limit(), 16383);
 }
 
 #[test]
