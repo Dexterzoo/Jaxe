@@ -66,6 +66,8 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::core::Interface;
 
+use crate::hostmem::Pool;
+
 /// Default Elevated: halfway between `D3D12_RESIDENCY_PRIORITY_NORMAL`
 /// (`0x7800_0000`) and `D3D12_RESIDENCY_PRIORITY_HIGH` (`0xA001_0000`).
 const PRIORITY_ELEVATED_DEFAULT: D3D12_RESIDENCY_PRIORITY =
@@ -157,7 +159,7 @@ pub(crate) fn for_texture_flags(flags: u32) -> Option<Priority> {
     if flags & (ALLOW_RENDER_TARGET | ALLOW_DEPTH_STENCIL) != 0 {
         Some(Priority::Critical)
     } else if flags & ALLOW_UNORDERED_ACCESS != 0 {
-        Some(Priority::Elevated)
+        committed_uav()
     } else {
         None
     }
@@ -207,10 +209,58 @@ pub(crate) fn set_resource(device: &ID3D12Device, resource: &ID3D12Resource, pri
     }
 }
 
+/// The mapped and staged versions of the graphics heap have the same owner.
+fn dedicated_priority(pool: Pool, high: bool) -> Priority {
+    if high && pool == Pool::FedHeap {
+        Priority::Critical
+    } else {
+        Priority::Elevated
+    }
+}
+
+pub(crate) fn dedicated_heap(device: &ID3D12Device, heap: &ID3D12Heap, pool: Pool) {
+    static HIGH: OnceLock<bool> = OnceLock::new();
+    let priority = dedicated_priority(pool, crate::perf_flags::trial(&HIGH, "JAXE_FED_HEAP_HIGH"));
+    let outcome = apply_heap(device, heap, priority);
+    if pool == Pool::FedHeap {
+        // SAFETY: this is the live heap just returned by CreateHeap.
+        let desc = unsafe { heap.GetDesc() };
+        tracing::info!(
+            bytes = desc.SizeInBytes,
+            heap_type = desc.Properties.Type.0,
+            requested = priority.raw().0 as u32,
+            ?priority,
+            ?outcome,
+            "graphics heap residency request"
+        );
+    }
+}
+
+/// Keep Windows defaults for committed UAV-only objects in this trial.
+pub(crate) fn committed_uav() -> Option<Priority> {
+    static DEFAULT: OnceLock<bool> = OnceLock::new();
+    (!crate::perf_flags::trial(&DEFAULT, "JAXE_UAV_OS_PRIORITY")).then_some(Priority::Elevated)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Disabled,
+    Unsupported,
+    Applied,
+    Failed,
+}
+
 /// Sets the priority of a heap, for every resource placed in it.
 pub(crate) fn set_heap(device: &ID3D12Device, heap: &ID3D12Heap, priority: Priority) {
-    if !enabled() || !SUPPORTED.load(Ordering::Relaxed) {
-        return;
+    apply_heap(device, heap, priority);
+}
+
+fn apply_heap(device: &ID3D12Device, heap: &ID3D12Heap, priority: Priority) -> Outcome {
+    if !enabled() {
+        return Outcome::Disabled;
+    }
+    if !SUPPORTED.load(Ordering::Relaxed) {
+        return Outcome::Unsupported;
     }
     RESIDENCY_COUNTERS[1].fetch_add(1, Ordering::Relaxed);
     match priority {
@@ -219,32 +269,36 @@ pub(crate) fn set_heap(device: &ID3D12Device, heap: &ID3D12Heap, priority: Prior
         Priority::Low => RESIDENCY_COUNTERS[4].fetch_add(1, Ordering::Relaxed),
     };
     if let Ok(pageable) = heap.cast::<ID3D12Pageable>() {
-        set_pageable(device, &pageable, priority);
+        set_pageable(device, &pageable, priority)
+    } else {
+        Outcome::Failed
     }
 }
 
-fn set_pageable(device: &ID3D12Device, pageable: &ID3D12Pageable, priority: Priority) {
+fn set_pageable(device: &ID3D12Device, pageable: &ID3D12Pageable, priority: Priority) -> Outcome {
     let Ok(device1) = device.cast::<ID3D12Device1>() else {
         if SUPPORTED.swap(false, Ordering::Relaxed) {
             tracing::info!("residency: no ID3D12Device1; the default priorities stay");
         }
-        return;
+        return Outcome::Unsupported;
     };
     let objects = [Some(pageable.clone())];
     let priorities = [priority.raw()];
     // SAFETY: one live object and one priority, as the counts say.
     match unsafe { device1.SetResidencyPriority(1, objects.as_ptr(), priorities.as_ptr()) } {
-        Ok(()) => {}
+        Ok(()) => Outcome::Applied,
         Err(e) if e.code() == E_NOTIMPL || e.code() == E_NOINTERFACE => {
             if SUPPORTED.swap(false, Ordering::Relaxed) {
                 tracing::info!(error = %e, "residency: SetResidencyPriority not supported; the default priorities stay");
             }
+            Outcome::Unsupported
         }
         Err(e) => {
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Ordering::Relaxed) {
                 tracing::debug!(error = %e, ?priority, "residency: SetResidencyPriority failed (said once)");
             }
+            Outcome::Failed
         }
     }
 }
@@ -256,6 +310,50 @@ mod tests {
         D3D12_RESIDENCY_PRIORITY_MAXIMUM, D3D12_RESIDENCY_PRIORITY_MINIMUM,
         D3D12_RESIDENCY_PRIORITY_NORMAL,
     };
+
+    #[test]
+    #[ignore = "isolated D3D12 host with explicit priority overrides"]
+    fn driver_accepts_dedicated_heap_and_keeps_unrelated_objects_separate() {
+        use super::{Pool, counters};
+        let h = crate::host::host().unwrap();
+        let before = counters();
+        let (_buf, heap) = h.uav_buffer_in_heap(Pool::FedHeap, 65536).unwrap();
+        let after = counters();
+        let on = std::env::var("JAXE_RESIDENCY_PRIORITY").as_deref() != Ok("0");
+        let high = std::env::var("JAXE_FED_HEAP_HIGH").as_deref() == Ok("1");
+        let os = std::env::var("JAXE_UAV_OS_PRIORITY").as_deref() == Ok("1");
+        assert_eq!(after[1] - before[1], u64::from(on));
+        assert_eq!(after[2] - before[2], u64::from(on && high));
+        assert_eq!(after[3] - before[3], u64::from(on && !high));
+        let outcome = super::apply_heap(&h.device, &heap, Priority::Critical);
+        assert_eq!(
+            outcome,
+            if on {
+                super::Outcome::Applied
+            } else {
+                super::Outcome::Disabled
+            }
+        );
+        let before = counters();
+        let _other = h.uav_buffer_in_heap(Pool::Copies, 65536).unwrap();
+        let _committed = h.uav_buffer(Pool::Copies, 65536).unwrap();
+        let after = counters();
+        assert_eq!(after[2], before[2]);
+        assert_eq!(after[3] - before[3], u64::from(on) + u64::from(on && !os));
+        assert_eq!(for_texture_flags(4), (!os).then_some(Priority::Elevated));
+        assert_eq!(for_texture_flags(5), Some(Priority::Critical));
+    }
+
+    #[test]
+    fn only_the_fed_heap_is_promoted() {
+        use super::{Pool, dedicated_priority};
+        for high in [false, true] {
+            assert_eq!(dedicated_priority(Pool::Copies, high), Priority::Elevated);
+            assert_eq!(dedicated_priority(Pool::Textures, high), Priority::Elevated);
+        }
+        assert_eq!(dedicated_priority(Pool::FedHeap, false), Priority::Elevated);
+        assert_eq!(dedicated_priority(Pool::FedHeap, true), Priority::Critical);
+    }
 
     #[test]
     fn on_unless_turned_off() {

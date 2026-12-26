@@ -20995,11 +20995,9 @@ impl Host {
         match made {
             Ok(()) => buffer.inspect(|b| {
                 crate::hostmem::committed(pool, &heap, b);
-                crate::residency::set_resource(
-                    &self.device,
-                    b,
-                    crate::residency::Priority::Elevated,
-                );
+                if let Some(priority) = crate::residency::committed_uav() {
+                    crate::residency::set_resource(&self.device, b, priority);
+                }
                 note_buffer("unordered access", b, size);
             }),
             Err(e) => {
@@ -21226,7 +21224,7 @@ impl Host {
             }
         };
         crate::hostmem::heap(pool, &heap);
-        crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
+        crate::residency::dedicated_heap(&self.device, &heap, pool);
         let buffer = self.uav_buffer_from(&heap, 0, size)?;
         note_buffer("unordered access, over a heap of its own", &buffer, size);
         Some((buffer, heap))
