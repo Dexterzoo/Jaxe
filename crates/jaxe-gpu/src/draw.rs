@@ -2296,6 +2296,14 @@ fn record_mesh_chunks(
     true
 }
 
+#[cfg(test)]
+impl State {
+    pub(crate) fn assert_mesh_edits(&self) {
+        assert!(matches!(self.graphics.first(), Some(Root::Constants(c)) if **c == [42]));
+        assert!(matches!(self.graphics.get(1), Some(Root::View(1234, 0))));
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum MeshFailure {
     Unstarted,
@@ -2322,13 +2330,13 @@ fn record_mesh_calls(
     work: u32,
     cap: u32,
     paired: bool,
-    mut record: impl FnMut(u32, u32, u32) -> bool,
+    mut record: impl FnMut(u32, u32, u32, bool) -> bool,
 ) -> Result<(), MeshFailure> {
     let mut slot = 0;
     for call in 0..=u32::from(paired) {
         let start = slot;
         if !record_mesh_chunks(draws, work, cap, |base, n| {
-            let ran = record(slot, base, n);
+            let ran = record(slot, base, n, call == 1 && slot == start);
             slot += u32::from(ran);
             ran
         }) {
@@ -2347,19 +2355,53 @@ fn record_mesh_calls(
 fn paired_mesh_restarts_group_ids_without_replaying_a_partial_draw() {
     let draws = crate::readers::Tally::new();
     let mut seen = Vec::new();
-    record_mesh_calls(&draws, 8, 4, true, |slot, base, n| {
+    record_mesh_calls(&draws, 8, 4, true, |slot, base, n, second_start| {
+        assert_eq!(second_start, slot == 2);
         seen.push((slot, base, n));
         true
     }).unwrap();
     assert_eq!(seen, [(0, 0, 4), (1, 4, 4), (2, 0, 4), (3, 4, 4)]);
     assert_eq!(draws.get(), 2);
     for failure in 0..4 {
-        let outcome = record_mesh_calls(&draws, 8, 4, true, |slot, _, _| slot != failure);
+        let outcome = record_mesh_calls(&draws, 8, 4, true, |slot, _, _, _| slot != failure);
         let failure_kind = outcome.unwrap_err();
         let consumed = failure_kind.pair_result().consumed() as u32;
         assert_eq!(failure_kind == MeshFailure::FirstComplete, failure == 2);
         // Original calls after this prefix must still go through normal replay.
         assert_eq!(consumed, failure.div_ceil(2), "failed at slot {failure}");
+    }
+}
+
+#[test]
+fn mesh_pair_applies_transient_bindings_once_even_when_the_second_draw_retries() {
+    use crate::mesh_emu::pairs::{Edit, Edits};
+    let words = [
+        Edit::Constant(0, 42, 0).words(),
+        Edit::View(1, 1234, 0).words(),
+        Edit::Table(2, 999, Some(77)).words(),
+    ];
+    // Fail at each of four slices, then complete both calls.
+    for stop in 0..=4 {
+        let draws = crate::readers::Tally::new();
+        let mut state = State::default();
+        let mut edits = Edits(&words);
+        let result = record_mesh_calls(&draws, 8, 4, true, |slot, _, _, second_start| {
+            if second_start {
+                edits.apply(&mut state);
+            }
+            if slot < 2 {
+                assert!(state.graphics.is_empty());
+            } else {
+                state.assert_mesh_edits();
+            }
+            slot != stop
+        });
+        if result.is_err_and(|e| e.pair_result().consumed() < 2) {
+            edits.apply(&mut state);
+        }
+        assert!(edits.0.is_empty());
+        state.assert_mesh_edits();
+        assert_eq!(state.table_slots[0][2].serial, 1);
     }
 }
 
@@ -7067,6 +7109,7 @@ impl State {
         p: &HostPipeline,
         total: u32,
         indirect: Option<(u64, u64, [u32; 8])>,
+        edits: &mut crate::mesh_emu::pairs::Edits<'_>,
     ) -> Result<(), MeshFailure> {
         use crate::host::transition;
         use crate::mesh_emu::{ARG_BYTES, PAIR_ARGS, Scratch};
@@ -7074,7 +7117,7 @@ impl State {
         let s = Scratch::get().ok_or(MeshFailure::Unstarted)?;
         let paired = indirect.is_some_and(|(_, _, params)| params[6] == PAIR_ARGS);
         let mapped = indirect.is_some_and(|(_, _, params)| params[0] != 1 || params[6] == 1);
-        let mut cap = s.capacity(emu.info.group_bytes());
+        let mut cap = s.draw_capacity(emu.info.group_bytes(), mapped);
         let indexed = s.indexed.as_ref().filter(|_| emu.indexed);
         if let Some(idx) = indexed {
             cap = cap.min(idx.capacity(emu.info.max_primitives));
@@ -7115,11 +7158,21 @@ impl State {
             let out = s.output.GetGPUVirtualAddress();
             let args_base = s.indirect.GetGPUVirtualAddress();
             let map = args_base + u64::from(chunks) * ARG_BYTES;
+            // Direct work without a map never binds or reads the argument
+            // resource. For indirect work PREP and output are independent.
+            let use_args = !s.compact_commands || indirect.is_some() || emu.cs_map_param.is_some();
             if let Some((args, counter, mut params)) = indirect {
                 params[2] = cap;
                 params[3] = emu.info.max_primitives | (u32::from(emu.indexed) << 31);
                 params[7] = chunks - 1;
-                l.ResourceBarrier(&[transition(&s.indirect, common, uav)]);
+                if s.compact_commands {
+                    l.ResourceBarrier(&[
+                        transition(&s.output, common, uav),
+                        transition(&s.indirect, common, uav),
+                    ]);
+                } else {
+                    l.ResourceBarrier(&[transition(&s.indirect, common, uav)]);
+                }
                 l.SetComputeRootSignature(&s.prep.0);
                 l.SetPipelineState(&s.prep.1);
                 l.SetComputeRoot32BitConstants(0, 8, params.as_ptr().cast(), 0);
@@ -7132,18 +7185,30 @@ impl State {
                 self.host_pipeline = 0;
             }
             let before = if indirect.is_some() { uav } else { common };
-            l.ResourceBarrier(&[
-                transition(&s.indirect, before, input),
-                transition(&s.output, common, uav),
-            ]);
+            if !use_args {
+                l.ResourceBarrier(&[transition(&s.output, common, uav)]);
+            } else if s.compact_commands && indirect.is_some() {
+                l.ResourceBarrier(&[transition(&s.indirect, before, input)]);
+            } else {
+                l.ResourceBarrier(&[
+                    transition(&s.indirect, before, input),
+                    transition(&s.output, common, uav),
+                ]);
+            }
             // A failed bind can end the loop before any output was produced.
             let mut output_state = uav;
             let mut index_state = common;
+            let mut index_bound = false;
             // The true group count lives on the GPU. Record a bounded
             // number of command pairs, consuming each output before reuse.
             let work = if indirect.is_some() { chunks * cap } else { total };
             let mut reused = 0;
-            let complete = record_mesh_calls(&DRAWN, work, cap, paired, |slot, base, n| {
+            let complete = record_mesh_calls(&DRAWN, work, cap, paired, |slot, base, n, second_start| {
+                // All first-draw slices have finished. The second call
+                // starts at base zero and binds all of its own roots.
+                if second_start {
+                    edits.apply(self);
+                }
                 let at = u64::from(slot) * ARG_BYTES;
                 // No title commands intervene between slices. A new call
                 // (including the second half of a pair) always binds in full.
@@ -7151,7 +7216,8 @@ impl State {
                     && self.host_pipeline == p.pso.as_raw() as usize
                     && self.host_heaps == self.heaps
                     && self.host_roots[0] == p.root.as_raw() as usize;
-                if reuse && list.pass_state_left() {
+                let reset = reuse && list.pass_state_left();
+                if reset {
                     self.set_again(list);
                 }
                 // The index converter replaces the compute root. In that case
@@ -7194,7 +7260,12 @@ impl State {
                 output_state = srv;
                 if let Some(idx) = indexed {
                     l.ResourceBarrier(&[ready, transition(&idx.buffer, index_state, uav)]);
-                    idx.record(l, s, &emu.info, n, indirect.map(|_| at));
+                    mark(crate::cardzones::MESH_INDEX);
+                    // Rebind after any interruption or new draw. Only
+                    // uninterrupted, read-only continuations can reuse IA.
+                    let bind_index = !index_bound || !reuse || reset;
+                    idx.record(l, s, &emu.info, n, indirect.map(|_| at), bind_index);
+                    index_bound = true;
                     index_state = D3D12_RESOURCE_STATE_INDEX_BUFFER;
                     self.host_roots[1] = 0;
                     self.host_pipeline = 0;
@@ -7248,20 +7319,28 @@ impl State {
                         });
                     }
                 }
-                if indexed.is_some() {
+                if index_bound && !s.compact_commands {
                     l.IASetIndexBuffer(None);
+                    index_bound = false;
                 }
                 bound
             });
+            // Also restore IA when a later bind failed before its draw.
+            if index_bound {
+                l.IASetIndexBuffer(None);
+            }
             if reused != 0 {
                 crate::mesh_emu::pairs::REUSED.fetch_add(reused, std::sync::atomic::Ordering::Relaxed);
             }
             let output = transition(&s.output, output_state, common);
-            let args = transition(&s.indirect, input, common);
-            if let Some(idx) = indexed.filter(|_| index_state != common) {
-                l.ResourceBarrier(&[output, args, transition(&idx.buffer, index_state, common)]);
-            } else {
-                l.ResourceBarrier(&[output, args]);
+            let index = indexed.filter(|_| index_state != common)
+                .map(|idx| transition(&idx.buffer, index_state, common));
+            let args = use_args.then(|| transition(&s.indirect, input, common));
+            match (args, index) {
+                (Some(a), Some(i)) => l.ResourceBarrier(&[output, a, i]),
+                (Some(a), None) => l.ResourceBarrier(&[output, a]),
+                (None, Some(i)) => l.ResourceBarrier(&[output, i]),
+                (None, None) => l.ResourceBarrier(&[output]),
             }
             if self.topology_set && self.topology != 4 {
                 self.topology_set = false;
@@ -7304,7 +7383,7 @@ impl State {
                 || crate::pipeline::missing_cause(pipeline),
                 |p| {
                     let p = self.quad_pipeline(p);
-                    self.emulated_mesh(list, p, x, None).is_ok()
+                    self.emulated_mesh(list, p, x, None, &mut Default::default()).is_ok()
                 },
             );
             // Only a published, paired RET-B bundle can satisfy an omitted
@@ -9786,7 +9865,7 @@ impl State {
             ];
             let p = self.quad_pipeline(p);
             let ran = self
-                .emulated_mesh(list, p, 1, Some((gpu & !15, count_gpu & !15, params)))
+                .emulated_mesh(list, p, 1, Some((gpu & !15, count_gpu & !15, params)), &mut Default::default())
                 .is_ok();
             self.memo.lent = Some(args);
             self.queried(list, ran);

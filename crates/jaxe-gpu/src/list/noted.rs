@@ -38,10 +38,16 @@ mod mesh_pair;
 /// records (some sixty calls).
 const CHUNK: usize = 512;
 
+static ON: OnceLock<bool> = OnceLock::new();
+
+/// Called before any title thread starts. Never change a live list's execution mode.
+pub(super) fn select_immediate() -> bool {
+    ON.set(false).is_ok()
+}
+
 /// Whether list calls are written down (unless `JAXE_NOTED_LISTS=0`; not with
 /// fewer than eight processors, where the threads would take the title's).
 pub(crate) fn on() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let processors = std::thread::available_parallelism().map_or(8, |n| n.get());
         let on = std::env::var("JAXE_NOTED_LISTS")
@@ -74,6 +80,7 @@ pub(super) struct Stream {
     open: UnsafeCell<Vec<u64>>,
     // Recording thread only, just like open. Zero after a chunk boundary.
     candidate_end: std::cell::Cell<usize>,
+    candidate_edits: std::cell::Cell<usize>,
     // Recording thread only. Keep the 512-word handoff at the original call,
     // even when indexed calls occupy fewer words in the physical stream.
     saved_words: std::cell::Cell<usize>,
@@ -148,6 +155,7 @@ fn full(s: &Stream, words: usize) -> bool {
 
 fn take_open(s: &Stream) -> Vec<u64> {
     s.candidate_end.set(0);
+    s.candidate_edits.set(0);
     s.saved_words.set(0);
     // SAFETY: the recording thread's own.
     std::mem::take(unsafe { &mut *s.open.get() })
@@ -397,9 +405,9 @@ plain! {
     quad_mask = state::quad_mask, (mask: u64);
     pipeline = set_pipeline, (bound: This);
     compute_constant = state::compute_constant, (slot: u32, value: u32, at: u32);
-    graphics_constant = state::graphics_constant, (slot: u32, value: u32, at: u32);
+    plain_graphics_constant = state::graphics_constant, (slot: u32, value: u32, at: u32);
     compute_view = state::compute_view, (slot: u32, address: u64);
-    graphics_view = state::graphics_view, (slot: u32, address: u64);
+    plain_graphics_view = state::graphics_view, (slot: u32, address: u64);
     value32 = write32, (address: u64, value: u32, flush: u32, flags: u32);
     value64 = write64, (address: u64, value: u64, flush: u32, flags: u32);
     wait32 = wait_value, (address: u64, comparison: u32, reference: u64);
@@ -409,6 +417,55 @@ plain! {
     query_resolve = resolve_queries, (heap: This, kind: u32, first: u32, count: u32, to: This, at: u64);
     cache_action = sync_cache, (flags: u32, control: u32, address: u64, size: u64);
     earlier_work = sync_wait, (flags: u32, control: u32, address: u64, size: u64);
+}
+
+extern "system" fn graphics_constant(this: This, slot: u32, value: u32, at: u32) {
+    if !mesh_pair::edit(this, pairs::Edit::Constant(slot, value, at), 5) {
+        plain_graphics_constant(this, slot, value, at);
+    }
+}
+
+extern "system" fn graphics_view(this: This, slot: u32, address: u64) {
+    if !mesh_pair::edit(this, pairs::Edit::View(slot, address, 0), 4) {
+        plain_graphics_view(this, slot, address);
+    }
+}
+
+// Native indirect calls have exactly one uncounted record. Replay still
+// resolves the original objects, validates the layout, and accounts for
+// queries at the normal point. Preserve the logical eight-word cut.
+fn compact_indirect(this: This, signature: This, arguments: This, at: u64) {
+    let s = stream(this);
+    s.saved_words.set(s.saved_words.get() + 3);
+    note(this, mesh_pair::single, |w| w.extend([signature.word(), arguments.word(), at]));
+}
+
+fn native_indirect(mode: pairs::Mode, mesh: bool) -> fn(This, This, This, u64) {
+    if mesh && mode != pairs::Mode::Off {
+        mesh_pair::record
+    } else {
+        compact_indirect
+    }
+}
+
+/// Engine entry points in workers mode share the ordinary stream with their
+/// bindings, queries and fallbacks. Match the method selected by functions().
+/// Enhanced-barrier devices can also select the mesh pairing recorder.
+pub(super) fn record_native(this: This, work: native::Work, single_mesh: bool) {
+    use native::Work;
+    match work {
+        Work::Vertices(n, count, first) => draw(this, n, count, first, 0),
+        Work::Indices(n, count, first, base) if compact_indexed() => {
+            packed_draw(this, n, count, first, base, 0)
+        }
+        Work::Indices(n, count, first, base) => draw_indexed(this, n, count, first, base, 0),
+        Work::Groups(x, y, z) => dispatch(this, x, y, z),
+        Work::Mesh(n) => dispatch_mesh(this, n, 1, 1),
+        Work::Indirect { signature, buffer, offset } => {
+            let record = native_indirect(pairs::mode(), single_mesh);
+            record(this, signature as This, buffer as This, offset)
+        }
+    }
 }
 
 /// `items`, or null if the call passed none.
@@ -534,7 +591,7 @@ constants! {
 }
 
 /// With the note the fill of that table left for this thread.
-fn table_bound(this: This, compute: bool, slot: u32, handle: u64) {
+fn table_bound<const BATCH: bool>(this: This, compute: bool, slot: u32, handle: u64) {
     unsafe fn run(this: This, w: *mut u64) {
         // SAFETY: the five words pushed below.
         let [compute, slot, handle, filled, layout] = unsafe { *w.cast::<[u64; 5]>() };
@@ -542,6 +599,9 @@ fn table_bound(this: This, compute: bool, slot: u32, handle: u64) {
         with_state(this, |_, s| s.set_table_as(compute != 0, slot as u32, handle, filled));
     }
     let filled = crate::tablefill::noted(handle);
+    if BATCH && mesh_pair::edit(this, pairs::Edit::Table(slot, handle, filled), 7) {
+        return;
+    }
     note(this, run, |w| {
         w.extend([
             u64::from(compute),
@@ -553,33 +613,36 @@ fn table_bound(this: This, compute: bool, slot: u32, handle: u64) {
     });
 }
 extern "system" fn compute_table(this: This, slot: u32, handle: u64) {
-    table_bound(this, true, slot, handle);
+    table_bound::<false>(this, true, slot, handle);
 }
-extern "system" fn graphics_table(this: This, slot: u32, handle: u64) {
-    table_bound(this, false, slot, handle);
+extern "system" fn graphics_table<const BATCH: bool>(this: This, slot: u32, handle: u64) {
+    table_bound::<BATCH>(this, false, slot, handle);
 }
 
 /// With the size the engine's setter stored on this thread.
-fn view_bound(this: This, compute: bool, uav: bool, slot: u32, address: u64) {
+fn view_bound<const BATCH: bool>(this: This, compute: bool, uav: bool, slot: u32, address: u64) {
     unsafe fn run(this: This, w: *mut u64) {
         // SAFETY: the four words pushed below.
         let [compute, slot, address, size] = unsafe { *w.cast::<[u64; 4]>() };
         with_state(this, |_, s| s.set_view(compute != 0, slot as u32, address, size));
     }
     let size = state::root_size(compute, uav, slot, address);
+    if BATCH && mesh_pair::edit(this, pairs::Edit::View(slot, address, size), 6) {
+        return;
+    }
     note(this, run, |w| w.extend([u64::from(compute), slot.word(), address, size]));
 }
 extern "system" fn compute_srv(this: This, slot: u32, address: u64) {
-    view_bound(this, true, false, slot, address);
+    view_bound::<false>(this, true, false, slot, address);
 }
-extern "system" fn graphics_srv(this: This, slot: u32, address: u64) {
-    view_bound(this, false, false, slot, address);
+extern "system" fn graphics_srv<const BATCH: bool>(this: This, slot: u32, address: u64) {
+    view_bound::<BATCH>(this, false, false, slot, address);
 }
 extern "system" fn compute_uav(this: This, slot: u32, address: u64) {
-    view_bound(this, true, true, slot, address);
+    view_bound::<false>(this, true, true, slot, address);
 }
 extern "system" fn graphics_uav(this: This, slot: u32, address: u64) {
-    view_bound(this, false, true, slot, address);
+    view_bound::<false>(this, false, true, slot, address);
 }
 
 extern "system" fn index_buffer(this: This, view: *const crate::draw::IndexView) {
@@ -812,15 +875,15 @@ const NOTED: &[(usize, *const ())] = &[
     (30, query_resolve as *const ()),
     (32, heaps as *const ()),
     (35, compute_table as *const ()),
-    (36, graphics_table as *const ()),
+    (36, graphics_table::<false> as *const ()),
     (37, compute_constant as *const ()),
-    (38, graphics_constant as *const ()),
+    (38, plain_graphics_constant as *const ()),
     (39, compute_constants as *const ()),
     (40, graphics_constants as *const ()),
     (41, compute_view as *const ()),
-    (42, graphics_view as *const ()),
+    (42, plain_graphics_view as *const ()),
     (43, compute_srv as *const ()),
-    (44, graphics_srv as *const ()),
+    (44, graphics_srv::<false> as *const ()),
     (45, compute_uav as *const ()),
     (46, graphics_uav as *const ()),
     (47, index_buffer as *const ()),
@@ -889,7 +952,26 @@ pub(super) static COMPACT: [[Table<160>; 2]; 2] = [
     [compact_table(true, false), compact_table(true, true)],
 ];
 
+// Select the four batch-aware setters only on eligible lists. Ordinary
+// lists keep their original methods and do no candidate checks per bind.
+const fn batch_table(newer: bool, compact: bool) -> Table<160> {
+    let mut f = if compact { compact_table(newer, true) } else { pair_table(newer) };
+    f.0[if newer { newer_slot(36) } else { 36 }] = graphics_table::<true> as *const ();
+    f.0[if newer { newer_slot(38) } else { 38 }] = graphics_constant as *const ();
+    f.0[if newer { newer_slot(42) } else { 42 }] = graphics_view as *const ();
+    f.0[if newer { newer_slot(44) } else { 44 }] = graphics_srv::<true> as *const ();
+    f
+}
+
+pub(super) static BATCHED: [[Table<160>; 2]; 2] = [
+    [batch_table(false, false), batch_table(false, true)],
+    [batch_table(true, false), batch_table(true, true)],
+];
+
 pub(super) fn functions(newer: bool) -> &'static Table<160> {
+    if mesh_pair::batching() {
+        return &BATCHED[newer as usize][compact_indexed() as usize];
+    }
     if compact_indexed() {
         return &COMPACT[newer as usize][(pairs::mode() != pairs::Mode::Off) as usize];
     }
@@ -904,6 +986,20 @@ pub(super) fn functions(newer: bool) -> &'static Table<160> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_indirect_matches_the_ordinary_and_pairing_list_slots() {
+        let slot = newer_slot(59);
+        for (mode, table) in [
+            (pairs::Mode::Off, &NEWER_FUNCTIONS),
+            (pairs::Mode::Observe, &NEWER_PAIR_FUNCTIONS),
+            (pairs::Mode::Execute, &NEWER_PAIR_FUNCTIONS),
+        ] {
+            let paired = table.0[slot] == mesh_pair::indirect as *const ();
+            assert_eq!(native_indirect(mode, true) as *const () == mesh_pair::record as *const (), paired);
+            assert_eq!(native_indirect(mode, false) as *const (), compact_indirect as *const ());
+        }
+    }
 
     /// Every method the layer runs is written down, but the ones that only
     /// answer or do nothing.
@@ -949,6 +1045,96 @@ mod tests {
         assert_eq!(len(), 0);
         assert_eq!(released(list), 0);
         assert_eq!(allocator_release(allocator), 0);
+    }
+
+    #[test]
+    #[ignore = "isolated D3D12 host with JAXE_NOTED_LISTS=1"]
+    fn native_workers_record_after_bindings_and_drain_on_submission() {
+        check_native_stream(native::Mode::Workers);
+    }
+
+    #[test]
+    #[ignore = "isolated D3D12 host with JAXE_NOTED_LISTS=1"]
+    fn native_callback_workers_preserve_binding_order_and_drain_on_submission() {
+        check_native_stream(native::Mode::WorkerCallbacks);
+    }
+
+    fn check_native_stream(mode: native::Mode) {
+        use std::ptr::null;
+        let mut device = null();
+        let iid = guid(
+            0x5405c344,
+            0xd457,
+            0x444e,
+            [0xb4, 0xdd, 0x23, 0x66, 0xe4, 0x5a, 0xee, 0x39],
+        );
+        assert_eq!(crate::device::create(null(), &crate::device::CHECKED_VERSION, &iid, &mut device), S_OK);
+        crate::require_gameplay_device().unwrap();
+        assert!(native::select(mode));
+        assert!(on());
+        assert!(!native::select(native::Mode::Direct));
+        let mut allocator = null();
+        let mut list = null();
+        assert_eq!(create_allocator(null(), 0, &ALLOCATOR_IIDS[0], &mut allocator), S_OK);
+        assert_eq!(create_list(null(), 0, 0, allocator, null(), &LIST_IIDS[0], &mut list), S_OK);
+        let s = stream(list);
+        // SAFETY: live resources and sole recording thread. The chunk is below CHUNK.
+        unsafe {
+            assert!(native::target(allocator as usize).is_none());
+            topology(list, 4);
+            let target = native::target(list as usize).unwrap();
+            assert_eq!(target.handles_callbacks(), mode == native::Mode::WorkerCallbacks);
+            target.emit(native::Work::Indices(0, 1, 0, -7));
+            let words = &*s.open.get();
+            assert_eq!(words[2], 4);
+            assert_eq!(words[1], 3);
+            assert_eq!(words.len(), if compact_indexed() { 8 } else { 10 });
+            let base = if compact_indexed() { (words[6] >> 32) as i32 } else { words[8] as i32 };
+            assert_eq!(base, -7);
+            submitted(&[list]);
+            assert!((*s.open.get()).is_empty());
+        }
+        assert_eq!(released(list), 0);
+        assert_eq!(allocator_release(allocator), 0);
+    }
+
+    #[test]
+    #[ignore = "isolated device with recorded lists"]
+    fn native_uncounted_indirect_uses_five_words_and_preserves_cut() {
+        use std::ptr::null;
+        assert!(on());
+        let mut allocator = null();
+        let mut list = null();
+        assert_eq!(create_allocator(null(), 0, &ALLOCATOR_IIDS[0], &mut allocator), S_OK);
+        assert_eq!(create_list(null(), 0, 0, allocator, null(), &LIST_IIDS[0], &mut list), S_OK);
+        // Test the recording boundary with a null signature so that ordinary
+        // validation at replay returns before touching any argument resource.
+        let s = stream(list);
+        record_native(list, native::Work::Indirect { signature: 0, buffer: 0, offset: u64::MAX }, false);
+        // SAFETY: sole recorder and well below a chunk boundary.
+        let words = unsafe { &*s.open.get() };
+        assert_eq!(words.len(), 5);
+        assert_eq!(&words[2..], &[0, 0, u64::MAX]);
+        assert!(!full(s, CHUNK - 4));
+        assert!(full(s, CHUNK - 3));
+        submitted(&[list]);
+        assert_eq!(s.saved_words.get(), 0);
+        assert_eq!(released(list), 0);
+        assert_eq!(allocator_release(allocator), 0);
+    }
+
+    #[test]
+    fn batching_only_changes_four_graphics_bindings_in_both_list_layouts() {
+        for newer in [false, true] {
+            let slots = [36, 38, 42, 44].map(|i| if newer { newer_slot(i) } else { i });
+            for compact in [false, true] {
+                let plain = if compact { compact_table(newer, true) } else { pair_table(newer) };
+                let batch = batch_table(newer, compact);
+                for i in 0..160 {
+                    assert_eq!(batch.0[i] != plain.0[i], slots.contains(&i), "slot {i}");
+                }
+            }
+        }
     }
 
     #[test]
