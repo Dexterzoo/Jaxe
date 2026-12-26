@@ -1,0 +1,36 @@
+# Graphics performance experiments
+
+These five experiments are off by default. Set one to `1` before launch, then restart without it to restore the usual path. They are independent of the group setting in [streaming and submission experiments](stream-work.md). No performance benefit has been established.
+
+The profiler measures work. Leave it off when timing the other experiments. The feed heap trial needs confirmation under physical memory pressure. Prior barrier grouping runs found no folded inputs on the test route. Recent pipeline hints and Windows priority showed regressions in some trials. Keep them for diagnosis and controlled comparisons.
+
+| Switch | Effect and verification |
+|---|---|
+| `JAXE_FED_HEAP_HIGH` | Request HIGH for the dedicated graphics feed heap on both the directly mapped and staged paths. Other heaps keep their priorities. Check the last `graphics heap residency request` before the selected upload path. The log gives bytes, D3D12 heap type, requested priority and the API outcome. A successful call cannot guarantee residency. `JAXE_RESIDENCY_PRIORITY=0` still takes precedence. |
+| `JAXE_UAV_OS_PRIORITY` | Keep the OS priority on the dedicated committed UAV buffers made by `Host::uav_buffer` and committed UAV textures without render-target or depth flags in the title texture path. Placed objects, the graphics feed and target priorities are unchanged. Compare independently under physical pressure and check texture arrival and displaced allocations. |
+| `JAXE_NOTED_PROFILE` | With recorded lists, report per-frame counts and bytes for indexed draws, direct compute dispatches and all chunks. Time the submitting thread in successful replay attempts, condition-variable waits including lock reacquisition, and everything else inside submission draining. Workers overlap these measurements. Keep this instrumentation out of scored runs. |
+| `JAXE_GROUP_BARRIER_LISTS` | In automatic barrier folding, adjacent eligible barrier-only lists of the same kind can share a prelude even when their barriers stay separate. Existing transition and full-wait rules still apply. The report counts folded inputs and preludes containing title barriers. Keep `JAXE_BARRIER_BATCHES` enabled, leave `JAXE_FOLD_BARRIER_LISTS` unset and check DRED and capture exclusions. |
+| `JAXE_RECENT_PIPELINES` | Record up to 2,048 ready pipeline samples, once per pipeline per 120 frames, in the cache writer. On the next Play, `recent-order-v1.txt` breaks ties among adjacent peers with the same warm, resident, usage and compute classification. Graphics waits still take precedence. An invalid file or absent key leaves the original order intact. `JAXE_WARM_MANIFEST=0` disables the experiment. No cache deletion is necessary. |
+
+The existing `JAXE_COMPACT_INDEXED` setting stays on by default with recorded lists. Direct indexed draws occupy 40 bytes, or 56 bytes with `JAXE_COMPACT_INDEXED=0`. Keep this choice fixed between runs. The warm state tool includes the optional recent history file when isolating or restoring pipeline state.
+
+## Offline route analysis
+
+Run `python -B tools/flyby_legs.py CAPTURE legs.csv` with Python 3.11 or later. Use a completed one-lap, constant-speed, detached six-waypoint route. The capture directory must contain `tp-log.txt`, `foreground.csv` with `unix,active` samples, `logs/engine.log` and exactly one `logs/perf-*.csv` with per-frame `present_us` intervals. The output path must be new.
+
+Each leg includes complete telemetry intervals assigned by midpoint. The final `interior` row combines those intervals, excluding partial rows at lap boundaries. Leg boundaries are approximate. FPS, percentiles and hitch counts use the captured frame times. Focus counts and submission helpers use their own timestamps. Check coverage, camera motion, compiler activity, effective cap and clock data separately before interpreting a comparison.
+
+## Checks
+
+Use the same build and effective settings across a comparison. Check the real upload route and physical memory budget. Separate diagnostics from timings, compare full routes and dense scenes, and inspect motion and dropped draws. For pipeline ordering compare resuming the same save and entering a different region. Confirm that the cache writer produced a valid file before measuring the next startup.
+
+Run `cargo test --locked -p jaxe-gpu --lib` first. The additional tests below require a fresh process for each configuration. Use the full case name with `cargo test --locked -p jaxe-gpu --lib -- --ignored --exact <case>`.
+
+| Case | Configurations |
+|---|---|
+| `residency::tests::driver_accepts_dedicated_heap_and_keeps_unrelated_objects_separate` | D3D12 with normal priorities, HIGH, HIGH with the global override off, and the OS priority trial alone |
+| `list::noted::tests::indexed_method_reaches_recording_hook_and_drains_real_list` | D3D12 with recorded lists on. Try both profiler values with compact draws unset, off and on. |
+| `host::fold_barrier_tests::automatic_folding_keeps_ordinary_closes_and_requires_a_boundary` | D3D12 with automatic folding, grouping off and on |
+| `pipeline::warm::sampled_windows_survive_writer_flush_and_respect_manifest_disable` | Both settings unset, then recent pipelines on with and without the warm manifest |
+
+The residency experiment was motivated by [Baphomet’s dedicated heap change in Darner](https://git.gtahub.st/TrustNo1/Darner/commit/f53993eb34c1686741852e162f8040ba3357820a). The command recording and recent-use comparisons draw on [Hustler’s renderer notes](https://git.gtahub.st/skodar/CoinTosser/src/commit/9defafee4e0b46765a5570410f801e10ba3e9fa3/docs/PC_RENDER.md). All switches operate within Jaxe’s existing renderer.

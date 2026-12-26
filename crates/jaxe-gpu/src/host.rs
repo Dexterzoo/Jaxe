@@ -9416,6 +9416,11 @@ impl Host {
         if prelude.is_empty() {
             return;
         }
+        if group_barrier_lists()
+            && prelude.iter().any(|work| matches!(work, PreludeWork::TitleBarriers(_)))
+        {
+            GROUPED_OUTPUT.fetch_add(1, Ordering::Relaxed);
+        }
         if let Some(title) = tail
             && title.kind == kind
         {
@@ -13967,6 +13972,9 @@ impl Host {
                         ids.extend(batches.iter().flat_map(crate::barriers::Batch::resources));
                     }
                     list.layouts_submitted();
+                    if group_barrier_lists() {
+                        GROUPED_INPUT.fetch_add(1, Ordering::Relaxed);
+                    }
                     queue_barriers(&mut prelude, batches);
                 }
                 if send_title_list || write_mark {
@@ -18948,6 +18956,11 @@ impl Meter {
                 r[7],
             );
         }
+        if group_barrier_lists() {
+            let inputs = GROUPED_INPUT.swap(0, Ordering::Relaxed);
+            let outputs = GROUPED_OUTPUT.swap(0, Ordering::Relaxed);
+            tracing::info!(inputs, outputs, "folded barrier lists and resulting barrier preludes");
+        }
         late_line(frames);
         crate::submitahead::line(frames);
         crate::list::noted::line(frames);
@@ -20996,11 +21009,9 @@ impl Host {
         match made {
             Ok(()) => buffer.inspect(|b| {
                 crate::hostmem::committed(pool, &heap, b);
-                crate::residency::set_resource(
-                    &self.device,
-                    b,
-                    crate::residency::Priority::Elevated,
-                );
+                if let Some(priority) = crate::residency::committed_uav() {
+                    crate::residency::set_resource(&self.device, b, priority);
+                }
                 note_buffer("unordered access", b, size);
             }),
             Err(e) => {
@@ -21227,7 +21238,7 @@ impl Host {
             }
         };
         crate::hostmem::heap(pool, &heap);
-        crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
+        crate::residency::dedicated_heap(&self.device, &heap, pool);
         let buffer = self.uav_buffer_from(&heap, 0, size)?;
         note_buffer("unordered access, over a heap of its own", &buffer, size);
         Some((buffer, heap))
@@ -22407,10 +22418,31 @@ enum PreludeWork<T> {
     TitleBarriers(Vec<crate::barriers::Batch>),
 }
 
+static GROUPED_INPUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static GROUPED_OUTPUT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn group_barrier_lists() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::trial(&ON, "JAXE_GROUP_BARRIER_LISTS")
+}
+
+// Two eligible barrier-only lists can share one prelude even when their
+// barriers cannot collapse. Preserve both records in the original order.
+// The ordinary submission loop still splits at every write and queue change.
+fn share_prelude(
+    full: bool,
+    edge: Option<crate::barriers::Texture>,
+    first: &crate::barriers::Batch,
+    group: bool,
+) -> bool {
+    (full && first.full())
+        || edge.zip(first.single()).is_some_and(|(a, b)| crate::barriers::Batch::compatible(a, b))
+        || (group && (full || edge.is_some()) && (first.full() || first.single().is_some()))
+}
+
 // This is an inexpensive rejection test, never authorization to reorder.
 // queue_barriers still checks the actual pair after prelude and sync work.
 fn has_foldable_boundary(runs: &[&HostList]) -> bool {
-    use crate::barriers::Batch;
     let mut previous: Option<(usize, bool, Option<crate::barriers::Texture>)> = None;
     for list in runs {
         match list.gpu_work.load(Ordering::Relaxed) {
@@ -22427,10 +22459,7 @@ fn has_foldable_boundary(runs: &[&HostList]) -> bool {
             .unwrap_or_else(|e| e.into_inner());
         if let (Some((kind, full, edge)), Some(first)) = (previous, batches.first())
             && kind == list.kind
-            && ((full && first.full())
-                || edge
-                    .zip(first.single())
-                    .is_some_and(|(a, b)| Batch::compatible(a, b)))
+            && share_prelude(full, edge, first, group_barrier_lists())
         {
             return true;
         }
@@ -22553,6 +22582,45 @@ mod fold_barrier_tests {
         assert!(has_foldable_boundary(&[&a, &b]));
         host.execute(&[&a, &b]);
         host.execute(&[&ordinary]);
+        let grouping = std::env::var("JAXE_GROUP_BARRIER_LISTS").is_ok_and(|v| v.trim() == "1");
+        assert_eq!(GROUPED_INPUT.load(Ordering::Relaxed), if grouping { 2 } else { 0 });
+        assert_eq!(GROUPED_OUTPUT.load(Ordering::Relaxed), u64::from(grouping));
+        // Check the automatic boundary decision without submitting a synthetic texture.
+        let edge = crate::barriers::test_edge(1);
+        let texture = host.new_list().unwrap();
+        texture.note_barriers(&[], &[edge.single().unwrap()]);
+        let full = make();
+        assert_eq!(has_foldable_boundary(&[&full, &texture]), grouping);
+        assert!(!has_foldable_boundary(&[&full, &ordinary, &texture]));
+    }
+
+    #[test]
+    fn grouping_keeps_unrelated_texture_barriers_in_order() {
+        let a = crate::barriers::test_edge(1);
+        let b = crate::barriers::test_edge(2);
+        assert!(!share_prelude(false, a.single(), &b, false));
+        assert!(share_prelude(false, a.single(), &b, true));
+        assert!(share_prelude(true, None, &b, true));
+        let mut work: Vec<PreludeWork<u32>> = Vec::new();
+        queue_barriers(&mut work, vec![a]);
+        queue_barriers(&mut work, vec![b]);
+        let [PreludeWork::TitleBarriers(batches)] = work.as_slice() else { panic!() };
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches.iter().flat_map(crate::barriers::Batch::resources).collect::<Vec<_>>(), [1, 2]);
+    }
+
+    #[test]
+    fn grouping_rejects_non_candidates_and_preserves_fill_boundaries() {
+        assert!(!share_prelude(true, None, &copy_batch(), true));
+        assert!(!share_prelude(false, None, &full_batch(), true));
+        assert!(share_prelude(true, None, &full_batch(), false));
+        let mut work = Vec::new();
+        queue_barriers(&mut work, vec![full_batch()]);
+        queue_prelude(&mut work, false, vec![17]);
+        queue_barriers(&mut work, vec![full_batch()]);
+        assert!(matches!(work.as_slice(), [
+            PreludeWork::TitleBarriers(a), PreludeWork::Fills(f), PreludeWork::TitleBarriers(b)
+        ] if a[0].full() && b[0].full() && f == &[17]));
     }
 
     #[test]

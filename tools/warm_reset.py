@@ -6,7 +6,8 @@ import stat
 import uuid
 
 FILES = {"used-pipelines.txt", "drawn-pipelines.txt", "graphics-waits-v1.txt",
-         "hot-pipelines.txt", "slow-compute-keys.txt", "warm-order-v1.txt"}
+         "hot-pipelines.txt", "slow-compute-keys.txt", "warm-order-v1.txt",
+         "recent-order-v1.txt"}
 
 
 def regular(path, directory=False):

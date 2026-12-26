@@ -160,6 +160,7 @@ pub(crate) fn save_created() {
         }
         _ => {}
     }
+    super::warm::save_recent();
 }
 
 /// The option of vkd3d-proton's `VKD3D_CONFIG` that has it keep compiled
@@ -962,6 +963,7 @@ pub(crate) fn save_soon() {
     }
     let written = COUNTS.written.load(Relaxed);
     if !super::created::waiting()
+        && !super::warm::recent_waiting()
         && !super::wait_rank::waiting()
         && !super::opening::slow_waiting()
         && WRITTEN.load(Relaxed) == written
