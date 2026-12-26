@@ -1881,6 +1881,18 @@ pub(crate) struct Batch {
 // originating host list's layout entries hold them until the batch runs.
 unsafe impl Send for Batch {}
 
+#[cfg(test)]
+pub(crate) fn test_edge(id: usize) -> Batch {
+    Batch::new(&[], &[Texture {
+        sync: [SYNC_ALL; 2],
+        access: [ACCESS_COMMON, ACCESS_SHADER_RESOURCE],
+        layout: [LAYOUT_COMMON, LAYOUT_SHADER_RESOURCE],
+        resource: id as *mut core::ffi::c_void,
+        sub: WHOLE,
+        flags: 0,
+    }])
+}
+
 impl Batch {
     pub(crate) fn new(globals: &[Global], textures: &[Texture]) -> Self {
         Self {
