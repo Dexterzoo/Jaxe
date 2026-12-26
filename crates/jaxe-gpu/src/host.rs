@@ -18956,14 +18956,14 @@ impl Meter {
                 r[7],
             );
         }
-        late_line(frames);
-        crate::submitahead::line(frames);
-        crate::list::noted::line(frames);
         if group_barrier_lists() {
             let inputs = GROUPED_INPUT.swap(0, Ordering::Relaxed);
             let outputs = GROUPED_OUTPUT.swap(0, Ordering::Relaxed);
             tracing::info!(inputs, outputs, "folded barrier lists and resulting barrier preludes");
         }
+        late_line(frames);
+        crate::submitahead::line(frames);
+        crate::list::noted::line(frames);
         let paging = crate::paging::async_counts();
         if paging != [0; 4] {
             tracing::info!(
