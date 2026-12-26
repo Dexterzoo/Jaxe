@@ -33,6 +33,7 @@ use crate::descriptor::RtvRecord;
 use crate::mesh_emu::pairs;
 
 mod mesh_pair;
+mod profile;
 
 /// Words after which a stream is handed to the threads while the title still
 /// records (some sixty calls).
@@ -209,6 +210,7 @@ fn make(this: This, words: &mut [u64]) {
         calls += 1;
     }
     COUNTS[0].fetch_add(calls, Relaxed);
+    profile::chunk(end);
 }
 
 /// Waits until every call of the list written down so far is made, making
@@ -217,18 +219,22 @@ pub(crate) fn drain(this: This) {
     if this.is_null() || !on() {
         return;
     }
+    drain_list(this, &mut profile::Submission::default());
+}
+
+fn drain_list(this: This, sample: &mut profile::Submission) {
     let s = stream(this);
     let words = take_open(s);
     if !words.is_empty() {
         lock(&s.line).chunks.push_back(words);
     }
     loop {
-        if run_line(this, s) {
+        if sample.run(|| run_line(this, s)) {
             continue;
         }
         let line = lock(&s.line);
         if line.running {
-            drop(s.ended.wait(line).unwrap_or_else(|e| e.into_inner()));
+            sample.wait(|| drop(s.ended.wait(line).unwrap_or_else(|e| e.into_inner())));
         } else if line.chunks.is_empty() {
             return;
         }
@@ -242,11 +248,16 @@ pub(crate) fn submitted(lists: &[This]) {
         return;
     }
     let began = std::time::Instant::now();
+    let mut sample = profile::Submission::begin();
     for &this in lists.iter().rev().filter(|l| !l.is_null()) {
-        COUNTS[1].fetch_add(u64::from(run_line(this, stream(this))), Relaxed);
+        COUNTS[1].fetch_add(u64::from(sample.run(|| run_line(this, stream(this)))), Relaxed);
     }
-    lists.iter().for_each(|&l| drain(l));
-    COUNTS[2].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
+    for &this in lists.iter().filter(|l| !l.is_null()) {
+        drain_list(this, &mut sample);
+    }
+    let elapsed = began.elapsed();
+    sample.finish(elapsed);
+    COUNTS[2].fetch_add(elapsed.as_micros() as u64, Relaxed);
 }
 
 /// The report line, over `frames` frames.
@@ -256,6 +267,7 @@ pub(crate) fn line(frames: f64) {
             pairs::report();
         }
         let [calls, own, us] = std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed) as f64 / frames);
+        profile::report(frames);
         tracing::info!(
             "noted lists (JAXE_NOTED_LISTS), a frame: {calls:.0} calls written down and made, {own:.1} streams made by the submitting thread, {:.2} ms in submissions until all were made",
             us / 1000.0
@@ -355,6 +367,7 @@ extern "system" fn packed_draw(
     unsafe fn run(this: This, w: *mut u64) {
         // SAFETY: the recorder below always appends three complete words.
         let (n, count, first, base, instance) = unpack_indexed(unsafe { w.cast::<[u64; 3]>().read() });
+        profile::indexed(40);
         state::draw_indexed(this, n, count, first, base, instance);
     }
     if !this.is_null() {
@@ -366,12 +379,13 @@ extern "system" fn packed_draw(
 
 /// A call with plain arguments, made later as it came.
 macro_rules! plain {
-    ($($name:ident = $real:path, ($($a:ident: $t:ty),*);)*) => { $(
+    ($($name:ident = $real:path, ($($a:ident: $t:ty),*) $(=> $counter:ident($bytes:literal))?;)*) => { $(
         extern "system" fn $name(this: This, $($a: $t),*) {
             unsafe fn run(this: This, w: *mut u64) {
                 let mut i = 0..;
                 // SAFETY: the words pushed below, in the same order.
                 $(let $a = unsafe { <$t as Word>::unword(*w.add(i.next().unwrap_or(0))) };)*
+                $(profile::$counter($bytes);)?
                 $real(this, $($a),*);
             }
             note(this, run, |w| w.extend([$($a.word()),*]));
@@ -380,9 +394,9 @@ macro_rules! plain {
 }
 plain! {
     draw = state::draw, (vertices: u32, instances: u32, first: u32, base: u32);
-    draw_indexed = state::draw_indexed, (indices: u32, instances: u32, first: u32, base: i32, instance: u32);
-    dispatch = state::dispatch, (x: u32, y: u32, z: u32);
-    dispatch_flags = dispatch_x, (x: u32, y: u32, z: u32, flags: u32);
+    draw_indexed = state::draw_indexed, (indices: u32, instances: u32, first: u32, base: i32, instance: u32) => indexed(56);
+    dispatch = state::dispatch, (x: u32, y: u32, z: u32) => dispatch(40);
+    dispatch_flags = dispatch_x, (x: u32, y: u32, z: u32, flags: u32) => dispatch(48);
     dispatch_mesh = state::dispatch_mesh, (x: u32, y: u32, z: u32);
     dispatch_mesh_x = state::dispatch_mesh_x, (x: u32, flags: u64, indirect: u64, payload: u64);
     indirect = execute_indirect, (signature: This, max: u32, arguments: This, at: u64, count: This, count_at: u64);
@@ -947,6 +961,12 @@ mod tests {
         draw(list, 0, 1, 0, -8, 0);
         submitted(&[list]);
         assert_eq!(len(), 0);
+        let profiling = std::env::var("JAXE_NOTED_PROFILE").is_ok_and(|v| v.trim() == "1");
+        let bytes = if disabled { 112 } else { 80 };
+        let expected = if profiling { [2, bytes, 0, 0, 2, bytes] } else { [0; 6] };
+        assert_eq!(profile::traffic(), expected);
+        profile::report(1.0);
+        assert_eq!(profile::traffic(), [0; 6]);
         assert_eq!(released(list), 0);
         assert_eq!(allocator_release(allocator), 0);
     }
