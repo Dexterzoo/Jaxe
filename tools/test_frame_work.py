@@ -15,6 +15,21 @@ from warm_reset import transfer
 
 
 class FrameTools(unittest.TestCase):
+    def test_reset_handles_recent_pipeline_hints_alongside_warm_order(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            hints = ["recent-order-v1.txt", "warm-order-v1.txt"]
+            for name in hints:
+                (root / name).write_bytes(b"hint")
+            self.assertEqual(transfer(root), (hints, None))
+            names, backup = transfer(root, apply=True)
+            self.assertEqual(names, hints)
+            for name in hints:
+                self.assertFalse((root / name).exists())
+            transfer(root, restore=backup, apply=True)
+            for name in hints:
+                self.assertEqual((root / name).read_bytes(), b"hint")
+
     def test_reset_preview_isolation_restore_and_collision(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
