@@ -104,6 +104,8 @@ lbl.FrameGen|G\u00e9n\u00e9ration d'images
 lbl.AntiLag|Anti-Lag 2 (AMD)
 lbl.Hdr|HDR
 lbl.StreamBudget|M\u00e9moire de streaming
+lbl.MeshGuard|Protection des appels de maillage indirects
+help.MeshGuard|Sur RX 7900 XT/XTX, Profil v\u00e9rifie et synchronise trois paires de shaders et regroupe les trac\u00e9s de c\u00e2bles par huit. Auto v\u00e9rifie toutes les paires sur RX 6700M, 6700 XT, 7900 XT et XTX. Activ\u00e9 v\u00e9rifie toutes les paires sur chaque GPU et peut r\u00e9duire fortement les FPS. D\u00e9sactiv\u00e9 coupe le profil.
 lbl.CrashFix|Correctif plantages AMD
 lbl.D_texture_detail|Textures
 lbl.D_texture_streaming_quality|Streaming des textures
@@ -447,7 +449,10 @@ sw.JAXE_PRELOAD_THREADS|Threads de construction des shaders : low, medium ou max
 sw.JAXE_LOAD_RESET|0 d\u00e9sactive la r\u00e9initialisation automatique des images apr\u00e8s les chargements (le launcher l'active sur les cartes de moins de 12 Go).
 sw.JAXE_HEAP_FIRST_LANE|Correctif de plantages AMD, partie 1 : les indices du heap de descripteurs sont lus comme une seule valeur par wave. 0 force off.
 sw.JAXE_MESH_COUNTS|Correctif de plantages AMD, partie 2 : les programmes de mesh d\u00e9clarent les nombres qu'ils \u00e9crivent r\u00e9ellement.
-sw.JAXE_CABLE_BARRIER|Exp\u00e9rimental. Synchronise le rendu des c\u00e2bles pour \u00e9tudier les blocages du GPU. Peut r\u00e9duire la fr\u00e9quence d\u2019images. D\u00e9sactiv\u00e9 par d\u00e9faut.
+sw.JAXE_GUARD_MESH_INDIRECT|reported v\u00e9rifie trois paires de shaders, 1 toutes les paires et 0 aucune. Peut r\u00e9duire les FPS ou masquer des objets.
+sw.JAXE_MESH_GUARD_LITE|Le profil RX 7900 XT/XTX v\u00e9rifie les enregistrements individuels sans limite de charge. La valeur 0 r\u00e9tablit la limite et les compteurs GPU.
+sw.JAXE_MESH_BARRIER|Le profil RX 7900 XT/XTX synchronise les appels indirects individuels de trois paires de shaders. La valeur 0 d\u00e9sactive la synchronisation. Peut r\u00e9duire les FPS.
+sw.JAXE_CABLE_BARRIER|Sur RX 7900 XT/XTX, le profil utilise full8 pour tracer les c\u00e2bles \u00e0 \u00e9paisseur normale avec huit appels directs au plus par barri\u00e8re. full place une barri\u00e8re par appel, 1 synchronise uniquement et 0 d\u00e9sactive la fonction. Peut r\u00e9duire les FPS.
 sw.JAXE_OWNED_SLAB|D\u00e9sactive le placement de copies appartenant au GPU dans des heaps partag\u00e9s pour \u00e9viter les blocages du GPU au chargement du monde sur cartes AMD RX 7000 (RDNA 3).
 sw.JAXE_D3D12_DRED|Donn\u00e9es de plantage : enregistre les d\u00e9tails des plantages GPU. Co\u00fbte des FPS (environ 13 % mesur\u00e9 ailleurs) ; \u00e0 utiliser seulement pour capturer un plantage.
 sw.JAXE_PERF_OVERLAY|Panneau de performance F1 activ\u00e9 au d\u00e9marrage.

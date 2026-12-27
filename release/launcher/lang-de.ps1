@@ -104,6 +104,8 @@ lbl.FrameGen|Frame Generation
 lbl.AntiLag|Anti-Lag 2 (AMD)
 lbl.Hdr|HDR
 lbl.StreamBudget|Streaming-Speicher
+lbl.MeshGuard|Schutz f\u00fcr indirekte Mesh-Aufrufe
+help.MeshGuard|Profil pr\u00fcft und synchronisiert auf RX 7900 XT/XTX drei Shader-Paare und b\u00fcndelt Stromleitungen in Achtergruppen. Auto pr\u00fcft alle Paare auf RX 6700M, 6700 XT, 7900 XT und XTX. Ein pr\u00fcft alle Paare auf jeder GPU und kann die FPS stark senken. Aus deaktiviert das Profil.
 lbl.CrashFix|AMD-Absturzfix
 lbl.D_texture_detail|Texturen
 lbl.D_texture_streaming_quality|Textur-Streaming
@@ -447,7 +449,10 @@ sw.JAXE_PRELOAD_THREADS|Shader-Build-Threads: low, medium oder max. Weniger hilf
 sw.JAXE_LOAD_RESET|0 schaltet das automatische Zur\u00fccksetzen der Bilder nach dem Laden aus (der Launcher schaltet es auf Karten unter 12 GB ein).
 sw.JAXE_HEAP_FIRST_LANE|AMD-Absturzfix, Teil 1: Descriptor-Heap-Indizes werden als ein Wert pro Wave gelesen. 0 schaltet es ab.
 sw.JAXE_MESH_COUNTS|AMD-Absturzfix, Teil 2: Mesh-Programme geben die Anzahlen an, die sie wirklich schreiben.
-sw.JAXE_CABLE_BARRIER|Experimentell. Synchronisiert die Darstellung von Stromleitungen zur Untersuchung von GPU-H\u00e4ngern. Kann die Bildrate senken. Standardm\u00e4\u00dfig aus.
+sw.JAXE_GUARD_MESH_INDIRECT|reported pr\u00fcft drei Shader-Paare, 1 alle, 0 keine. Die Pr\u00fcfung kann die FPS senken oder Geometrie ausblenden.
+sw.JAXE_MESH_GUARD_LITE|Das Profil f\u00fcr RX 7900 XT/XTX pr\u00fcft einzelne Aufrufe ohne Lastlimit. 0 aktiviert das Limit und die GPU-Z\u00e4hler wieder.
+sw.JAXE_MESH_BARRIER|Das Profil f\u00fcr RX 7900 XT/XTX synchronisiert einzelne indirekte Aufrufe f\u00fcr drei Shader-Paare. 0 deaktiviert die Synchronisierung. Kann die FPS senken.
+sw.JAXE_CABLE_BARRIER|RX 7900 XT/XTX nutzt im Profil full8 f\u00fcr volle Linienst\u00e4rke mit bis zu acht direkten Aufrufen pro Barriere. full setzt eine Barriere pro Aufruf, 1 synchronisiert nur, 0 schaltet die Funktion aus. Kann die FPS senken.
 sw.JAXE_OWNED_SLAB|Verhindert GPU-eigene Kopien in gemeinsamen Heaps, um GPU-H\u00e4nger beim Welt-Laden auf AMD-RX-7000-Karten (RDNA 3) zu vermeiden.
 sw.JAXE_D3D12_DRED|Absturzdaten: zeichnet Details zu GPU-Abst\u00fcrzen auf. Kostet Bildrate (anderswo etwa 13 % gemessen); nur nutzen, um einen Absturz einzufangen.
 sw.JAXE_PERF_OVERLAY|F1-Leistungspanel beim Start an.

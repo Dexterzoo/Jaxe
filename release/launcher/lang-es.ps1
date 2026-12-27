@@ -104,6 +104,8 @@ lbl.FrameGen|Generaci\u00f3n de fotogramas
 lbl.AntiLag|Anti-Lag 2 (AMD)
 lbl.Hdr|HDR
 lbl.StreamBudget|Memoria de streaming
+lbl.MeshGuard|Protecci\u00f3n de llamadas de malla indirectas
+help.MeshGuard|En RX 7900 XT/XTX, Perfil verifica y sincroniza tres pares de sombreadores y agrupa los cables de ocho en ocho. Auto verifica todos los pares en RX 6700M, 6700 XT, 7900 XT y XTX. Activado comprueba todos los pares en cualquier GPU y puede reducir mucho los FPS. Desactivado anula el perfil.
 lbl.CrashFix|Correcci\u00f3n de fallos AMD
 lbl.D_texture_detail|Texturas
 lbl.D_texture_streaming_quality|Streaming de texturas
@@ -448,7 +450,10 @@ sw.JAXE_LOAD_RESET|0 desactiva el reinicio autom\u00e1tico de fotogramas tras la
 sw.JAXE_HEAP_FIRST_LANE|Correcci\u00f3n de cierres en AMD, parte 1: los \u00edndices del heap de descriptores se leen como un solo valor por wave. 0 lo fuerza a off.
 sw.JAXE_TITLE_PRIO_CLAMP|Las prioridades de los hilos del juego se limitan a 'por encima de lo normal': los hilos que el juego eleva a la m\u00e1xima prioridad desplazan a los que espera (la inversi\u00f3n de prioridad; en el build de referencia, los frames de m\u00e1s de 50 ms bajaron del 13-28 % al 2 %). 0 lo desactiva.
 sw.JAXE_MESH_COUNTS|Correcci\u00f3n de cierres en AMD, parte 2: los programas de malla declaran los recuentos que realmente escriben.
-sw.JAXE_CABLE_BARRIER|Experimental. Sincroniza el renderizado de cables para investigar bloqueos de la GPU. Puede reducir los FPS. Desactivado por defecto.
+sw.JAXE_GUARD_MESH_INDIRECT|reported comprueba tres pares de sombreadores, 1 todos y 0 ninguno. Puede reducir los FPS u ocultar geometr\u00eda.
+sw.JAXE_MESH_GUARD_LITE|El perfil de RX 7900 XT/XTX comprueba registros individuales sin l\u00edmite de carga. Usa 0 para recuperar el l\u00edmite y los contadores de GPU.
+sw.JAXE_MESH_BARRIER|El perfil de RX 7900 XT/XTX sincroniza las llamadas indirectas individuales de tres pares de sombreadores. 0 desactiva la sincronizaci\u00f3n. Puede reducir los FPS.
+sw.JAXE_CABLE_BARRIER|En RX 7900 XT/XTX, el perfil usa full8 para l\u00edneas de grosor normal con hasta ocho llamadas directas por barrera. full usa una barrera por llamada, 1 solo sincroniza y 0 desactiva la funci\u00f3n. Puede reducir los FPS.
 sw.JAXE_OWNED_SLAB|Desactiva colocar copias propiedad de la GPU en heaps compartidos para evitar bloqueos de la GPU al cargar el mundo en tarjetas AMD RX 7000 (RDNA 3).
 sw.JAXE_D3D12_DRED|Datos de cierres: registra detalles de los cierres de la GPU. Cuesta fps (alrededor de un 13 % medido en otro lugar); \u00fasalo solo para captar un cierre.
 sw.JAXE_PERF_OVERLAY|Panel de rendimiento F1 activado al inicio.

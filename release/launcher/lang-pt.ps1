@@ -104,6 +104,8 @@ lbl.FrameGen|Gera\u00e7\u00e3o de quadros
 lbl.AntiLag|Anti-Lag 2 (AMD)
 lbl.Hdr|HDR
 lbl.StreamBudget|Mem\u00f3ria de streaming
+lbl.MeshGuard|Prote\u00e7\u00e3o de chamadas indiretas de malha
+help.MeshGuard|Na RX 7900 XT/XTX, Perfil verifica e sincroniza tr\u00eas pares de shaders e agrupa o desenho dos cabos de oito em oito. Auto verifica todos os pares na RX 6700M, 6700 XT, 7900 XT e XTX. Ativado verifica todos os pares em qualquer GPU e pode reduzir muito os FPS. Desativado desliga o perfil.
 lbl.CrashFix|Corre\u00e7\u00e3o de falhas AMD
 lbl.D_texture_detail|Texturas
 lbl.D_texture_streaming_quality|Streaming de texturas
@@ -447,7 +449,10 @@ sw.JAXE_PRELOAD_THREADS|Threads de constru\u00e7\u00e3o de shaders: low, medium 
 sw.JAXE_LOAD_RESET|0 desliga o rein\u00edcio autom\u00e1tico de quadros ap\u00f3s carregamentos (o launcher o liga em placas abaixo de 12 GB).
 sw.JAXE_HEAP_FIRST_LANE|Corre\u00e7\u00e3o de falhas na AMD, parte 1: os \u00edndices do heap de descritores s\u00e3o lidos como um \u00fanico valor por wave. 0 for\u00e7a o off.
 sw.JAXE_MESH_COUNTS|Corre\u00e7\u00e3o de falhas na AMD, parte 2: os programas de malha declaram as contagens que realmente escrevem.
-sw.JAXE_CABLE_BARRIER|Experimental. Sincroniza a renderiza\u00e7\u00e3o dos cabos para investigar travamentos da GPU. Pode reduzir o FPS. Desativado por padr\u00e3o.
+sw.JAXE_GUARD_MESH_INDIRECT|reported verifica tr\u00eas pares de shaders, 1 todos e 0 nenhum. Pode reduzir os FPS ou ocultar geometria.
+sw.JAXE_MESH_GUARD_LITE|O perfil da RX 7900 XT/XTX verifica registros individuais sem limite de carga. Use 0 para restaurar o limite e os contadores da GPU.
+sw.JAXE_MESH_BARRIER|O perfil da RX 7900 XT/XTX sincroniza chamadas indiretas individuais de tr\u00eas pares de shaders. Use 0 para desativar a sincroniza\u00e7\u00e3o. Pode reduzir os FPS.
+sw.JAXE_CABLE_BARRIER|Na RX 7900 XT/XTX, o perfil usa full8 para cabos com espessura normal e at\u00e9 oito chamadas diretas por barreira. full usa uma barreira por chamada, 1 apenas sincroniza e 0 desativa a fun\u00e7\u00e3o. Pode reduzir os FPS.
 sw.JAXE_OWNED_SLAB|Desativa colocar c\u00f3pias pertencentes \u00e0 GPU em heaps compartilhados, para evitar travamentos da GPU ao carregar o mundo em placas AMD RX 7000 (RDNA 3).
 sw.JAXE_D3D12_DRED|Dados de falhas: registra detalhes das falhas da GPU. Custa FPS (cerca de 13 % medido em outro lugar); use s\u00f3 para capturar uma falha.
 sw.JAXE_PERF_OVERLAY|Painel de desempenho F1 ligado ao iniciar.

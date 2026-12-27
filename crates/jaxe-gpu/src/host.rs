@@ -3855,6 +3855,7 @@ const HELD_LATELY: usize = 8;
 pub(crate) struct HostList {
     legacy_buffers: Mutex<crate::barriers::legacy::Buffers>,
     pub(crate) stages: crate::barriers::Stages,
+    pub(crate) cable_batch: crate::barriers::CableBatch,
     pub(crate) local_shadow: crate::local_shadow::OnList,
     pub(crate) list: ID3D12GraphicsCommandList,
     /// Its allocator kind (`crate::allocators`): a compute list where host
@@ -9326,6 +9327,7 @@ impl Host {
             Ok(HostList {
                 legacy_buffers: Mutex::default(),
                 stages: Default::default(),
+                cable_batch: Default::default(),
                 local_shadow: Default::default(),
                 list,
                 kind,
@@ -15345,6 +15347,7 @@ impl HostList {
     /// it held before.
     pub(crate) fn open(&self) {
         self.stages.reset();
+        self.cable_batch.reset();
         if let Err(e) = self.open_side(LEASE_LIST, &self.list) {
             fail(format_args!("a host command list did not reset ({e})"));
         }

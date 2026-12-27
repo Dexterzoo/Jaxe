@@ -2371,42 +2371,115 @@ pub(crate) fn upscale_transitions(
     }
 }
 
-// Based on BoogieWoogie23's skuza-oss/vodka#3683 (68947162af2a, GPL-3.0).
-// Limit the experiment to the cable pair in Jaxe #3. A barrier between
-// mesh calls cannot separate records inside a single ExecuteIndirect.
-fn cable_barrier<'a>(enabled: bool, mut programs: impl Iterator<Item = &'a str>) -> Option<Global> {
+// The existing cable barrier is based on BoogieWoogie23's
+// skuza-oss/vodka#3683 (68947162af2a, GPL-3.0). Both trials reuse its
+// vertex (including mesh) and pixel stages. This does not synchronize
+// argument producers or separate records inside one ExecuteIndirect.
+fn mesh_barrier() -> Global {
     use windows::Win32::Graphics::Direct3D12::{
         D3D12_BARRIER_SYNC_PIXEL_SHADING, D3D12_BARRIER_SYNC_VERTEX_SHADING,
     };
-    if !enabled {
-        return None;
-    }
-    const MESH: &str = "38ad582f523fd7cf";
-    const PIXEL: &str = "d42a2d8a9d2c954a";
-    match (programs.next()?, programs.next()?, programs.next()) {
-        (MESH, PIXEL, None) | (PIXEL, MESH, None) => {}
-        _ => return None,
-    }
     let stages = D3D12_BARRIER_SYNC_VERTEX_SHADING.0 | D3D12_BARRIER_SYNC_PIXEL_SHADING.0;
-    Some(Global {
+    Global {
         sync: [stages as u32; 2],
         access: [ACCESS_UNORDERED_ACCESS; 2],
-    })
+    }
 }
 
-/// Keep the draw and its marker together. Other pipelines take no barrier.
-#[inline]
-pub(crate) fn cable_wait<'a>(list: &HostList, programs: impl Iterator<Item = &'a str>) -> bool {
-    static ENABLED: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::var("JAXE_CABLE_BARRIER").as_deref() == Ok("1"));
-    let Some(order) = cable_barrier(*ENABLED, programs) else {
-        return false;
-    };
-    list.note_gpu_work();
-    record(&list.list7, &[order], &[]);
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| tracing::info!("JAXE_CABLE_BARRIER: ordered cable mesh and pixel work"));
-    true
+/// Each recording starts at a barrier, including when a pooled list reopens.
+/// Only direct cable draws count. An indirect cable call gets its own barrier
+/// and starts a fresh batch for the following direct draw.
+#[derive(Default)]
+pub(crate) struct CableBatch(std::sync::atomic::AtomicU8);
+
+impl CableBatch {
+    pub(crate) fn reset(&self) {
+        self.0.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn needs_barrier(&self, call: MeshCall) -> bool {
+        if matches!(call, MeshCall::Direct) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 8 == 0
+        } else {
+            self.reset();
+            true
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MeshOrder {
+    Off,
+    Cable,
+    Full,
+    Full8,
+    Reported(crate::indirect::ReportedPair),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MeshCall {
+    Direct,
+    Indirect { single: bool },
+}
+
+impl MeshCall {
+    pub(crate) const fn indirect(stride: u32, max: u32, counted: bool) -> Self {
+        Self::Indirect {
+            single: crate::indirect::single_mesh_record(stride, max, counted),
+        }
+    }
+}
+
+impl MeshOrder {
+    fn needed(self, batch: &CableBatch, call: MeshCall) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Cable | Self::Full => true,
+            Self::Full8 => batch.needs_barrier(call),
+            Self::Reported(_) => matches!(call, MeshCall::Indirect { single: true }),
+        }
+    }
+
+    /// The pipeline and layout have both been selected. Keep this just
+    /// before the draw's DRED marker, after any argument validation.
+    #[inline]
+    pub(crate) fn record(self, list: &HostList, call: MeshCall, name: &str) -> bool {
+        if !self.needed(&list.cable_batch, call) {
+            return false;
+        }
+        list.note_gpu_work();
+        record(&list.list7, &[mesh_barrier()], &[]);
+        self.log_first(name);
+        true
+    }
+
+    fn log_first(self, name: &str) {
+        use crate::indirect::ReportedPair;
+        use std::sync::Once;
+        match self {
+            Self::Reported(pair) => {
+                static WORLD: Once = Once::new();
+                static TREES: Once = Once::new();
+                static WAXMAN: Once = Once::new();
+                let first = match pair {
+                    ReportedPair::World => &WORLD,
+                    ReportedPair::Trees => &TREES,
+                    ReportedPair::Waxman => &WAXMAN,
+                };
+                first.call_once(|| tracing::info!(
+                    pair = name, "JAXE_MESH_BARRIER=reported: ordered indirect mesh and pixel work"
+                ));
+            }
+            _ => {
+                static FIRST: Once = Once::new();
+                FIRST.call_once(|| tracing::info!(
+                    full_cables = matches!(self, Self::Full | Self::Full8),
+                    every = if self == Self::Full8 { 8 } else { 1 },
+                    "JAXE_CABLE_BARRIER: ordered cable mesh and pixel work"
+                ));
+            }
+        }
+    }
 }
 
 // The distant window mask is written by compute. Its indirect arguments
@@ -3073,40 +3146,76 @@ pub(crate) mod stats {
 mod tests {
     use super::*;
 
-    const CABLE: [&str; 2] = ["38ad582f523fd7cf", "d42a2d8a9d2c954a"];
+    const SINGLE: MeshCall = MeshCall::indirect(12, 1, false);
 
     #[test]
-    fn cable_draw_orders_both_shading_stages_only_when_requested() {
-        assert_eq!(cable_barrier(false, CABLE.into_iter()), None);
-        for other in [
-            [CABLE[0], "387423b7209fa45c"],
-            ["72da0ba1efaec1e0", CABLE[1]],
-            ["72da0ba1efaec1e0", "f337b57e3bff37d6"],
+    fn only_reported_single_indirect_calls_use_the_new_barrier() {
+        let batch = CableBatch::default();
+        for pair in [
+            crate::indirect::ReportedPair::Trees,
+            crate::indirect::ReportedPair::World,
+            crate::indirect::ReportedPair::Waxman,
         ] {
-            assert_eq!(cable_barrier(true, other.into_iter()), None);
+            let order = MeshOrder::Reported(pair);
+            assert!(order.needed(&batch, SINGLE));
+            for other in [
+                MeshCall::Direct,
+                MeshCall::indirect(12, 1, true),
+                MeshCall::indirect(16, 1, false),
+                MeshCall::indirect(12, 2, false),
+                MeshCall::indirect(12, 0, false),
+            ] {
+                assert!(!order.needed(&batch, other));
+            }
         }
-        let order = cable_barrier(true, CABLE.into_iter()).expect("missing cable draw barrier");
+        let order = mesh_barrier();
         assert_eq!(order.sync, [0x8 | 0x10; 2]);
         assert_eq!(order.access, [ACCESS_UNORDERED_ACCESS; 2]);
     }
 
     #[test]
-    #[ignore = "requires D3D12 with enhanced barriers and JAXE_CABLE_BARRIER=1"]
+    fn cable_batches_are_per_list_and_restart_after_an_indirect_call() {
+        let (a, b) = (CableBatch::default(), CableBatch::default());
+        for i in 0..259 {
+            assert_eq!(MeshOrder::Full8.needed(&a, MeshCall::Direct), i % 8 == 0);
+            assert!(!MeshOrder::Off.needed(&a, MeshCall::Direct));
+            assert!(!MeshOrder::Off.needed(&a, SINGLE));
+        }
+        assert!(MeshOrder::Full8.needed(&b, MeshCall::Direct));
+        assert!(MeshOrder::Full8.needed(&a, SINGLE));
+        assert!(MeshOrder::Full8.needed(&a, MeshCall::Direct));
+        assert!(!MeshOrder::Full8.needed(&b, MeshCall::Direct));
+        b.reset();
+        assert!(MeshOrder::Full8.needed(&b, MeshCall::Direct));
+    }
+
+    #[test]
+    #[ignore = "requires D3D12 with enhanced barriers"]
     fn cable_barrier_records_and_executes_on_device() {
         let host = crate::host::host().unwrap();
         let list = host.new_list().unwrap();
-        assert!(!cable_wait(
-            &list,
-            [CABLE[0], "387423b7209fa45c"].into_iter()
-        ));
-        for _ in 0..2 {
-            assert!(cable_wait(&list, CABLE.into_iter()));
+        for pass in 0..2 {
+            if pass == 1 {
+                list.reset();
+            }
+            for i in 0..17 {
+                assert_eq!(
+                    MeshOrder::Full8.record(&list, MeshCall::Direct, "cable test"),
+                    i % 8 == 0
+                );
+                let pair = MeshOrder::Reported(crate::indirect::ReportedPair::Waxman);
+                assert!(pair.record(&list, SINGLE, "indirect test"));
+                assert!(!pair.record(&list, MeshCall::Direct, "direct control"));
+                for mode in [MeshOrder::Cable, MeshOrder::Full] {
+                    assert!(mode.record(&list, MeshCall::Direct, "cable test"));
+                }
+            }
+            list.close();
+            host.execute(&[&list]);
+            assert_eq!(host.log_messages(), None);
+            // SAFETY: the live device is queried after the submission completed.
+            unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
         }
-        list.close();
-        host.execute(&[&list]);
-        assert_eq!(host.log_messages(), None);
-        // SAFETY: the live device is queried after the submission completed.
-        unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
     }
 
     #[test]

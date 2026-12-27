@@ -473,7 +473,9 @@ sw.JAXE_PRELOAD_THREADS|Shader derleme i\u015f par\u00e7ac\u0131klar\u0131: low,
 sw.JAXE_LOAD_RESET|0 y\u00fcklemelerden sonraki otomatik kare s\u0131f\u0131rlamay\u0131 kapat\u0131r (ba\u015flat\u0131c\u0131 bunu 12 GB alt\u0131 kartlarda a\u00e7ar).
 sw.JAXE_HEAP_FIRST_LANE|AMD \u00e7\u00f6kme d\u00fczeltmesi, 1. k\u0131s\u0131m: descriptor heap indeksleri dalga ba\u015f\u0131na tek de\u011fer olarak okunur. 0 kapatmay\u0131 zorlar.
 sw.JAXE_MESH_COUNTS|AMD \u00e7\u00f6kme d\u00fczeltmesi, 2. k\u0131s\u0131m: mesh programlar\u0131 ger\u00e7ekten yazd\u0131klar\u0131 say\u0131lar\u0131 bildirir.
-sw.JAXE_CABLE_BARRIER|Deneysel. GPU kilitlenmelerini ara\u015ft\u0131rmak i\u00e7in kablo \u00e7izimini e\u015fzamanlar. FPS d\u00fc\u015febilir. Varsay\u0131lan olarak kapal\u0131d\u0131r.
+sw.JAXE_MESH_GUARD_LITE|RX 7900 XT/XTX profili tek kay\u0131tlar\u0131 y\u00fck s\u0131n\u0131r\u0131 olmadan denetler. 0, s\u0131n\u0131r\u0131 ve GPU saya\u00e7lar\u0131n\u0131 geri getirir.
+sw.JAXE_MESH_BARRIER|RX 7900 XT/XTX profili \u00fc\u00e7 g\u00f6lgelendirici \u00e7iftinin tekli dolayl\u0131 \u00e7a\u011fr\u0131lar\u0131n\u0131 e\u015fitler. 0 e\u015fitlemeyi kapat\u0131r. FPS d\u00fc\u015febilir.
+sw.JAXE_CABLE_BARRIER|RX 7900 XT/XTX profili, kablolar\u0131 tam kal\u0131nl\u0131kta \u00e7izmek i\u00e7in full8 ile her sekiz do\u011frudan \u00e7a\u011fr\u0131da bir bariyer uygular. full her \u00e7a\u011fr\u0131da bariyer uygular, 1 yaln\u0131zca e\u015fitler, 0 kapat\u0131r. FPS d\u00fc\u015febilir.
 sw.JAXE_OWNED_SLAB|AMD RX 7000 (RDNA 3) kartlarda d\u00fcnya y\u00fcklenirken GPU tak\u0131lmalar\u0131n\u0131 \u00f6nlemek i\u00e7in GPU'ya ait kopyalar\u0131n payla\u015f\u0131ml\u0131 heap'lere yerle\u015ftirilmesini kapat\u0131r.
 sw.JAXE_D3D12_DRED|\u00c7\u00f6kme verisi: GPU \u00e7\u00f6kme ayr\u0131nt\u0131lar\u0131n\u0131 kaydeder. Kare h\u0131z\u0131na mal olur (ba\u015fka yerde \u00f6l\u00e7\u00fclen yakla\u015f\u0131k 13 %); yaln\u0131zca bir \u00e7\u00f6kmeyi yakalamak i\u00e7in kullan.
 sw.JAXE_PERF_OVERLAY|Ba\u015flang\u0131\u00e7ta F1 performans paneli a\u00e7\u0131k.
@@ -859,7 +861,7 @@ sw.JAXE_FINAL_GATHER_0|Deneysel AMD FinalGather shader 2dc364df5d3278b8.
 sw.JAXE_FINAL_GATHER_1|Deneysel AMD FinalGather shader 940c2635dc1312f4.
 sw.JAXE_FINAL_GATHER_SYNC|AMD testi: yaln\u0131zca iki FinalGather g\u00f6nderimi \u00f6ncesi ve sonras\u0131nda GPU i\u015fini s\u0131ralar.
 sw.JAXE_FIXED_PARITY|Se\u00e7ili FinalGather yedeklerinde sabit dama tahtas\u0131 e\u015fli\u011fini test eder. Kareye g\u00f6re de\u011fi\u015fen g\u00fcr\u00fclt\u00fcy\u00fc korur.
-sw.JAXE_GUARD_MESH_INDIRECT|\u00dc\u00e7 g\u00f6lgelendirici \u00e7ifti i\u00e7in reported (RX 7900 XT ve XTX varsay\u0131lan\u0131), tam denetim i\u00e7in 1, kapatmak i\u00e7in 0 kullan\u0131n. FPS d\u00fc\u015febilir veya geometri gizlenebilir.
+sw.JAXE_GUARD_MESH_INDIRECT|reported \u00fc\u00e7 g\u00f6lgelendirici \u00e7iftini, 1 t\u00fcm \u00e7iftleri denetler. 0 denetimi kapat\u0131r. FPS d\u00fc\u015febilir veya geometri gizlenebilir.
 sw.JAXE_KEEP_READBACK|AMD testi: haz\u0131rland\u0131k\u00e7a g\u00f6nderim a\u00e7\u0131kken bekleyen doku geri okumalar\u0131 i\u00e7eren g\u00f6nderimlerin b\u00f6l\u00fcnmesine izin verir.
 sw.JAXE_KILLS_GO_ON|Shader \u00e7evirisi: \u00f6ld\u00fcr\u00fclen \u015feritlerin d\u0131\u015fa aktar\u0131ma kadar devam etti\u011fi piksel programlar\u0131. Ayars\u0131z: Windows'ta AMD kartta konsol bi\u00e7imi cihaz\u0131 kald\u0131rd\u0131\u011f\u0131nda (0x887A0006) ye\u015fillik kenarlar\u0131n\u0131 temiz tutar. 0: hi\u00e7biri. all: t\u00fcm programlar. Veya hash listesi.
 sw.JAXE_LIGHTING_DEEP|Aday atlas yazarlar\u0131n\u0131 belirler ve biti\u015fik g\u00f6lge g\u00fcncellemelerini \u00f6l\u00e7er. Ayd\u0131nlatma yoklamalar\u0131 gerektirir.
@@ -1039,7 +1041,7 @@ help.LensPrecision|Parlama veya \u0131\u015f\u0131k yay\u0131lmas\u0131 i\u00e7i
 lbl.MemoryManagement|Bellek y\u00f6netimi
 help.MemoryManagement|Otomatik, etkin harici GPU'nun kapasitesini ve Windows'un anl\u0131k bellek b\u00fct\u00e7esini kullan\u0131r. Bellek darald\u0131\u011f\u0131nda bo\u015fta kalan kaynaklar\u0131 serbest b\u0131rak\u0131r ve doku ayr\u0131nt\u0131s\u0131n\u0131 azalt\u0131r. Kapal\u0131, bu profili devre d\u0131\u015f\u0131 b\u0131rak\u0131r. Bir sonraki ba\u015flatmada uygulan\u0131r.
 lbl.MeshGuard|Dolayl\u0131 mesh dispatch denetimi
-help.MeshGuard|Profil, RX 7900 XT ve XTX kartlar\u0131nda bildirilen \u00fc\u00e7 g\u00f6lgelendirici \u00e7iftini denetler. Otomatik, RX 6700M, 6700 XT, 7900 XT ve XTX kartlar\u0131nda t\u00fcm \u00e7iftleri denetler. A\u00e7\u0131k, t\u00fcm kartlarda tam denetim yapar. Tam denetim FPS de\u011ferini ciddi \u00f6l\u00e7\u00fcde d\u00fc\u015f\u00fcrebilir. Devre d\u0131\u015f\u0131 b\u0131rakmak i\u00e7in Kapal\u0131 se\u00e7in.
+help.MeshGuard|Profil, RX 7900 XT/XTX kartlar\u0131nda \u00fc\u00e7 g\u00f6lgelendirici \u00e7iftini denetleyip e\u015fitler ve kablo \u00e7izimlerini sekizli gruplar h\u00e2linde i\u015fler. Otomatik, RX 6700M, 6700 XT, 7900 XT ve XTX kartlar\u0131nda t\u00fcm \u00e7iftleri denetler. A\u00e7\u0131k, t\u00fcm kartlarda t\u00fcm \u00e7iftleri denetler ve FPS de\u011ferini ciddi \u00f6l\u00e7\u00fcde d\u00fc\u015f\u00fcrebilir. Kapal\u0131 profili devre d\u0131\u015f\u0131 b\u0131rak\u0131r.
 lbl.StarburstStrength|I\u015f\u0131k \u00e7izgilerinin \u015fiddeti
 help.StarburstStrength|Parlak \u0131\u015f\u0131klar\u0131n \u00e7evresindeki \u00e7izgileri ayarlar. Her parlama ge\u00e7i\u015fi bu \u015fiddeti kullan\u0131r. %0 \u00e7izgileri kald\u0131r\u0131r, %100 \u00f6zg\u00fcn g\u00f6r\u00fcn\u00fcm\u00fc korur.
 lbl.UploadMode|GPU'ya veri aktar\u0131m\u0131

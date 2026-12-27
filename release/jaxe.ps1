@@ -1878,10 +1878,12 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         $e.JAXE_RX6000_GLASS_OPT = 'both'
     }
 
+    # Classic can describe a different card. Use the probed adapter for the
+    # profile, then let the engine check the selected device for barriers.
+    $meshProfile = $s.MeshGuard -eq 'Profile' -and !$oldEngine -and $rxAdapter.IsAMD -and
+        $rxAdapter.Gpu -match '\bRX\s*7900\s*XTX?\s*$'
     if ($s.MeshGuard -eq 'Profile') {
-        # Limit the default to the two affected models on the current engine.
-        $e.JAXE_GUARD_MESH_INDIRECT = if (!$oldEngine -and $hw.IsAMD -and
-            $hw.Gpu -match '\bRX\s*7900\s*XTX?\b') { 'reported' } else { 0 }
+        $e.JAXE_GUARD_MESH_INDIRECT = if ($meshProfile) { 'reported' } else { 0 }
     } elseif ($s.MeshGuard -eq 'On' -or ($s.MeshGuard -eq 'Auto' -and (Test-MeshGuardGpu $hw))) {
         $e.JAXE_GUARD_MESH_INDIRECT = 1
     } elseif ($s.MeshGuard -eq 'Off') {
@@ -2205,6 +2207,12 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         $extra.Remove('JAXE_POLARIS_AUTO')
     }
     foreach ($k in $extra.Keys) { $e[$k] = $extra[$k] }
+    # Keep manual guard modes, diagnostic launches and individual opt-outs.
+    if ($meshProfile -and $e.JAXE_GUARD_MESH_INDIRECT -ceq 'reported') {
+        if (!$e.Contains('JAXE_MESH_GUARD_LITE')) { $e.JAXE_MESH_GUARD_LITE = '1' }
+        if (!$e.Contains('JAXE_MESH_BARRIER')) { $e.JAXE_MESH_BARRIER = 'reported' }
+        if (!$e.Contains('JAXE_CABLE_BARRIER')) { $e.JAXE_CABLE_BARRIER = 'full8' }
+    }
     Set-LearnedFsrScale $e $s $hw $res $uq $rate $oldEngine $Root
     if ($e.JAXE_IRRADIANCE_GUARD -eq '1') { $e.JAXE_ASYNC_COMPUTE = 0 }
     # Larger RDNA systems otherwise default to a recording mode that does
@@ -7984,7 +7992,7 @@ $help = @{
     FrameGen       = "Extra generated frames between the game's own: smoother motion, not faster game speed or input. Use only from about 40 real fps up; below that it smears.`nFSR 2x / XeSS 2x: any card. XeSS 3x / 4x: Intel Arc only (other cards get 2x). XeSS 3x / 4x (OptiScaler): any card via OptiFG -> XeFG with XeLL low latency (Home opens menu). XeSS 5x / 6x (AMD-NR): up to 6x Multi-Frame Generation via AMD-NR (3zwr1/AMD-NR---OptiScaler; downloaded on demand). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, downloaded on demand, any card. Selecting ANR uses standalone OptiScaler and skips AMD-NR Suite for that launch.`nTurns FSR on if the upscaler is Game. Turns Anti-Lag 2 off."
     AntiLag        = "AMD Radeon Anti-Lag 2: less delay between your input and the picture.`nAMD cards with a 2024 or newer driver only (RX 6000 and up). Works with Frame generation Off or FSR 2x (for a steady 60 shown: frame rate '30 game, 60 shown' with Frame generation FSR 2x); not with XeSS, ANR or OptiScaler frame generation."
     Engine         = "Which jaxe engine runs the game.`nAuto: the newest engine on every card; on RX 6000 it uses the RX 6000 shader set (downloaded once). If your RX 6000 card crashes on it, pick RX 6000 build (the engine of 2026.12.12.2). Newest: the latest engine on any card. RX 6000 build: the older engine on any card. The RX 6000 build has its own shader cache, so the first start after a change prepares shaders again. The ultrawide output needs Newest, and the Benchmark button always runs Newest."
-    MeshGuard      = "Profile checks three reported mesh and pixel shader pairs on RX 7900 XT and XTX. Auto checks all pairs on RX 6700M, 6700 XT, 7900 XT and XTX. On checks all pairs on any GPU. Full checks can reduce FPS substantially. Choose Off to disable."
+    MeshGuard      = "On RX 7900 XT and XTX, Profile checks and orders three reported shader pairs and groups full-thickness cable draws in eights. Auto checks all pairs on RX 6700M, 6700 XT, 7900 XT and XTX. On checks all pairs on any GPU. Full checks can reduce FPS substantially. Choose Off to disable."
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
     CompileThreads = "Controls CPU threads for both Compile Shaders and Play. Auto adapts to your CPU and GPU. Max uses up to 32 threads, Fewer about half your CPU threads and Few about a quarter.`nMemory and driver limits still apply. If compilation crashes, try Few."
     ShaderOptimizer = "On every GPU, Auto and Combined apply PLACE followed by Split Joins to the screen probe lighting shader. Original disables both passes."
@@ -9524,11 +9532,15 @@ function Show-SwitchesGuide {
         JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '1'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
         JAXE_OWNED_SLAB = '0'; JAXE_PERF_OVERLAY = '0'; JAXE_NO_MODS = '0'; JAXE_OWNED_ADDONS = '1'
         JAXE_VIGNETTE = 'off'; JAXE_DOF = 'off'; JAXE_GUARD_MESH_INDIRECT = '0'; JAXE_CABLE_BARRIER = '0'
+        JAXE_MESH_GUARD_LITE = '0'; JAXE_MESH_BARRIER = '0'
         JAXE_WEATHER_FIX = '1'; JAXE_RAIN_FIX = '1'; JAXE_RADEON_LIGHTING = '0'
     }
     # Rows that apply to this PC's graphics card are drawn in the accent colour.
     $swHwSet = @{}
     if (Test-MeshGuardGpu $hw) { $swHwSet['JAXE_GUARD_MESH_INDIRECT'] = $true }
+    if ($swStockEnv.JAXE_GUARD_MESH_INDIRECT -ceq 'reported') {
+        foreach ($key in 'JAXE_MESH_GUARD_LITE','JAXE_MESH_BARRIER','JAXE_CABLE_BARRIER') { $swHwSet[$key] = $true }
+    }
     if ($hw.Gen -eq 'RDNA3') { $swHwSet['JAXE_OWNED_SLAB'] = $true }
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA4') { $swHwSet['JAXE_HEAP_FIRST_LANE'] = $true; $swHwSet['JAXE_MESH_COUNTS'] = $true }
     if ($hw.VramGB -lt 12) { $swHwSet['JAXE_LOAD_RESET'] = $true }
@@ -9641,7 +9653,9 @@ function Show-SwitchesGuide {
         ,@('JAXE_KEEP_MIN_FREE_MB', '8192', 'Free space to keep on the cache drive in MiB, minimum 2048. New cache writes pause when space runs low.')
         ,@('JAXE_MESH_COUNTS', 'exact', 'AMD crash fix, part 2: mesh programs declare the counts they really write.')
         ,@('JAXE_GUARD_MESH_INDIRECT', '1', 'Use reported for three shader pairs (default on RX 7900 XT and XTX), 1 for full checks or 0 to disable. Checks may reduce performance or hide geometry.')
-        ,@('JAXE_CABLE_BARRIER', '1', 'Experimental. Synchronizes power line draws to investigate GPU hangs. May lower FPS. Off by default.')
+        ,@('JAXE_MESH_GUARD_LITE', '1', 'RX 7900 XT/XTX Profile checks single records without a workload budget. Set 0 to restore the budget and GPU counters.')
+        ,@('JAXE_MESH_BARRIER', 'reported', 'RX 7900 XT/XTX Profile orders single indirect draws for three shader pairs. Set 0 to disable ordering. May lower FPS.')
+        ,@('JAXE_CABLE_BARRIER', '1', 'RX 7900 XT/XTX Profile uses full8 for full-thickness lines with up to eight direct draws per barrier. Use full for every draw, 1 for ordering alone or 0 to disable. May lower FPS.')
         ,@('JAXE_OWNED_SLAB', '1', 'Disables placing GPU-owned copies into shared heaps to prevent world-load GPU hangs on AMD RX 7000 (RDNA 3) cards.')
         ,@('JAXE_D3D12_DRED', '1', 'Crash data: records GPU crash details. Costs frame rate (about 13 % measured elsewhere); use only to catch a crash.')
         ,@('JAXE_PERF_OVERLAY', '1', 'F1 performance panel on at start.')

@@ -518,22 +518,105 @@ pub(crate) fn bound_split(
     clamp_into_at(list, c, (&dst, at), budget, src, None, spec, IN_PARTS).then_some((dst, at))
 }
 
+// The reported stops have one 12-byte record. With no count buffer the
+// record is always readable. Preserve zero dimensions (empty draws), and
+// apply exactly the full clamp's dimension rules without touching its UAV.
+const MESH_LITE: &str = r#"
+StructuredBuffer<uint> args : register(t0);
+RWStructuredBuffer<uint> checked_args : register(u0);
+[numthreads(1, 1, 1)]
+void main() {
+    uint x = args[0];
+    bool valid = x <= 65535u;
+    checked_args[0] = valid ? x : 0u;
+    checked_args[1] = valid ? min(args[1], 1u) : 0u;
+    checked_args[2] = valid ? min(args[2], 1u) : 0u;
+}
+"#;
+
+fn mesh_lite() -> Option<&'static Clamp> {
+    static LITE: std::sync::OnceLock<Option<Clamp>> = std::sync::OnceLock::new();
+    LITE.get_or_init(|| {
+        make_from(&host()?.device, MESH_LITE)
+            .map_err(|e| tracing::warn!(%e, "mesh validation unavailable, using budgeted guard"))
+            .ok()
+    })
+    .as_ref()
+}
+
+fn record_mesh_lite(
+    c: &Clamp,
+    list: &ID3D12GraphicsCommandList,
+    (dst, at): (&ID3D12Resource, u64),
+    (src, offset): (&ID3D12Resource, u64),
+) -> bool {
+    // SAFETY: the caller holds both buffers through execution. Their
+    // validated 12-byte slices start on structured word boundaries.
+    unsafe {
+        let Some(input) = src.GetGPUVirtualAddress().checked_add(offset) else {
+            return false;
+        };
+        let Some(output) = dst.GetGPUVirtualAddress().checked_add(at) else {
+            return false;
+        };
+        if !input.is_multiple_of(4) || !output.is_multiple_of(4) {
+            return false;
+        }
+        list.SetComputeRootSignature(&c.root);
+        list.SetPipelineState(&c.pso);
+        list.SetComputeRootShaderResourceView(1, input);
+        list.SetComputeRootUnorderedAccessView(3, output);
+        list.Dispatch(1, 1, 1);
+    }
+    true
+}
+
 /// Opt-in probe for hangs at indirect mesh draws. The shader's output
 /// vertex and primitive counts (JAXE_MESH_COUNTS) are independent of this.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum MeshGuard {
     Off,
     Reported,
+    ReportedLite,
     All,
 }
 
+/// The exact Log Jam and Waxman stops in #158. Both argument validation
+/// and draw ordering use this set, independently of each other's settings.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ReportedPair {
+    World,
+    Trees,
+    Waxman,
+}
+
+impl ReportedPair {
+    pub(crate) fn find(mesh: &str, pixel: &str) -> Option<Self> {
+        match (mesh, pixel) {
+            ("7f7b42a21c8e68e3", "b5640b1075483a54") => Some(Self::World),
+            ("8f690b0f5dbbce02", "271a87c54ac648a5") => Some(Self::Trees),
+            (m, p) if crate::mesh_report::watch(m, p) == MeshWatch::Original => Some(Self::Waxman),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) const fn single_mesh_record(stride: u32, records: u32, counted: bool) -> bool {
+    stride == 12 && records == 1 && !counted
+}
+
 impl MeshGuard {
-    fn parse(value: &str) -> Self {
+    fn parse(value: &str, lite: &str) -> Self {
         match value.trim() {
             "1" => Self::All,
+            "reported" if lite.trim() == "1" => Self::ReportedLite,
             "reported" => Self::Reported,
             _ => Self::Off,
         }
+    }
+
+    fn use_lite(self, stride: u32, records: u32, counted: bool) -> bool {
+        self == Self::ReportedLite && single_mesh_record(stride, records, counted)
     }
 
     pub(crate) fn select(self, pair: Option<(&str, &str)>) -> Option<MeshWatch> {
@@ -542,16 +625,13 @@ impl MeshGuard {
             Self::All => {
                 Some(pair.map_or(MeshWatch::Other, |(m, p)| crate::mesh_report::watch(m, p)))
             }
-            // Exact DRED stops from Log Jam and Waxman Island (#158).
-            // Preserve the existing Waxman-only counter, even in this mode.
-            Self::Reported => match pair? {
-                ("7f7b42a21c8e68e3", "b5640b1075483a54")
-                | ("8f690b0f5dbbce02", "271a87c54ac648a5") => Some(MeshWatch::Other),
-                (m, p) if crate::mesh_report::watch(m, p) == MeshWatch::Original => {
-                    Some(MeshWatch::Original)
-                }
-                _ => None,
-            },
+            Self::Reported | Self::ReportedLite => {
+                let (mesh, pixel) = pair?;
+                Some(match ReportedPair::find(mesh, pixel)? {
+                    ReportedPair::Waxman => MeshWatch::Original,
+                    _ => MeshWatch::Other,
+                })
+            }
         }
     }
 }
@@ -559,7 +639,10 @@ impl MeshGuard {
 pub(crate) fn mesh_guard() -> MeshGuard {
     static MODE: std::sync::OnceLock<MeshGuard> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
-        MeshGuard::parse(&std::env::var("JAXE_GUARD_MESH_INDIRECT").unwrap_or_default())
+        MeshGuard::parse(
+            &std::env::var("JAXE_GUARD_MESH_INDIRECT").unwrap_or_default(),
+            &std::env::var("JAXE_MESH_GUARD_LITE").unwrap_or_default(),
+        )
     })
 }
 
@@ -579,8 +662,13 @@ fn mesh_bytes(stride: u32, records: u32, offset: u64, count: Option<u64>) -> Opt
     validate_layout((MESH, stride, records), offset, count)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MeshCheck {
+    Dimensions,
+    Budgeted,
+}
+
 /// Clamp the records ExecuteIndirect can read into fresh list scratch.
-/// The caller uses the original arguments if no clamp was recorded.
 pub(crate) fn bound_mesh(
     list: &HostList,
     src: (&ID3D12Resource, u64),
@@ -588,13 +676,21 @@ pub(crate) fn bound_mesh(
     records: u32,
     count: Option<(&ID3D12Resource, u64)>,
     watch: MeshWatch,
-) -> Option<(ID3D12Resource, u64)> {
+) -> Option<(ID3D12Resource, u64, MeshCheck)> {
     let bytes = mesh_bytes(stride, records, src.1, count.map(|(_, off)| off))?;
+    if mesh_guard().use_lite(stride, records, count.is_some())
+        && let Some(c) = mesh_lite()
+    {
+        let (dst, at) = list.indirect_slot(bytes)?;
+        return ordered_clamp(list, &dst, || record_mesh_lite(c, &list.list, (&dst, at), src))
+            .then_some((dst, at, MeshCheck::Dimensions));
+    }
     let (c, budget) = (clamp()?, list.budget()?);
     let (dst, at) = list.indirect_slot(bytes)?;
     let spec = (MESH, stride, records);
     let flags = watch as u32;
-    clamp_into_at(list, c, (&dst, at), budget, src, count, spec, flags).then_some((dst, at))
+    clamp_into_at(list, c, (&dst, at), budget, src, count, spec, flags)
+        .then_some((dst, at, MeshCheck::Budgeted))
 }
 
 /// Bits of the clamp's `has_count`.
@@ -930,10 +1026,13 @@ fn clamp_into_at(
     spec: (u32, u32, u32),
     how: u32,
 ) -> bool {
-    let recorded = with_clamp_access(
-        |who| list.legacy_buffer_use(dst, who),
-        || record_clamp_at(c, &list.list, (dst, at), budget, src, count, spec, how),
-    );
+    ordered_clamp(list, dst, || {
+        record_clamp_at(c, &list.list, (dst, at), budget, src, count, spec, how)
+    })
+}
+
+fn ordered_clamp(list: &HostList, dst: &ID3D12Resource, record: impl FnOnce() -> bool) -> bool {
+    let recorded = with_clamp_access(|who| list.legacy_buffer_use(dst, who), record);
     if recorded {
         list.note_gpu_work();
         crate::barriers::wait(list, crate::barriers::Wait::ClampAfter);
@@ -1234,8 +1333,19 @@ mod clamp_shader_tests {
                     list.ExecuteIndirect(&signature, 1, &args, at + u64::from(part) * 12, None, 0);
                 }
             }
+            // Reuse the same scratch after split compute, then consume
+            // the validated arguments with a real ExecuteIndirect. Only
+            // the first 12 bytes are used by this one-group dispatch.
+            let lite = super::make_from(&device, super::MESH_LITE).unwrap();
+            assert!(super::with_clamp_access(
+                |who| states.use_buffer(&list, &args, who),
+                || super::record_mesh_lite(&lite, &list, (&args, 192), (&upload, 0)),
+            ));
+            list.ResourceBarrier(&[crate::barriers::legacy::uav()]);
+            list.SetComputeRootUnorderedAccessView(3, output.GetGPUVirtualAddress() + 192);
+            list.ExecuteIndirect(&signature, 1, &args, 192, None, 0);
             states.use_buffer(&list, &output, Who::CopySource);
-            list.CopyBufferRegion(&back, 0, &output, 0, 192);
+            list.CopyBufferRegion(&back, 0, &output, 0, 204);
             states.finish(&list);
             list.Close().unwrap();
             queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
@@ -1262,7 +1372,8 @@ mod clamp_shader_tests {
                 );
             }
             back.Map(0, None, Some(&mut ptr)).unwrap();
-            let words = std::slice::from_raw_parts(ptr.cast::<u32>(), 48);
+            let words = std::slice::from_raw_parts(ptr.cast::<u32>(), 51);
+            assert_eq!(&words[48..51], &[1, 1, 1]);
             assert_eq!(&words[0..3], &[1, 1, 1]);
             assert_eq!(&words[24..27], &[1, 1, 1]);
             back.Unmap(0, None);
@@ -1363,8 +1474,19 @@ mod clamp_shader_tests {
     #[test]
     fn reported_mesh_guard_matches_exact_pairs_and_keeps_full_mode() {
         use super::MeshGuard;
-        let reported = MeshGuard::parse(" reported ");
-        let all = MeshGuard::parse("1");
+        let reported = MeshGuard::parse(" reported ", "");
+        let lite = MeshGuard::parse("reported", "1");
+        let all = MeshGuard::parse("1", "1");
+        assert_eq!(all, MeshGuard::All);
+        for value in ["", "0", "on", "2"] {
+            assert_eq!(MeshGuard::parse("reported", value), MeshGuard::Reported);
+        }
+        assert!(lite.use_lite(12, 1, false));
+        assert!(!lite.use_lite(16, 1, false));
+        assert!(!lite.use_lite(12, 2, false));
+        assert!(!lite.use_lite(12, 1, true));
+        assert!(!reported.use_lite(12, 1, false));
+        assert!(!all.use_lite(12, 1, false));
         for (mesh, pixel) in [
             ("7f7b42a21c8e68e3", "b5640b1075483a54"),
             ("8f690b0f5dbbce02", "271a87c54ac648a5"),
@@ -1373,8 +1495,9 @@ mod clamp_shader_tests {
             let pair = Some((mesh, pixel));
             assert!(reported.select(pair).is_some());
             assert!(reported.select(pair) == all.select(pair));
+            assert!(reported.select(pair) == lite.select(pair));
             for value in ["", "0", "report", "2"] {
-                assert!(MeshGuard::parse(value).select(pair).is_none());
+                assert!(MeshGuard::parse(value, "1").select(pair).is_none());
             }
         }
         for other in [
@@ -1384,6 +1507,7 @@ mod clamp_shader_tests {
             Some(("63083c777948927a", "b8ca32a6899b87fb")),
         ] {
             assert!(reported.select(other).is_none());
+            assert!(lite.select(other).is_none());
             assert!(all.select(other).is_some());
         }
     }
@@ -1580,6 +1704,30 @@ mod clamp_shader_tests {
             *mesh_src_p.add(8) = 1;
         }
 
+        // One independent argument per call, even on a list whose budget
+        // is exhausted. Canaries protect the adjacent scratch records.
+        let (one_src, one_src_p) = make_shared(256);
+        let (one_dst, one_dst_p) = make_shared(256);
+        let (spent, spent_p) = make_shared(256);
+        let (budgeted, budgeted_p) = make_shared(256);
+        let singles = [
+            ([34u32, 1, 1], [34, 1, 1]),
+            ([34, 0, 0], [34, 0, 0]),
+            ([65_535, 2, 1], [65_535, 1, 1]),
+            ([65_536, 1, 1], [0, 0, 0]),
+            ([u32::MAX; 3], [0, 0, 0]),
+            ([0, 1, 1], [0, 1, 1]),
+            ([7, 1, 0], [7, 1, 0]),
+        ];
+        // SAFETY: seven 16-byte slots fit in each mapping.
+        unsafe {
+            *spent_p = 1 << 29;
+            for (i, (input, _)) in singles.iter().enumerate() {
+                std::ptr::copy_nonoverlapping(input.as_ptr(), one_src_p.add(i * 4 + 1), 3);
+                std::ptr::write_bytes(one_dst_p.add(i * 4), 0xaa, 4);
+            }
+        }
+
         // 3b. Padded records, nonzero offsets and count. The fourth record
         // only fails the budget. The inactive sentinel must never be counted.
         let (padded_src, padded_src_p) = make_shared(256);
@@ -1677,6 +1825,28 @@ mod clamp_shader_tests {
                 (MESH, 12, 3),
                 MeshWatch::Original as u32,
             ));
+            // Same valid first record in the old path. An exhausted
+            // budget suppresses it and reports a budget drop.
+            assert!(record_clamp_at(
+                &clamp,
+                &list,
+                (&budgeted, 0),
+                spent.GetGPUVirtualAddress(),
+                (&one_src, 4),
+                None,
+                (MESH, 12, 1),
+                MeshWatch::Original as u32,
+            ));
+            let lite = super::make_from(&device, super::MESH_LITE).unwrap();
+            assert!(!super::record_mesh_lite(&lite, &list, (&one_dst, 0), (&one_src, 2)));
+            for i in 0..singles.len() as u64 {
+                assert!(super::record_mesh_lite(
+                    &lite,
+                    &list,
+                    (&one_dst, 16 * i),
+                    (&one_src, 16 * i + 4),
+                ));
+            }
             assert!(record_clamp_at(
                 &clamp,
                 &list,
@@ -1780,6 +1950,16 @@ mod clamp_shader_tests {
             );
             assert_eq!(*split_budget_p.add(5), 0);
             assert_eq!(*split_budget_p.add(6), 1);
+
+            for (i, (input, expected)) in singles.iter().enumerate() {
+                assert_eq!(std::slice::from_raw_parts(one_dst_p.add(i * 4), 3), expected);
+                assert_eq!(*one_dst_p.add(i * 4 + 3), 0xaaaa_aaaa);
+                assert_eq!(std::slice::from_raw_parts(one_src_p.add(i * 4 + 1), 3), input);
+            }
+            assert_eq!(*spent_p, 1 << 29);
+            assert_eq!(std::slice::from_raw_parts(budgeted_p, 3), &[0, 0, 0]);
+            assert_eq!(*spent_p.add(10), 1);
+            assert_eq!(*spent_p.add(12), 1);
 
             // Verify Case 3 (mesh: 10 + 50 valid, u32::MAX clamped to 0).
             assert_eq!(

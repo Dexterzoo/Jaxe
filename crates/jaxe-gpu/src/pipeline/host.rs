@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
+use crate::barriers::MeshOrder;
 use jaxe_shader::emit::{ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE};
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -183,17 +184,114 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
     host
 }
 
-// VIctoryBogdy #303. Keep the cable shader's fade in the RDNA3 modes.
-// Only this native mesh/material pair uses the alternate coverage rule.
-fn cable_raster(
-    raster: &mut D3D12_RASTERIZER_DESC,
-    mesh: &str,
-    pixel: &str,
-    replaced: bool,
-) {
-    if !replaced && mesh == "38ad582f523fd7cf" && pixel == "d42a2d8a9d2c954a" {
-        raster.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
+// The selected device matters here. GRE shares a PCI id with XT and XTX.
+fn affected_adapter(name: &str) -> bool {
+    let model = name.split_ascii_whitespace().collect::<String>().to_ascii_uppercase();
+    model.ends_with("RX7900XT") || model.ends_with("RX7900XTX")
+}
+
+struct MeshTrials {
+    cables: MeshOrder,
+    reported: bool,
+}
+
+impl MeshTrials {
+    fn new(cables: &str, indirect: &str, supported: impl FnOnce() -> bool) -> Self {
+        let cables = match cables {
+            "1" => MeshOrder::Cable,
+            _ if cables.trim() == "full" => MeshOrder::Full,
+            _ if cables.trim() == "full8" => MeshOrder::Full8,
+            _ => MeshOrder::Off,
+        };
+        let reported = indirect.trim() == "reported";
+        if (reported || matches!(cables, MeshOrder::Full | MeshOrder::Full8)) && !supported() {
+            return Self {
+                cables: if cables == MeshOrder::Cable { cables } else { MeshOrder::Off },
+                reported: false,
+            };
+        }
+        Self { cables, reported }
     }
+
+    // Decide the raster state and ordering together before naming the PSO.
+    // Reusing a cached blob must not lose the barrier on a full cable draw.
+    fn apply(
+        &self,
+        raster: &mut D3D12_RASTERIZER_DESC,
+        mesh: &str,
+        pixel: &str,
+        replaced: bool,
+        lod_fix: bool,
+    ) -> MeshOrder {
+        if mesh == "38ad582f523fd7cf" && pixel == "d42a2d8a9d2c954a" {
+            if lod_fix && !replaced {
+                if matches!(self.cables, MeshOrder::Full | MeshOrder::Full8) {
+                    return self.cables;
+                }
+                // VIctoryBogdy #303. Keep the cable fade in the RDNA3 modes.
+                raster.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
+            }
+            // Preserve the original explicit 1 switch even outside RDNA3.
+            if self.cables == MeshOrder::Cable {
+                return MeshOrder::Cable;
+            }
+        } else if self.reported && !replaced
+            && let Some(pair) = crate::indirect::ReportedPair::find(mesh, pixel)
+        {
+            return MeshOrder::Reported(pair);
+        }
+        MeshOrder::Off
+    }
+}
+
+#[test]
+fn full_cables_keep_the_original_conservative_raster() {
+    let g = GraphicsState::default();
+    let mut raster = g.rasterizer;
+    raster.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON;
+    let original = g.describe_raster(raster);
+    let (mesh, pixel) = ("38ad582f523fd7cf", "d42a2d8a9d2c954a");
+    for name in ["AMD Radeon RX 7900 XT", "Radeon RX7900XTX"] {
+        for (setting, expected) in [("full", MeshOrder::Full), ("full8", MeshOrder::Full8)] {
+            let trials = MeshTrials::new(setting, "reported", || affected_adapter(name));
+            assert_eq!(trials.apply(&mut raster, mesh, pixel, false, true), expected);
+            assert_eq!(trials.apply(&mut raster, mesh, pixel, false, false), MeshOrder::Off);
+            assert_eq!(trials.apply(&mut raster, mesh, pixel, true, true), MeshOrder::Off);
+            assert_eq!(g.describe_raster(raster), original);
+        }
+    }
+    for name in ["RX 7900 GRE", "RX 7900 XTXM", "RX 7800 XT", "RX 9070 XT", ""] {
+        assert!(!affected_adapter(name));
+    }
+    for setting in ["", "0", "1", "full", "full8", "full9"] {
+        let trials = MeshTrials::new(setting, "reported", || false);
+        assert!(!trials.reported);
+        let expected = if setting == "1" { MeshOrder::Cable } else { MeshOrder::Off };
+        assert_eq!(trials.apply(&mut raster, mesh, pixel, false, true), expected);
+        assert_eq!(g.describe_raster(raster), g.describe());
+    }
+}
+
+#[test]
+fn reported_mesh_ordering_is_independent_of_cables_and_lod() {
+    let mut raster = GraphicsState::default().rasterizer;
+    raster.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON;
+    let (mesh, pixel) = ("4e12d1e7c112dfc2", "a5650efaef2741c6");
+    for cables in ["", "1", "full", "full8"] {
+        let trials = MeshTrials::new(cables, "reported", || true);
+        for lod in [false, true] {
+            let expected = MeshOrder::Reported(crate::indirect::ReportedPair::Waxman);
+            assert_eq!(trials.apply(&mut raster, mesh, pixel, false, lod), expected);
+            assert_eq!(trials.apply(&mut raster, mesh, pixel, true, lod), MeshOrder::Off);
+            assert_eq!(trials.apply(&mut raster, mesh, "d42a2d8a9d2c954a", false, lod), MeshOrder::Off);
+            assert_eq!(trials.apply(&mut raster, "38ad582f523fd7cf", pixel, false, lod), MeshOrder::Off);
+        }
+    }
+    for setting in ["", "0", "1", "all"] {
+        let trials = MeshTrials::new("full8", setting, || true);
+        assert_eq!(trials.apply(&mut raster, mesh, pixel, false, true), MeshOrder::Off);
+    }
+    assert_eq!(raster.ConservativeRaster, D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON);
 }
 
 #[test]
@@ -203,11 +301,12 @@ fn cable_raster_preserves_other_materials_and_replacements() {
     raster.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON;
     let original = g.describe_raster(raster);
     let (mesh, pixel) = ("38ad582f523fd7cf", "d42a2d8a9d2c954a");
-    cable_raster(&mut raster, mesh, "other", false);
-    cable_raster(&mut raster, "other", pixel, false);
-    cable_raster(&mut raster, mesh, pixel, true);
+    let trials = MeshTrials::new("", "", || unreachable!());
+    trials.apply(&mut raster, mesh, "other", false, true);
+    trials.apply(&mut raster, "other", pixel, false, true);
+    trials.apply(&mut raster, mesh, pixel, true, true);
     assert_eq!(g.describe_raster(raster), original);
-    cable_raster(&mut raster, mesh, pixel, false);
+    trials.apply(&mut raster, mesh, pixel, false, true);
     assert_ne!(g.describe_raster(raster), original);
     assert_eq!(g.describe_raster(raster), g.describe());
 }
@@ -723,6 +822,7 @@ pub(crate) struct HostPipeline {
     pub(crate) compute: bool,
     /// A mesh pipeline (graphics without vertex input).
     pub(crate) mesh: bool,
+    pub(crate) mesh_order: MeshOrder,
     pub(crate) pso: ID3D12PipelineState,
     pub(crate) wire: Option<ID3D12PipelineState>,
     pub(crate) root: ID3D12RootSignature,
@@ -1263,6 +1363,7 @@ impl HostPipeline {
                 wire: None,
                 compute: false,
                 mesh: true,
+                mesh_order: MeshOrder::Off,
                 pso: gfx_pso,
                 root: gfx_root,
                 stages: gfx_bound,
@@ -1301,8 +1402,10 @@ impl HostPipeline {
         let mut ranges: Vec<Box<D3D12_DESCRIPTOR_RANGE1>> = Vec::new();
         let mut samplers = Vec::new();
         let mut bound = Vec::new();
+        let mut replaced = false;
         for &(shader, visibility, quad) in &stages {
             let translated = translation(shader, quad)?;
+            replaced |= translated.replaced;
             let t = &translated.host;
             let mut stage = Stage {
                 shader: shader.clone(),
@@ -1522,6 +1625,7 @@ impl HostPipeline {
                     crate::lighting::recognized(&s.shader.hash, s.shader.reflection.is_some())
                 }),
                 mesh: false,
+                mesh_order: MeshOrder::Off,
                 pso,
                 root,
                 stages: bound,
@@ -1569,18 +1673,27 @@ impl HostPipeline {
         }
         // Change the descriptor before naming the PSO. An old conservative
         // blob must never satisfy this request (including the quad variant).
-        if raster.ConservativeRaster == D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON
-            && let Some(ms) = mesh
+        let mesh_order = if let Some(ms) = mesh
             && let Some(ps) = find("pixel")
-            && jaxe_shader::emit::rdna3_lod_trial()
+            && bound.len() == 2
         {
-            cable_raster(
-                &mut raster,
-                &ms.hash,
-                &ps.hash,
-                ms.translated()?.replaced || translation(ps, quad)?.replaced,
-            );
-        }
+            static TRIALS: std::sync::OnceLock<MeshTrials> = std::sync::OnceLock::new();
+            let trials = TRIALS.get_or_init(|| {
+                MeshTrials::new(
+                    &std::env::var("JAXE_CABLE_BARRIER").unwrap_or_default(),
+                    &std::env::var("JAXE_MESH_BARRIER").unwrap_or_default(),
+                    || {
+                        !crate::barriers::legacy::enabled()
+                            && !crate::host::on_wine()
+                            && host.is_amd()
+                            && affected_adapter(&host.adapter_name())
+                    },
+                )
+            });
+            trials.apply(&mut raster, &ms.hash, &ps.hash, replaced, jaxe_shader::emit::rdna3_lod_trial())
+        } else {
+            MeshOrder::Off
+        };
         let mut state = g.describe_raster(raster);
         if quad {
             state.push_str(" quad mask");
@@ -1638,6 +1751,7 @@ impl HostPipeline {
                 lighting: false,
                 reduced_volume: false,
                 mesh: true,
+                mesh_order,
                 pso,
                 root,
                 stages: bound,
@@ -1833,6 +1947,7 @@ impl HostPipeline {
             lighting: false,
             reduced_volume: false,
             mesh: false,
+            mesh_order: MeshOrder::Off,
             pso,
             root,
             stages: bound,
