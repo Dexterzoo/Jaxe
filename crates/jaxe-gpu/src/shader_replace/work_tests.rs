@@ -3,6 +3,14 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R32_TYPELESS, DXGI_SAMPLE_DESC};
 use windows::core::Interface;
 
+const SHADER_BIN_OFFSETS: &str = "8dd8d739047fe557";
+
+#[test]
+fn shader_bin_offsets_stay_out_of_the_work_pack() {
+    assert!(!work_compute(SHADER_BIN_OFFSETS));
+    assert_eq!(WORK_KERNELS.len(), 8);
+}
+
 #[test]
 #[ignore = "requires JAXE_TEST_SHADER_CACHE, compiled replacement pack and a wave64 D3D12 device"]
 fn shader_work_creates_nine_compute_pipelines_and_rejects_mismatches() {
@@ -19,7 +27,12 @@ fn shader_work_creates_nine_compute_pipelines_and_rejects_mismatches() {
     let device = Host::new().unwrap();
     let mut validator = Validator::load(Validator::default_path().as_deref()).unwrap();
     open().unwrap();
-    let mut remaining = WORK_KERNELS.to_vec();
+    // Include the retired shader even when an older pack still contains its DXIL.
+    let mut remaining = vec![
+        "1ea7e2dbf731c8dc", "27eda70a9b51b1b7", "2809db6c31de483d",
+        "4115dd63f99a09d7", "488b12f581b37bfc", "4a05640ec16718ad",
+        "889d32cc4e668148", SHADER_BIN_OFFSETS, "fd46520032208bed",
+    ];
     while let Some((size, rest)) = records.split_first_chunk::<4>() {
         let (input, next) = rest.split_at(u32::from_le_bytes(*size) as usize);
         records = next;
@@ -46,11 +59,12 @@ fn shader_work_creates_nine_compute_pipelines_and_rejects_mismatches() {
             packed_solver(hash, path),
             emit::shader_work() && hash == STRAND_SOLVER
         );
-        if emit::shader_work() {
+        if emit::shader_work() && hash != SHADER_BIN_OFFSETS {
             assert!(path.is_some(), "no replacement for {hash}");
             assert_ne!(host.dxil, original);
         } else {
-            assert!(path.is_none());
+            assert!(path.is_none(), "unexpected replacement for {hash}");
+            assert!(file(hash, "compute").is_none());
             assert_eq!(host.dxil, original);
         }
         validator

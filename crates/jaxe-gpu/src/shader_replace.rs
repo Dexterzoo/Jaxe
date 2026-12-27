@@ -1771,10 +1771,12 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 mod work_tests;
 
 const STRAND_SOLVER: &str = "1ea7e2dbf731c8dc";
-const WORK_KERNELS: [&str; 9] = [
+// Keep shader bin offsets on the normal translation even with an older pack.
+// The optimized replacement produced overlapping ray-tracing bins (#196).
+const WORK_KERNELS: [&str; 8] = [
     STRAND_SOLVER, "27eda70a9b51b1b7", "2809db6c31de483d",
     "4115dd63f99a09d7", "488b12f581b37bfc", "4a05640ec16718ad",
-    "889d32cc4e668148", "8dd8d739047fe557", "fd46520032208bed",
+    "889d32cc4e668148", "fd46520032208bed",
 ];
 
 pub(crate) fn work_compute(hash: &str) -> bool {
@@ -1809,15 +1811,6 @@ fn work_layout(hash: &str, host: &HostShader) -> bool {
         "27eda70a9b51b1b7" => &[(4, 0, table, 0), (5, 1, table, 0), (6, 0, base, 0)],
         "488b12f581b37bfc" => &[(5, 1, table, 0)],
         "fd46520032208bed" => &[(4, 0, table, 0), (5, 1, table, 0)],
-        "8dd8d739047fe557" => &[
-            (4, 0, table, 0),
-            (5, 1, table, 0),
-            (6, 2, constant, 0),
-            (7, 2, constant, 1),
-            (8, 2, constant, 2),
-            (9, 2, constant, 3),
-            (10, 0, base, 0),
-        ],
         _ => return false,
     };
     host.stage == HwStage::Cs
