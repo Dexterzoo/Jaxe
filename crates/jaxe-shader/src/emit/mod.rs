@@ -167,11 +167,11 @@ pub fn with_original_translation<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// Experimental shader work reductions. The cache reads the same effective
+/// Shader work defaults on. The cache reads the same effective
 /// mode as the translator, including during speculative compute preload.
 pub fn shader_work() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("JAXE_SHADER_WORK").as_deref() == Ok("1"))
+    *ENABLED.get_or_init(|| std::env::var_os("JAXE_SHADER_WORK").is_none_or(|v| v == "1"))
         && !ORIGINAL_TRANSLATION.get()
 }
 

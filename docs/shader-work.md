@@ -1,6 +1,6 @@
-# Shader work trial
+# Shader work reductions
 
-Set `JAXE_SHADER_WORK=1` before launch and restart to try the five changes together. The default is off. Remove the override and restart to roll back. The first launch after a change can rebuild shaders and driver pipelines. Retain the original shader pack for comparisons.
+All five shader changes run by default where eligible. Set `JAXE_SHADER_WORK=0` and restart to disable them. Remove the override and restart to restore the default. The five [GPU work reductions](graphics-trials.md#gpu-work-reduction) are controlled separately. The first launch after a change can rebuild shaders and driver pipelines. Retain the original shader pack for comparisons.
 
 ## What changes
 
@@ -14,11 +14,11 @@ Set `JAXE_SHADER_WORK=1` before launch and restart to try the five changes toget
 
 ## Startup and cache reuse
 
-With the trial off, the native translator uses the previous cache identity for the exact compatible source revisions. Unset and zero are equivalent. Optimized translations use their own keys. Further source edits invalidate these aliases. The compatibility backend continues to key its full sources.
+With shader work disabled, the native translator uses the previous cache identity for the exact compatible source revisions. Unset and `1` are equivalent. Optimized translations use their own keys. Further source edits invalidate these aliases. The compatibility backend continues to key its full sources.
 
 Eager compute preload with usage history keeps the original program for shaders absent from that history. It still prewarms them. A cache miss builds the original translation under its own key. If gameplay requests one, its saved usage makes it eligible for optimization on the next launch. The current session keeps the original program.
 
-Opening and slow shaders, the nine specialized kernels and all previously used programs keep the trial path. The policy leaves disabled preload, on-demand benchmarks, lazy scheduling, offline prewarming, compatibility devices, first runs without history and `JAXE_COMPUTE_ALL=1` alone. The startup log counts original translations selected in `speculative_original_compute`. This counter includes cache hits. It cannot measure time saved or the number of driver compilations avoided.
+Opening and slow shaders, the nine specialized kernels and all previously used programs keep the optimized path. The policy leaves disabled preload, on-demand benchmarks, lazy scheduling, offline prewarming, compatibility devices, first runs without history and `JAXE_COMPUTE_ALL=1` alone. The startup log counts original translations selected in `speculative_original_compute`. This counter includes cache hits. It cannot measure time saved or the number of driver compilations avoided.
 
 ## Compute programs
 
@@ -38,15 +38,15 @@ The HLSL uses Jaxe's view table at t252, byte shifts at t253 and asset stride ta
 
 ## Verification
 
-Build with `cargo build --locked --release -p jaxe`. Run the following isolated check with a local created shader cache in `JAXE_TEST_SHADER_CACHE`, the generated shader pack in `JAXE_SHADER_REPLACE` and a matching DXIL validator in `JAXE_DXIL`. Run it once per switch value on a compatible RDNA device.
+Build with `cargo build --locked --release -p jaxe`. Run the following isolated check with a local created shader cache in `JAXE_TEST_SHADER_CACHE`, the generated shader pack in `JAXE_SHADER_REPLACE` and a matching DXIL validator in `JAXE_DXIL`. Run it with the switch unset, then with `0` and `1` on a compatible RDNA device.
 
 ```powershell
 cargo test --locked -p jaxe-gpu --lib shader_replace::work_tests::shader_work_creates_nine_compute_pipelines_and_rejects_mismatches -- --exact --ignored --nocapture
 ```
 
-Check pixel input declarations, conditional selects, common reads and an unaffected shader with `cargo test --locked -p jaxe-shader --test shader_work -- --ignored --nocapture`. The test translates the same inputs in fresh processes with the RX 9000 optimizer mask and compares DXC disassembly.
+Check pixel input declarations, conditional selects, common reads and an unaffected shader with `cargo test --locked -p jaxe-shader --test shader_work -- --include-ignored --nocapture`. The test translates the same inputs in fresh processes with the RX 9000 optimizer mask and compares DXC disassembly.
 
-To check eager preload, use a copy of the pipeline directory with usage history, an opening record if available and both created shader and pipeline files. Point `JAXE_TEST_SHADER_CACHE` at its `created-shaders.bin` and use the matching replacement pack. In a separate shell, set `JAXE_SHADER_WORK=1`, `JAXE_LAZY_COMPUTE=0`, `JAXE_PACKED_SHADERS=0` and `JAXE_COMPUTE_ALL=0`. The test pins the RDNA 4 translation profile, creates a disposable translation cache and checks misses, hits and separation from the optimized path.
+To check eager preload, use a copy of the pipeline directory with usage history, an opening record if available and both created shader and pipeline files. Point `JAXE_TEST_SHADER_CACHE` at its `created-shaders.bin` and use the matching replacement pack. In a separate shell, leave `JAXE_SHADER_WORK` unset and set `JAXE_LAZY_COMPUTE=0`, `JAXE_PACKED_SHADERS=0` and `JAXE_COMPUTE_ALL=0`. The test pins the RDNA 4 translation profile, creates a disposable translation cache and checks misses, hits and separation from the optimized path.
 
 ```powershell
 cargo test --locked -p jaxe-gpu --features bench --lib pipeline::make::speculative_computes_keep_original_code_across_cache_misses_and_hits -- --exact --ignored --nocapture

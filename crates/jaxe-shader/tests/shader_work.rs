@@ -5,6 +5,30 @@ use jaxe_shader::emit::{self, validator::Validator};
 use std::{collections::BTreeMap, fs, process::Command};
 
 #[test]
+fn shader_work_defaults_on_and_respects_explicit_rollback() {
+    const CHILD: &str = "JAXE_TEST_SHADER_WORK_CHILD";
+    if let Ok(expected) = std::env::var(CHILD) {
+        let expected = expected == "enabled";
+        assert_eq!(emit::shader_work(), expected);
+        emit::with_original_translation(|| assert!(!emit::shader_work()));
+        assert_eq!(emit::shader_work(), expected);
+        return;
+    }
+    for (setting, expected) in [(None, "enabled"), (Some("1"), "enabled"), (Some("0"), "disabled")] {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "shader_work_defaults_on_and_respects_explicit_rollback"])
+            .env(CHILD, expected)
+            .env_remove("JAXE_SHADER_WORK");
+        if let Some(value) = setting {
+            command.env("JAXE_SHADER_WORK", value);
+        }
+        let result = command.output().unwrap();
+        let log = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && log.contains("1 passed"), "{setting:?}: {log}");
+    }
+}
+
+#[test]
 #[ignore = "requires JAXE_TEST_SHADER_CACHE, dxc and the DXIL validator"]
 fn shader_work_reduces_live_operations_without_changing_the_control() {
     // Translation switches are read once. Compare freshly started processes.
@@ -12,8 +36,13 @@ fn shader_work_reduces_live_operations_without_changing_the_control() {
         inspect();
         return;
     }
-    let run = |value: &str| {
-        let result = Command::new(std::env::current_exe().unwrap())
+    let run = |value: Option<&str>| {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.env_remove("JAXE_SHADER_WORK");
+        if let Some(setting) = value {
+            command.env("JAXE_SHADER_WORK", setting);
+        }
+        let result = command
             .args([
                 "--ignored",
                 "--nocapture",
@@ -22,7 +51,6 @@ fn shader_work_reduces_live_operations_without_changing_the_control() {
             ])
             .env("JAXE_TEST_SHADER_WORK_CHILD", "1")
             .env("JAXE_SHADER_OPT", "16716287")
-            .env("JAXE_SHADER_WORK", value)
             .output()
             .unwrap();
         assert!(result.status.success(), "{result:?}");
@@ -39,7 +67,8 @@ fn shader_work_reduces_live_operations_without_changing_the_control() {
         assert_eq!(results.len(), CASES.len());
         results
     };
-    let (before, after) = (run("0"), run("1"));
+    let (before, after) = (run(Some("0")), run(None));
+    assert_eq!(after, run(Some("1")), "default codegen must match explicit enablement");
     for (hash, _) in CASES {
         println!("{hash}: {} -> {}", before[hash].0, after[hash].0);
         // Neither control justifies a declaration-only pipeline rebuild.

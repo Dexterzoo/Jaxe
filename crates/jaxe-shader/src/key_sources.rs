@@ -140,7 +140,7 @@ const KEPT: &[Kept] = &[
     // for the selected programs. Their rule keys include the mask.
     Kept {
         path: "emit/mod.rs",
-        ours: 0x4ca89101ff05f137,
+        ours: 0x19bed76ebea24216,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
         upstream_fnv: 0xdfe8dedf6d1e83a7,
     },

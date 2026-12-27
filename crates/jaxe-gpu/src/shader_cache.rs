@@ -219,8 +219,8 @@ fn build(identity: Identity) -> &'static [u8; 32] {
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.
         for name in jaxe_shader::SWITCHES {
-            // Omit the new switch entirely on the original path. Its absence,
-            // "0" and other inactive spellings all mean the pre-trial key.
+            // Hash the effective mode so unset and explicit enablement agree.
+            // Explicit rollback and speculative preload retain the original key.
             if *name == "JAXE_SHADER_WORK" {
                 if work {
                     hash.update(b"JAXE_SHADER_WORK=1\0");
