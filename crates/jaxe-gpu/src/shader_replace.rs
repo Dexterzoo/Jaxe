@@ -891,9 +891,9 @@ fn motion_denoise_keeps_the_selected_temporal_path_and_falls_back_atomically() {
     let stability = copy("motion-denoise/stability");
     let (enabled, _) = read_with_filter(&dir, Some(MOTION_DIR)).unwrap();
     assert_eq!(enabled[&key].path, default);
-    let (disabled, _) = read_with_filter(&dir, None).unwrap();
+    let (disabled, _) = read_with_filter(&dir, denoise_folder(None)).unwrap();
     assert!(!disabled.contains_key(&key));
-    let (old, _) = read_with_filter(&dir, denoise_folder(None)).unwrap();
+    let (old, _) = read_with_filter(&dir, denoise_folder(Some("motion"))).unwrap();
     assert_eq!(old[&key].path, default);
     assert!(!old[&key].final_light);
     for mode in [SPATIAL_DIR, HYBRID_DIR] {
