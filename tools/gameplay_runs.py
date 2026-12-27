@@ -132,7 +132,7 @@ def run(args, engine, folder, route, *, training=False, soak=False):
     env = environment(args.settings, folder, route, args.game, laps, args.idle if soak else 0)
     if args.checkpoints and soak:
         env["JAXE_CHECKPOINTS"] = str(args.checkpoints)
-    command = [str(engine), "run", str(args.game), "--execute", "--console", args.console, "--"]
+    command = [str(engine), "run", str(args.game), "--execute", "--console", args.console, "--", "-skipToIIS"]
     with (folder/"stdout.log").open("xb") as out, (folder/"stderr.log").open("xb") as err:
         proc = subprocess.Popen(command, cwd=folder, env=env, stdout=out, stderr=err,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

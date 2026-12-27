@@ -14,6 +14,8 @@ FAKE = """
 import csv
 from pathlib import Path
 import os
+import sys
+assert sys.argv[sys.argv.index("--") + 1:] == ["-skipToIIS"]
 e = os.environ
 assert e["JAXE_PRELOAD_THREADS"] == "24"
 assert e["JAXE_DRIVE_AUTO_EXIT"] == "1"
@@ -40,7 +42,6 @@ with Path("logs/perf-one.csv").open("w", newline="") as f:
             w.writerow([n * 1000, " ".join(["20000"]*50), 50, 34, 0, 1000+i*70, 8000])
 Path(e["JAXE_DRIVE_DONE"]).write_text("drive benchmark done")
 Path("tp-log.txt").write_text(chr(10).join(log))
-import sys
 print("frame rate: patched kind=SimRate rate=1000", file=sys.stderr)
 print("frame interval: asked by the title asked=16.667ms interval=1ms", file=sys.stderr)
 print("host pipeline workers: started workers=24 requested=24", file=sys.stderr)

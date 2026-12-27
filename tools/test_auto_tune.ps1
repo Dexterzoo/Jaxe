@@ -325,8 +325,12 @@ try {
     if ($experiment.Action -ne 'moving') { throw 'Expected a Series X shadow test' }
     $script:flickerTrial = $experiment.Key
     $beforeBench = [IO.File]::ReadAllText("$dir\settings.ini")
+    $boxes.Intro = 'Play'
+    Read-Form
     $beforePicks = [IO.File]::ReadAllText("$dir\launcher-wrote.ini")
     Start-Benchmark $s $hw | Out-Null
+    if ($script:lastArguments[-2] -ne '--' -or $script:lastArguments[-1] -ne '-skipToIIS' -or
+        $script:lastStartupProfile -or $s.Intro -ne 'Play') { throw 'Benchmark must skip the intro independently of Play' }
     if (!($runs[-1] -match '^release=2026\.12\.22\.2 mode=benchmark startedUtc=')) { throw 'Benchmark mislabeled as Play' }
     if ([IO.File]::ReadAllText("$dir\settings.ini") -cne $beforeBench -or
         [IO.File]::ReadAllText("$dir\launcher-wrote.ini") -cne $beforePicks -or
@@ -335,6 +339,11 @@ try {
         $env:JAXE_DATA_DIR -eq $DataRoot -or [IO.File]::ReadAllText("$env:JAXE_DATA_DIR\$TitleId\saves\$account\$slot\0") -ne 'bundled' -or
         [IO.File]::ReadAllText("$personal\0") -ne 'personal') { throw 'Benchmark save isolation failed' }
     $firstData = $env:JAXE_DATA_DIR
+    $boxes.Intro = 'Skip'
+    $env:JAXE_BENCH_SET = 'Intro=Play'
+    Start-Benchmark $s $hw | Out-Null
+    if ('-skipToIIS' -in $script:lastArguments) { throw 'Benchmark ignored explicit Intro=Play' }
+    Read-Form
     $bench = [ordered]@{_Bench=1}
     foreach ($k in $s.Keys) { $bench[$k] = $s[$k] }
     Start-Game $bench $hw | Out-Null
