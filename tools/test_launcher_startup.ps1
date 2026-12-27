@@ -52,6 +52,7 @@ if ($Wpf) {
         if (!$script:uiReadyForMsg -or $folderStatus.Text -notmatch 'MicrosoftGame') { throw 'Missing setup prompt' }
         foreach ($lang in $LangShow.Keys) {
             Initialize-LauncherLanguage $lang
+            if ($i18n[$lang]['help.Theme'] -notmatch 'Windows') { throw "Missing Windows theme help in $lang" }
             foreach ($key in 'lbl.Overlay','help.Overlay','help.Theme') {
                 $text = $i18n[$lang][$key]
                 if ($text -match 'F9') { throw "Stale panel shortcut in $lang $key" }
@@ -100,6 +101,30 @@ if ($Wpf) {
         $s.CheckUpdatesOnPlay = 'Off'
         $uiCheckOnPlay.IsChecked = $false
         Select-Page $pSy.Index
+        if ('Windows' -notin $boxes.Theme.Items.Tag) { throw 'Missing Windows theme' }
+        $oldTheme = $s.Theme
+        function Test-WindowsLightTheme { $script:testLight }
+        $script:testLight = $true
+        $boxes.Theme.SelectedItem = @($boxes.Theme.Items | Where-Object Tag -eq 'Windows')[0]
+        if ((Load-Settings).Theme -ne 'Windows' -or $uiApp.Resources['BgBrush'].Color.R -lt 200) { throw 'Light theme or persistence failed' }
+        $script:testLight = $false
+        $themeHandled = $false
+        if (!$script:themeHook) { throw 'No settings change hook' }
+        [void]$script:themeHook.Invoke([IntPtr]::Zero, 0x001A, [IntPtr]::Zero, [IntPtr]::Zero, [ref]$themeHandled)
+        $uiWin.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::SystemIdle)
+        if ($uiApp.Resources['BgBrush'].Color.R -gt 50 -or $s.Theme -ne 'Windows') { throw 'Dark theme refresh failed' }
+        $boxes.Theme.SelectedItem = @($boxes.Theme.Items | Where-Object Tag -eq $oldTheme)[0]
+        $script:testLight = $true
+        Update-WindowsTheme
+        if ($s.Theme -ne $oldTheme -or $uiApp.Resources['BgBrush'].Color.R -gt 50) { throw 'Fixed theme changed' }
+        $oldWindow = $s.Window
+        $s.Window = 'Fullscreen'
+        Set-Val 'Window'
+        if ((Get-Val $boxes.Window) -ne 'Fullscreen' -or $boxes.Window.SelectedItem.Content -ne 'Fullscreen (Borderless)' -or
+            (Get-Launch $hw $s).Env.JAXE_DISPLAY_MODE -ne 'fullscreen') { throw 'Fullscreen alias changed the launch option' }
+        $s.Window = $oldWindow
+        Set-Val 'Window'
+        'PASS Windows theme and fullscreen display label'
         if ($labels.Intro -ne 'Startup screens' -or (Get-Val $boxes.Intro) -ne 'Skip') {
             throw 'Startup screens lost the existing Intro default'
         }

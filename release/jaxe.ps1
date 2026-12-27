@@ -2054,7 +2054,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     # Dark skins (Red, Santos, Gold) give the game's F1/F10 overlays the dark 'red' look instead of the bright purple
     # one; every skin also passes its accent and background colours (#RRGGBB).
     $thx = Get-ThemeHex $s.Theme
-    if ($s.Theme -in 'Red', 'Santos', 'Gold') { $e.JAXE_THEME = 'red' }
+    if ($s.Theme -in 'Red', 'Santos', 'Gold', 'Windows') { $e.JAXE_THEME = 'red' }
     $e.JAXE_THEME_ACCENT = $thx.Accent; $e.JAXE_THEME_BG = $thx.Bg
     # Keep the package version separate from any later Advanced switch overrides.
     $release = "$(Get-Content -LiteralPath (Join-Path $Root 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
@@ -8032,7 +8032,7 @@ $help = @{
     Overlay        = "Shows the F1 performance overlay from the start (frame rate, upscaler, frame generation, RT, Anti-Lag, memory). F1 toggles it in the game either way."
     OverlayCorner  = "Which corner of the screen the F1 performance overlay sits in."
     Compile        = "Controls how the game handles a missing pipeline during play. Both modes use the same shader cache.`nSmooth limits waits for repeated draws, so some objects may appear late. One-time effects still wait.`nComplete waits for the pipeline and may cause a brief stutter."
-    Theme          = "The colours of this launcher and of the game's F10 menu and F1 panel.`nPurple: neon night with palm silhouettes. Red: black and red with a faint carbon weave. Midnight: slate navy and electric cyan with a micro-dot grid. Santos: graphite and emerald green with Los Santos skyline silhouettes at the sides. Gold: obsidian and luxury gold with a faint gold pattern. Synth: midnight plum and neon rose with retro grid lines. Slate: clean neutral studio grey with cool silver accents, no pattern. Red, Santos and Gold give the game's menus the dark look (JAXE_THEME red); the others keep the game's own colours. The launcher changes colour at once, without restarting."
+    Theme          = "Windows follows the system app colours in the launcher and keeps dark game overlays. Other themes set the launcher and F10/F1 colours.`nPurple: neon night with palm silhouettes. Red: black and red with a faint carbon weave. Midnight: slate navy and electric cyan with a micro-dot grid. Santos: graphite and emerald green with Los Santos skyline silhouettes at the sides. Gold: obsidian and luxury gold with a faint gold pattern. Synth: midnight plum and neon rose with retro grid lines. Slate: clean neutral studio grey with cool silver accents, no pattern. Red, Santos, Gold and Windows give the game's menus the dark look (JAXE_THEME red); the others keep the game's own colours. The launcher changes colour at once, without restarting."
     AutoHideHelp   = "Off (default): keeps the bottom help bar visible on settings tabs. On: hides the bottom help bar until your mouse hovers directly over a setting option."
     ShowUltraPill  = "Off (default): keeps Graphics > Console profile to Profile, Series X, and Series S. On: adds a purely visual ★ Ultra PC pill to Console profile (runs the game's native Series X mode under the hood)."
     Language       = "The language of the launcher's own text: tabs, titles, labels, help and buttons. It changes at once, without restarting. Texts that have no translation yet stay in English."
@@ -8987,6 +8987,7 @@ function Sty([string]$name) { $script:uiApp.Resources[$name] }
 # Order: Bg, Side, Surface, Surface2, Surface3, Line, Line2, Text, Muted, Faint, Accent, Accent2 (the accent pressed),
 # AccentFg (text on the accent). Flat colours only: no gradients or glows.
 $script:uiThemes = [ordered]@{
+    Windows  = @('#F5F6F8', '#EBEDF1', '#FFFFFF', '#F0F2F5', '#E6E9EE', '#CFD4DC', '#A8B1BF', '#191D25', '#404956', '#566174', '#005FB8', '#004A91', '#FFFFFF')
     Purple   = @('#121015', '#0F0D12', '#18151C', '#1F1B24', '#28232F', '#2A2531', '#3A3343', '#EEEAF2', '#A39BAD', '#6E6778', '#B69CF5', '#9479E0', '#16121D')
     Red      = @('#111112', '#0D0D0E', '#171719', '#1E1E21', '#27272B', '#29292D', '#38383E', '#EDEDEF', '#A0A0A8', '#6A6A72', '#E5484D', '#C93C41', '#FFFFFF')
     Midnight = @('#0E1117', '#0B0E13', '#141922', '#1A202B', '#222A37', '#232B38', '#313B4B', '#E8EDF4', '#97A3B4', '#5F6B7C', '#5B9DF5', '#4785DB', '#0B1220')
@@ -9009,9 +9010,28 @@ function New-UiBrush([string]$hex, [int]$alpha = 255) {
     $b = [Windows.Media.SolidColorBrush]::new((ConvertTo-UiColor $hex $alpha))
     $b.Freeze(); $b
 }
+function Test-WindowsLightTheme {
+    try {
+        $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+        return (Get-ItemPropertyValue -LiteralPath $path -Name AppsUseLightTheme -ErrorAction Stop) -ne 0
+    } catch { return $true }
+}
+function Update-WindowsTheme {
+    if ($script:CurTheme -eq 'Windows' -and (Test-WindowsLightTheme) -ne $script:uiLight) {
+        Set-UiTheme 'Windows'
+    }
+}
+function Set-UiFrameTheme {
+    if (!$script:uiWin -or ![Windows.PresentationSource]::FromVisual($script:uiWin)) { return }
+    $h = [Windows.Interop.WindowInteropHelper]::new($script:uiWin).Handle
+    $v = [int](!$script:uiLight)
+    [void][jaxeUi.Native]::DwmSetWindowAttribute($h, 20, [ref]$v, 4)
+}
 function Set-UiTheme([string]$name) {
     if (-not $script:uiThemes.Contains($name)) { $name = 'Red' }
-    $p = $script:uiThemes[$name]; $r = $script:uiApp.Resources
+    $script:uiLight = $name -eq 'Windows' -and (Test-WindowsLightTheme)
+    $palette = if ($name -eq 'Windows' -and !$script:uiLight) { 'Red' } else { $name }
+    $p = $script:uiThemes[$palette]; $r = $script:uiApp.Resources
     $roles = 'Bg', 'Side', 'Surface', 'Surface2', 'Surface3', 'Line', 'Line2', 'Text', 'Muted', 'Faint', 'Accent', 'Accent2', 'AccentFg'
     for ($i = 0; $i -lt $roles.Count; $i++) { $r[$roles[$i] + 'Brush'] = [Windows.Media.Brush](New-UiBrush $p[$i]) }
     $ga = ConvertTo-UiColor $p[10]; $gb = ConvertTo-UiColor $p[11]
@@ -9027,7 +9047,13 @@ function Set-UiTheme([string]$name) {
     $r['GoodBrush'] = [Windows.Media.Brush](New-UiBrush '#5CC08A'); $r['GoodSoftBrush'] = [Windows.Media.Brush](New-UiBrush '#5CC08A' 0x1F)
     $r['WarnBrush'] = [Windows.Media.Brush](New-UiBrush '#E3B341'); $r['WarnSoftBrush'] = [Windows.Media.Brush](New-UiBrush '#E3B341' 0x1F)
     $r['BadBrush'] = [Windows.Media.Brush](New-UiBrush '#E5646A'); $r['BadSoftBrush'] = [Windows.Media.Brush](New-UiBrush '#E5646A' 0x1F)
+    if ($script:uiLight) {
+        $r['GoodBrush'] = New-UiBrush '#146C39'
+        $r['WarnBrush'] = New-UiBrush '#884800'
+        $r['BadBrush'] = New-UiBrush '#B01B2E'
+    }
     $script:CurTheme = $name
+    Set-UiFrameTheme
 }
 Set-UiTheme $(if ($s.Theme -in $script:uiThemes.Keys) { [string]$s.Theme } else { 'Red' })
 
@@ -10081,7 +10107,15 @@ $script:uiWin.Add_SourceInitialized({
     try {
         $h = (New-Object Windows.Interop.WindowInteropHelper $script:uiWin).Handle
         $v = 2; [void][jaxeUi.Native]::DwmSetWindowAttribute($h, 33, [ref]$v, 4)   # rounded corners (Windows 11)
-        $v = 1; [void][jaxeUi.Native]::DwmSetWindowAttribute($h, 20, [ref]$v, 4)   # dark system menu
+        Set-UiFrameTheme
+        $script:themeHook = [Windows.Interop.HwndSourceHook]{
+            param($hwnd, $msg, $wParam, $lParam, $handled)
+            if ($msg -eq 0x001A -and $script:CurTheme -eq 'Windows') {
+                [void]$script:uiWin.Dispatcher.BeginInvoke([Action]{ Update-WindowsTheme })
+            }
+            return [IntPtr]::Zero
+        }
+        [Windows.Interop.HwndSource]::FromHwnd($h).AddHook($script:themeHook)
     } catch { }
 })
 
@@ -13987,6 +14021,7 @@ $script:uiWin.Add_Closing({
 })
 $script:uiWin.Add_Closed({ try { $script:padTimer.Stop() } catch { }; $script:uiApp.Shutdown() })
 $script:uiWin.Add_Activated({
+    Update-WindowsTheme
     if ($script:tuning) { return }
     try { [void](Sync-FromGame) } catch { Write-LauncherDiagnostic 'SyncFromGame' $_ }
     try { Update-Status } catch { Write-LauncherDiagnostic 'Status' $_ }

@@ -4,6 +4,20 @@ See [Frame scheduling and streaming experiments](frame-work.md) for the optional
 
 The gameplay HUD stays unchanged. Frame diagnostics use the existing log, capture workers and offline tools. The [runtime switch index](runtime-switches.md) links each literal environment variable to its consumers.
 
+## Check the presentation window
+
+With normal hardware logging, look for `presentation window` after startup and on changes. Compare the client and monitor origins and sizes in physical pixels, DPI and `covers_monitor`. Move the window between screens with different scale settings, then use Alt+Enter to check each screen. Fullscreen and Borderless share the monitor-sized path. The No Signal workaround deliberately leaves one pixel uncovered. The Windows launcher theme follows app colours and keeps the game overlays dark.
+
+The benchmark CSV records `window_foreground` once per second. A visible, non-minimized game window in front records 1, another window records 0 and an unavailable reading is blank. The launcher and unattended runner leave laps with lost or unknown focus unscored. Brief changes between samples can be missed. The offline comparison script also checks this column when present. Older captures require separate focus evidence.
+
+To measure presentation mode, use a separate diagnostic run with the [PresentMon console](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md). Supply the running game PID and a new CSV path. Keep the game in front during capture. Omit `--presentmon` to read an existing trace.
+
+```powershell
+python -B tools/present_modes.py trace.csv --pid 1234 --presentmon .\PresentMon.exe --seconds 30
+```
+
+The report counts presents by swap chain and the mode Windows reported. Look for Independent Flip or Composed Flip on the game chain. Neither full monitor coverage nor tearing support proves the presentation mode.
+
 ## Reading a slow frame
 
 Automatic tracing also captures the first continuous second of 50 to under 100 ms intervals outside the hitch cooldown. This adds at most one window per trace with up to eight preceding samples and three following samples. It leaves the next hitch and manual mark eligible. The intervals alone cannot identify a bottleneck or rule out an intentional frame cap.

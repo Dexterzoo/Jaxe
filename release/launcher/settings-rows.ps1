@@ -113,6 +113,9 @@ function Add-RowControl($rec, $el) {
 function Get-OptDisplay([string]$key, [string]$v) {
     if ($key -eq 'Language') { return (Get-LangLabel $v) }
     if ($key -eq 'Theme') { return $v }
+    if ($key -eq 'Window' -and $v -eq 'Fullscreen') {
+        return ('{0} ({1})' -f (TL 'opt.Fullscreen' 'Fullscreen'), (TL 'opt.Borderless' 'Borderless'))
+    }
     if ($key -eq 'AmdNrQuickNr' -and $v -eq 'On') { return 'AMD-NR' }
     if ($key -eq 'AmdNrQuickNr' -and $v -eq 'Native Mochi') { return (T 'nr.native') }
     # Option values already contain the English labels, including any star.
