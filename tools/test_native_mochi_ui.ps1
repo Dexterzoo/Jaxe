@@ -9,7 +9,10 @@ try {
     [IO.File]::WriteAllText("$fixture\jaxe.ini", "SmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nLanguage=English")
     # Trim before Show(), skip desktop integration, and let failures reach the test.
     $source = & "$PSScriptRoot\Export-Launcher.ps1"
-    $source = $source.Substring(0, $source.IndexOf('$script:uiWin.Show()'))
+    # The hide-on-play callback restores the window inline before startup.
+    $startup = [regex]::Match($source, '(?m)^\$script:uiWin\.Show\(\)\r?$')
+    if (!$startup.Success) { throw 'Missing launcher startup Show call' }
+    $source = $source.Substring(0, $startup.Index)
     $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
     $source = $source.Remove($handler, $source.IndexOf('$script:ready = $true', $handler) - $handler)
     $source = $source -replace '(?m)^if \(-not \$NoGui\) \{ \[void\]\[jaxeLauncher.Con\]::ShowWindow.*', ''
