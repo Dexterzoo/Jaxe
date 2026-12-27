@@ -211,6 +211,8 @@
     "quick.workers": "Wątki nagrywania (po restarcie)",
     "quick.default": "Domyślne",
     "quick.rays": "Śledzenie promieni (sesja)",
+    "quick.focus": "G\u0142\u0119bia ostro\u015bci",
+    "quick.vignette": "Winietowanie",
     "quick.wire": "Siatka (sesja)",
     "quick.write_failed": "Nie zapisano liczby wątków",
     "quick.mark": "Zapisz scenę",

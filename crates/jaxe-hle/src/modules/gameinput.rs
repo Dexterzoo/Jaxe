@@ -878,10 +878,45 @@ fn alt_enter_presses_nothing_until_enter_is_let_go() {
     assert!(a(&[ALT_GR[0], ALT_GR[1], ENTER]), "AltGr switches nothing");
 }
 
+fn movement_only(pad: PadState) -> PadState {
+    PadState { left_x: pad.left_x, left_y: pad.left_y, ..Default::default() }
+}
+
+#[test]
+fn quick_menu_only_passes_movement_to_gameplay() {
+    let pad = movement_only(PadState { left_x: 0.8, left_y: -0.5,
+        right_x: 0.75, buttons: UP | A | VIEW, ..Default::default() });
+    assert_eq!((pad.left_x, pad.left_y), (0.8, -0.5));
+    assert_eq!((pad.right_x, pad.buttons), (0.0, 0));
+}
+
+fn quick_chord(value: &str) -> u32 {
+    let mut mask = 0;
+    for name in value.split('+') {
+        mask |= match name.trim().to_ascii_lowercase().as_str() {
+            "lb" => LEFT_SHOULDER, "rb" => RIGHT_SHOULDER, "view" => VIEW,
+            "menu" => MENU, "a" => A, "b" => B, "x" => X, "y" => Y,
+            _ => return 0,
+        };
+    }
+    if mask.count_ones() >= 2 && mask & (VIEW | MENU) != VIEW | MENU { mask } else { 0 }
+}
+
+#[test]
+fn shortcuts_need_two_buttons_and_reserve_the_main_menu() {
+    assert_eq!(quick_chord("view + rb"), VIEW | RIGHT_SHOULDER);
+    for bad in ["A", "A+A", "view+menu", "bad+rb"] {
+        assert_eq!(quick_chord(bad), 0);
+    }
+}
+
 fn menu_chord(buttons: u32) -> u32 {
     use crate::settings::{QUICK, TOGGLE};
     const QUICK_CHORD: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
-    if buttons & QUICK_CHORD == QUICK_CHORD {
+    static CHORD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let chord = *CHORD.get_or_init(|| std::env::var("JAXE_QUICK_CHORD").ok()
+        .map(|s| quick_chord(&s)).filter(|&mask| mask != 0).unwrap_or(QUICK_CHORD));
+    if buttons & chord == chord {
         TOGGLE | QUICK
     } else if buttons & (VIEW | MENU) == (VIEW | MENU) {
         TOGGLE
@@ -946,6 +981,8 @@ fn menu_input(
             .iter()
             .filter(|(bit, _)| pad.buttons & bit != 0)
             .fold(0, |all, (_, action)| all | action);
+        // The Quick page uses the d-pad while the left stick drives the player.
+        if menu::quick_open() { continue; }
         // The left stick as a d-pad.
         for (on, action) in [
             (pad.left_y > 0.5, menu::UP),
@@ -978,6 +1015,9 @@ fn menu_input(
         held_at_close.1.clone_from(&raw_vks);
     }
     if taken {
+        if menu::quick_open() {
+            return (pads.map(|p| p.map(movement_only)), Vec::new());
+        }
         return (pads.map(|p| p.map(|_| PadState::default())), Vec::new());
     }
     let (mut pads, mut keys) = (pads, keys);

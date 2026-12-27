@@ -214,6 +214,8 @@
     "quick.workers": "命令錄製執行緒（下次啟動）",
     "quick.default": "預設",
     "quick.rays": "光線查詢（本次執行）",
+    "quick.focus": "\u666f\u6df1",
+    "quick.vignette": "\u6697\u89d2",
     "quick.wire": "線框（本次執行）",
     "quick.write_failed": "無法儲存執行緒數",
     "quick.mark": "標記目前場景",

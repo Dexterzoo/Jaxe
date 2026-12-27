@@ -167,7 +167,7 @@ pub(super) fn admits(bytes: u64) -> bool {
 struct Pending {
     fence: u64,
     frame: u64,
-    _lease: Small,
+    lease: std::sync::Arc<Small>,
     resources: Vec<(std::sync::Arc<crate::texevents::Hosted>, ID3D12Resource)>,
 }
 static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
@@ -188,12 +188,28 @@ pub(super) fn park(fence: u64, lease: Small, drained: &crate::texevents::Drained
     pending.push(Pending {
         fence,
         frame: crate::frame::current(),
-        _lease: lease,
+        lease: std::sync::Arc::new(lease),
         resources,
     });
     HAS_PENDING.store(true, Ordering::Release);
     static FIRST: std::sync::Once = std::sync::Once::new();
     FIRST.call_once(|| tracing::info!(fence, "first texture wait deferred"));
+}
+
+// Every subresource of a selected texture moves together. The original
+// COPY fence and allocator are shared until the last graphics flight lands.
+fn extract<T>(items: &mut Vec<T>, needed: impl Fn(&T) -> bool) -> Vec<T> {
+    items.extract_if(.., |r| needed(r)).collect()
+}
+
+#[test]
+fn mixed_upload_leaves_unread_textures_pending() {
+    let mut ids = vec![2, 1, 2, 3];
+    assert_eq!(extract(&mut ids, |v| *v == 2), [2, 2]);
+    assert!(extract(&mut ids, |v| *v == 2).is_empty());
+    assert_eq!(ids, [1, 3]);
+    assert_eq!(extract(&mut ids, |_| true), [1, 3]);
+    assert!(ids.is_empty());
 }
 
 fn due(reader: bool, intersects: bool, age: u64, depth: usize) -> bool {
@@ -230,19 +246,30 @@ pub(super) fn resolve(
         readers.is_none() || drained.is_some_and(|d| !d.mirrors.is_empty() || !d.unbind.is_empty());
     let mut i = 0;
     while i < pending.len() {
-        let batch = &pending[i];
-        let intersects = !reader
-            && batch.resources.iter().any(|(h, _)| {
-                h.made().is_some_and(|r| consumes(readers, r))
-                    || ops.iter().any(|op| match op {
-                        Op::Copy { from, into, .. } => Arc::ptr_eq(h, from) || Arc::ptr_eq(h, into),
-                        Op::Upload { into, .. } => Arc::ptr_eq(h, into),
-                        Op::Shows { hosted, .. } => Arc::ptr_eq(h, hosted),
-                    })
-                    || drained.is_some_and(|d| d.uploads.iter().any(|u| Arc::ptr_eq(h, &u.hosted)))
-            });
-        if due(reader, intersects, frame.saturating_sub(batch.frame), depth) {
+        let batch = &mut pending[i];
+        if due(reader, false, frame.saturating_sub(batch.frame), depth) {
             required.push(pending.swap_remove(i));
+            continue;
+        }
+        let selected = extract(&mut batch.resources, |(h, _)| {
+            h.made().is_none_or(|r| consumes(readers, r))
+                || ops.iter().any(|op| match op {
+                    Op::Copy { from, into, .. } => Arc::ptr_eq(h, from) || Arc::ptr_eq(h, into),
+                    Op::Upload { into, .. } => Arc::ptr_eq(h, into),
+                    Op::Shows { hosted, .. } => Arc::ptr_eq(h, hosted),
+                })
+                || drained.is_some_and(|d| d.uploads.iter().any(|u| Arc::ptr_eq(h, &u.hosted)))
+        });
+        if !selected.is_empty() {
+            required.push(Pending {
+                fence: batch.fence,
+                frame: batch.frame,
+                lease: batch.lease.clone(),
+                resources: selected,
+            });
+        }
+        if batch.resources.is_empty() {
+            pending.swap_remove(i);
         } else {
             i += 1;
         }

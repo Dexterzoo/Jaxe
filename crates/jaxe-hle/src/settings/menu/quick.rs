@@ -27,6 +27,13 @@ fn items(s: &State) -> Vec<(String, String)> {
         text("quick.wire").into(),
         label(options::wire_available().then(options::wire)),
     ));
+    list.push((text("quick.focus").into(), label(options::depth_of_field())));
+    list.push((
+        text("quick.vignette").into(),
+        label(Some(!crate::screenfx::is_off(
+            crate::screenfx::Effect::Vignette,
+        ))),
+    ));
     list.extend(activity::rows());
     list
 }
@@ -46,8 +53,8 @@ pub(super) fn act(s: &mut State, act: u32) {
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (TAB_QUICK + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
-        let first_scene = PROFILE_SLOTS + 5;
-        if at > PROFILE_SLOTS && at < PROFILE_SLOTS + 4 {
+        let first_scene = PROFILE_SLOTS + 7;
+        if at > PROFILE_SLOTS && at < PROFILE_SLOTS + 6 {
             match at - PROFILE_SLOTS {
                 1 => {
                     if jaxe_core::config::next_recording_choice().is_err() {
@@ -55,7 +62,12 @@ pub(super) fn act(s: &mut State, act: u32) {
                     }
                 }
                 2 => jaxe_gpu::frame_work::toggle_rays(),
-                _ => jaxe_gpu::frame_work::toggle_wire(),
+                3 => jaxe_gpu::frame_work::toggle_wire(),
+                4 => jaxe_gpu::frame_work::toggle_depth_of_field(),
+                _ => {
+                    let fx = crate::screenfx::Effect::Vignette;
+                    crate::screenfx::set(fx, !crate::screenfx::is_off(fx));
+                }
             }
             return;
         }

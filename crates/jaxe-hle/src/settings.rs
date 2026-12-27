@@ -21,6 +21,7 @@
 pub(crate) mod activity;
 mod file;
 mod menu;
+pub(crate) use menu::quick_open;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

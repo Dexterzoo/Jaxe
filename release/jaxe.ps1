@@ -1592,6 +1592,29 @@ function Set-ReflectionSettings($game, $s, $low) {
 }
 
 # $Menus says which mod menus Play has put in place. Without it (previews) the selected ones are expected to work.
+function Set-LearnedFsrScale($e, $s, $hw, $res, $uq, $rate, $oldEngine, $Root) {
+    if ($e.JAXE_ADAPTIVE_FSR -eq '1' -and !$s.Contains('_Bench') -and !$oldEngine -and
+        $e.JAXE_UPSCALER -eq 'fsr' -and $e.JAXE_DRIVE_BENCH -ne '1' -and
+        !$e.Contains('JAXE_UPSCALER_SCALE') -and !$env:JAXE_UPSCALER_SCALE) {
+        $profile = @($hw.Gpu,$hw.DriverVersion,$s.Profile,$s.Console,$res,$uq,$rate,$s.FsrVersion,$e.JAXE_FSR_TARGET_FPS) -join '|'
+        $e.JAXE_FSR_LEARN_PROFILE = $profile
+        $advice = Join-Path $Root 'fsr-recommendation.txt'
+        if ([IO.File]::Exists($advice)) {
+            try {
+                $lines = [IO.File]::ReadAllLines($advice)
+                if ($lines.Count -eq 2 -and $lines[1] -ceq $profile -and
+                    $lines[0] -match '^Recommended FSR scale (0[.][0-9]{2}|1[.]00) \(current (0[.][0-9]{2}|1[.]00), target [0-9.]+ FPS\)$') {
+                    $next = [double]::Parse($Matches[1], [cultureinfo]::InvariantCulture)
+                    $base = [double]::Parse($Matches[2], [cultureinfo]::InvariantCulture)
+                    if ($next -ge 0.33 -and [math]::Abs($next - $base) -le 0.051) {
+                        $e.JAXE_UPSCALER_SCALE = $next.ToString('0.00',[cultureinfo]::InvariantCulture)
+                    }
+                }
+            } catch { Write-Verbose "Ignoring unreadable FSR advice" }
+        }
+    }
+}
+
 function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $s = Resolve-AmdNrQuick $s $hw
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
@@ -2167,6 +2190,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         $extra.Remove('JAXE_POLARIS_AUTO')
     }
     foreach ($k in $extra.Keys) { $e[$k] = $extra[$k] }
+    Set-LearnedFsrScale $e $s $hw $res $uq $rate $oldEngine $Root
     if ($e.JAXE_IRRADIANCE_GUARD -eq '1') { $e.JAXE_ASYNC_COMPUTE = 0 }
     # Larger RDNA systems otherwise default to a recording mode that does
     # not submit the title's compute lists. Leave manual worker policy intact.
@@ -11850,6 +11874,39 @@ function Import-PortableProfile($path,$settings) {
     $backup
 }
 
+function Invoke-ShaderArchive($engine, $folder, $path, $tag, $restore) {
+    if ($restore) {
+        $reader = [IO.File]::OpenRead($path)
+        try {
+            $head = [byte[]]::new(13)
+            if ($reader.Read($head,0,$head.Length) -ne $head.Length) { throw 'Incomplete shader archive.' }
+        } finally { $reader.Dispose() }
+        if ([Text.Encoding]::ASCII.GetString($head) -ceq "JaxeShaders1`n") {
+            Initialize-ShaderTransfer
+            $task = [JaxeShaderTransfer]::Run((Join-Path $folder 'shaders'),$path,$tag,$true)
+            while (!$task.IsCompleted) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 80 }
+            return $task.GetAwaiter().GetResult()
+        }
+    }
+    $identity = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($tag))
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $engine
+    $info.Arguments = 'shader-archive "{0}" "{1}" {2}' -f $folder.TrimEnd('\'),$path,$identity
+    if ($restore) { $info.Arguments += ' --restore' }
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $proc = [Diagnostics.Process]::Start($info)
+    try {
+        $output = $proc.StandardOutput.ReadToEndAsync()
+        $errors = $proc.StandardError.ReadToEndAsync()
+        while (!$proc.WaitForExit(80)) { [Windows.Forms.Application]::DoEvents() }
+        if ($proc.ExitCode -ne 0) { throw ("Shader archive failed. " + $errors.Result.Trim()) }
+        return [int]($output.Result.Trim().Split([char]10)[-1])
+    } finally { $proc.Dispose() }
+}
+
 function Invoke-PortableTransfer([switch]$Shaders) {
     if (Get-Process jaxe,jaxe-rx6000,jaxe-rx6000-auto,jaxe-irradiance-limit -ErrorAction SilentlyContinue) {
         Show-Msg (TL 'msg.repairBusy' 'Close the game and shader compiler first.') | Out-Null
@@ -11870,13 +11927,10 @@ function Invoke-PortableTransfer([switch]$Shaders) {
         if ($restore -and (Show-Msg (TL 'portable.confirm' 'Only import your own trusted backup. Continue?') 'YesNo' 'Warning') -ne 'Yes') { return }
         if ($Shaders) {
             if (!$hw.Gpu -or !$hw.DriverVersion -or !$TitleId) { throw 'Unknown adapter, driver or title.' }
-            Initialize-ShaderTransfer
             $tag = @($TitleId,$hw.Gpu,$hw.DriverVersion,(Get-FileHash -LiteralPath $ExeMain -Algorithm SHA256).Hash) -join '|'
-            $task = [JaxeShaderTransfer]::Run((Join-Path $Cache 'shaders'),$path,$tag,$restore)
             $script:uiWin.IsEnabled = $false
             try {
-                while (!$task.IsCompleted) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 80 }
-                $count = $task.GetAwaiter().GetResult()
+                $count = Invoke-ShaderArchive $ExeMain $Cache $path $tag $restore
             } finally { $script:uiWin.IsEnabled = $true }
             Show-Msg "$label ($count)" | Out-Null
         } elseif ($restore) {

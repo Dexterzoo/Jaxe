@@ -11056,14 +11056,13 @@ impl Host {
                                     destination.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                                 }
                             }
-                            let defer = defer && d.uploads.iter().all(|u| {
-                                u.hosted.made().is_some_and(|texture| {
-                                    !stream_copy::consumes(readers, texture)
-                                })
-                            });
+                            let defer = defer && d.uploads.iter().all(|u| u.hosted.made().is_some());
                             if let Some((value, copy)) = stream.finish(self, bytes, defer)? {
                                 if defer {
                                     stream_copy::park(value, copy, d);
+                                    // The new upload itself is not a refill dependency. The
+                                    // earlier resolve already handled outstanding writes.
+                                    stream_copy::resolve(self, number, readers, &[], None)?;
                                     parked = true;
                                 } else {
                                     retire(copy);
@@ -14620,6 +14619,7 @@ impl Host {
         crate::cardzones::layers_unread();
         FINISHED.store(this_submission, Ordering::Release);
         let gpu = prepared.elapsed();
+        crate::frame_trace::span(started, prepared + gpu);
         SUBMISSION_US[0].fetch_add((prepared - started).as_micros() as u64, Ordering::Relaxed);
         SUBMISSION_US[1].fetch_add(gpu.as_micros() as u64, Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
@@ -18677,6 +18677,8 @@ struct Presenter {
     /// present in the air, and the submission it last flew as (it is used
     /// again once that one has finished).
     ahead: Vec<(HostList, u64)>,
+    // Same retirement index as the base copy. Both lists execute on DIRECT.
+    panels: Vec<HostList>,
     hwnd: HWND,
     meter: Meter,
     /// The display the window is on, followed across presents.
@@ -18885,7 +18887,7 @@ impl Meter {
                 .hitches
                 .frame(us, SUBMISSION_US[1].load(Ordering::Relaxed), pipeline);
             if let Some(trace) = &mut self.trace {
-                trace.record(us, SUBMISSION_US[0].load(Ordering::Relaxed), gpu, pipeline, spike);
+                trace.record(us, now, SUBMISSION_US[0].load(Ordering::Relaxed), gpu, pipeline, spike);
             }
         } else {
             if let Some(trace) = &mut self.trace {
@@ -19820,7 +19822,7 @@ impl Host {
             } else {
                 None
             };
-            let prepared = if crate::stream_work::overlay()
+            let prepared = if crate::frame_lab::policy("overlay", crate::stream_work::overlay())
                 && slot.is_some()
                 && whole
                 && !read_now
@@ -19832,6 +19834,16 @@ impl Host {
             } else {
                 None
             };
+            if prepared.is_some() { crate::frame_lab::activated("overlay"); }
+            let panel = slot.filter(|_| prepared.is_some() && crate::stream_work::split_present())
+                .and_then(|i| {
+                    while p.panels.len() <= i {
+                        let panel = self.new_list().ok()?;
+                        panel.close();
+                        p.panels.push(panel);
+                    }
+                    p.panels.get(i)
+                });
             let copy = match slot {
                 Some(i) => &p.ahead[i].0,
                 None => &p.copy,
@@ -20073,6 +20085,31 @@ impl Host {
             } else {
                 None
             };
+            // Submit the copy before waiting for panel preparation. Only
+            // the final list transitions the back buffer to PRESENT. DIRECT
+            // FIFO ordering makes its fence cover both command allocators.
+            let (copy, list) = if let Some(panel) = panel {
+                if state != D3D12_RESOURCE_STATE_COPY_DEST {
+                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                }
+                crate::barriers::record_textures(list, &unread);
+                unread.clear();
+                crate::cardzones::layer_close(list);
+                copy.close();
+                if self.execute_own(copy) == 0 {
+                    fail(format_args!("present copy submission failed"));
+                }
+                crate::frame_lab::activated("present");
+                panel.reset();
+                crate::cardzones::layer(&panel.list, false, "layer: present overlay");
+                (panel, &panel.list)
+            } else {
+                (copy, list)
+            };
+            let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
+                list.ResourceBarrier(&[transition(&back, *state, next)]);
+                *state = next;
+            };
             drop(prepared);
             let show_overlay = crate::overlay::shown();
             if show_overlay && state != D3D12_RESOURCE_STATE_COPY_DEST {
@@ -20109,6 +20146,9 @@ impl Host {
             let flown = match slot {
                 Some(i) => {
                     let flown = self.execute_own(copy);
+                    if panel.is_some() && flown == 0 {
+                        fail(format_args!("present overlay submission failed"));
+                    }
                     LAST_PRESENT.store(flown, Ordering::Relaxed);
                     p.ahead[i].1 = flown;
                     flown
@@ -20341,6 +20381,7 @@ impl Host {
                 format,
                 copy,
                 ahead: Vec::new(),
+                panels: Vec::new(),
                 hwnd,
                 meter: Meter::new(),
                 follow: crate::hdr::Follow::new(),

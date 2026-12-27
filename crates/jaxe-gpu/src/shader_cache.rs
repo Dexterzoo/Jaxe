@@ -795,3 +795,12 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
         slot_views,
     })
 }
+
+pub(crate) fn archive_entry(key: &str, bytes: &[u8]) -> bool {
+    let Ok(key) = blake3::Hash::from_hex(key) else {
+        return false;
+    };
+    checked(key.as_bytes(), bytes)
+        .and_then(decode)
+        .is_some_and(|shader| shader.dxil.starts_with(b"DXBC"))
+}

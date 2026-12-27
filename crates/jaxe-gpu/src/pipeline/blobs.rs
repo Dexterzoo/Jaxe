@@ -455,7 +455,7 @@ const TAG: &[u8; 8] = b"VICBLOB1";
 pub(super) mod repair;
 const HEADER: usize = 8 + 8 + 16;
 
-fn header(blob: &[u8]) -> [u8; HEADER] {
+pub(super) fn header(blob: &[u8]) -> [u8; HEADER] {
     let mut header = [0u8; HEADER];
     header[..8].copy_from_slice(TAG);
     header[8..16].copy_from_slice(&(blob.len() as u64).to_le_bytes());

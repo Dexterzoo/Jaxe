@@ -221,6 +221,10 @@ fn pick(index: usize) -> Pick {
 }
 
 /// Whether the menu is shown (mouse and keyboard lets the mouse go while it is).
+pub(crate) fn quick_open() -> bool {
+    super::menu_open() && state().as_ref().is_some_and(|s| s.menu.open && s.menu.page == TAB_QUICK)
+}
+
 pub fn is_open() -> bool {
     state().as_ref().is_some_and(|s| s.menu.open)
 }
@@ -3165,6 +3169,33 @@ mod reflection_tests {
             applied: false,
             ultrawide_output: None,
         }
+    }
+
+    #[test]
+    fn quick_focus_and_vignette_toggle_independently() {
+        if std::env::var_os("JAXE_TEST_QUICK_FX").is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("quick_focus_and_vignette_toggle_independently")
+                .env("JAXE_TEST_QUICK_FX", "1")
+                .env_remove("JAXE_DRIVE_BENCH")
+                .output().unwrap();
+            assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{}", String::from_utf8_lossy(&result.stdout));
+            return;
+        }
+        let mut s = reflection_state();
+        s.menu.page = TAB_QUICK;
+        let vignette = crate::screenfx::Effect::Vignette;
+        let before = crate::screenfx::is_off(vignette);
+        let focus = jaxe_gpu::frame_work::depth_of_field().unwrap();
+        s.menu.cursor[TAB_QUICK] = PROFILE_SLOTS + 4;
+        act_on(&mut s, CONFIRM);
+        assert_eq!(jaxe_gpu::frame_work::depth_of_field(), Some(!focus));
+        assert_eq!(crate::screenfx::is_off(vignette), before);
+        act_on(&mut s, DOWN);
+        act_on(&mut s, CONFIRM);
+        assert_eq!(crate::screenfx::is_off(vignette), !before);
+        assert_eq!(jaxe_gpu::frame_work::depth_of_field(), Some(!focus));
     }
 
     #[test]

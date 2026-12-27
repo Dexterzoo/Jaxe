@@ -456,12 +456,14 @@ fn wc_range(dst: *mut u8, len: usize) -> bool {
 fn guarded_copy(dst: *mut u8, src: *const u8, len: usize) -> bool {
     if len >= 64 * 1024
         && let Some(mapping) = DIRECT_WC.get()
+        && crate::frame_lab::policy("wc", true)
         && fits_lines(mapping, dst as usize, src as usize, len)
     {
         // SAFETY: registration checked AVX2 and the lifetime of the mapping.
         let done = unsafe { stream_copy(dst, src, len) };
         if done {
             static FIRST: std::sync::Once = std::sync::Once::new();
+            crate::frame_lab::activated("wc");
             FIRST.call_once(|| tracing::info!(len, "first AVX2 direct upload completed"));
         }
         return done;

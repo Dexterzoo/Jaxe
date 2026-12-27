@@ -598,6 +598,20 @@ fn end() {
     super::xgamesave::written();
     // Compiled host pipelines kept for the next run.
     jaxe_gpu::pipeline::save_pipeline_cache();
+    // TerminateProcess skips LLVM's CRT exit callback. Only the instrumented
+    // build links the profiling runtime. Flush after title suspension.
+    #[cfg(jaxe_train)]
+    {
+        unsafe extern "C" {
+            fn __llvm_profile_write_file() -> i32;
+        }
+        // SAFETY: build_pgo links compiler-rt and only one shutdown wins.
+        if unsafe { __llvm_profile_write_file() } == 0 {
+            tracing::info!("training profile flushed");
+        } else {
+            tracing::error!("training profile flush failed");
+        }
+    }
     // SAFETY: ends this process, as the console ends a suspended title.
     unsafe {
         jaxe_core::logging::flush();

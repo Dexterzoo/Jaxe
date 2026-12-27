@@ -215,6 +215,8 @@
     "quick.workers": "Threads de rendu (redémarrage)",
     "quick.default": "Par défaut",
     "quick.rays": "Rayons (session)",
+    "quick.focus": "Profondeur de champ",
+    "quick.vignette": "Vignettage",
     "quick.wire": "Fil de fer (session)",
     "quick.write_failed": "Échec de sauvegarde du nombre de threads",
     "quick.mark": "Marquer la scène",

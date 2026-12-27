@@ -57,6 +57,7 @@ pub(crate) struct ComputeHead {
 /// A shader container a title passed, shared by every pipeline with the
 /// same bytes.
 pub(crate) struct Shader {
+    opposite_focus: bool,
     /// Depth and culling results feed the next indirect dispatch.
     pub(crate) cull: bool,
     pub(crate) reflection: Option<&'static str>,
@@ -137,6 +138,7 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
             KEPT[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
             Arc::new(Shader {
+                opposite_focus: false,
                 stage,
                 cull: crate::cullfirst::of_container(stage, bytes),
                 reflection: if stage == "compute" && crate::lighting::watch_reflections() {
@@ -479,6 +481,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         replaced: false,
     }));
     Some(Arc::new(Shader {
+        opposite_focus: first.opposite_focus,
         stage: "pixel",
         // (not a program's hash: nothing is found by it)
         reflection: None,
@@ -520,7 +523,11 @@ fn translate(shader: &Shader, quad_masked: bool) -> Result<Translated, String> {
     // OnceLock hits never take a permit, and quad translation has already
     // resolved its dependency on the regular shader.
     let _permit = compile::translation();
-    let input = crate::nodof::container(&shader.container, &shader.hash);
+    let input = if shader.opposite_focus {
+        crate::nodof::variant(&shader.container, &shader.hash, true)
+    } else {
+        crate::nodof::container(&shader.container, &shader.hash)
+    };
     let container = input.as_ref();
     let c = Container::parse(container).map_err(|e| e.to_string())?;
     let programs = match c.part(FourCC::DXIL) {
@@ -1123,6 +1130,7 @@ static FUNCTIONS: Table<24> = {
     Table(f)
 };
 
+pub mod archive;
 mod blobs;
 mod compile;
 mod created;

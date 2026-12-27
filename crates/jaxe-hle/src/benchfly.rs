@@ -292,6 +292,9 @@ fn request_exit(plan: &Plan, why: &str) {
         },
         None => tracing::info!("drive bench: {why}; the game goes on (close it yourself)"),
     }
+    if plan.exit_file.is_some() && var("JAXE_DRIVE_AUTO_EXIT").as_deref() == Some("1") {
+        crate::modules::lifecycle::closed_by_user();
+    }
 }
 
 // ---- keys (the pad the title sees) ----
@@ -503,7 +506,32 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
     } else {
         ROUTE.to_vec()
     };
-    let route = Route::new(&points, true).ok_or("STOP: the route has no length")?;
+    let mut route = Route::new(&points, true).ok_or("STOP: the route has no length")?;
+    if let Some(path) = var("JAXE_CHECKPOINTS") {
+        if !plan.detached || std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > 65536 {
+            return Err("checkpoints require a detached camera and a small text file".into());
+        }
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        route.stops = checkpoints(&text, &route).ok_or("invalid checkpoint list")?;
+    }
+    if let Some(value) = var("JAXE_DRIVE_SETTLED") {
+        let seconds = value
+            .parse::<u64>()
+            .ok()
+            .filter(|s| (6..=180).contains(s))
+            .ok_or("expected 6..180 settled seconds")?;
+        let along = route.length - 0.01;
+        if !plan.detached || along <= 0.0 || route.stops.last().is_some_and(|p| p.along >= along) {
+            return Err("settled sampling needs a free final camera stop".into());
+        }
+        route.stops.push(Checkpoint {
+            along,
+            yaw: route.at(along).1,
+            pitch: -8.0,
+            settled: true,
+            hold: Duration::from_secs(seconds),
+        });
+    }
     let pts = points.iter().map(|p| xyz(*p)).collect::<Vec<_>>().join(" ");
     let pace = plan
         .step
@@ -587,7 +615,9 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
             first.recorded, first.presented, began.elapsed().as_millis()
         ));
     }
-    let route_hash = if plan.detached {
+    let route_hash = if !route.stops.is_empty() {
+        blake3::hash(format!("camera-stops-v1|{pts}|{}|{:?}", plan.up, route.stops).as_bytes())
+    } else if plan.detached {
         blake3::hash(format!("camera-v2|{pts}|{}", plan.up).as_bytes())
     } else {
         blake3::hash(pts.as_bytes())
@@ -608,6 +638,12 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
         Some(s) => route.length / f64::from(s) / 30.0,
         None => route.length / f64::from(plan.speed),
     };
+    let per_lap = per_lap
+        + route
+            .stops
+            .iter()
+            .map(|p| p.hold.as_secs_f64() + if p.settled { 120.0 } else { 5.0 })
+            .sum::<f64>();
     let allow = (per_lap * f64::from(plan.laps) * 1.5 + 300.0).max(900.0);
     let mut deadline = Instant::now() + Duration::from_secs_f64(allow);
     log.say(&format!(
@@ -1317,9 +1353,68 @@ fn iso_utc(unix: f64) -> String {
 /// A polyline, with the distance along it at each point.
 #[derive(Clone)]
 struct Route {
+    stops: Vec<Checkpoint>,
     points: Vec<[f32; 3]>,
     along: Vec<f64>,
     length: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Checkpoint {
+    along: f64,
+    yaw: f32,
+    pitch: f32,
+    settled: bool,
+    hold: Duration,
+}
+
+fn checkpoints(text: &str, route: &Route) -> Option<Vec<Checkpoint>> {
+    let mut stops = Vec::<Checkpoint>::new();
+    for row in text
+        .lines()
+        .map(|s| s.split('#').next().unwrap().trim())
+        .filter(|s| !s.is_empty())
+    {
+        let mut words = row.split_ascii_whitespace();
+        let point: usize = words.next()?.parse().ok()?;
+        let yaw: f32 = words.next()?.parse().ok()?;
+        let pitch: f32 = words.next()?.parse().ok()?;
+        let ms: u64 = words.next()?.parse().ok()?;
+        let along = *route.along.get(point.checked_sub(1)?)?;
+        if words.next().is_some()
+            || !(-360.0..=360.0).contains(&yaw)
+            || !(-89.0..=89.0).contains(&pitch)
+            || !(100..=600_000).contains(&ms)
+            || along >= route.length
+            || stops.last().is_some_and(|p| p.along >= along)
+        {
+            return None;
+        }
+        stops.push(Checkpoint {
+            along,
+            yaw,
+            pitch,
+            settled: false,
+            hold: Duration::from_millis(ms),
+        });
+    }
+    (!stops.is_empty()).then_some(stops)
+}
+
+#[test]
+fn checkpoints_have_ordered_stops_and_independent_angles() {
+    let route = Route::new(&ROUTE, true).unwrap();
+    let stops = checkpoints("1 90 -10 500\n3 -180 15 1000", &route).unwrap();
+    assert_eq!(stops[1].along, route.along[2]);
+    assert_eq!(stops[0].hold, Duration::from_millis(500));
+    for bad in [
+        "0 1 1 500",
+        "1 NaN 0 500",
+        "1 0 90 500",
+        "2 0 1 500\n1 1 1 500",
+    ] {
+        assert!(checkpoints(bad, &route).is_none());
+    }
 }
 
 impl Route {
@@ -1341,6 +1436,7 @@ impl Route {
         }
         let length = along.last().copied()?;
         (length > 0.0).then_some(Route {
+            stops: Vec::new(),
             points,
             along,
             length,
@@ -1676,6 +1772,9 @@ fn fly_start(
         u32,
         Option<[f32; 3]>,
     ) = (None, None, 0, None);
+    let mut progress = 0.0f64;
+    let mut stop_index = 0usize;
+    let mut holding: Option<(Instant, Option<Instant>)> = None;
     let routine = move |frame: u64| -> bool {
         if s.stop.load(Ordering::Acquire) {
             s.end(
@@ -1696,6 +1795,70 @@ fn fly_start(
         let d = match step {
             Some(m) => f64::from(m) * (ticks - 1) as f64,
             None => f64::from(speed) * now.duration_since(start).as_secs_f64(),
+        };
+        let d = if route.stops.is_empty() {
+            d
+        } else {
+            if holding.is_none() && ticks > 1 {
+                progress +=
+                    step.map_or_else(|| f64::from(speed) * elapsed.as_secs_f64(), f64::from);
+            }
+            let cycle = stop_index / route.stops.len();
+            let point = route.stops[stop_index % route.stops.len()];
+            let target = cycle as f64 * route.length + point.along;
+            if cycle < laps as usize && progress >= target {
+                progress = target;
+                let (arrived, seen) = holding.get_or_insert((now, None));
+                // Start the hold only after a new matching viewport reaches Present.
+                if let Some(view) = jaxe_gpu::dlssfg::drive_camera()
+                    && view.when >= *arrived
+                    && now.saturating_duration_since(view.when) < Duration::from_millis(500)
+                    && camera::at_stop(&route, point, up, &view)
+                    && (!point.settled
+                        || (jaxe_gpu::pipeline::ready_for_benchmark()
+                            && jaxe_gpu::texevents::pending_bytes() == Some(0)))
+                {
+                    if view
+                        .when
+                        .saturating_duration_since(*seen.get_or_insert(view.when))
+                        >= point.hold
+                    {
+                        let unix = unix_now();
+                        if point.settled {
+                            let end = unix - now.saturating_duration_since(view.when).as_secs_f64();
+                            let start = end - point.hold.as_secs_f64();
+                            s.event(
+                                format!("settled lap {} start={start:.3} end={end:.3}", cycle + 1),
+                                None,
+                                unix,
+                            );
+                        }
+                        s.event(
+                            format!(
+                                "checkpoint {} verified unix={unix:.3} frame {frame}",
+                                stop_index + 1
+                            ),
+                            None,
+                            unix,
+                        );
+                        stop_index += 1;
+                        holding = None;
+                    }
+                } else {
+                    *seen = None;
+                }
+                if holding.is_some_and(|(t, _)| {
+                    now.duration_since(t)
+                        > point.hold + Duration::from_secs(if point.settled { 120 } else { 5 })
+                }) {
+                    s.end(
+                        FLY_FAILED,
+                        format!("checkpoint {} never settled", stop_index + 1),
+                    );
+                    return false;
+                }
+            }
+            progress
         };
         let done = d >= total;
         let d = d.min(total);

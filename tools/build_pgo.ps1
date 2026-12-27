@@ -1,7 +1,7 @@
 # Run Instrument once, exercise that binary, then run Optimize with the same Name.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Instrument','Optimize')][string]$Phase,
+    [Parameter(Mandatory)][ValidateSet('Instrument','Optimize','Baseline')][string]$Phase,
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,48}$')][string]$Name = 'gameplay',
     [string]$Profdata
 )
@@ -22,7 +22,13 @@ try {
         throw 'PGO requires a clean revision so both phases use the same source.'
     }
     $meta = @{ revision = $revision; compiler = $compiler; flags = $flags; lock = (Get-FileHash Cargo.lock).Hash }
-    if ($Phase -eq 'Instrument') {
+    if ($Phase -eq 'Baseline') {
+        $option = ''
+        $old = Get-Content -Raw -LiteralPath $stamp | ConvertFrom-Json
+        foreach ($k in $meta.Keys) {
+            if ($old.$k -cne $meta[$k]) { throw "Baseline mismatch in $k" }
+        }
+    } elseif ($Phase -eq 'Instrument') {
         if (Test-Path $stamp) { throw 'Use a fresh Name to keep training sessions separate.' }
         if (Get-ChildItem -LiteralPath $raw -Filter '*.profraw' -ErrorAction SilentlyContinue) { throw 'Stale training data.' }
         [void][IO.Directory]::CreateDirectory($raw)

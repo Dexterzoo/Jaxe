@@ -238,7 +238,12 @@ extern "system" fn create_queue(
         out,
         Instance::create(
             Object::new("dstorage queue", &QUEUE_VTABLE),
-            Queue { id, class, stage },
+            Queue {
+                id,
+                class,
+                stage,
+                publish: Mutex::new(()),
+            },
         ),
     )
 }
@@ -468,6 +473,9 @@ static STATUS_VTABLE: Methods<5> = Methods([
 
 /// A queue object: its lane in the scheduler.
 struct Queue {
+    // Submit, automatic capacity flush and close serialize per queue. No
+    // worker takes this mutex and no publisher waits while holding Stage.
+    publish: Mutex<()>,
     stage: Option<std::sync::Arc<Mutex<Stage>>>,
     id: u64,
     class: usize,
@@ -483,6 +491,9 @@ type QueueRef = *const Instance<Queue>;
 
 /// Every queue's requests, run by a pool of workers.
 struct Scheduler {
+    // Reserve an entire batch in one step. The queue gate linearizes
+    // submissions on a lane, independent lanes may finish preparing in parallel.
+    sequence: std::sync::Arc<AtomicU64>,
     lanes: Mutex<Lanes>,
     /// Requests to start, or staging space freed.
     work: Condvar,
@@ -503,7 +514,7 @@ struct Lanes {
     destinations: destinations::Destinations,
     next_id: u64,
     /// Submission order over all queues.
-    next_seq: u64,
+    next_seq: std::sync::Arc<AtomicU64>,
     /// Bytes of staging held by running requests, and the limit.
     staged: u64,
     staging: u64,
@@ -524,8 +535,8 @@ struct Lanes {
     lane_now: [u64; 3],
 }
 
-// Enqueue holds only its own stage. Submit, close and a full queue take
-// the scheduler first and the stage second. No stage waits for a scheduler.
+// Enqueue holds only its own stage. The queue gate serializes publication,
+// close and credit refill. No stage is held while waiting for the scheduler.
 #[derive(Default)]
 struct Stage {
     commands: Vec<Command>,
@@ -568,6 +579,12 @@ impl Stage {
 fn staging_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| jaxe_core::config::stream_option("JAXE_STORAGE_LANES"))
+}
+
+#[derive(Default)]
+struct Ordered {
+    reads: VecDeque<(u64, QueuedRequest, Stamp, Option<Destination>)>,
+    statuses: VecDeque<(u64, Status)>,
 }
 
 /// A queue's requests in the scheduler.
@@ -621,12 +638,14 @@ fn scheduler() -> Option<&'static Scheduler> {
     static STARTED: std::sync::Once = std::sync::Once::new();
     let scheduler = SCHEDULER
         .get_or_init(|| {
+            let sequence = std::sync::Arc::new(AtomicU64::new(0));
             Some(Scheduler {
+                sequence: sequence.clone(),
                 lanes: Mutex::new(Lanes {
                     lanes: HashMap::new(),
                     destinations: Default::default(),
                     next_id: 0,
-                    next_seq: 0,
+                    next_seq: sequence,
                     staged: 0,
                     decoding: 0,
                     decode_limit: if std::env::var("JAXE_ADAPTIVE_DECODE").as_deref() == Ok("0")
@@ -678,6 +697,50 @@ impl Scheduler {
     // worker registration. A status may complete here without any read.
     fn publish(&self, mut lanes: MutexGuard<'_, Lanes>, id: u64, timing: Option<(Stamp, Stamp)>) {
         let reads = lanes.submit(id);
+        self.wake(lanes, reads, timing);
+    }
+
+    fn staged(&self, queue: &Queue, timed: bool) {
+        let _turn = queue.publish.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(local) = &queue.stage else { return };
+        let mut commands = {
+            let mut stage = local.lock().unwrap_or_else(|e| e.into_inner());
+            if stage.closed || stage.commands.is_empty() {
+                return;
+            }
+            std::mem::take(&mut stage.commands)
+        };
+        // Credits and destination ranges stay charged while detached. Only
+        // this queue's publisher may refill credits or cancel the batch.
+        let now = Stamp::now();
+        let mut batch = Ordered::default();
+        let base = self
+            .sequence
+            .fetch_add(commands.len() as u64, Ordering::Relaxed);
+        for (i, command) in commands.drain(..).enumerate() {
+            let seq = base + i as u64;
+            match command {
+                Command::Read(r, into) => batch.reads.push_back((seq, r, now, into)),
+                Command::Status(mut status) => {
+                    status.submitted = now;
+                    batch.statuses.push_back((seq, status));
+                }
+            }
+        }
+        let started = Stamp::now();
+        let mut lanes = self.lock();
+        let acquired = Stamp::now();
+        let reads = lanes.publish_ordered(queue.id, &mut batch);
+        self.wake(lanes, reads, timed.then_some((started, acquired)));
+        let mut stage = local.lock().unwrap_or_else(|e| e.into_inner());
+        if stage.commands.is_empty() && stage.commands.capacity() < commands.capacity() {
+            std::mem::swap(&mut stage.commands, &mut commands);
+        }
+    }
+
+    fn wake(&self, mut lanes: MutexGuard<'_, Lanes>, reads: usize, timing: Option<(Stamp, Stamp)>) {
+        #[cfg(not(feature = "bench"))]
+        let _ = &mut lanes;
         let wake = reads.min(lanes.sleepers);
         let all = wake == lanes.sleepers;
         #[cfg(feature = "bench")]
@@ -1122,11 +1185,9 @@ impl Lanes {
         }
     }
 
-    /// Moves a queue's enqueued commands to the workers (on the title's
-    /// Submit, or because the queue fills).
-    fn submit(&mut self, id: u64) -> usize {
+    fn start_batch(&mut self, id: u64) -> bool {
         let Some(class) = self.lanes.get(&id).map(|l| l.class) else {
-            return 0;
+            return false;
         };
         // A class that had nothing waiting starts from now, not from the
         // credit it left behind.
@@ -1138,11 +1199,43 @@ impl Lanes {
             self.clock[class] = self.clock[class].max(self.now);
         }
         let Some(lane) = self.lanes.get_mut(&id) else {
-            return 0;
+            return false;
         };
         if lane.reads.is_empty() {
             lane.clock = lane.clock.max(self.lane_now[class]);
         }
+        true
+    }
+
+    fn publish_ordered(&mut self, id: u64, batch: &mut Ordered) -> usize {
+        if !self.start_batch(id) {
+            return 0;
+        }
+        let lane = self.lanes.get_mut(&id).unwrap();
+        let added = batch.reads.len();
+        // A newly busy lane takes ownership of the prepared buffers in O(1).
+        if lane.reads.is_empty() {
+            std::mem::swap(&mut lane.reads, &mut batch.reads);
+        } else {
+            lane.reads.append(&mut batch.reads);
+        }
+        if lane.statuses.is_empty() {
+            std::mem::swap(&mut lane.statuses, &mut batch.statuses);
+        } else {
+            lane.statuses.append(&mut batch.statuses);
+        }
+        lane.flush();
+        stats::depth(self.lanes.values().map(|l| l.reads.len()).sum());
+        added
+    }
+
+    /// Moves a queue's enqueued commands to the workers (on the title's
+    /// Submit, or because the queue fills).
+    fn submit(&mut self, id: u64) -> usize {
+        if !self.start_batch(id) {
+            return 0;
+        }
+        let lane = self.lanes.get_mut(&id).unwrap();
         let now = Stamp::now();
         let before = lane.reads.len();
         if let Some(stage) = &lane.stage {
@@ -1157,8 +1250,7 @@ impl Lanes {
         }
         tracing::trace!(commands = lane.unsubmitted.len(), "dstorage: submit");
         for command in lane.unsubmitted.drain(..) {
-            let seq = self.next_seq;
-            self.next_seq += 1;
+            let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
             match command {
                 Command::Read(request, into) => {
                     lane.reads.push_back((seq, request, now, into));
@@ -1507,26 +1599,30 @@ fn queue(this: QueueRef, command: Command) {
             pending = command;
             let Some(scheduler) = scheduler() else { return };
             // SAFETY: same queue reference as above.
-            let id = unsafe { &*this }.state.id;
-            let mut lanes = scheduler.lock();
-            loop {
-                let Some(lane) = lanes.lanes.get(&id).filter(|l| !l.closed) else {
-                    return;
-                };
-                let mut local = stage.lock().unwrap_or_else(|e| e.into_inner());
-                local.credits = (lane.capacity.max(2) - 1)
-                    .saturating_sub(lane.entries() + local.commands.len());
-                if local.credits != 0 {
-                    break;
-                }
-                let flush = !local.commands.is_empty();
-                drop(local);
-                if flush {
-                    scheduler.publish(lanes, id, None);
-                    break;
-                }
-                lanes = scheduler.wait_completion(lanes);
+            let queue = &unsafe { &*this }.state;
+            let id = queue.id;
+            let turn = queue.publish.lock().unwrap_or_else(|e| e.into_inner());
+            let lanes = scheduler.lock();
+            let Some(lane) = lanes.lanes.get(&id).filter(|l| !l.closed) else {
+                return;
+            };
+            let mut local = stage.lock().unwrap_or_else(|e| e.into_inner());
+            local.credits =
+                (lane.capacity.max(2) - 1).saturating_sub(lane.entries() + local.commands.len());
+            if local.credits != 0 {
+                continue;
             }
+            let flush = !local.commands.is_empty();
+            drop(local);
+            if flush {
+                drop(lanes);
+                drop(turn);
+                scheduler.staged(queue, false);
+                continue;
+            }
+            // A close must be free to cancel while we're asleep.
+            drop(turn);
+            drop(scheduler.wait_completion(lanes));
         }
     }
     // SAFETY: a queue we created and the title still holds.
@@ -1578,6 +1674,12 @@ extern "system" fn submit(this: QueueRef) {
     let Some(scheduler) = scheduler() else {
         return;
     };
+    // SAFETY: the title retains the queue for Submit.
+    let queue = &unsafe { &*this }.state;
+    if queue.stage.is_some() {
+        scheduler.staged(queue, true);
+        return;
+    }
     let started = Stamp::now();
     let lanes = scheduler.lock();
     let acquired = Stamp::now();
@@ -1589,7 +1691,9 @@ extern "system" fn submit(this: QueueRef) {
 /// finished. The title calls this, not `Release`.
 extern "system" fn close(this: QueueRef) {
     // SAFETY: as above.
-    close_lane(unsafe { &*this }.state.id);
+    let queue = &unsafe { &*this }.state;
+    let _turn = queue.publish.lock().unwrap_or_else(|e| e.into_inner());
+    close_lane(queue.id);
 }
 
 /// Says why a request failed; its result.
@@ -2212,7 +2316,7 @@ mod queue_tests {
             lanes: HashMap::new(),
             destinations: Default::default(),
             next_id: 0,
-            next_seq: 0,
+            next_seq: Default::default(),
             staged: 8,
             decoding: 0,
             decode_limit: usize::MAX,
@@ -2386,6 +2490,12 @@ mod queue_tests {
     fn storage_workers_publish_only_completed_batches() {
         let _guard = QUEUE_TEST.lock().unwrap();
         exercise([0, 1, 2, 6, 16, 1, 0].into_iter().cycle().take(224), false);
+    }
+
+    #[test]
+    fn submitted_batches_keep_status_after_all_reads_and_allow_empty_batches() {
+        let _guard = QUEUE_TEST.lock().unwrap();
+        exercise([1, 0, 2, 1, 2, 0].into_iter().cycle().take(40), false);
     }
 
     #[test]

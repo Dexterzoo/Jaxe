@@ -212,6 +212,8 @@
     "quick.workers": "Recording workers (next start)",
     "quick.default": "Default",
     "quick.rays": "Ray queries (session)",
+    "quick.focus": "Depth of field",
+    "quick.vignette": "Vignette",
     "quick.wire": "Wireframe (session)",
     "quick.write_failed": "Cannot save worker count",
     "quick.mark": "Bookmark this scene",

@@ -15,7 +15,7 @@ fn encode(keys: &[String]) -> String {
     )
 }
 
-fn decode(text: &str) -> Option<Vec<&str>> {
+pub(super) fn decode(text: &str) -> Option<Vec<&str>> {
     if text.len() > LIMIT * 33 + 96 {
         return None;
     }
