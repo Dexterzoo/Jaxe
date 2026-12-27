@@ -79,7 +79,7 @@ const KEPT: &[Kept] = &[
     // trial's source only for selected programs.
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0x25ff344196457924,
+        ours: 0x99d2140e1974884a,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
@@ -124,7 +124,7 @@ const KEPT: &[Kept] = &[
     // Polaris uses the current sources directly, bypassing this alias.
     Kept {
         path: "emit/lower.rs",
-        ours: 0x8bed7db7cc87674c,
+        ours: 0x04e6251e342d073d,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/lower.rs.txt"),
         upstream_fnv: 0x0a889a00ccaeb94f,
     },
@@ -132,7 +132,7 @@ const KEPT: &[Kept] = &[
     // lib.rs adds per-program switches to the test allowlist.
     Kept {
         path: "lib.rs",
-        ours: 0xd7d5dff8b3bc8678,
+        ours: 0xd669ec8091a9393c,
         upstream: include_str!("../key-sources/v2026.12.22.3/lib.rs.txt"),
         upstream_fnv: 0xab11cfb7d02ff7f9,
     },
@@ -140,7 +140,7 @@ const KEPT: &[Kept] = &[
     // for the selected programs. Their rule keys include the mask.
     Kept {
         path: "emit/mod.rs",
-        ours: 0x19bed76ebea24216,
+        ours: 0x1c4b85ac8f224ff7,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
         upstream_fnv: 0xdfe8dedf6d1e83a7,
     },

@@ -211,7 +211,12 @@ fn wide_mesh_respects_pressure_and_restores_the_original_retry_sequence() {
 
 impl Scratch {
     fn new(h: &Host) -> Result<Option<Self>, ()> {
-        let rdna = RDNA1.get();
+        // A native RDNA3 host runs only the reported program this way. It takes the
+        // exact multi-pass form, which never cuts a draw's groups.
+        let native = budget(8192, false);
+        let rdna = RDNA1.get().or_else(|| {
+            jaxe_shader::emit::mesh_compute_enabled().then_some(&native)
+        });
         let requested = if rdna.is_some() { 1 } else { chunks() };
         let wide = requested == 2;
         let stock = rdna.map_or(if wide { BYTES * 2 } else { BYTES }, |b| b.output);

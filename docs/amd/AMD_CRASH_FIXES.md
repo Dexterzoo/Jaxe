@@ -61,6 +61,15 @@ Lightweight checks preserve empty draws and reject oversized X counts. A sequenc
 
 The ordering options use Jaxe's existing barrier. See [KXR 1.8.7](https://github.com/AGVibecoder/KXR/releases/tag/v1.8.7), [LARP-AMD #1447](https://git.gtahub.st/iceboerg00/larp-amd/pulls/1447) and [#1460](https://git.gtahub.st/iceboerg00/larp-amd/pulls/1460) for background.
 
+## Waxman Island mesh as compute (opt-in)
+
+On an RX 7900 XT the card stops at Waxman Island in mesh `4e12d1e7c112dfc2`, also with its arguments checked and its draws ordered ([#158](https://github.com/JaxeMaster/Jaxe/issues/158)). `JAXE_MESH_COMPUTE=reported` runs that one program as compute and draws its triangles with an ordinary vertex shader, the path every mesh takes on cards without mesh shaders. The object stays on screen. Every other mesh keeps the mesh stage.
+
+- Off by default. It needs a detected RDNA 3 adapter under Windows. Add the switch in **System → Diagnostics → Advanced switches** and restart.
+- The first draw allocates up to 256 MiB of VRAM. That program and its pipelines compile once more.
+- Look for `JAXE_MESH_COMPUTE: this mesh program runs as compute` in the log. Remove any `JAXE_LEAVE_OUT` entry for this mesh first, or it is not drawn at all.
+- Remove the switch and restart to roll back.
+
 ## Verification
 
 - For [#592](https://github.com/JaxeMaster/Jaxe/issues/592), keep AMD crash fix on Auto and clear any `JAXE_RX6000_LIVE_LANES` override. Restart and pan across the pink bedroom carpet, then hold still. Check for bright and dark specks. The RX 6000 guard defers rejection in `a5650efaef2741c6` while keeping the alpha cutout and distance fade. Check that thin cutouts and fading objects still look right.

@@ -3917,13 +3917,14 @@ impl<'a> Lower<'a> {
         let (mut mesh_counts, mut alloc_region) = (None, HashSet::new());
         let mut mesh_emu = None;
         if let StageIo::Ms(ms) = &x.native.io {
-            if !super::emulate_mesh() && mesh_wave32() && !x.native.wave64 {
+            let as_compute = super::by_hash::mesh_as_compute(&x.native.code);
+            if !as_compute && mesh_wave32() && !x.native.wave64 {
                 s.wave_size = Some(32);
             }
             s.prims = x.prims.clone();
             // RET-B emits its own compute producer. It needs the original mesh
             // interface until mesh_prologue installs the relay, even on RDNA1.
-            if super::emulate_mesh() && !relay_b {
+            if as_compute && !relay_b {
                 // The group in whole console waves: the emulated compute
                 // program's threads are the host wave size's multiple.
                 let wave = if x.native.wave64 { 64 } else { 32 };
