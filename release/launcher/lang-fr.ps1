@@ -463,4 +463,22 @@ msg.launchInfoCopied|Infos de lancement copi\u00e9es dans le presse-papiers !
 msg.image32|Jaxe n\u00e9cessite une image de jeu 64 bits compatible. V\u00e9rifiez le dossier de jeu choisi. Le fichier est en 32 bits.
 msg.cacheFull|Le disque du cache est plein (erreur Windows 112). Lib\u00e9rez de l\u2019espace sur le disque contenant le cache de Jaxe et r\u00e9essayez.
 msg.rx6000Package|Le paquet RX 6000 est incomplet. Jaxe utilisera le dernier moteur avec les shaders standard. V\u00e9rifiez la connexion et l\u2019espace libre. Le t\u00e9l\u00e9chargement sera relanc\u00e9 au prochain d\u00e9marrage du jeu.
+lbl.Kerosene|Menu Kerosene
+help.Kerosene|N\xe9cessite les mods. La version Jaxe s\u2019ouvre avec F12 puis se contr\xf4le \xe0 la manette. Les raccourcis de la version originale peuvent diff\xe9rer.
+lbl.KeroseneChannel|Mises \xe0 jour de Kerosene
+help.KeroseneChannel|Jaxe utilise une version fixe. La version originale v\xe9rifie les mises \xe0 jour au lancement toutes les six heures. Les outils permettent de forcer la mise \xe0 jour ou de revenir en arri\xe8re.
+opt.Jaxe managed|G\xe9r\xe9 par Jaxe
+opt.Latest upstream|Derni\xe8re originale
+tool.Update Kerosene|Mettre \xe0 jour Kerosene
+tooldesc.Update Kerosene|Comparer les versions et r\xe9installer le canal choisi.
+tool.Restore managed Kerosene|Restaurer Kerosene de Jaxe
+tooldesc.Restore managed Kerosene|Revenir \xe0 la version Jaxe et arr\xeater les mises \xe0 jour automatiques en conservant les r\xe9glages.
+pkg.menuWarning|Au lancement, Jaxe t\xe9l\xe9chargera et ex\xe9cutera automatiquement des versions tierces de Kerosene. Elles peuvent \xeatre incompatibles avec Jaxe ou changer les raccourcis clavier et manette. Continuer ?
+pkg.menuRestore|Revenir \xe0 Kerosene {0} de Jaxe et arr\xeater les mises \xe0 jour automatiques ?
+pkg.menuVersions|Kerosene install\xe9 : {0}\nVersion Jaxe : {1}\nDerni\xe8re originale : {2}
+pkg.menuUnavailable|Impossible de v\xe9rifier le paquet original. R\xe9essayez plus tard ou restaurez la version Jaxe.
+pkg.menuForce|T\xe9l\xe9charger et r\xe9installer {0} ({1}) maintenant ?
+pkg.menuBusy|Fermez d\u2019abord le jeu.
+pkg.unknown|Indisponible
+pkg.inactive|Inactif ou inconnu
 '@

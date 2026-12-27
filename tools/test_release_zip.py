@@ -24,6 +24,14 @@ class ReleaseZip(unittest.TestCase):
                     out.writestr("version.txt", version)
             return check_release(archive, tag=tag)
 
+    def test_managed_kerosene_needs_matching_patch(self):
+        launcher = b"KeroseneChannel = 'Jaxe managed'\n$KeroseneTag = 'v0.15.0-alpha'"
+        with self.assertRaisesRegex(ValueError, "missing managed Kerosene"):
+            self.check_layout(launcher=launcher)
+        files = ["kerosene-patched/" + f for f in ("Kerosene.asi", "kerosene.patch", "LICENSE", "THIRD-PARTY.txt")]
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            self.check_layout("bin/jaxe.exe", *files, launcher=launcher)
+
     def test_source_launcher_needs_export(self):
         with self.assertRaisesRegex(ValueError, "Export-Launcher"):
             self.check_layout(launcher=rb'. "$PSScriptRoot\launcher\navigation.ps1"')

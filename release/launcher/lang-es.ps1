@@ -464,4 +464,22 @@ msg.launchInfoCopied|\u00a1Informaci\u00f3n de inicio copiada al portapapeles!
 msg.image32|Jaxe requiere una imagen de juego compatible de 64 bits. Revisa la carpeta del juego seleccionada. El archivo es de 32 bits.
 msg.cacheFull|La unidad de la cach\u00e9 est\u00e1 llena (error 112 de Windows). Libera espacio en la unidad donde est\u00e1 la cach\u00e9 de Jaxe y vuelve a intentarlo.
 msg.rx6000Package|El paquete RX 6000 est\u00e1 incompleto. Jaxe usar\u00e1 el motor m\u00e1s reciente con los shaders est\u00e1ndar. Comprueba la conexi\u00f3n y el espacio disponible. La descarga se reintentar\u00e1 al iniciar el juego.
+lbl.Kerosene|Men\xfa de Kerosene
+help.Kerosene|Requiere Mods. La versi\xf3n de Jaxe se abre con F12 y permite navegar con el mando. Los atajos de la versi\xf3n original pueden variar.
+lbl.KeroseneChannel|Actualizaciones de Kerosene
+help.KeroseneChannel|Jaxe usa una versi\xf3n fija. La original busca actualizaciones al jugar cada seis horas. En Herramientas puedes actualizar al instante o volver a la versi\xf3n de Jaxe.
+opt.Jaxe managed|Gestionado por Jaxe
+opt.Latest upstream|\xdaltima original
+tool.Update Kerosene|Actualizar Kerosene
+tooldesc.Update Kerosene|Compara versiones y reinstala el canal elegido.
+tool.Restore managed Kerosene|Restaurar Kerosene de Jaxe
+tooldesc.Restore managed Kerosene|Vuelve a la versi\xf3n de Jaxe y det\xe9n las actualizaciones autom\xe1ticas sin perder tus ajustes.
+pkg.menuWarning|Al jugar se descargar\xe1n y ejecutar\xe1n autom\xe1ticamente versiones de Kerosene de terceros. Pueden ser incompatibles con Jaxe o cambiar los atajos del teclado y del mando. \xbfContinuar?
+pkg.menuRestore|\xbfVolver a Kerosene {0} de Jaxe y detener las actualizaciones autom\xe1ticas?
+pkg.menuVersions|Kerosene instalado: {0}\nVersi\xf3n de Jaxe: {1}\n\xdaltima original: {2}
+pkg.menuUnavailable|No se pudo verificar el paquete original. Int\xe9ntalo m\xe1s tarde o restaura la versi\xf3n de Jaxe.
+pkg.menuForce|\xbfDescargar y reinstalar {0} ({1}) ahora?
+pkg.menuBusy|Cierra el juego primero.
+pkg.unknown|No disponible
+pkg.inactive|Inactivo o desconocido
 '@
