@@ -7501,18 +7501,19 @@ function Wait-CompileInline($process, [string]$log) {
         if ($script:closing -or $w.Process.HasExited) { $w.Frame.Continue = $false; return }
         if (!$w.Log) { return }  # Progress is in the console when the log directory is unavailable.
         $line = Get-Content -LiteralPath $w.Log -Tail 1 -ErrorAction SilentlyContinue
-        if (!$line -or $line -notmatch '^precompile: (.+)$') { return }
-        $uiCompileSub.Text = $Matches[1]
-        # The final count precedes cache writes and process exit. Leave
-        # subsequent cache progress and intermediate phase counts visible.
-        if ($line -match '^precompile: [^|]+ (\d+) / \1\s+100% in [\d.]+s$') {
+        # A warm run can print the final count and the cache summary between polls.
+        # Keep Play locked until exit, even if only the summary is visible.
+        if ($line -match '^done: \d+ pipeline jobs processed in [\d.]+s including cache writes$' -or
+            $line -match '^precompile: [^|]+ (\d+) / \1\s+100% in [\d.]+s$') {
             $uiCompileSub.Text = TL 'msg.compileFinishing' 'Finishing shader preparation...'
-        }
-        if ($line -match '(\d+) / (\d+)' -and [double]$Matches[2] -gt 0) {
+            $part = 1
+        } elseif ($line -match '^precompile: (.+)$') {
+            $uiCompileSub.Text = $Matches[1]
+            if ($line -notmatch '(\d+) / (\d+)' -or [double]$Matches[2] -le 0) { return }
             $part = [math]::Min([double]1, [double]$Matches[1] / [double]$Matches[2])
-            $uiCompileDone.Width = New-Object Windows.GridLength $part, 'Star'
-            $uiCompileLeft.Width = New-Object Windows.GridLength (1 - $part), 'Star'
-        }
+        } else { return }
+        $uiCompileDone.Width = New-Object Windows.GridLength $part, 'Star'
+        $uiCompileLeft.Width = New-Object Windows.GridLength (1 - $part), 'Star'
     })
     try {
         Set-CompileBar $true
