@@ -2764,22 +2764,42 @@ fn reserve_worker(workers: usize, worker: usize, demand: u64) -> bool {
     workers >= 4 && demand != 0 && worker >= workers - workers.div_ceil(4)
 }
 
+// Six logical processors normally get only three compilers. Keep at least
+// one available, even on smaller pools. Requested work bypasses this gate.
+fn reserve_for_read(workers: usize, worker: usize) -> bool {
+    workers >= 2 && worker == workers - 1 && crate::work::serving_late_read()
+}
+
+#[test]
+fn overlapping_late_reads_reserve_only_one_background_worker() {
+    let a = crate::work::late_read();
+    let b = crate::work::late_read();
+    drop(a);
+    assert!(!reserve_for_read(1, 0));
+    for n in [2, 3, 4, 6, 24] {
+        assert_eq!((0..n).filter(|&i| reserve_for_read(n, i)).count(), 1);
+    }
+    drop(b);
+    assert!(!reserve_for_read(3, 2));
+}
+
 fn next(worker: usize) -> Work {
     let mut queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
     loop {
         // Leave capacity for the next draw to request work. Never defer a
         // requested job or park the last worker. Bound a missed wake to 1 ms.
+        let workers = WORKERS.load(Ordering::Relaxed) as usize;
+        let storage = reserve_for_read(workers, worker);
         if queue.requested.is_empty()
-            && reserve_worker(
-                WORKERS.load(Ordering::Relaxed) as usize,
-                worker,
-                DEMAND.load(Ordering::Relaxed),
-            )
+            && (reserve_worker(workers, worker, DEMAND.load(Ordering::Relaxed)) || storage)
             && (!queue.queued.is_empty()
                 || !queue.compute_queued.is_empty()
                 || !queue.compute_warm.is_empty()
                 || !queue.pretranslate.is_empty())
         {
+            if storage {
+                crate::work::COMPILE_RESERVES.fetch_add(1, Ordering::Relaxed);
+            }
             queue.done(worker);
             crate::work::RESERVED.fetch_add(1, Ordering::Relaxed);
             queue = AVAILABLE
@@ -2878,7 +2898,7 @@ fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
         let mut running = false;
-        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let logical = crate::work::visible_processors().unwrap_or(4);
         let workers = worker_count(logical);
         let offline = PREWARMING
             .load(Ordering::Relaxed)

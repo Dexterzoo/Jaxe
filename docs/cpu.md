@@ -16,6 +16,8 @@ frame cap and shader cache. Compare frame times and stutters over several runs.
 | `JAXE_DSTORAGE_WORKERS` | Size the decompression pool using logical processors and RAM, with the launcher defaults below. | Use a positive number up to 64, or `auto` for a quarter of the logical processors, rounded down and limited to 2–8 workers or one on a single processor. |
 | `JAXE_FAST_DETILE` | Thin RDNA2 `_S`/`_D` textures (256 B, 4 KiB, 64 KiB) use AVX2 256-byte micro-tile detiling when AVX2 is available. Thick 3D textures, XOR swizzles, R8 `_D`, and unaligned mip tails use the scalar strip path. | Set `0` to use the scalar strip path. |
 
+For automatic scheduling on small and hybrid CPUs, see [fast driving experiments](stream-work.md#fast-driving-experiments). The launcher marks its own storage worker count so the engine can distinguish it from a manual choice. An explicit count in Advanced switches wins even if it matches the preset.
+
 ## CPU placement
 
 Leave `JAXE_CORES` unset to select placement at startup. The log shows the
