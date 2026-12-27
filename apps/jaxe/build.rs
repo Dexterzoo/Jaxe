@@ -224,6 +224,20 @@ fn compile(
 
 fn replacements() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    // Every profile writes the same files: a second build waits here, then
+    // finds them made. The lock ends with this function, also when it fails,
+    // and its file stays out of the packaged folder.
+    let target = repo.join("target");
+    std::fs::create_dir_all(&target).expect("create the target folder");
+    let lock = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(target.join("shader-replace.lock"))
+        .expect("open the replacement shader lock");
+    if let Err(e) = lock.lock() {
+        println!("cargo:warning=replacement shaders built without a lock: {e}");
+    }
     replacements_in(
         &repo.join("shaders").join("replace"),
         &repo.join("target").join("shader-replace"),
