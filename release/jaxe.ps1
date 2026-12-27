@@ -6540,19 +6540,26 @@ function New-DesktopShortcut($s, [bool]$force = $false) {
         if (!$force -and !$repair -and $s.Shortcut -eq 'Made') { return $false }
         $sh = New-Object -ComObject WScript.Shell
         $l = $sh.CreateShortcut($lnk)
+        $packaged = [IO.File]::Exists($starter)
+        $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $scriptArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
+        $icon = Join-Path $Root 'jaxe.ico'
         if ($repair) {
-            # Repair only a shortcut we made for this installation, even if its EXE is gone.
-            if ($l.TargetPath -ne "$Root\jaxe Launcher.exe" -or $l.WorkingDirectory -ne $Root -or
-                $l.Description -ne 'jaxe launcher' -or $l.Arguments -or ![IO.File]::Exists($starter)) { return $false }
+            # Only migrate our old EXE or the exact script fallback for this installation.
+            if (!$packaged -or $l.WorkingDirectory -ne $Root -or $l.Description -ne 'jaxe launcher') { return $false }
+            $oldExe = $l.TargetPath -eq "$Root\jaxe Launcher.exe" -and !$l.Arguments
+            $fallback = $l.TargetPath -eq $shell -and $l.Arguments -ceq $scriptArgs -and
+                $l.IconLocation -in "$icon,0", "$icon, 0"
+            if (!$oldExe -and !$fallback) { return $false }
         }
-        if ([IO.File]::Exists($starter)) { $l.TargetPath = $starter; $l.Arguments = '' }
+        if ($packaged) { $l.TargetPath = $starter; $l.Arguments = '' }
         else {
             # Source checkouts have the script but no packaged CMD.
-            $l.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-            $l.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
+            $l.TargetPath = $shell
+            $l.Arguments = $scriptArgs
         }
         $l.WorkingDirectory = $Root
-        $l.IconLocation = "$(Join-Path $Root 'jaxe.ico'),0"
+        $l.IconLocation = "$icon,0"
         $l.Description = 'jaxe launcher'
         $l.Save()
         if ($s.Shortcut -ne 'Made') { $s.Shortcut = 'Made'; Save-Settings $s }
