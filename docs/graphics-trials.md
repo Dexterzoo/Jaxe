@@ -1,6 +1,6 @@
 # Graphics performance experiments
 
-These five experiments are off by default. Set one to `1` before launch, then restart without it to restore the usual path. They are independent of the group setting in [streaming and submission experiments](stream-work.md). No performance benefit has been established.
+The five experiments in the first table are off by default. Set one to `1` before launch, then restart without it to restore the usual path. They are independent of the group setting in [streaming and submission experiments](stream-work.md). No performance benefit has been established.
 
 The profiler measures work. Leave it off when timing the other experiments. The feed heap trial needs confirmation under physical memory pressure. Prior barrier grouping runs found no folded inputs on the test route. Recent pipeline hints and Windows priority showed regressions in some trials. Keep them for diagnosis and controlled comparisons.
 
@@ -34,3 +34,19 @@ Run `cargo test --locked -p jaxe-gpu --lib` first. The additional tests below re
 | `pipeline::warm::sampled_windows_survive_writer_flush_and_respect_manifest_disable` | Both settings unset, then recent pipelines on with and without the warm manifest |
 
 The residency experiment was motivated by [Baphomet’s dedicated heap change in Darner](https://git.gtahub.st/TrustNo1/Darner/commit/f53993eb34c1686741852e162f8040ba3357820a). The command recording and recent-use comparisons draw on [Hustler’s renderer notes](https://git.gtahub.st/skodar/CoinTosser/src/commit/9defafee4e0b46765a5570410f801e10ba3e9fa3/docs/PC_RENDER.md). All switches operate within Jaxe’s existing renderer.
+
+## GPU work reduction
+
+All five GPU work reductions run by default when eligible. Set `JAXE_GPU_WORK_REDUCTION=0` and restart to disable the group. Individual settings take precedence. Set one to `0` to disable just that feature, or to `1` with the group off to test it alone. Remove overrides and restart to restore the defaults. The selected RT mode, resolution, sample counts and frame limit stay unchanged. Gameplay performance and visual parity remain unverified.
+
+| Switch | Work affected | Limits and controls |
+| --- | --- | --- |
+| `JAXE_BATCH_STATIC_BLAS` | Check the latest build for each destination within a rehydration batch. Reuse an identical immutable triangle recipe across unrelated jobs. Also request the existing packed-index bounds check. | Requires frame work and static reuse. Updates and top-level jobs break the matching window. The existing allocation, write and completion checks still apply to cross-call reuse. Explicit `JAXE_RT_EXACT_PACKED_REUSE` takes precedence. |
+| `JAXE_GROUP_TRANSITIONS` | Merge matching ordered groups of two to eight texture transitions through COMMON. Avoid duplicate UAV barriers after decoding RT inputs and between independent instance writes. | Keep repeated array writes, split barriers, global scopes, incompatible groups, device guards and explicit RT serialization ordered. Texture joins require barrier folding. |
+| `JAXE_VOLUME_WORK` | Short-circuit definite tile classifications and reduce integer extrema within 32-lane waves in four water volume programs. | Requires the matching bundled shader variants. Keep the selected shader when the DXIL digest or resource bindings differ. The tiled local-light shader consumes the tile lists and retains its full lighting algorithm. |
+| `JAXE_EMPTY_GRIDS` | Skip direct compute and mesh grids with zero work and draws with no vertices, indices or instances before binding. | Preserve graphics queries and capture boundaries. Never infer GPU-generated indirect counts. |
+| `JAXE_LIGHTING_SCHEDULE` | Keep the native five recording threads when Auto would expand the pool and hardware compute is enabled. Combine two dependencies on the same compute fence at the stronger value. | Manual recording counts and queue restrictions win. Pipeline compilation workers are separate. A profile already using native recording may see no scheduling change. |
+
+Search the info log for **GPU work reduction totals**. Counters are cumulative. Compare deltas over the same gameplay interval. `packed_inputs` reports policy. `volume_dispatches` counts recorded dispatches using the selected variant. `coalesced_waits` counts combined dependency requests, including fences that might already have completed. A zero delta gives no evidence that the route exercised that change.
+
+For a performance comparison keep both arms uncapped, match RT and resolution, and collect GPU time per frame with valid clock coverage. Check moving reflections, water, shadows and missing geometry separately. A reduction in sustained utilization requires comparing at the same delivered frame rate. A higher uncapped frame rate alone cannot establish that reduction.

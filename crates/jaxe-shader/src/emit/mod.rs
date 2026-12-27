@@ -150,6 +150,31 @@ pub fn set_rdna1(native_bary: bool, exact: bool, guard: bool, rt: bool) {
     COMPAT.store(bits, std::sync::atomic::Ordering::Release);
 }
 
+thread_local! {
+    static ORIGINAL_TRANSLATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Only the current synchronous translation uses the original passes. Restore
+/// the worker's policy on success, failed translation, nested calls and unwind.
+pub fn with_original_translation<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ORIGINAL_TRANSLATION.set(self.0);
+        }
+    }
+    let _restore = Restore(ORIGINAL_TRANSLATION.replace(true));
+    f()
+}
+
+/// Experimental shader work reductions. The cache reads the same effective
+/// mode as the translator, including during speculative compute preload.
+pub fn shader_work() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("JAXE_SHADER_WORK").as_deref() == Ok("1"))
+        && !ORIGINAL_TRANSLATION.get()
+}
+
 pub fn compatibility() -> u8 { COMPAT.load(std::sync::atomic::Ordering::Acquire) }
 pub fn polaris() -> bool { compatibility() & POLARIS != 0 }
 pub fn rdna1() -> bool { compatibility() & RDNA1 != 0 }
@@ -171,7 +196,7 @@ use crate::{ShaderError, io, ir, resource, structure};
 pub use lower::{
     bvh_fences_enabled, coherent_views_enabled, heap_first_lane, heap_nonuniform_programs,
     host_is_amd, host_is_amd_vendor, host_uses_wave32, separate_texture_size_handles, set_host_amd,
-    set_host_max_wave, set_host_rdna, set_host_rdna2,
+    set_host_max_wave, set_host_rdna, set_host_rdna2, shader_work_adapter,
 };
 pub use rect::rect_list_gs;
 pub use sampler::StaticSampler;

@@ -739,6 +739,49 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
 }
 
 #[test]
+fn lighting_schedule_keeps_native_lists_only_in_auto_mode_with_async_compute() {
+    const CASE: &str = "SUBRENDER_LIGHTING_CHILD";
+    if let Ok(case) = std::env::var(CASE) {
+        let logical = std::thread::available_parallelism().map_or(8, |n| n.get());
+        let expected = match case.as_str() {
+            "auto" => None,
+            "manual" => Some(7),
+            _ => (logical > 12).then_some(8),
+        };
+        assert_eq!(asked(8), expected);
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("jaxe-compute-workers-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    for (case, key, value) in [
+        ("auto", "JAXE_ASYNC_COMPUTE", "1"),
+        ("manual", "JAXE_SUBRENDER_WORKERS", "7"),
+        ("direct", "JAXE_ASYNC_COMPUTE", "0"),
+        ("one", "JAXE_ONE_QUEUE", "1"),
+        ("guard", "JAXE_IRRADIANCE_GUARD", "1"),
+        ("rollback", "JAXE_LIGHTING_SCHEDULE", "0"),
+        ("group", "JAXE_GPU_WORK_REDUCTION", "0"),
+    ] {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "subrender::lighting_schedule_keeps_native_lists_only_in_auto_mode_with_async_compute"])
+            .env(CASE, case)
+            .env("JAXE_DATA_DIR", &dir)
+            .env_remove("JAXE_GPU_WORK_REDUCTION")
+            .env_remove("JAXE_SUBRENDER_WORKERS")
+            .env_remove("JAXE_LIGHTING_SCHEDULE")
+            .env_remove("JAXE_CPU_BALANCED")
+            .env_remove("JAXE_IRRADIANCE_GUARD")
+            .env_remove("JAXE_ONE_QUEUE")
+            .env_remove("JAXE_ASYNC_COMPUTE")
+            .env(key, value)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{case} {}", String::from_utf8_lossy(&result.stdout));
+    }
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn persisted_worker_choice_reaches_startup_and_respects_title_limit() {
     const CASE: &str = "SUBRENDER_CHOICE_CHILD";
     if let Ok(value) = std::env::var(CASE) {
@@ -791,10 +834,11 @@ fn asked(most: usize) -> Option<usize> {
         .or_else(|| std::env::var("JAXE_SUBRENDER_WORKERS").ok());
     let Some(text) = setting else {
         let logical = std::thread::available_parallelism().map_or(8, |n| n.get());
-        if logical <= 12 {
+        if logical > 12 && most > BUILT && jaxe_gpu::prefer_native_compute() {
+            tracing::info!("lighting scheduling: retaining the title's native compute lists");
             return None;
         }
-        return (most > BUILT).then_some(most);
+        return (logical > 12 && most > BUILT).then_some(most);
     };
     match text.trim().parse::<usize>() {
         Ok(n) if n == BUILT => None,

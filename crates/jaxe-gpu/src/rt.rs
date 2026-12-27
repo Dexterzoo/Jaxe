@@ -3005,7 +3005,7 @@ fn post_asks(d: u64) -> Vec<u64> {
 /// In place of the DLL's `RehydrateRaytracingAccelerationStructureBatched2X(list, count, descs,
 /// cpu)`: full builds from the descriptions' inputs. Diagnostics builds also count the opaque
 /// bits of the dehydrated leaves against the geometries' flags ([`leaf_flags`]).
-// Adjacent duplicates share a call snapshot. Cross-call reuse must additionally
+// Rehydrates in one call share a snapshot. Cross-call reuse must additionally
 // prove allocation identity, completion and input freshness (static_reuse).
 fn duplicate_static(a: &Job, b: &Job) -> bool {
     if a.top
@@ -3045,6 +3045,29 @@ fn duplicate_static(a: &Job, b: &Job) -> bool {
     })
 }
 
+// Only compare the latest write to a destination in this call. In particular,
+// a full build recorded in place of PERFORM_UPDATE is still a new write.
+#[derive(Default)]
+struct BatchBuilds {
+    destinations: BTreeMap<u64, Option<usize>>,
+    start: usize,
+}
+
+impl BatchBuilds {
+    fn visit(&mut self, dest: u64) -> (bool, Option<usize>) {
+        let old = self.destinations.insert(dest, None);
+        (old.is_none(), old.flatten().filter(|&i| i >= self.start))
+    }
+
+    fn remember(&mut self, job: &Job, index: usize) {
+        if job.top || !job.posts.is_empty() || job.flags & (ALLOW_UPDATE | PERFORM_UPDATE) != 0 {
+            self.start = index + 1;
+        } else {
+            self.destinations.insert(job.dest, Some(index));
+        }
+    }
+}
+
 pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const u64) {
     let Some(ready) = ready() else { return };
     C[C_CALL_REHYDRATES].fetch_add(1, Ordering::Relaxed);
@@ -3065,16 +3088,34 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         .map_or(0, |m| dests.iter().filter(|e| m.contains_key(&e.2)).count());
     C[C_REHYDRATE_OVER].fetch_add(over as u64, Ordering::Relaxed);
     let epoch = static_reuse::epoch();
+    let expanded = dests.len() > 1 && crate::gpu_cost::blas() && static_reuse::enabled();
     let mut seen = BTreeSet::new();
+    let mut builds = BatchBuilds::default();
     for (i, d, dest) in dests {
         // Once the batch has targeted a destination the map may describe its
         // old contents. Never eliminate the final A in A -> B -> A.
-        let candidate = epoch.filter(|_| seen.insert(dest));
+        let (new, previous) = if expanded {
+            builds.visit(dest)
+        } else {
+            (epoch.is_some() && seen.insert(dest), None)
+        };
+        let candidate = epoch.filter(|_| new);
         let first = candidate.map(|_| COPIES.with_borrow(Vec::len));
         #[cfg(not(feature = "diagnostics"))]
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
-            if crate::frame_work::enabled()
+            if expanded {
+                if let Some(index) = previous
+                    && duplicate_static(&jobs[index], &job)
+                {
+                    builds.remember(&job, index);
+                    if index + 1 != jobs.len() {
+                        crate::gpu_cost::BLAS.fetch_add(1, Ordering::Relaxed);
+                    }
+                    crate::frame_work::note(crate::frame_work::Rehydrate);
+                    continue;
+                }
+            } else if crate::frame_work::enabled()
                 && jobs.last().is_some_and(|prev| duplicate_static(prev, &job))
             {
                 crate::frame_work::note(crate::frame_work::Rehydrate);
@@ -3084,6 +3125,9 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
                 && static_reuse::reuse_or_track(&mut job, first, since)
             {
                 continue;
+            }
+            if expanded {
+                builds.remember(&job, jobs.len());
             }
             job.flags &= !PERFORM_UPDATE;
             size_job(ready, &mut job);
@@ -4182,6 +4226,38 @@ fn scratch_buffer(len: u64) -> Option<ID3D12Resource> {
     )
 }
 
+// Keep a small, bounded set. Full sets reset at a real barrier, never
+// by evicting an in-flight writer.
+#[derive(Default)]
+struct ArrayWrites {
+    offsets: [u64; 8],
+    len: usize,
+}
+
+fn array_wait(writes: &mut ArrayWrites, at: u64) -> bool {
+    let wait = writes.len == 0
+        || writes.len == writes.offsets.len()
+        || writes.offsets[..writes.len].contains(&at);
+    if wait {
+        writes.len = 0;
+    }
+    writes.offsets[writes.len] = at;
+    writes.len += 1;
+    wait
+}
+
+#[test]
+fn tlas_arrays_order_first_and_repeated_writes_even_when_interleaved() {
+    let mut seen = ArrayWrites::default();
+    for (offset, wait) in [(0, true), (32, false), (64, false), (0, true), (32, false), (32, true)] {
+        assert_eq!(array_wait(&mut seen, offset), wait);
+    }
+    for i in 1..8 {
+        assert!(!array_wait(&mut seen, 128 * i));
+    }
+    assert!(array_wait(&mut seen, 128 * 8));
+}
+
 fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool) -> bool {
     if crate::frame_work::enabled() {
         l.stages.reset();
@@ -4312,6 +4388,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // batch and only while the identical Live snapshot is retained.
     let mut uploaded: Option<(Arc<Live>, u64, u64)> = None;
     let mut tables: Vec<(usize, InstanceTable)> = Vec::new();
+    let guard = RDNA2_GUARD.load(Ordering::Relaxed);
+    let serial = build_barriers();
+    let narrow = !guard && !serial && !cfg!(feature = "diagnostics") && crate::gpu_cost::barriers();
+    let mut written_arrays = ArrayWrites::default();
     for (k, job) in jobs.iter_mut().enumerate() {
         // (an empty top level has its array too: a list recorded while it was empty binds it, and
         // may run after a build with instances)
@@ -4393,9 +4473,15 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             );
             l.list.SetComputeRootUnorderedAccessView(6, array_gpu);
             l.note_gpu_work();
-            // The array may be written again in place: after any dispatch on this list that
-            // read it.
-            l.list.ResourceBarrier(&[uav_barrier()]);
+            // The first pass orders prior readers. Every dispatch has a
+            // private output buffer, reads the source and table, and only
+            // adds atomically to the shared miss counter. Held pool ranges
+            // cannot alias. Track all writes since the last UAV barrier.
+            if !narrow || array_wait(&mut written_arrays, array.at) {
+                l.list.ResourceBarrier(&[uav_barrier()]);
+            } else {
+                crate::gpu_cost::RT_WAITS.fetch_add(1, Ordering::Relaxed);
+            }
             crate::cardzones::own(l, "layer: RT instance translation");
             l.list.Dispatch(job.count.div_ceil(64), 1, 1);
         }
@@ -4755,7 +4841,6 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let base = scratch
         .as_ref()
         .map_or(0, |s| unsafe { s.GetGPUVirtualAddress() });
-    let guard = RDNA2_GUARD.load(Ordering::Relaxed);
     let local = post.as_ref().filter(|_| guard).and_then(|_| {
         let bytes = u64::from(slots) * 8;
         if bytes == 0 {
@@ -4795,8 +4880,17 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     } else {
         1
     };
-    // SAFETY: an open list; the post-build buffer is new, in the common state.
-    unsafe { l4.ResourceBarrier(&before[..before_len]) };
+    // When decoded inputs or translated instances were written, their
+    // transitions above already included a global UAV barrier. No commands
+    // intervene except the guarded size-query clear, which keeps both waits.
+    let skip = usize::from(narrow && !written.is_empty() && local.is_none());
+    if skip != 0 {
+        crate::gpu_cost::RT_WAITS.fetch_add(1, Ordering::Relaxed);
+    }
+    if skip < before_len {
+        // SAFETY: the post-build buffer is new and in the common state.
+        unsafe { l4.ResourceBarrier(&before[skip..before_len]) };
+    }
     l.used_pipeline("[layer: host ray-tracing builds]");
     // The copies of the positions, from what the builds read.
     if !writes.is_empty() {
@@ -4809,7 +4903,6 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     }
     crate::frame_lab::note(crate::frame_lab::Op::RayBuild);
     MOST_BUILDS.fetch_max(descs.len() as u64, Ordering::Relaxed);
-    let serial = build_barriers();
     // SAFETY: an open list; the structures, scratch and inputs live while the list holds
     // them; the geometry descriptions live through the calls.
     unsafe {
@@ -7339,4 +7432,27 @@ fn static_rehydrate_requires_same_inputs_and_immutable_recipe() {
     other = make();
     other.dest = 124;
     assert!(!duplicate_static(&a, &other));
+}
+
+#[test]
+fn batch_reuse_observes_last_write_and_skips_only_immutable_interleavings() {
+    let mut seen = BatchBuilds::default();
+    let a = static_job();
+    let mut b = static_job();
+    b.dest += 1024;
+    assert_eq!(seen.visit(a.dest), (true, None));
+    seen.remember(&a, 0);
+    assert_eq!(seen.visit(b.dest), (true, None));
+    seen.remember(&b, 1);
+    assert_eq!(seen.visit(a.dest), (false, Some(0)));
+    let mut changed = static_job();
+    changed.geometries[0].Anonymous.Triangles.IndexBuffer = 123;
+    seen.remember(&changed, 2);
+    assert_eq!(seen.visit(a.dest), (false, Some(2)));
+    assert!(!duplicate_static(&changed, &a));
+    b.flags |= PERFORM_UPDATE;
+    seen.visit(b.dest);
+    seen.remember(&b, 3);
+    assert_eq!(seen.visit(a.dest), (false, None));
+    assert_eq!(seen.visit(b.dest), (false, None));
 }

@@ -64,7 +64,10 @@ fn resolve(selected: Option<Series>, bench: bool, read: impl Fn(&str) -> bool) -
 
 pub(crate) fn init(vendor: u32, device: u32, discrete: bool, name: &str) {
     OPTIONS.get_or_init(|| {
-        let read = |key: &str| std::env::var(key).as_deref() == Ok("1");
+        let read = |key: &str| match std::env::var_os(key) {
+            Some(v) => v == "1",
+            None => key == "JAXE_RT_EXACT_PACKED_REUSE" && crate::gpu_cost::blas(),
+        };
         let selected = selected(vendor, device, discrete, name);
         let options = resolve(selected, cfg!(feature = "bench"), read);
         if read("JAXE_RX6000_RENDER_AUTO") || selected == Some(Series::Rx6000) {

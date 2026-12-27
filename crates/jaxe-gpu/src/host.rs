@@ -6902,6 +6902,26 @@ fn across(
     (shared, (latest > 0).then_some((latest, found)))
 }
 
+// Combine only the case that could have issued two waits. Otherwise
+// order() already discards the weaker dependency without a fence query.
+fn combined_dependency(shared: u64, untold: u64) -> bool {
+    shared > 0 && untold > shared
+}
+
+#[test]
+fn compute_dependency_never_loses_the_stronger_wait() {
+    for shared in 0..8 {
+        for untold in 0..8 {
+            if combined_dependency(shared, untold) {
+                assert_eq!(untold, shared.max(untold));
+                assert!(shared > 0 && untold > shared);
+            } else {
+                assert!(shared == 0 || untold <= shared);
+            }
+        }
+    }
+}
+
 /// Whether `ranges` (sorted and joined, of one host copy) meet any of
 /// `other`'s.
 fn ranges_meet(ranges: &[(usize, usize)], other: &[(usize, usize)]) -> bool {
@@ -13340,6 +13360,17 @@ impl Host {
         }) else {
             return;
         };
+        // The same monotonically increasing compute fence covers both
+        // dependencies. No graphics work is issued between these waits.
+        if crate::gpu_cost::schedule() && crate::queues::hw_compute()
+            && let Some((latest, found)) = untold
+            && combined_dependency(shared, latest)
+        {
+            let waited = self.order(GRAPHICS, latest, crate::queues::WHY_UNTOLD);
+            crate::queues::untold_textures(GRAPHICS, found, waited);
+            crate::gpu_cost::WAITS.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         self.order(GRAPHICS, shared, crate::queues::WHY_SHARED);
         if let Some((latest, found)) = untold {
             let waited = self.order(GRAPHICS, latest, crate::queues::WHY_UNTOLD);
@@ -22586,8 +22617,8 @@ fn share_prelude(
     group: bool,
 ) -> bool {
     (full && first.full())
-        || edge.zip(first.single()).is_some_and(|(a, b)| crate::barriers::Batch::compatible(a, b))
-        || (group && (full || edge.is_some()) && (first.full() || first.single().is_some()))
+        || edge.zip(first.first_edge()).is_some_and(|(a, b)| crate::barriers::Batch::compatible(a, b))
+        || (group && (full || edge.is_some()) && (first.full() || first.first_edge().is_some()))
 }
 
 // This is an inexpensive rejection test, never authorization to reorder.
@@ -22613,7 +22644,7 @@ fn has_foldable_boundary(runs: &[&HostList]) -> bool {
         {
             return true;
         }
-        previous = batches.last().map(|b| (list.kind, b.full(), b.single()));
+        previous = batches.last().map(|b| (list.kind, b.full(), b.first_edge()));
     }
     false
 }
@@ -22705,6 +22736,26 @@ mod fold_barrier_tests {
     }
 
     #[test]
+    #[ignore = "isolated D3D12 process with JAXE_EMPTY_GRIDS=1"]
+    fn zero_sized_commands_leave_a_skippable_list_but_preserve_write_marks() {
+        let h = host().unwrap();
+        let list = h.new_list().unwrap();
+        let mut state = crate::draw::State::default();
+        for [x, y, z] in [[0, 1, 1], [1, 0, 1], [1, 1, 0]] {
+            state.dispatch(&list, x, y, z, false);
+            state.dispatch(&list, x, y, z, true);
+        }
+        state.draw(&list, 3, 0, 0, 0);
+        state.draw_indexed(&list, 0, 1, 0, 0, 0);
+        state.dispatch_mesh(&list, 0, true);
+        list.close_title();
+        assert_eq!(crate::gpu_cost::GRIDS.load(Ordering::Relaxed), 6);
+        assert_eq!(crate::gpu_cost::DRAWS.load(Ordering::Relaxed), 3);
+        assert!(list.can_skip_empty(Repeat::default(), false));
+        assert!(!list.can_skip_empty(Repeat::default(), true));
+    }
+
+    #[test]
     #[ignore = "isolated D3D12 host with automatic barrier folding"]
     fn automatic_folding_keeps_ordinary_closes_and_requires_a_boundary() {
         assert!(folding() == Folding::Compatible);
@@ -22738,7 +22789,7 @@ mod fold_barrier_tests {
         // Check the automatic boundary decision without submitting a synthetic texture.
         let edge = crate::barriers::test_edge(1);
         let texture = host.new_list().unwrap();
-        texture.note_barriers(&[], &[edge.single().unwrap()]);
+        texture.note_barriers(&[], &[edge.first_edge().unwrap()]);
         let full = make();
         assert_eq!(has_foldable_boundary(&[&full, &texture]), grouping);
         assert!(!has_foldable_boundary(&[&full, &ordinary, &texture]));
@@ -22748,8 +22799,8 @@ mod fold_barrier_tests {
     fn grouping_keeps_unrelated_texture_barriers_in_order() {
         let a = crate::barriers::test_edge(1);
         let b = crate::barriers::test_edge(2);
-        assert!(!share_prelude(false, a.single(), &b, false));
-        assert!(share_prelude(false, a.single(), &b, true));
+        assert!(!share_prelude(false, a.first_edge(), &b, false));
+        assert!(share_prelude(false, a.first_edge(), &b, true));
         assert!(share_prelude(true, None, &b, true));
         let mut work: Vec<PreludeWork<u32>> = Vec::new();
         queue_barriers(&mut work, vec![a]);

@@ -830,6 +830,136 @@ impl Module {
         }
     }
 
+    // ReVIctory 496ffbb / 99ad001. Both immediate successors must execute
+    // the same SRV read before any write, discard, barrier or wave operation.
+    // Moving the common instruction preserves its exact mask, alignment and
+    // status result. Do not speculate address or handle calculations.
+    pub(crate) fn share_branch_reads(&mut self) -> bool {
+        if self.blocks.len() < 3 {
+            return false;
+        }
+        let tree = self.dominator_tree();
+        let effects = self.effects();
+        let mut owner = vec![usize::MAX; self.insts.len()];
+        for (b, block) in self.blocks.iter().enumerate() {
+            for &id in block.phis.iter().chain(&block.body) {
+                owner[id as usize] = b;
+            }
+        }
+        let mut replace = vec![None; self.insts.len()];
+        let mut changed = false;
+        for &parent in tree.order.iter().rev() {
+            let Some(Term::CondBr(_, left, right)) = self.blocks[parent].term else {
+                continue;
+            };
+            if left == right
+                || left == 0
+                || right == 0
+                || tree.preds[left] != [parent]
+                || tree.preds[right] != [parent]
+            {
+                continue;
+            }
+            let prefix = |block: usize| {
+                let mut reads = Vec::new();
+                for &id in &self.blocks[block].body {
+                    if let Some((_, args, _)) = self.raw_srv_load(id) {
+                        if args.iter().all(|arg| match arg {
+                            V::Inst(i) => {
+                                let b = owner[*i as usize];
+                                b != usize::MAX && Self::dominates(&tree.idom, b, parent)
+                            }
+                            _ => true,
+                        }) {
+                            reads.push(id);
+                        }
+                    } else if self.class(&effects, id) != Effect::Pure {
+                        break;
+                    }
+                }
+                reads
+            };
+            let mut candidates = HashMap::new();
+            for id in prefix(left) {
+                candidates.insert(self.raw_srv_key(id, 0).unwrap(), id);
+            }
+            if candidates.is_empty() {
+                continue;
+            }
+            for duplicate in prefix(right) {
+                let Some(id) = candidates.remove(&self.raw_srv_key(duplicate, 0).unwrap()) else {
+                    continue;
+                };
+                self.blocks[left].body.retain(|&i| i != id);
+                self.blocks[right].body.retain(|&i| i != duplicate);
+                self.blocks[parent].body.push(id);
+                owner[id as usize] = parent;
+                replace[duplicate as usize] = Some(V::Inst(id));
+                changed = true;
+            }
+        }
+        if changed {
+            self.rewrite_values(&replace);
+        }
+        changed
+    }
+
+    // A scratch value retained for a half-write can be eliminated by
+    // either optimizer. Only the surviving DXIL calls consume interpolation.
+    pub(crate) fn pixel_input_masks(&self, count: usize) -> Option<(Vec<u8>, bool)> {
+        let mut masks = vec![0u8; count];
+        let mut vertex = false;
+        for block in &self.blocks {
+            for &id in &block.body {
+                let Op::Call(f, args) = &self.insts[id as usize].op else {
+                    continue;
+                };
+                let name = &self.funcs[*f as usize].name;
+                if name.starts_with("dx.op.attributeAtVertex.") {
+                    vertex = true;
+                } else if !name.starts_with("dx.op.loadInput.") {
+                    if name.starts_with("dx.op.eval") {
+                        return None;
+                    }
+                    continue;
+                }
+                let index = self.int_k(*args.get(1)?)?.1 as usize;
+                let col = self.int_k(*args.get(3)?)?.1;
+                if col >= 4 {
+                    return None;
+                }
+                *masks.get_mut(index)? |= 1 << col;
+            }
+        }
+        Some((masks, vertex))
+    }
+
+    // Only the pinned, single-wave compute case of ReVIctory 0888714.
+    // Keep the shared-memory fence and never weaken a UAV fence.
+    pub(crate) fn single_wave_fences(&mut self, threads: [u32; 3], width: u32) {
+        if !matches!(width, 32 | 64)
+            || threads.into_iter().try_fold(1u32, u32::checked_mul) != Some(width)
+        {
+            return;
+        }
+        let mut fences = Vec::new();
+        for block in &self.blocks {
+            for &id in &block.body {
+                if self.barrier_mode(id) == Some(9) {
+                    fences.push(id);
+                }
+            }
+        }
+        if !fences.is_empty() {
+            let memory = self.i32(8);
+            for id in fences {
+                if let Op::Call(_, args) = &mut self.insts[id as usize].op {
+                    args[1] = memory;
+                }
+            }
+        }
+    }
+
     fn barrier_mode(&self, inst_idx: u32) -> Option<u32> {
         let Op::Call(f, args) = &self.insts[inst_idx as usize].op else {
             return None;
@@ -8229,7 +8359,7 @@ mod tests {
         &m.insts[i as usize].op
     }
 
-    fn calls(m: &Module, b: usize, name: &str) -> Vec<V> {
+    pub(super) fn calls(m: &Module, b: usize, name: &str) -> Vec<V> {
         m.blocks[b]
             .body
             .iter()
@@ -10580,6 +10710,146 @@ mod pr3145_tests {
             [vec![below, below], vec![top, top]]
         );
         m.write();
+    }
+
+    #[test]
+    fn branch_reads_require_matching_immutable_inputs_on_every_path() {
+        use super::tests::calls;
+        for case in [
+            "match",
+            "uav",
+            "store",
+            "different",
+            "local",
+            "missing",
+            "loop",
+        ] {
+            let Diamond {
+                k: Kit {
+                    mut m, b, writes, ..
+                },
+                then,
+                other,
+                join,
+                x,
+                y,
+                c,
+            } = diamond();
+            let ty = m.int(32);
+            let props = m.named_struct("dx.types.ResourceProperties", vec![ty, ty]);
+            let signature = m.func_ty(ty, vec![ty, ty, props]);
+            let annotate = m.function(
+                "dx.op.annotateHandle",
+                signature,
+                Some(Attr::ReadNone),
+                false,
+            );
+            let signature = m.func_ty(ty, vec![ty, ty, ty]);
+            let load = m.function(
+                "dx.op.rawBufferLoad.i32",
+                signature,
+                Some(Attr::ReadOnly),
+                false,
+            );
+            let kind = m.i32(if case == "uav" { 0x100b } else { 11 });
+            let zero = m.i32(0);
+            let properties = m.aggregate(props, &[kind, zero]);
+            let op = m.i32(216);
+            let handle = m.call(b, annotate, vec![op, x, properties]);
+            let op = m.i32(139);
+            let a = m.call(then, load, vec![op, handle, x]);
+            if case == "store" {
+                m.call(other, writes, vec![x, y]);
+            }
+            if case == "loop" {
+                let exit = m.new_block();
+                m.terminate(join, Term::CondBr(c, then, exit));
+                m.terminate(exit, Term::Ret);
+            }
+            let offset = match case {
+                "different" => y,
+                "local" => m.bin(other, Bin::Add, x, y),
+                _ => x,
+            };
+            let second = if case == "missing" {
+                y
+            } else {
+                m.call(other, load, vec![op, handle, offset])
+            };
+            m.call(other, writes, vec![second, x]);
+            let shared = case == "match";
+            assert_eq!(m.share_branch_reads(), shared, "{case}");
+            assert_eq!(
+                calls(&m, b, "dx.op.rawBufferLoad.i32").len(),
+                usize::from(shared)
+            );
+            if shared {
+                assert_eq!(calls(&m, b, "dx.op.rawBufferLoad.i32"), [a]);
+                assert!(calls(&m, then, "dx.op.rawBufferLoad.i32").is_empty());
+                assert!(calls(&m, other, "dx.op.rawBufferLoad.i32").is_empty());
+                let store = calls(&m, other, "dx.op.bufferStore.i32")[0];
+                assert_eq!(
+                    m.call_args(store, "dx.op.bufferStore.i32").unwrap(),
+                    &[a, x]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pinned_single_wave_keeps_lds_fence_and_all_uav_sync() {
+        for (threads, width, expected) in [
+            ([8, 8, 1], 64, 8),
+            ([32, 1, 1], 32, 8),
+            ([8, 8, 1], 32, 9),
+            ([16, 1, 1], 32, 9),
+            ([16, 1, 1], 16, 9),
+            ([32, 1, 1], 0, 9),
+        ] {
+            let Kit { mut m, b, .. } = kit();
+            let ty = m.int(32);
+            let void = m.void();
+            let sig = m.func_ty(void, vec![ty, ty]);
+            let f = m.function("dx.op.barrier", sig, Some(Attr::NoDuplicate), false);
+            let op = m.i32(80);
+            for mode in [9, 11, 1] {
+                let arg = m.i32(mode);
+                m.call(b, f, vec![op, arg]);
+            }
+            m.single_wave_fences(threads, width);
+            let modes: Vec<_> = m.blocks[b]
+                .body
+                .iter()
+                .map(|&id| m.barrier_mode(id).unwrap())
+                .collect();
+            assert_eq!(modes, [expected, 11, 1]);
+        }
+    }
+
+    #[test]
+    fn dead_pixel_channels_disappear_but_vertex_reads_preserve_barycentrics() {
+        let Kit {
+            mut m, b, writes, ..
+        } = kit();
+        let ty = m.int(32);
+        let sig = m.func_ty(ty, vec![ty; 4]);
+        let input = m.function("dx.op.loadInput.f32", sig, Some(Attr::ReadNone), false);
+        let vertex = m.function(
+            "dx.op.attributeAtVertex.f32",
+            sig,
+            Some(Attr::ReadNone),
+            false,
+        );
+        let (zero, one, two) = (m.i32(0), m.i32(1), m.i32(2));
+        let a = m.call(b, input, vec![zero, zero, zero, one]);
+        m.call(b, input, vec![zero, one, zero, two]);
+        let v = m.call(b, vertex, vec![zero, zero, zero, two]);
+        m.call(b, writes, vec![a, v]);
+        m.terminate(b, Term::Ret);
+        assert_eq!(m.pixel_input_masks(2), Some((vec![6, 4], true)));
+        m.drop_dead();
+        assert_eq!(m.pixel_input_masks(2), Some((vec![6, 0], true)));
+        assert_eq!(m.pixel_input_masks(0), None);
     }
 
     #[test]

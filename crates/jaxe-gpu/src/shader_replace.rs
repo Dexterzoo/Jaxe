@@ -135,6 +135,7 @@ impl std::fmt::Display for Binding {
 
 /// A usable file of the folder.
 struct File {
+    volume_work: bool,
     measured: Option<Box<File>>,
     // Loaded on first use of a supported ray pass on Polaris only.
     polaris: OnceLock<Option<Box<File>>>,
@@ -287,6 +288,60 @@ pub(crate) fn set_ray_binning_adapter(vendor: u32, device: u32) {
     let setting = std::env::var("JAXE_RAY_BINNING_GUARD").ok();
     let enabled = guard_binning(vendor, device, crate::host::on_wine(), setting.as_deref());
     GUARD_BINNING.store(enabled, Relaxed);
+}
+
+pub(crate) const VOLUME_PROGRAMS: &str = include_str!("../../../shaders/replace/volume-work.txt");
+
+pub(crate) fn reduced_volume(hash: &str, dxil: &[u8]) -> bool {
+    VOLUME_PROGRAMS.lines().any(|id| id == hash)
+        && file(hash, "compute").is_some_and(|f| f.volume_work && f.bytes == dxil)
+}
+
+fn volume_variant(base: &File) -> Option<File> {
+    if base.digest_set
+        || base.measured.is_some()
+        || base.interface.is_some()
+        || base.heap
+        || !base.views.is_empty()
+    {
+        return None;
+    }
+    let key = blake3::hash(&base.bytes).to_hex();
+    let path = base
+        .path
+        .parent()?
+        .join("volume-work")
+        .join(&key[..16])
+        .join(base.path.file_name()?);
+    let (_, variant) = load(&path).ok()?;
+    (!variant.digest_set
+        && variant.bindings == base.bindings
+        && variant.allows_wave64 == base.allows_wave64
+        && variant.bytes != base.bytes)
+        .then_some(variant)
+}
+
+#[test]
+#[ignore = "requires cargo build -p jaxe and JAXE_TEST_SHADER_PACK pointing to target"]
+fn volume_variants_match_only_the_bundled_shader_and_bindings() {
+    let dir = PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_PACK").unwrap()).join("shader-replace");
+    let (selected, _) = read(&dir).unwrap();
+    for hash in VOLUME_PROGRAMS.lines() {
+        let (_, mut base) = load(&dir.join(format!("{hash}.compute.dxil"))).unwrap();
+        let variant = volume_variant(&base).unwrap_or_else(|| panic!("missing variant {hash}"));
+        assert_ne!(variant.bytes, base.bytes);
+        assert_eq!(variant.bindings, base.bindings);
+        let file = &selected[&(hash.to_owned(), "compute")];
+        let active = crate::gpu_cost::volumes();
+        assert_eq!(file.volume_work, active);
+        assert_eq!(file.bytes == variant.bytes, active);
+        assert_eq!(file.bytes == base.bytes, !active);
+        base.bytes[20] ^= 1;
+        assert!(volume_variant(&base).is_none());
+        base.bytes[20] ^= 1;
+        base.bindings.clear();
+        assert!(volume_variant(&base).is_none());
+    }
 }
 
 fn guarded_binning(base: &File) -> Option<File> {
@@ -1156,6 +1211,23 @@ fn read_with_filter(dir: &Path, filter: Option<&str>) -> Result<(Files, bool), S
             }
         }
     }
+    if jaxe_shader::emit::shader_work() {
+        for hash in WORK_KERNELS {
+            let path = dir.join("shader-work").join(format!("{hash}.compute.dxil"));
+            if path.is_file() {
+                match load(&path) {
+                    Ok((key, file)) => {
+                        // Explicit user replacements take precedence.
+                        files.entry(key).or_insert(file);
+                    }
+                    Err(why) => {
+                        refused += 1;
+                        tracing::warn!(hash, %why, "shader work kernel refused, retaining translation");
+                    }
+                }
+            }
+        }
+    }
     for path in declarations {
         let name = path
             .file_name()
@@ -1287,6 +1359,19 @@ fn read_with_filter(dir: &Path, filter: Option<&str>) -> Result<(Files, bool), S
             .get(&(crate::lighting_probe::guard::TEMPORAL.to_owned(), "compute"))
             .is_some_and(|file| file.measured.is_some());
         tracing::info!(guarded, "Radeon lighting: loaded bundled variants");
+    }
+    if crate::gpu_cost::volumes() {
+        for hash in VOLUME_PROGRAMS.lines() {
+            if let Some(base) = files.get_mut(&(hash.to_owned(), "compute")) {
+                if let Some(variant) = volume_variant(base) {
+                    *base = variant;
+                    base.volume_work = true;
+                    tracing::info!(hash, "water volume reduction selected");
+                } else {
+                    tracing::warn!(hash, "no matching volume variant, keeping selected shader");
+                }
+            }
+        }
     }
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
@@ -1481,6 +1566,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         bytes[4..20].copy_from_slice(&digest);
     }
     let file = File {
+        volume_work: false,
         measured: None,
         polaris: OnceLock::new(),
         ray_miss: false,
@@ -1681,6 +1767,68 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
     Ok(with)
 }
 
+#[cfg(all(test, windows))]
+mod work_tests;
+
+const STRAND_SOLVER: &str = "1ea7e2dbf731c8dc";
+const WORK_KERNELS: [&str; 9] = [
+    STRAND_SOLVER, "27eda70a9b51b1b7", "2809db6c31de483d",
+    "4115dd63f99a09d7", "488b12f581b37bfc", "4a05640ec16718ad",
+    "889d32cc4e668148", "8dd8d739047fe557", "fd46520032208bed",
+];
+
+pub(crate) fn work_compute(hash: &str) -> bool {
+    WORK_KERNELS.contains(&hash)
+}
+
+fn work_kernel(path: &Path) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .is_some_and(|p| p == "shader-work")
+}
+
+pub(crate) fn packed_solver(hash: &str, applied: Option<&Path>) -> bool {
+    hash == STRAND_SOLVER && applied.is_some_and(work_kernel)
+}
+
+// Hardcoded user-data offsets in these kernels come from the original translation.
+// A changed root layout or heap partition must fall back before applying any code.
+fn work_layout(hash: &str, host: &HostShader) -> bool {
+    let table = RootType::Table;
+    let constant = RootType::Constants;
+    let base = RootType::Other(USER_GROUP_BASE);
+    let expected: &[(u32, u8, RootType, u32)] = match hash {
+        STRAND_SOLVER | "4a05640ec16718ad" | "889d32cc4e668148" => &[
+            (4, 0, table, 0),
+            (5, 1, constant, 0),
+            (8, 1, constant, 3),
+            (10, 0, base, 0),
+        ],
+        "4115dd63f99a09d7" => &[(4, 0, table, 0), (8, 1, constant, 3), (10, 0, base, 0)],
+        "2809db6c31de483d" => &[(5, 1, table, 0), (6, 0, base, 0)],
+        "27eda70a9b51b1b7" => &[(4, 0, table, 0), (5, 1, table, 0), (6, 0, base, 0)],
+        "488b12f581b37bfc" => &[(5, 1, table, 0)],
+        "fd46520032208bed" => &[(4, 0, table, 0), (5, 1, table, 0)],
+        "8dd8d739047fe557" => &[
+            (4, 0, table, 0),
+            (5, 1, table, 0),
+            (6, 2, constant, 0),
+            (7, 2, constant, 1),
+            (8, 2, constant, 2),
+            (9, 2, constant, 3),
+            (10, 0, base, 0),
+        ],
+        _ => return false,
+    };
+    host.stage == HwStage::Cs
+        && host.user_data.len() == expected.len()
+        && expected.iter().all(|word| {
+            host.user_data
+                .iter()
+                .any(|u| (u.index, u.slot, u.root, u.dword) == *word)
+        })
+}
+
 /// Puts the replacement for program `hash` of `stage`, if the folder has a
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
@@ -1689,6 +1837,15 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         return None;
     }
     let file = file(hash, stage)?;
+    if work_kernel(&file.path) && (!jaxe_shader::emit::shader_work()
+        || !jaxe_shader::emit::shader_work_adapter()
+        || jaxe_shader::emit::view_heap_limit() != 999_999
+        || jaxe_shader::emit::view_title_limit() != 606_782
+        || !work_layout(hash, host))
+    {
+        tracing::debug!(hash, "incompatible shader work layout or adapter, keeping translation");
+        return None;
+    }
     let file = if hash == RAY_BINNING && stage == "compute" && !file.ray_miss && GUARD_BINNING.load(Relaxed) {
         static GUARDED: OnceLock<Option<File>> = OnceLock::new();
         GUARDED

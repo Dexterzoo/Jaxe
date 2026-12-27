@@ -190,6 +190,8 @@ pub(crate) struct Translated {
     pub(crate) threads: Option<[u32; 3]>,
     /// Its code is a replacement's (`crate::shader_replace`), not the translation's.
     pub(crate) replaced: bool,
+    /// Only the bundled strand solver accepts packed direct dispatches.
+    pub(crate) packed_strands: bool,
 }
 
 impl Shader {
@@ -235,6 +237,7 @@ impl Shader {
                 Ok(t) => {
                     let applied = crate::shader_replace::apply(&self.hash, self.stage, &mut t.host);
                     t.replaced = applied.is_some();
+                    t.packed_strands = crate::shader_replace::packed_solver(&self.hash, applied);
                     if without && applied.is_none() {
                         done = Err(
                             "it does not translate, and its replacement was refused".to_owned()
@@ -479,6 +482,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         stores_images: false,
         threads: None,
         replaced: false,
+        packed_strands: false,
     }));
     Some(Arc::new(Shader {
         opposite_focus: first.opposite_focus,
@@ -536,6 +540,18 @@ fn translate(shader: &Shader, quad_masked: bool) -> Result<Translated, String> {
     };
     let host = if quad_masked {
         crate::shader_cache::host_shader_quad_masked(container)?
+    } else if shader.stage == "compute"
+        && jaxe_shader::emit::shader_work()
+        && !jaxe_shader::emit::emulate_mesh()
+        && make::speculative_compute(&shader.hash)
+    {
+        // Use the ordinary sealed cache and the same original codegen on a
+        // miss. No optimized binary may ever be saved under an original key.
+        let original = jaxe_shader::emit::with_original_translation(|| {
+            crate::shader_cache::host_shader(container)
+        })?;
+        make::note_original_compute();
+        original
     } else {
         crate::shader_cache::host_shader(container)?
     };
@@ -574,6 +590,7 @@ pub(super) fn native_half(
         stores_images,
         threads,
         replaced: false,
+        packed_strands: false,
     }
 }
 

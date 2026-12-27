@@ -405,6 +405,11 @@ fn packed_blas_needs_a_proven_index_slot_and_completed_build() {
     let list = host.new_list().unwrap();
     list.note_gpu_work();
     record_jobs(&ready, &list, vec![first], true);
+    // This batch has one packed decode. Its post-decode UAV barrier
+    // already covers the build unless a device or debug guard intervenes.
+    let narrow = crate::gpu_cost::barriers() && !cfg!(feature = "diagnostics")
+        && !RDNA2_GUARD.load(Ordering::Relaxed) && !build_barriers();
+    assert_eq!(crate::gpu_cost::RT_WAITS.load(Ordering::Relaxed), u64::from(narrow));
     assert!(!attempt(false).0);
     list.close();
     host.execute(&[&list]);

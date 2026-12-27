@@ -154,8 +154,11 @@ fn live_lane_cache_hit_matches_fresh_translation() {
 /// end of the title's slots there, the clean-up passes, and every
 /// `JAXE_` switch a translation reads, `jaxe_shader::SWITCHES`).
 fn build(identity: Identity) -> &'static [u8; 32] {
-    static BUILD: [OnceLock<[u8; 32]>; 3] = [const { OnceLock::new() }; 3];
-    BUILD[identity as usize].get_or_init(|| {
+    let work = jaxe_shader::emit::shader_work();
+    // Prewarming can consult both namespaces in the same process, concurrently.
+    static BUILD: [[OnceLock<[u8; 32]>; 3]; 2] =
+        [const { [const { OnceLock::new() }; 3] }; 2];
+    BUILD[usize::from(work)][identity as usize].get_or_init(|| {
         let limit = jaxe_shader::emit::loop_limit();
         if limit != jaxe_shader::emit::DEFAULT_LOOP_LIMIT {
             tracing::info!(
@@ -216,6 +219,14 @@ fn build(identity: Identity) -> &'static [u8; 32] {
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.
         for name in jaxe_shader::SWITCHES {
+            // Omit the new switch entirely on the original path. Its absence,
+            // "0" and other inactive spellings all mean the pre-trial key.
+            if *name == "JAXE_SHADER_WORK" {
+                if work {
+                    hash.update(b"JAXE_SHADER_WORK=1\0");
+                }
+                continue;
+            }
             hash.update(name.as_bytes());
             hash.update(b"=");
             if let Some(value) = std::env::var_os(name) {

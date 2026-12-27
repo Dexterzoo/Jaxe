@@ -1672,6 +1672,28 @@ fn was_used(key: &str) -> bool {
     used.is_empty() || used.contains(key)
 }
 
+static ORIGINAL_COMPUTES: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn note_original_compute() {
+    ORIGINAL_COMPUTES.fetch_add(1, Ordering::Relaxed);
+}
+
+// Keep preload scheduling intact and use the original program for this run.
+// A dispatch records the pipeline key so the next run optimizes it.
+pub(super) fn speculative_compute(hash: &str) -> bool {
+    if compute_all()
+        || on_demand()
+        || !preload()
+        || super::opening::enabled()
+        || PREWARMING.load(Ordering::Relaxed)
+        || crate::shader_replace::work_compute(hash)
+    {
+        return false;
+    }
+    let key = key_of(std::iter::once(("compute", hash)), None);
+    !was_used(&key) && !super::opening::known_for_shader_work(&key)
+}
+
 /// At the title's creation of a pipeline: the one with its key, queued for
 /// the workers. The first creation starts the listed ones ([`listed`]).
 pub(crate) fn created(p: Pending) -> Arc<Pending> {
@@ -2332,6 +2354,7 @@ fn progress() {
                         loaded_with_blob = super::blobs::LOADED.load(Ordering::Relaxed),
                         made_without = super::blobs::MADE.load(Ordering::Relaxed),
                         skipped_on_disk = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
+                        speculative_original_compute = ORIGINAL_COMPUTES.load(Ordering::Relaxed),
                         "pipelines: startup preparation complete, the title gets its input"
                     );
                 } else if !strict_start() && (elapsed >= hard_cap || stalled) {
@@ -4058,4 +4081,114 @@ mod tests {
             N as u64 - here, times[N / 2], times[N * 99 / 100], times[N - 1]
         );
     }
+}
+
+/// Run alone with a copied native cache. Only the pipeline history is read
+/// from the fixture. The translation cache is private to this process.
+#[test]
+#[ignore = "requires an isolated native RDNA cache, JAXE_SHADER_WORK=1 eager compute and JAXE_PACKED_SHADERS=0"]
+fn speculative_computes_keep_original_code_across_cache_misses_and_hits() {
+    use jaxe_shader::emit;
+    let input = std::path::PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap());
+    let dir = input.parent().unwrap();
+    assert!(!crate::shader_cache::packing_enabled());
+    assert!(dir.join("used-pipelines.txt").is_file());
+    assert!(emit::shader_work() && !super::opening::enabled() && !compute_all());
+    assert!(preload() && !on_demand());
+    assert!(!emit::emulate_mesh());
+    crate::descriptor::host::probe_view_limit();
+    emit::set_host_amd(true);
+    emit::set_host_rdna(true);
+    // A standalone test may lack the launcher's D3D12 feature probes.
+    // Pin the same RDNA 4 heap policy as the recorded native fixture.
+    emit::set_host_rdna2(false);
+    emit::set_host_rx6000(false);
+    emit::set_host_max_wave(64);
+    emit::set_host_native_16bit(true);
+    emit::set_view_heap_limit(999_999);
+    emit::set_view_title_limit(606_782);
+    super::use_pipeline_cache(dir.to_owned());
+    let cache = std::env::temp_dir().join(format!("jaxe-original-compute-{}", std::process::id()));
+    std::fs::create_dir(&cache).unwrap();
+    crate::shader_cache::use_shader_cache(cache.clone());
+    let used = super::created::used();
+    let bytes = std::fs::read(input).unwrap();
+    let mut stored = super::created::ListedShaders::new(&bytes);
+    crate::shader_replace::open().unwrap();
+    assert!(!emit::heap_first_lane() && emit::separate_texture_size_handles());
+    let mut candidates = Vec::new();
+    let mut protected = 0;
+    for p in super::created::list() {
+        let [(stage, hash)] = p.shaders.as_slice() else { continue };
+        if *stage != "compute" {
+            continue;
+        }
+        let shader = stored.resolve(stage, hash).expect("missing compute input");
+        if !speculative_compute(hash) {
+            assert!(
+                used.contains(&p.key())
+                    || super::opening::known_for_shader_work(&p.key())
+                    || crate::shader_replace::work_compute(hash)
+            );
+            protected += 1;
+            continue;
+        }
+        assert!(!used.contains(&p.key()));
+        assert!(!crate::shader_replace::work_compute(hash));
+        candidates.push(shader);
+    }
+    assert!(protected > 0 && !candidates.is_empty());
+    let mut translated = 0;
+    std::thread::scope(|scope| {
+        let mut jobs = Vec::new();
+        for group in candidates.chunks(candidates.len().div_ceil(24)) {
+            let job = std::thread::Builder::new().stack_size(32 * 1024 * 1024);
+            jobs.push(job.spawn_scoped(scope, move || {
+                let mut count = 0;
+                for shader in group {
+                    let hash = &shader.hash;
+                    let cold = match super::translate(shader, false) {
+                        Ok(t) => t,
+                        Err(error) => {
+                            assert!(
+                                super::untranslated(&shader.container, hash, "compute").is_some(),
+                                "no replacement for {hash}: {error}"
+                            );
+                            continue;
+                        }
+                    };
+                    let warm = super::translate(shader, false).unwrap();
+                    assert_eq!(cold.host, warm.host);
+                    assert!(emit::shader_work());
+                    let digest = blake3::hash(&cold.host.dxil).to_hex();
+                    println!("original compute {hash} {}", &digest[..18]);
+                    count += 1u64;
+                }
+                count
+            }).unwrap());
+        }
+        for job in jobs {
+            translated += job.join().unwrap();
+        }
+    });
+    assert!(translated > 0);
+    assert_eq!(ORIGINAL_COMPUTES.load(Ordering::Relaxed), 2 * translated);
+    assert_eq!(crate::shader_cache::counts(), (translated, translated));
+    // Request the same input outside the preload policy. The first work-mode
+    // request must miss even when the resulting bytecode happens to match.
+    let (sample, original) = candidates
+        .iter()
+        .find_map(|s| super::translate(s, false).ok().map(|t| (s, t.host)))
+        .unwrap();
+    let input = crate::nodof::container(&sample.container, &sample.hash);
+    assert_eq!(original, emit::with_original_translation(|| {
+        assert!(!emit::shader_work());
+        emit::translate(&input).unwrap()
+    }));
+    assert!(emit::shader_work());
+    let work = crate::shader_cache::host_shader(&input).unwrap();
+    assert_eq!(work, emit::translate(&input).unwrap());
+    assert_eq!(crate::shader_cache::counts(), (translated + 1, translated + 1));
+    println!("original compute cache translated={translated} protected={protected}");
+    std::fs::remove_dir_all(cache).unwrap();
 }

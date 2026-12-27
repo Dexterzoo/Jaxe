@@ -1021,6 +1021,31 @@ impl Shader {
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
+            let shared_reads = super::shader_work()
+                && passes & super::bitcode::opt::LOADS != 0
+                && self.m.share_branch_reads();
+            // The input signature is part of every PSO using this pixel shader.
+            // Only trim it when the same pass already changed the program.
+            if shared_reads && self.pixel
+                && let Some((masks, vertex)) = self.m.pixel_input_masks(self.inputs.len())
+            {
+                // Keep all user-defined elements in their original slots.
+                // Only synthetic trailing barycentrics can disappear entirely.
+                for (input, mask) in self.inputs.iter_mut().zip(masks) {
+                    input.usage &= mask;
+                }
+                while self.inputs.last().is_some_and(|e| e.kind == 28 && e.usage == 0) {
+                    self.inputs.pop();
+                }
+                if !vertex && !self.inputs.iter().any(|e| e.kind == 28) {
+                    self.flags &= !flags::BARYCENTRICS;
+                }
+            }
+            if super::shader_work() && !super::polaris()
+                && let (Some(threads), Some(wave), None) = (self.threads, self.wave_size, self.mesh)
+            {
+                self.m.single_wave_fences(threads, wave);
+            }
             if self.threads.is_some() && self.mesh.is_none() {
                 // Merge sibling copies before the split duplicates any join blocks.
                 if super::probe::place(super::by_hash::current_hash()) {

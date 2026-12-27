@@ -1911,19 +1911,41 @@ impl Batch {
         (textures.is_empty() && globals == [FULL]) || Self::edge(globals, textures).is_some()
     }
 
+    // The first edge is just a cheap hint for prelude grouping. Joining
+    // requires an exact match for every transition in both batches.
     fn edge(globals: &[Global], textures: &[Texture]) -> Option<Texture> {
-        let [t] = textures else { return None };
-        (globals.is_empty()
-            && !t.resource.is_null()
+        if globals.is_empty() && Self::edges(textures) {
+            textures.first().copied()
+        } else {
+            None
+        }
+    }
+
+    fn edges(textures: &[Texture]) -> bool {
+        match textures {
+            [one] => Self::eligible(one),
+            [_, _, ..] if textures.len() <= 8 && crate::gpu_cost::barriers() => Self::group(textures),
+            _ => false,
+        }
+    }
+
+    fn group(textures: &[Texture]) -> bool {
+        textures.iter().enumerate().all(|(i, t)| {
+            Self::eligible(t)
+                && !textures[..i].iter().any(|other| other.resource == t.resource)
+        })
+    }
+
+    fn eligible(t: &Texture) -> bool {
+        !t.resource.is_null()
             && t.flags == 0
             && t.layout[0] != t.layout[1]
             && !t.layout.contains(&LAYOUT_UNDEFINED)
             && t.sync == [SYNC_ALL; 2]
-            && (0..2).any(|i| t.layout[i] == LAYOUT_COMMON && t.access[i] == ACCESS_COMMON))
-        .then_some(*t)
+            && (0..2).any(|i| t.layout[i] == LAYOUT_COMMON && t.access[i] == ACCESS_COMMON)
     }
 
-    pub(crate) fn single(&self) -> Option<Texture> {
+    pub(crate) fn first_edge(&self) -> Option<Texture> {
         Self::edge(&self.globals, &self.textures)
     }
 
@@ -1938,14 +1960,42 @@ impl Batch {
     // Only collapse across the boundary of two barrier-only lists. Keep
     // both global scopes, discard/split barriers and UAV ordering intact.
     pub(crate) fn join_texture(&mut self, next: &Self) -> bool {
-        let (Some(a), Some(b)) = (self.single(), next.single()) else {
-            return false;
-        };
-        if !Self::compatible(a, b) {
+        let n = self.textures.len();
+        if n != next.textures.len() || !self.globals.is_empty() || !next.globals.is_empty() {
             return false;
         }
-        self.textures[0].layout[1] = b.layout[1];
-        self.textures[0].access[1] = b.access[1];
+        if n == 1 {
+            let (a, b) = (self.textures[0], next.textures[0]);
+            if !Self::eligible(&a) || !Self::eligible(&b) || !Self::compatible(a, b) {
+                return false;
+            }
+            self.textures[0].layout[1] = b.layout[1];
+            self.textures[0].access[1] = b.access[1];
+            return true;
+        }
+        if !(2..=8).contains(&n) || !crate::gpu_cost::barriers() || !self.join_group(next) {
+            return false;
+        }
+        crate::gpu_cost::TRANSITIONS.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        true
+    }
+
+    fn join_group(&mut self, next: &Self) -> bool {
+        // Validate the entire ordered group before mutating even the first edge.
+        if self.textures.len() != next.textures.len()
+            || !Self::group(&self.textures)
+            || !self
+                .textures
+                .iter()
+                .zip(&next.textures)
+                .all(|(&a, &b)| Self::eligible(&b) && Self::compatible(a, b))
+        {
+            return false;
+        }
+        for (a, b) in self.textures.iter_mut().zip(&next.textures) {
+            a.layout[1] = b.layout[1];
+            a.access[1] = b.access[1];
+        }
         true
     }
 
@@ -3519,6 +3569,45 @@ mod tests {
         assert_eq!(r.textures.len(), 1);
         assert_eq!(r.says.len(), 1);
         assert_eq!(r.has_twin.len(), 1);
+    }
+
+    #[test]
+    fn texture_groups_join_atomically_and_preserve_access() {
+        let a = mk_tex(
+            0x1000usize as *mut _, [SYNC_ALL; 2], [ACCESS_COMMON; 2],
+            [LAYOUT_RENDER_TARGET, LAYOUT_COMMON], WHOLE,
+        );
+        let b = Texture { resource: 0x2000usize as *mut _, ..a };
+        let x = Texture {
+            layout: [LAYOUT_COMMON, LAYOUT_SHADER_RESOURCE],
+            access: [ACCESS_COMMON, ACCESS_SHADER_RESOURCE],
+            ..a
+        };
+        let y = Texture { resource: b.resource, ..x };
+        for bad in [
+            [x, x], [y, x], [x, Texture { flags: 1, ..y }],
+            [x, Texture { sub: [0; 6], ..y }],
+            [x, Texture { sync: [0; 2], ..y }],
+            [x, Texture { layout: [LAYOUT_COMMON, LAYOUT_RENDER_TARGET], ..y }],
+        ] {
+            let mut first = Batch::new(&[], &[a, b]);
+            assert!(!first.join_group(&Batch::new(&[], &bad)));
+            assert_eq!(first.textures[0].layout, a.layout);
+        }
+        assert!(!Batch::group(&[a, a]));
+        let active = crate::gpu_cost::barriers();
+        assert_eq!(Batch::candidate(&[], &[a, b]), active);
+        assert!(!Batch::candidate(&[FULL], &[a, b]));
+        let mut selected = Batch::new(&[], &[a, b]);
+        assert!(!selected.join_texture(&Batch::new(&[], &[x])));
+        assert!(!selected.join_texture(&Batch::new(&[], &[x, x])));
+        assert_eq!(selected.join_texture(&Batch::new(&[], &[x, y])), active);
+        let mut first = Batch::new(&[], &[a, b]);
+        assert!(first.join_group(&Batch::new(&[], &[x, y])));
+        for t in first.textures {
+            assert_eq!(t.layout, [LAYOUT_RENDER_TARGET, LAYOUT_SHADER_RESOURCE]);
+            assert_eq!(t.access, x.access);
+        }
     }
 
     #[test]
