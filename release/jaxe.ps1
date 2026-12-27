@@ -7375,6 +7375,11 @@ function Wait-CompileInline($process, [string]$log) {
         $line = Get-Content -LiteralPath $w.Log -Tail 1 -ErrorAction SilentlyContinue
         if (!$line -or $line -notmatch '^precompile: (.+)$') { return }
         $uiCompileSub.Text = $Matches[1]
+        # The final count precedes cache writes and process exit. Leave
+        # subsequent cache progress and intermediate phase counts visible.
+        if ($line -match '^precompile: [^|]+ (\d+) / \1\s+100% in [\d.]+s$') {
+            $uiCompileSub.Text = TL 'msg.compileFinishing' 'Finishing shader preparation...'
+        }
         if ($line -match '(\d+) / (\d+)' -and [double]$Matches[2] -gt 0) {
             $part = [math]::Min([double]1, [double]$Matches[1] / [double]$Matches[2])
             $uiCompileDone.Width = New-Object Windows.GridLength $part, 'Star'
@@ -13631,6 +13636,12 @@ function Invoke-CrashCheck($check) {
     if ($diagnosis) { $fatal = $true }
     $clean = $tail -match 'title: suspending \((window closed|quit)'
     $freshTitleCrash = $check.Started -and $last -and $last.Name -like '*.crash.log' -and $last.LastWriteTimeUtc -ge $check.Started.ToUniversalTime()
+    # bench-watch terminates the child after the drive writes its stop
+    # marker. Only accept that exit for the same run without crash evidence.
+    if (!$check.Startup -and $check.Code -eq -1 -and !$fatal -and !$last -and
+        $tail -match 'drive bench: the done file is written \(STOP: the world was not reached in \d+ s\)') {
+        Write-CrashDecision "skip: benchmark timed out before world entry, exit $code"; return
+    }
     if (!$fatal -and !$freshTitleCrash -and $clean -and (!$last -or $last.LastWriteTimeUtc -le $run.LastWriteTimeUtc) -and
         (!$abnormal -or $check.Code -in -1,1,-1073741510)) {
         Write-CrashDecision "skip: normal quit, exit $code"; return
