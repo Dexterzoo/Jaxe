@@ -1888,9 +1888,13 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     if ($rdna) {
         foreach ($k in 'SMART_TRIM', 'COMPACT_HEAPS', 'VIEW_RESIDENCY', 'OBJECT_DIRECT', 'FAST_COMPUTE_SHADERS', 'COPY_ON_GRAPHICS') { $e["JAXE_$k"] = 1 }
     }
-    # Sharing can tint water and grass. Keep the 16 GB rule independent of the lighting selection.
-    if ($hw.VramGB -ge 16) { $e.JAXE_ALIAS_SHARE = 0 }
-    elseif ($rdna) { $e.JAXE_ALIAS_SHARE = 1 }
+    # New engine shares the pool at every capacity. Advanced switches and
+    # the water-tint workaround can still turn sharing off.
+    if (!$oldEngine) {
+        $e.JAXE_ALIAS_SHARE = if ($env:JAXE_ALIAS_SHARE -eq '0') { 0 } else { 1 }
+    } elseif ($hw.VramGB -ge 16) {
+        $e.JAXE_ALIAS_SHARE = 0
+    }
     # Allow native compute submissions, including lighting. Preserve the
     # ordered mode when a guard explicitly depends on it.
     if ($rdna) { $e.JAXE_ASYNC_COMPUTE = 1 }
@@ -2169,8 +2173,8 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $cmd = @('--console', $(if ($pro) { 'ps5-pro' } elseif ($console -eq 'Series S') { 'series-s' } else { 'series-x' }))
     # Explicit sizes override automatic pool management.
     $budget = 0
-    # Darner 533e1cb7. RT-off sessions can spare separate render targets.
-    if ($hw.IsAMD -and !$extra.Contains('JAXE_ALIAS_SHARE') -and !$env:JAXE_ALIAS_SHARE -and
+    # Preserve the legacy engine's RT-off profile.
+    if ($oldEngine -and $hw.IsAMD -and !$extra.Contains('JAXE_ALIAS_SHARE') -and !$env:JAXE_ALIAS_SHARE -and
         ($e.JAXE_RT -eq 'off' -or (!$e.JAXE_RT -and $env:JAXE_RT -eq 'off'))) {
         $e.JAXE_ALIAS_SHARE = 0
     }
