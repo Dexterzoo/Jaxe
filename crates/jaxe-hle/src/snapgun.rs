@@ -156,7 +156,8 @@ pub(crate) fn update(controls: &[Seen], on_foot: bool, paused: bool) {
     let snap = on_foot && is_snap_gun(controls);
     let two_sticks = !snap && is_two_sticks(controls);
     let garage = !snap && (two_sticks || is_garage(controls));
-    if snap {
+    // A rev can follow a car start at once, and has a prompt of its own.
+    if snap || crate::revstep::active() {
         garage_prompt.clear();
     } else if garage || !on_foot {
         snap_prompt.clear();
@@ -250,12 +251,52 @@ mod tests {
         assert!(!is_garage(&swapped));
     }
 
+    /// The steps and the prompts' device are shared by the whole process.
+    static SHARED: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_rev_straight_after_a_car_start_shows_its_own_prompt() {
+        use crate::revstep::{REV_CONTROLS, THROTTLE_SOURCE};
+        use jaxe_game::prompts::{
+            Device, GARAGE_DRIVING_FRAME, REV_FRAME, driving_keys, select_device, visible_frame,
+        };
+        let _shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+        let waiting: Vec<Seen> = REV_CONTROLS
+            .into_iter()
+            .filter(|c| c.0 != THROTTLE_SOURCE)
+            .collect();
+        select_device(Device::Keyboard);
+        driving_keys(true);
+        update(&[GARAGE_X, GARAGE_Y], false, false);
+        assert_eq!(visible_frame(), GARAGE_DRIVING_FRAME);
+        // Until the rev itself runs, the car start's prompt fades out as usual.
+        for controls in [&REV_CONTROLS[..], &waiting] {
+            update(controls, false, false);
+            assert!(!garage_active() && !crate::revstep::active());
+            assert_eq!(visible_frame(), GARAGE_DRIVING_FRAME);
+        }
+        update(&REV_CONTROLS, false, false);
+        assert!(crate::revstep::active());
+        assert_eq!(visible_frame(), REV_FRAME);
+        // The car start's prompt does not come back between two tries.
+        update(&waiting, false, false);
+        assert_eq!(visible_frame(), REV_FRAME);
+        // A controller keeps its own prompts.
+        select_device(Device::Xbox);
+        update(&REV_CONTROLS, false, false);
+        assert_eq!(visible_frame(), Device::Xbox as u32);
+        update(&[], false, true);
+        update(&[], false, false);
+        driving_keys(false);
+    }
+
     #[test]
     fn the_active_step_selects_the_stick_and_prompt_until_pause_or_driving() {
         use crate::modules::gameinput::right_stick_mouse_active;
         use jaxe_game::prompts::{
             Device, GARAGE_FRAME, SNAP_GUN_FRAME, select_device, visible_frame,
         };
+        let _shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
         select_device(Device::Keyboard);
         assert!(!right_stick_mouse_active());
         update(&[STICK_X, STICK_Y], true, false);
