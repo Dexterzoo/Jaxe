@@ -121,7 +121,8 @@ pub const PAD: u32 = 1 << 17;
 pub const CPU_TEMP: u32 = 1 << 18;
 pub const CLOCKS: u32 = 1 << 19;
 pub const PRESSURE_HISTORY: u32 = 1 << 20;
-pub const ALL_ITEMS: u32 = (1 << 21) - 1;
+pub const DRIVES: u32 = 1 << 21;
+pub const ALL_ITEMS: u32 = (1 << 22) - 1;
 
 /// Each part: its key (in hud.ini and the translations' `menu.hud.item.<key>`), its bit, and whether only the
 /// full panel has it. In the HUD tab's order.
@@ -139,6 +140,7 @@ pub const ITEMS: &[(&str, u32, bool)] = &[
     ("vram", VRAM, false),
     ("vram_bar", VRAM_BAR, false),
     ("pressure_history", PRESSURE_HISTORY, true),
+    ("drives", DRIVES, true),
     ("pools", POOLS, true),
     ("errors", ERRORS, false),
     ("pad", PAD, false),
@@ -614,6 +616,21 @@ mod sampler {
                 span(12, " ".repeat(usize::from(BAR)), Tone::Slider(level)),
                 right(figure, tone),
             ],
+        }
+    }
+
+    fn drive_rows(rows: &mut Vec<Row>, readings: &Readings, shared: bool) {
+        let keys = if shared {
+            &["perf.disk_shared"][..]
+        } else {
+            &["perf.disk_game", "perf.disk_cache"][..]
+        };
+        for (&key, disk) in keys.iter().zip(readings.drives) {
+            let label = jaxe_core::i18n::text(key);
+            rows.push(match disk.busy_pct {
+                Some(busy) => bar(label, busy as f32 / 100.0, format!("{busy:.0}%"), VALUE),
+                None => line(label, "-", Tone::Dim),
+            });
         }
     }
 
@@ -1474,6 +1491,12 @@ mod sampler {
                 rows.push(self.stutter_row());
             }
             hardware_rows(&mut rows, readings, mask, busy);
+            if on(super::DRIVES) {
+                let shared = super::super::drives::DISKS
+                    .get()
+                    .is_some_and(|[game, cache]| game.is_some() && game == cache);
+                drive_rows(&mut rows, &readings, shared);
+            }
             if on(RAM)
                 && let Some(resident) = readings.resident
             {
@@ -1918,6 +1941,30 @@ mod sampler {
                 let [r, g, b] = accent();
                 assert!(p.pixels.iter().filter(|&&q| q == [r, g, b, 255]).count() > p.width as usize);
             }
+        }
+
+        #[test]
+        fn drive_load_separates_disks_and_does_not_invent_idle_readings() {
+            use jaxe_core::i18n::text;
+            let mut s = Readings {
+                disk_read_mbps: Some(50.0), // System total cannot fill a missing disk.
+                ..Default::default()
+            };
+            s.drives[1].busy_pct = Some(75.0);
+            let mut rows = Vec::new();
+            drive_rows(&mut rows, &s, false);
+            assert_eq!(rows[0], line(text("perf.disk_game"), "-", Tone::Dim));
+            assert_eq!(
+                rows[1],
+                bar(text("perf.disk_cache"), 0.75, "75%".into(), VALUE)
+            );
+            rows.clear();
+            s.drives[0].busy_pct = Some(0.0);
+            drive_rows(&mut rows, &s, true);
+            assert_eq!(
+                rows,
+                [bar(text("perf.disk_shared"), 0.0, "0%".into(), VALUE)]
+            );
         }
 
         #[test]

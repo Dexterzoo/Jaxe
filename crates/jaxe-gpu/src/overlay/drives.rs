@@ -21,15 +21,21 @@ pub(super) static DISKS: OnceLock<[Option<u32>; 2]> = OnceLock::new();
 
 /// Resolve the original executable and decoded store, never the translated image.
 pub fn probe_drives(game: &Path, cache: &Path) {
-    if !super::hardware_log() || crate::host::on_wine() {
+    if crate::host::on_wine() {
         return;
     }
+    let log = super::hardware_log();
     let roots = [game.to_owned(), cache.to_owned()];
     let _ = std::thread::Builder::new()
         .name("jaxe-storage-info".into())
         .spawn(move || {
             let numbers = roots.each_ref().map(|p| volume_disk(p));
             let _ = DISKS.set(numbers);
+            // F1 needs only the disk numbers. Keep descriptor queries and
+            // device details behind the run-log switch.
+            if !log {
+                return;
+            }
             for (role, number) in ["game", "decoded_cache"].into_iter().zip(numbers) {
                 if role == "decoded_cache" && number.is_some() && number == numbers[0] {
                     tracing::info!(role, same_disk_as_game = true, "storage device");
