@@ -2,6 +2,8 @@
 //! camera follows a closed route independently of the character and input.
 //! Depth of field is disabled for this view. The world and population stream around it. The benchmark never
 //! moves the player on this path, so route obstacles cannot hit the player.
+//! While the player is unattended, clear outstanding crimes, witnesses,
+//! police response and wanted level, including reports that arrive late.
 //!
 //! The driver waits for shader preparation, enters the world, fixes noon,
 //! and holds the camera at the start for `JAXE_DRIVE_SETTLE` seconds (60,
@@ -40,6 +42,7 @@
 //! 0x147f028e4.
 
 mod camera;
+mod law;
 mod titlecalls;
 
 use std::collections::VecDeque;
@@ -548,8 +551,19 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
         plan.laps,
         plan.up
     ));
-    sleep(Duration::from_secs(8));
     titlecalls::ready().map_err(|why| format!("STOP: frame boundary not installed ({why})"))?;
+    // Protect the player as soon as the save has supplied a valid character.
+    // Use the existing startup wait, even when camera settle is zero.
+    let wait = Instant::now() + Duration::from_secs(8);
+    let mut police = None;
+    while plan.detached && police.is_none() {
+        match look().and_then(|seen| law::Guard::begin(&seen)) {
+            Ok(guard) => police = Some(guard),
+            Err(_) if Instant::now() < wait => sleep(Duration::from_millis(100)),
+            Err(why) => return Err(format!("STOP: drive police cleanup unavailable: {why}")),
+        }
+    }
+    sleep(wait.saturating_duration_since(Instant::now()));
     let (line, n) = titlecalls::status();
     log.say(&format!("calls -> {line}"));
     if n == 0 {
@@ -566,8 +580,15 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
     }
     let seen = look().map_err(|why| format!("STOP: player structure not readable: {why}"))?;
     log.say(&format!("player -> {}", seen.summary()));
-    seen.checked()
+    let (player, _) = seen
+        .checked()
         .map_err(|why| format!("STOP: player structure not plausible: {why}"))?;
+    if let Some(guard) = &police {
+        log.say(&format!(
+            "drive police cleanup before camera {}",
+            guard.check(player)?
+        ));
+    }
     match clock(12, 0) {
         Ok(line) | Err(line) => log.say(&format!("clock 12 0 freeze -> {line}")),
     }
@@ -687,6 +708,12 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
         fly_stop(&shared);
     }
     let report = reporter.join();
+    if let Some(guard) = police {
+        log.say(&format!(
+            "drive police cleanup ended {}",
+            guard.check(player)?
+        ));
+    }
     if let Some(guard) = &mut flight {
         guard.release()?;
     }
