@@ -524,6 +524,13 @@ $Defaults = [ordered]@{
 # share what did not change and never read another's. An install's old cache\ moves there once; a shipped
 # cache-pack\ (the release's precompiled shaders and pipeline lists) is merged in once per version.
 $Cache = Join-Path $env:LOCALAPPDATA 'jaxe\cache'
+# Compare whole Windows directory names. A sibling like cache-old is safe.
+function Test-CacheOverlap($from, $to) {
+    $a = [IO.Path]::GetFullPath($from).TrimEnd('\') + '\'
+    $b = [IO.Path]::GetFullPath($to).TrimEnd('\') + '\'
+    $a.StartsWith($b, [StringComparison]::OrdinalIgnoreCase) -or
+        $b.StartsWith($a, [StringComparison]::OrdinalIgnoreCase)
+}
 # Moves (or, across drives, copies) a cache tree into the shared one. On one drive: folder renames, instant. Across
 # drives: robocopy in a window of its own showing progress, so this window never freezes on gigabytes.
 function Merge-Tree($from, $to, $move) {
@@ -545,18 +552,18 @@ function Merge-Tree($from, $to, $move) {
 function Initialize-Cache {
     New-Item -ItemType Directory -Force $Cache | Out-Null
     $old = Join-Path $Root 'cache'
-    # An install in %LOCALAPPDATA%\jaxe has the shared cache as its own cache folder: moving it into itself
-    # deleted the whole cache at every start (minutes of compiling, nothing kept).
-    $isShared = [IO.Path]::GetFullPath($old).TrimEnd('\') -ieq [IO.Path]::GetFullPath($Cache).TrimEnd('\')
+    # Keep using the selected cache. Moving nested trees can move a folder into
+    # itself or delete the destination during cleanup of the old cache.
+    $overlap = Test-CacheOverlap $old $Cache
     # On another drive: used where it is (made the cache folder) instead of copying gigabytes across drives, which
     # sat at 0% for minutes and, left unfinished, started again at every start.
     $otherDrive = ([IO.Path]::GetPathRoot($old)) -ne ([IO.Path]::GetPathRoot($Cache))
     # (Only while the shared cache has no pipelines yet: one with them is kept, so nothing compiled is lost.)
     $sharedHas = Test-Path -LiteralPath (Join-Path $Cache 'pipelines\created-pipelines.bin')
     $oldNonEmpty = (Test-Path -LiteralPath $old) -and [bool](Get-ChildItem -LiteralPath $old -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
-    if (-not $isShared -and $otherDrive -and -not $sharedHas -and -not $s.CacheDir -and $oldNonEmpty) {
+    if (-not $overlap -and $otherDrive -and -not $sharedHas -and -not $s.CacheDir -and $oldNonEmpty) {
         $script:Cache = $old; $s.CacheDir = $old; Save-Settings $s
-    } elseif (-not $isShared -and (Test-Path -LiteralPath $old)) {
+    } elseif (-not $overlap -and (Test-Path -LiteralPath $old)) {
         if ($f) { $f.Hide() }
         [void](Merge-Tree $old $Cache $true)
         if ($f) { $f.Show() }
@@ -12292,6 +12299,10 @@ Add-Tool 'Shaders' 'E8B7' 'Shader Cache Folder' "Move the entire cache, includin
     if (-not $picked) { return }
     $new = Join-Path $picked 'jaxe-cache'
     if ([IO.Path]::GetFullPath($new).TrimEnd([char]92) -ieq [IO.Path]::GetFullPath($Cache).TrimEnd([char]92)) { return }
+    if (Test-CacheOverlap $Cache $new) {
+        Show-Msg (TL 'msg.cacheOverlap' 'Choose a separate folder. Neither cache folder can contain the other.') 'OK' 'Warning' | Out-Null
+        return
+    }
     if (Test-Path -LiteralPath $Cache) { if ($f) { $f.Hide() }; $ok = Merge-Tree $Cache $new $true; if ($f) { $f.Show() }; if (-not $ok) { Show-Msg 'Moving the cache failed (disk full?). It stays where it was.' 'OK' 'Warning' | Out-Null; return } }
     else { New-Item -ItemType Directory -Force $new | Out-Null }
     $script:Cache = $new; $s.CacheDir = $new; Save-Settings $s
