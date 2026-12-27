@@ -415,6 +415,9 @@ mod late {
                 over_250ms = OVER_250.swap(0, Relaxed),
                 staging_blocks = BLOCKED.swap(0, Relaxed),
                 staging_bypasses = BYPASSED.swap(0, Relaxed),
+                fifo_starts_total = super::super::REALTIME_STARTS.load(Relaxed),
+                polled_passes_total = super::super::POLL_PASSES.load(Relaxed),
+                early_boosts_total = super::super::EARLY_BOOSTS.load(Relaxed),
                 "storage waits"
             );
             super::slow::report();

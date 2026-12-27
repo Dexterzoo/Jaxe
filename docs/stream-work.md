@@ -25,3 +25,29 @@ Use matched release builds, the same save, 24 command-list workers, the same gra
 Record FPS, frame-time percentiles through p99.9, 100 ms and 500 ms hitches, dropped draws, input response, peak and live memory, GPU faults and freezes. Check for missing textures, geometry, pedestrians and drivers, stale overlays, broken screenshots, resize problems and frame-generation regressions. Confirm actual activity at the consumer before attributing a timing difference to a switch.
 
 The first deferred wait, deferred transition, COPY budget fallback, merged transition and retired placed texture emit log messages. An enabled switch alone does not establish that its workload ran.
+
+## Fast driving experiments
+
+This test branch selects the following three switches independently of the group above. Auto uses the processors visible to Jaxe, regardless of vendor or model name.
+
+| Visible CPU | Real-time FIFO | Early reader boost and worker cooperation |
+|---|---|---|
+| Up to 12 logical processors, including 6C/6T and 6C/12T | On | On |
+| More than 12 logical processors with up to six physical cores in the fastest class | On | On |
+| Other CPUs, including larger systems without usable topology data | On | Off |
+
+A six-thread system normally uses two storage workers and a twelve-thread system uses three. On single-group Windows hosts the automatic storage, list and pipeline pools respect the process affinity mask. A smaller process budget can reduce the launcher’s automatic storage count. Systems with fewer than eight logical processors normally record lists directly, so only pipeline workers can yield capacity there.
+
+To override Auto, open **System → Diagnostics → Advanced switches**. Set a switch to `0` to disable it or `1` to request it. Remove the entry or set it to `auto` to restore detection. Restart after changes. To compare with the previous scheduler, set all three to `0`.
+
+| Switch | Behavior | Evidence of activity |
+|---|---|---|
+| `JAXE_STREAM_FIFO=1` | Select the oldest submitted real-time head. A pending status already polled by the game can pass up to three times before the oldest gets its turn. Existing staging bypass and other priority classes still apply. Completion can be out of order. | In storage waits, compare `fifo_starts_total` and `polled_passes_total` over the drive. |
+| `JAXE_STREAM_GUARD=1` | On eligible automatic pools the lead reader requests above-normal priority after 8 ms for high and real-time reads or 25 ms otherwise. It restores priority after execution. | `early_boosts_total` counts requests in the additional window before the ordinary 10 or 30 ms threshold. Check for priority errors. |
+| `JAXE_STREAM_COOPERATE=1` | On those same pools, during execution of high or real-time reads queued at least 8 ms, one automatic list worker can yield once per job and one pipeline worker in a pool of two or more can defer background work. Requested pipelines stay eligible. | Check `late_stream_reads`, `list_yields` and `compile_reserves` in optimization work reports. |
+
+Fixed storage priority or a manual storage worker count disables the two CPU experiments. Explicit list worker counts disable the list yield. A worker count chosen by the launcher stays automatic. Check the effective switches and visible core count in the `stream scheduling` log line.
+
+Compare one switch at a time against the same prepared route. Include slow traffic, a fast drive followed by a stop, and a pass that continues at speed. Record time to sharp road markings, storage wait tails, freezes, audio, input and frame times. Compare `JAXE_NOTED_LISTS=0` separately to test recording contention. Preserve prewarming and use separate prepared cache copies. No gameplay improvement has been established.
+
+Design references include VODKA 19c68e65, 16e2d10a and e06be485. Jaxe retains its three weighted classes and existing worker counts.

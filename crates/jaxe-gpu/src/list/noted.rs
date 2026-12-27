@@ -50,7 +50,7 @@ pub(super) fn select_immediate() -> bool {
 /// fewer than eight processors, where the threads would take the title's).
 pub(crate) fn on() -> bool {
     *ON.get_or_init(|| {
-        let processors = std::thread::available_parallelism().map_or(8, |n| n.get());
+        let processors = crate::work::visible_processors().unwrap_or(8);
         let on = std::env::var("JAXE_NOTED_LISTS")
             .map_or(processors >= 8, |v| matches!(v.trim(), "1" | "on" | "true" | "yes"))
             && crate::host::host().is_some();
@@ -58,7 +58,11 @@ pub(crate) fn on() -> bool {
             let asked = std::env::var("JAXE_NOTED_THREADS").ok().and_then(|v| v.trim().parse().ok());
             let n = threads(asked, processors);
             for i in 0..n {
-                if let Err(e) = std::thread::Builder::new().name(format!("jaxe-noted-{i}")).spawn(worker) {
+                let can_yield = i + 1 == n && n > 1 && asked.is_none();
+                if let Err(e) = std::thread::Builder::new()
+                    .name(format!("jaxe-noted-{i}"))
+                    .spawn(move || worker(can_yield))
+                {
                     tracing::warn!(error = %e, "noted lists: a thread did not start");
                 }
             }
@@ -283,7 +287,7 @@ pub(crate) fn line(frames: f64) {
     }
 }
 
-fn worker() {
+fn worker(can_yield: bool) {
     crate::host::frame_thread();
     loop {
         let Job(this, s) = {
@@ -295,6 +299,12 @@ fn worker() {
                 }
             }
         };
+        // Yield at most once per job on one automatic worker. Neither
+        // the submitter nor a worker holding a list lock ever waits here.
+        if can_yield && crate::work::serving_late_read() {
+            crate::work::LIST_YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::thread::yield_now();
+        }
         // (A list drained and freed since has no chunk left: its address is
         // then never followed.)
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_line(this as This, &s)));

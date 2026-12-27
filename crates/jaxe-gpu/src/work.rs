@@ -1,6 +1,54 @@
 //! Cumulative evidence of executed work. A requested switch is not proof of use.
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+/// Size the storage, list and pipeline pools against the same CPU budget.
+/// On Windows available_parallelism can report the entire host even when
+/// process affinity excludes processors. A single mask cannot describe
+/// multiple processor groups, so retain the host estimate in that case.
+pub fn visible_processors() -> Option<usize> {
+    use windows_sys::Win32::System::Threading::{
+        GetActiveProcessorGroupCount, GetCurrentProcess, GetProcessAffinityMask,
+    };
+
+    let estimate = std::thread::available_parallelism().ok().map(|n| n.get());
+    let (mut allowed, mut system) = (0usize, 0usize);
+    // SAFETY: query this process with two writable, pointer-sized masks.
+    let known = unsafe {
+        GetActiveProcessorGroupCount() == 1
+            && GetProcessAffinityMask(GetCurrentProcess(), &mut allowed, &mut system) != 0
+    };
+    if known && allowed != 0 {
+        let visible = allowed.count_ones() as usize;
+        Some(estimate.map_or(visible, |n| n.min(visible)))
+    } else {
+        estimate
+    }
+}
+
+// Only count execution, never queue waits. Overlapping readers release
+// independently, including on an error return.
+static LATE_READS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static LIST_YIELDS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static COMPILE_RESERVES: AtomicU64 = AtomicU64::new(0);
+static LATE_TOTAL: AtomicU64 = AtomicU64::new(0);
+pub struct LateRead(());
+
+pub fn late_read() -> LateRead {
+    LATE_READS.fetch_add(1, Relaxed);
+    LATE_TOTAL.fetch_add(1, Relaxed);
+    LateRead(())
+}
+
+impl Drop for LateRead {
+    fn drop(&mut self) {
+        LATE_READS.fetch_sub(1, Relaxed);
+    }
+}
+
+pub(crate) fn serving_late_read() -> bool {
+    LATE_READS.load(Relaxed) != 0
+}
+
 pub(crate) static TEXTURES: AtomicU64 = AtomicU64::new(0);
 pub(crate) static WARM: AtomicU64 = AtomicU64::new(0);
 pub(crate) static IDLE: AtomicU64 = AtomicU64::new(0);
@@ -38,6 +86,9 @@ pub(crate) fn report() {
     let r = REASONS.each_ref().map(|v| v.load(Relaxed));
     tracing::info!(
         texture_allocations = TEXTURES.load(Relaxed),
+        list_yields = LIST_YIELDS.load(Relaxed),
+        compile_reserves = COMPILE_RESERVES.load(Relaxed),
+        late_stream_reads = LATE_TOTAL.load(Relaxed),
         decode_deferrals = THROTTLED.load(Relaxed),
         strip_bytes = jaxe_formats::texture::strip_bytes(),
         avx2_detile_bytes = jaxe_formats::texture::avx2_detile_bytes(),

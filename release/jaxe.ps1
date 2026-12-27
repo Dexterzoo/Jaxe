@@ -2206,6 +2206,12 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     } else {
         $extra.Remove('JAXE_POLARIS_AUTO')
     }
+    # A numeric count selected by the launcher is still automatic. Preserve
+    # a manual count even when it happens to match the launcher's choice.
+    $extra.Remove('JAXE_DSTORAGE_AUTO_WORKERS')
+    if (!$oldEngine -and $e.Contains('JAXE_DSTORAGE_WORKERS') -and !$extra.Contains('JAXE_DSTORAGE_WORKERS')) {
+        $e.JAXE_DSTORAGE_AUTO_WORKERS = $e.JAXE_DSTORAGE_WORKERS
+    }
     foreach ($k in $extra.Keys) { $e[$k] = $extra[$k] }
     # Keep manual guard modes, diagnostic launches and individual opt-outs.
     if ($meshProfile -and $e.JAXE_GUARD_MESH_INDIRECT -ceq 'reported') {
