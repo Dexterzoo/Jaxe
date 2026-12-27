@@ -3781,7 +3781,7 @@ function Set-OptiScaler($opti) {
 # - AMDNR-Launcher-0.3.5.144.exe (76 MB): optional official AMDNR Launcher (local NR model extractor, Anywhere & Desktop NR)
 # VGLALALA/vodka-rdna v1.4.2 ABI 2, kept separate from the AMD-NR proxy and shaders.
 $NativeNrVer = '1.4.2'
-$NativeNrUrl = 'https://github.com/VGLALALA/vodka-rdna/releases/download/v1.4.2/vodka-nr-win64.zip'
+$NativeNrUrl = 'https://git.gtahub.st/github/VGLALALA--vodka-rdna/releases/download/v1.4.2/vodka-nr-win64.zip'
 $NativeNrSha = '80D6C7E83BE50C2E1344A1A900407667E34902FA1B38AF4E2B0B23E7FE3428A8'
 $NativeNrDllSha = '1E33EE940B99813D2D5749AF0D3095300B45666B810E378F3F5F5AB2C4378C94'
 $NativeNrExtractorSha = '63B978B7B5776E930FF71FED3262E56B314A42A6EF4EEBAB5D07ED8509142F6F'
