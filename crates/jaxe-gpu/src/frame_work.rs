@@ -42,6 +42,7 @@ pub(crate) fn note(e: Event) {
     COUNTERS[e as usize].fetch_add(1, Relaxed);
 }
 pub(crate) fn report() {
+    crate::gpu_cost::report();
     if !enabled() {
         return;
     }

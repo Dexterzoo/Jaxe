@@ -51,6 +51,7 @@ pub enum ShaderError {
 /// upstream release's text here ([`key_sources`]), so that a translation
 /// cache made by that release stays good.
 pub fn sources() -> &'static [&'static str] {
+    let work = emit::shader_work();
     // The compatibility backend has its own identity, including every
     // translator source without the native backend's compatibility aliases.
     if emit::emulate_mesh() {
@@ -58,11 +59,12 @@ pub fn sources() -> &'static [&'static str] {
         return POLARIS_SOURCES.get_or_init(|| OWN_SOURCES.iter().map(|&(_, text)| text)
             .chain([include_str!("emit/mesh_emu.rs"), include_str!("emit/bary.rs")]).collect());
     }
-    static SOURCES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-    SOURCES.get_or_init(|| {
+    static SOURCES: [std::sync::OnceLock<Vec<&'static str>>; 2] =
+        [const { std::sync::OnceLock::new() }; 2];
+    SOURCES[usize::from(work)].get_or_init(|| {
         OWN_SOURCES
             .iter()
-            .map(|&(path, text)| key_sources::keyed(path, text))
+            .map(|&(path, text)| key_sources::for_shader_work(path, text, work))
             .collect()
     })
 }
@@ -141,6 +143,7 @@ const OWN_SOURCES: &[(&str, &str)] = &[
 pub const SWITCHES: &[&str] = &[
     "JAXE_AMD_PLAIN_BRANCHES",
     "JAXE_BARRIER_FENCE",
+    "JAXE_SHADER_WORK",
     "JAXE_BVH_FENCES",
     "JAXE_FAST_FP",
     "JAXE_HEAP_FIRST_LANE",

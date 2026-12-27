@@ -317,7 +317,11 @@ void views_init()
 // its own dwords, one barrier, every thread reads them all. Two sets used in turn: a set is written again
 // only two meetings later, after the barrier of the meeting between, so every thread has read it by then.
 // Every meeting is reached by every thread of the group (uniform control flow).
+#if JAXE_VOLUME_WORK
+static const uint MAX_WAVES = 2u;  // [WaveSize(32)] and 64 threads per group
+#else
 static const uint MAX_WAVES = 16u;                                // 64 threads, waves of 4 lanes or more
+#endif
 groupshared uint g_lds0;
 groupshared uint g_meet[2][MAX_WAVES][8];
 groupshared uint g_count;
@@ -1727,7 +1731,13 @@ void run_copy(bool inc, uint lx, uint ly)
     if (!meet_any(inc)) return;                                   // s_cbranch_execz before each copy
 
     // 0x3ac-0x45c: the group's LDS word keeps the greatest (f16 distance, y, x) of the lanes so far.
+#if JAXE_VOLUME_WORK
+    // Keep the running maximum across all copies, including empty waves.
+    uint local_best = WaveActiveMax(inc ? (f16_bits(K.dist) << 16u) | (ly << 8u) | lx : 0u);
+    if (WaveIsFirstLane()) InterlockedMax(g_lds0, local_best);
+#else
     if (inc) InterlockedMax(g_lds0, (f16_bits(K.dist) << 16u) | (ly << 8u) | lx);
+#endif
     GroupMemoryBarrierWithGroupSync();
     uint best = g_lds0;                                           // written again only in the next copy, after its first meeting
     bool chosen = inc && lx == (best & 0xffu) && ly == ((best >> 8u) & 0xffu);   // 0x444, 0x45c, 0xc90

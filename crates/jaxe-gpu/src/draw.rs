@@ -3735,6 +3735,22 @@ impl State {
         Quad::Pixels(pixels, fields.iter().any(|&f| f != 0 && f != all))
     }
 
+    // Empty direct draws have no vertex invocations or fragments. Preserve
+    // query accounting, capture boundaries and the diagnostic path.
+    fn empty_draw(&mut self, list: &HostList) -> bool {
+        if cfg!(feature = "diagnostics") || !crate::gpu_cost::empty()
+            || crate::hudless::wanted() || list.queries().open()
+        {
+            return false;
+        }
+        self.reflection = None;
+        if crate::perf_flags::stage_barriers() {
+            list.stages.shader(false);
+        }
+        crate::gpu_cost::DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        true
+    }
+
     /// A draw with the bound pipeline whose quad sample mask enables no pixel
     /// and whose first stage stores nothing: it is not recorded (no pixel of
     /// it exists, and its vertices leave nothing behind).
@@ -5974,6 +5990,13 @@ impl State {
             list.stages.shader(true);
         }
         let prior = self.reflection.take();
+        // Direct grids have exact dimensions. Never infer these from a
+        // GPU-populated indirect argument buffer. Consume reflection state
+        // just like a dispatch, including on an RT-enabled frame.
+        if !cfg!(feature = "diagnostics") && [x, y, z].contains(&0) && crate::gpu_cost::empty() {
+            crate::gpu_cost::GRIDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
         if crate::pipeline::is_skipped(self.pipeline as This) {
             crate::pipeline::chain_drop(self.pipeline as This, "skipped");
             lost_draw(self.pipeline, Miss::Skipped);
@@ -6057,8 +6080,25 @@ impl State {
         #[cfg(feature = "diagnostics")]
         let recorded = self.record_before(list, true, || format!("dispatch {x}x{y}x{z}"));
         let probe = crate::lighting_probe::before(list, p, crate::lighting_probe::trace::Work::Direct([x,y,z]), || self.record_views(p, true));
-        match group_base(p) {
-            Some((param, dword)) if x > crate::indirect::PART => {
+        let base = group_base(p);
+        let packed = base.and_then(|_| {
+            packed_strand_groups(p.stages[0].translated().packed_strands, x)
+        });
+        match (base, packed) {
+            (Some((param, dword)), Some(groups)) => {
+                // A high bit distinguishes packed direct calls from ordinary
+                // indirect group bases. The low bits bound the partial wave.
+                // SAFETY: group_base found the active pipeline's root constant.
+                // Restore the default before any subsequent or indirect dispatch.
+                list.note_gpu_work();
+                unsafe {
+                    list.list.SetComputeRoot32BitConstant(param, x | 0x8000_0000, dword);
+                    list.list.Dispatch(groups, y, z);
+                    list.list.SetComputeRoot32BitConstant(param, 0, dword);
+                }
+                self.sent.forget(true, param);
+            }
+            (Some((param, dword)), None) if x > crate::indirect::PART => {
                 // More than the host runs in one dimension: in parts.
                 // SAFETY: an open list with everything set; the parameter
                 // and dword are the pipeline's.
@@ -7351,6 +7391,9 @@ impl State {
     }
 
     pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32, ret_b_direct: bool) {
+        if x == 0 && self.empty_draw(list) {
+            return;
+        }
         if self.masked_out() {
             return;
         }
@@ -9456,6 +9499,9 @@ impl State {
         first: u32,
         first_instance: u32,
     ) {
+        if (vertices == 0 || instances == 0) && self.empty_draw(list) {
+            return;
+        }
         if self.masked_out() {
             return;
         }
@@ -9662,6 +9708,9 @@ impl State {
         base: i32,
         first_instance: u32,
     ) {
+        if (indices == 0 || instances == 0) && self.empty_draw(list) {
+            return;
+        }
         if self.masked_out() {
             return;
         }
@@ -10473,6 +10522,27 @@ fn split_report(frames: f64) {
             format!("{tag:08x}")
         },
     );
+}
+
+fn packed_strand_groups(packed: bool, x: u32) -> Option<u32> {
+    (packed && (1..=65_535 * 32).contains(&x)).then(|| x.div_ceil(32))
+}
+
+#[test]
+fn strand_dispatch_preserves_partial_groups_and_oversized_splits() {
+    for (count, expected) in [
+        (0, None),
+        (1, Some(1)),
+        (31, Some(1)),
+        (32, Some(1)),
+        (33, Some(2)),
+        (65_535 * 32, Some(65_535)),
+        (65_535 * 32 + 1, None),
+        (u32::MAX, None),
+    ] {
+        assert_eq!(packed_strand_groups(true, count), expected);
+        assert_eq!(packed_strand_groups(false, count), None);
+    }
 }
 
 /// Where a compute pipeline's program takes the number of its first thread

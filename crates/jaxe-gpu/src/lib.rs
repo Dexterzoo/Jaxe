@@ -71,6 +71,8 @@ pub mod ffx;
 mod frame_lab;
 pub mod frame_trace;
 pub mod frame_work;
+mod gpu_cost;
+pub use gpu_cost::prefer_native_compute;
 pub mod framewaits;
 pub mod fsr;
 mod fsrfg;

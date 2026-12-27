@@ -76,6 +76,16 @@ fn known_compute(dir: &Path, polaris: bool) -> HashSet<String> {
     keys
 }
 
+// Eager shader preload needs the same opening, slow and built-in keys
+// without turning on lazy compute scheduling.
+pub(super) fn known_for_shader_work(key: &str) -> bool {
+    static KNOWN: OnceLock<HashSet<String>> = OnceLock::new();
+    let Some(dir) = super::blobs::dir() else {
+        return true;
+    };
+    KNOWN.get_or_init(|| known_compute(&dir, false)).contains(key)
+}
+
 pub(super) fn previous() -> Option<&'static HashSet<String>> {
     if !enabled() {
         return None;
