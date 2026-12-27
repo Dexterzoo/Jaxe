@@ -725,6 +725,7 @@ fn ctrl_perf_key_logs_one_frame_snapshot_per_press_without_a_bench() {
             assert_eq!(perf::state(), mode);
             perf_key(Vec::new());
         }
+        jaxe_core::logging::flush();
         return;
     }
     for case in ["default", "override"] {
@@ -742,6 +743,7 @@ fn ctrl_perf_key_logs_one_frame_snapshot_per_press_without_a_bench() {
             .env(CHILD, case)
             .env_remove("JAXE_PERF_OVERLAY")
             .env("JAXE_LOG", "info")
+            .env("NO_COLOR", "1")
             .env_remove("JAXE_PERF_LOG")
             .output()
             .unwrap();

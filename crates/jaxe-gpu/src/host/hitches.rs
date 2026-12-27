@@ -167,6 +167,7 @@ mod tests {
                 .env("JAXE_LOG", "info,jaxe_gpu::overlay=warn")
                 .env("JAXE_PERF_OVERLAY", "0")
                 .env("JAXE_PERF_LOG", "0")
+                .env("NO_COLOR", "1")
                 .output()
                 .unwrap();
             let log = String::from_utf8_lossy(&result.stderr);
@@ -224,6 +225,7 @@ mod tests {
             .env("JAXE_LOG", "info,jaxe_gpu::overlay=warn")
             .env("JAXE_FRAME_TRACE", "auto")
             .env("JAXE_PERF_LOG", "0")
+            .env("NO_COLOR", "1")
             .output()
             .unwrap();
         let log = String::from_utf8_lossy(&output.stderr);
