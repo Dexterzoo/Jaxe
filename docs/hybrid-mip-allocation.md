@@ -2,6 +2,10 @@
 
 The experimental allocator is **off by default**. Set `JAXE_MIP_TILES=1` before launch to try it. Unset the variable or set it to `0` and restart to use ordinary placed textures everywhere. The setting does not change the HUD, frame limit or save data.
 
+## Hardware sampler feedback probe
+
+The diagnostic `jaxe feedback-shader INPUT OUTPUT --instruction OFFSET --texture SRV --feedback UAV` generates a validated DXIL variant for an explicit-LOD pixel sample. Use decimal offsets and heap indices. Bind an SRV and a distinct paired MinMip UAV on a feedback-capable device for replay. Keep the variant out of ordinary caches. The device test samples a missing level and a backed tail, decodes touched regions and uses the finest requested level for a separate allocation. Gameplay retention still uses bound views. This diagnostic does not drive automatic eviction.
+
 ## When the pool is useful
 
 A streamed texture can already be small. For example, when a 2048 × 2048 texture starts at its second level, the host usually creates a 1024 × 1024 resource. That handle has no unused prefix. Creating a reserved texture and mapping tiles would add work with no space to recover.
