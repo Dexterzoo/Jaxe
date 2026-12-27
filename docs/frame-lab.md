@@ -50,11 +50,12 @@ The implementation adapts ideas from ReVIctory dev `97a29c8`. The timing, contro
 
 ## Ray tracing and variable refresh
 
-RT standby and pass pruning are automatic when eligible. Both respect your ray tracing setting. VRR pacing and replacement lighting remain optional. Restart after changing an override.
+Standby, pass pruning, contact lighting and VRR pacing start automatically when eligible. Your ray tracing setting stays in effect. Restart after changing an override.
 
-- Set `JAXE_VRR_HZ` to the display's maximum refresh rate. For example, `JAXE_VRR_HZ=144` requests a 141 FPS ceiling on an eligible native swap chain with tearing enabled. VSync, proxies and generated frames bypass this limiter.
+- Automatic VRR pacing targets 3 FPS below the current refresh rate on a native tearing-enabled swap chain. Jaxe checks the game window's display at startup and when you switch displays or change modes. It looks for a FreeSync or HDMI Forum variable refresh range advertised by the monitor. This cannot tell whether VRR is enabled in the driver. Unknown ranges and cloned displays get no automatic limit.
+- Set `JAXE_VRR_HZ=0` to disable pacing, or specify the upper rate manually. For example, `JAXE_VRR_HZ=144` requests 141 FPS. Leave it unset or use `auto` for detection. VSync, proxy swap chains, generated frames, drive benchmarks and timed A/B runs bypass this limiter, including a manual value.
 - Pausing rays automatically suspends eligible dynamic updates and top-level builds. Fresh inputs rebuild missing structures on resume. One-shot geometry, mixed batches, compaction and queries keep running. Set `JAXE_RT_STANDBY=0` to keep all builds running during a pause.
-- With `JAXE_RT=off`, set `JAXE_NO_RT_LIGHTING` to `low`, `medium` or `high` for directional contact shading with 4, 8 or 16 depth samples. Reflections and indirect lighting keep their existing fallback. Look for `replacement lighting dispatches` to confirm actual use. Queue selection follows the existing scheduler.
+- Starting with `JAXE_RT=off` selects Medium directional contact lighting (8 depth samples). Set `JAXE_NO_RT_LIGHTING` to `low`, `medium` or `high` for 4, 8 or 16 samples, or `0` for the previous fallback. Missing or incompatible variants fall back automatically. Reflections and indirect lighting keep their existing fallback. Look for `replacement lighting dispatches` to confirm actual use. Queue selection follows the existing scheduler.
 - Starting with `JAXE_RT=off` automatically skips selected ray binning, secondary traces and readback. The image and every signature must match before any work is skipped. A temporary RT pause alone leaves these passes intact. Set `JAXE_NO_RT_PRUNE=0` to keep the original passes.
 
 ## Camera stops and unattended runs

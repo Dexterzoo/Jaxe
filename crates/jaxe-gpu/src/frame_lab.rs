@@ -295,6 +295,10 @@ fn rotation() -> Option<&'static Rotation> {
 static PHASE: AtomicU32 = AtomicU32::new(0);
 static HITS: [AtomicU64; OPTIONS.len()] = [const { AtomicU64::new(0) }; OPTIONS.len()];
 
+pub(crate) fn rotating() -> bool {
+    rotation().is_some()
+}
+
 pub(crate) fn policy(name: &str, fallback: bool) -> bool {
     let Some(plan) = rotation() else {
         return fallback;

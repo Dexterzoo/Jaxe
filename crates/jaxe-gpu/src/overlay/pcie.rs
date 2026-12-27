@@ -7,7 +7,7 @@ use windows_sys::Win32::NetworkManagement::WiFi::{
     DEVPKEY_PciDevice_MaxLinkSpeed, DEVPKEY_PciDevice_MaxLinkWidth,
 };
 
-pub(super) fn interface_node(path: &[u16]) -> Option<u32> {
+pub(crate) fn interface_node(path: &[u16]) -> Option<u32> {
     if path.first() == Some(&0) || !path.contains(&0) {
         return None;
     }

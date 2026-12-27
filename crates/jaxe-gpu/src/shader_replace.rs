@@ -195,18 +195,26 @@ pub(crate) const POLARIS_MISSES: &str = include_str!("../../../shaders/replace/p
 
 const CONTACT: &str=include_str!("../../../shaders/replace/contact-programs.txt");
 
-fn quality(rt_off:bool, setting:Option<&str>)->Option<&'static str>{
-    if !rt_off {return None;}
-    match setting?.trim(){
-        "low"=>Some("low"),"medium"=>Some("medium"),"high"=>Some("high"),_=>None,
+fn quality(rt_off: bool, setting: Option<&str>) -> Option<&'static str> {
+    if !rt_off {
+        return None;
+    }
+    match setting.unwrap_or("auto").trim() {
+        "low" => Some("low"),
+        "auto" | "1" | "medium" => Some("medium"),
+        "high" => Some("high"),
+        _ => None,
     }
 }
 
-pub(crate) fn contact_quality()->Option<&'static str>{
-    static CHOICE:OnceLock<Option<&'static str>>=OnceLock::new();
-    *CHOICE.get_or_init(|| quality(
-        std::env::var("JAXE_RT").is_ok_and(|v|v.trim().eq_ignore_ascii_case("off")),
-        std::env::var("JAXE_NO_RT_LIGHTING").ok().as_deref()))
+pub(crate) fn contact_quality() -> Option<&'static str> {
+    static CHOICE: OnceLock<Option<&'static str>> = OnceLock::new();
+    *CHOICE.get_or_init(|| {
+        quality(
+            std::env::var("JAXE_RT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")),
+            std::env::var("JAXE_NO_RT_LIGHTING").ok().as_deref(),
+        )
+    })
 }
 
 #[test]
@@ -215,8 +223,13 @@ fn directional_light_requires_a_permanent_no_rt_session() {
         assert_eq!(quality(true, Some(mode)), Some(mode));
         assert_eq!(quality(false, Some(mode)), None);
     }
-    assert_eq!(quality(true, None), None);
-    assert_eq!(quality(true, Some("auto")), None);
+    for default in [None, Some("auto"), Some("1")] {
+        assert_eq!(quality(true, default), Some("medium"));
+        assert_eq!(quality(false, default), None);
+    }
+    for disabled in ["off", "0", "invalid"] {
+        assert_eq!(quality(true, Some(disabled)), None);
+    }
 }
 
 pub(crate) fn contact_variant(hash: &str, bytes: &[u8]) -> bool {
@@ -2390,4 +2403,54 @@ fn no_rt_contact_variants_load_only_with_matching_interfaces() {
         }
     }
     assert_eq!(total, 12);
+}
+
+#[test]
+#[ignore = "requires the bundled JAXE_SHADER_REPLACE folder"]
+fn contact_defaults_reach_the_bundled_shader_loader() {
+    // The RT mode, replacement catalog and shader choice are all process-wide.
+    const CASE: &str = "TEST_CONTACT_TIER";
+    if let Ok(expected) = std::env::var(CASE) {
+        open().unwrap();
+        let mut count = 0;
+        for hash in CONTACT.lines() {
+            let selected = file(hash, "compute").unwrap();
+            let enabled = expected != "off";
+            assert_eq!(contact_variant(hash, &selected.bytes), enabled);
+            if enabled {
+                let base = files().get(&(hash.to_owned(), "compute")).unwrap();
+                let target = miss_at(base, &Path::new("contact").join(&expected)).unwrap();
+                assert_eq!(selected.path, target.path);
+                assert!(selected.bytes == target.bytes);
+            }
+            count += 1;
+        }
+        assert_eq!(count, 4);
+        return;
+    }
+    for (rt, setting, expected) in [
+        ("off", None, "medium"),
+        ("off", Some("0"), "off"),
+        ("off", Some("high"), "high"),
+        ("on", None, "off"),
+        ("on", Some("medium"), "off"),
+    ] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "shader_replace::contact_defaults_reach_the_bundled_shader_loader",
+                "--ignored",
+            ])
+            .env(CASE, expected)
+            .env("JAXE_RT", rt)
+            .env_remove("JAXE_NO_RT_LIGHTING");
+        if let Some(value) = setting {
+            child.env("JAXE_NO_RT_LIGHTING", value);
+        }
+        assert!(
+            child.status().unwrap().success(),
+            "RT {rt}, tier {setting:?}"
+        );
+    }
 }

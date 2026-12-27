@@ -22078,6 +22078,13 @@ extern "system" fn window_proc(
 const WM_APP_BORDERLESS: u32 = 0x8000 + 0x4C;
 
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_MOVE};
+    if matches!(message, WM_DISPLAYCHANGE | WM_MOVE)
+        && !hwnd.is_null()
+        && hwnd as usize == SHOWN_IN.load(Ordering::Acquire)
+    {
+        frame_schedule::display_changed(HWND(hwnd), message == WM_DISPLAYCHANGE);
+    }
     if crate::display_awake::on_window_message(
         hwnd,
         message,

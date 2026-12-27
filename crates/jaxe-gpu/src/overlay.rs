@@ -21,6 +21,7 @@ pub use drives::probe_drives;
 mod font;
 mod glass;
 mod pcie;
+pub(crate) use pcie::interface_node;
 pub mod perf;
 mod sensors;
 mod temperature;
