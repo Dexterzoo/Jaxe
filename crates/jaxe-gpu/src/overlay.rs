@@ -20,6 +20,7 @@ mod drives;
 pub use drives::probe_drives;
 mod font;
 mod glass;
+mod pcie;
 pub mod perf;
 mod sensors;
 mod temperature;

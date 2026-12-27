@@ -6647,7 +6647,7 @@ function Read-ReportTail([string]$path, [int]$limit, [switch]$KeepHardware) {
         if ($cut -lt $text.Length -and [char]::IsLowSurrogate($text[$cut])) { $cut++ }
         if ($skipped + $cut -gt 0) {
             $header = ''
-            # For manual compact exports only, preserve up to four known startup
+            # For manual compact exports only, preserve up to five known startup
             # records. Bound both the extra read and the space taken from the tail.
             if ($KeepHardware -and $limit -ge 8192) {
                 $reader.DiscardBufferedData()
@@ -6658,6 +6658,7 @@ function Read-ReportTail([string]$path, [int]$limit, [switch]$KeepHardware) {
                 $fields = @(
                     'jaxe::advisor: memory configuration dimms=\d+ configured_min_mts=(?:Some\(\d+\)|None) firmware_max_at_min_mts=(?:Some\(\d+\)|None)'
                     'jaxe_gpu::overlay::threads: host processor cpu="[A-Za-z0-9 .()+_@/-]{1,64}" logical_threads=(?:Some\(\d+\)|None)'
+                    'jaxe_gpu::overlay::threads: host GPU pcie_current=(?:Gen[1-7]x\d{1,2}|unknown) pcie_max=(?:Gen[1-7]x\d{1,2}|unknown)'
                     'jaxe_gpu::overlay::drives: storage device role="(?:game|decoded_cache)" (?:same_disk_as_game=true|info=bus=\w+ media_hint=\w+ model="[^"\\:\r\n]{1,80}"(?: pcie_current=Gen\d+x\d+)?(?: temperature_c=-?\d+)?)'
                 ) -join '|'
                 $pattern = '(?m)^[0-9T:.-]+Z +INFO (?:' + $fields + ')(?=\r?\n)'
@@ -6667,7 +6668,7 @@ function Read-ReportTail([string]$path, [int]$limit, [switch]$KeepHardware) {
                     $line = Protect-ReportText $match.Value
                     if ($header.Length + $line.Length + 2 -gt 1024) { break }
                     if (!$tail.Contains($line)) { $header += $line + "`r`n" }
-                    if (++$count -ge 4) { break }
+                    if (++$count -ge 5) { break }
                 }
                 $cut = [Math]::Max($cut, $text.Length - $limit + $header.Length)
                 if ($cut -lt $text.Length -and [char]::IsLowSurrogate($text[$cut])) { $cut++ }

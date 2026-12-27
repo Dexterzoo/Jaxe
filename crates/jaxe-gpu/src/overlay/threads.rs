@@ -122,6 +122,10 @@ fn run(rx: mpsc::Receiver<Option<Hitch>>) {
             logical_threads = ?std::thread::available_parallelism().ok(),
             "host processor"
         );
+        if !crate::host::on_wine() {
+            let (current, maximum) = super::pcie::gpu();
+            tracing::info!(pcie_current = %current, pcie_max = %maximum, "host GPU");
+        }
     }
     let mut last_report = None;
     for hitch in rx {
@@ -747,6 +751,8 @@ fn local_hardware_report() {
             "hardware sample",
             "drive sample",
             "host processor",
+            "host GPU pcie_current=",
+            "pcie_max=",
             "storage device",
             "same_disk_as_game",
             "model=",
@@ -763,6 +769,14 @@ fn local_hardware_report() {
                 "unexpected presence of {field}"
             );
         }
+        if enabled {
+            let mut gpu = err
+                .lines()
+                .filter(|line| line.contains("host GPU pcie_current="));
+            let line = gpu.next().unwrap();
+            assert!(line.contains(" pcie_max=") && gpu.next().is_none());
+            eprintln!("{line}");
+        }
         for kind in ["hardware sample", "drive sample"] {
             assert_eq!(
                 err.lines()
@@ -774,6 +788,7 @@ fn local_hardware_report() {
             l.contains("hardware sample")
                 || l.contains("drive sample")
                 || l.contains("storage device")
+                || l.contains("host GPU pcie_current=")
         }) {
             for forbidden in [
                 "SerialNumber",
