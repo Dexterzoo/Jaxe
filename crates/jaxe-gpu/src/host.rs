@@ -11,6 +11,8 @@ mod diagnostic_tests;
 #[cfg(test)]
 mod feedback_probe;
 mod frame_schedule;
+#[cfg(test)]
+mod geometry_tests;
 pub(crate) mod hitches;
 pub(crate) mod mip_tiles;
 pub(crate) mod refill;
@@ -379,9 +381,15 @@ static TEX_PARTS: [std::sync::atomic::AtomicU64; 4] =
 /// `(calls, one_calls, multi_copies, kept_ranges, exec_lists, runs_us, rec_us, exec_us, bytes)`
 static COPY_STATS: [std::sync::atomic::AtomicU64; 9] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+
 /// `(ops, created, barriers, find_us, rec_us, exec_us, post_us)`
 static MIPS_STATS: [std::sync::atomic::AtomicU64; 7] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+
+fn count_upload_batch(count: usize) {
+    COPY_STATS[0].fetch_add(1, Ordering::Relaxed);
+    COPY_STATS[if count == 1 { 1 } else { 2 }].fetch_add(count as u64, Ordering::Relaxed);
+}
 
 /// Keeps `small`, closed and sent ahead of submission `number`, with the
 /// copies it names ([`SMALL_LISTS`]).
@@ -10189,8 +10197,7 @@ impl Host {
         if count == 0 {
             return;
         }
-        COPY_STATS[0].fetch_add(1, Ordering::Relaxed);
-        COPY_STATS[if count == 1 { 1 } else { 2 }].fetch_add(count as u64, Ordering::Relaxed);
+        count_upload_batch(count);
         if !self.direct_uploads && self.uploads_on_graphics() {
             COPIES_ON_GRAPHICS.store(true, Ordering::Relaxed);
             self.copy_send_on_graphics(number, count, same_dest, get, to_res);
@@ -10583,35 +10590,57 @@ impl Host {
         crate::cardzones::behind(queue, crate::cardzones::WAIT_COPY);
     }
 
-    /// Ahead of submission `number`'s lists and of everything else of it:
-    /// the pieces' bytes waiting to go up (`crate::pieces`), on the copy
-    /// queue, as the title's pager puts its page mappings on a copy queue of
-    /// its own that nothing orders against its other queues. Every host
-    /// submission from this one on goes behind them
-    /// ([`Host::behind_copies`]).
-    ///
-    /// A piece's memory is a chunk of a reserved buffer, mapped on the
-    /// graphics queue (`crate::sparse`): the mappings of every chunk taken
-    /// so far go out first here, which holds those of every copy taken (a
-    /// piece takes its chunks before its bytes are queued), and the copy
-    /// queue goes behind them ([`Host::copies_behind_tiles`]).
+    /// Publish the tile changes before uploading the pieces of this submission.
+    /// Their writes precede all consumers through the normal graphics prefix or
+    /// the independent copy fence, depending on the device.
     fn pieces_send(&self, number: u64) {
         let _zone = jaxe_tracy::zone!("pieces_send");
         let copies = crate::pieces::take();
         if copies.is_empty() {
             return;
         }
-        crate::sparse::send(self);
-        if !self.uploads_on_graphics() {
-            self.copies_behind_tiles();
-        }
-        self.copy_send(number, &copies);
+        self.send_piece_copies(number, &copies);
         crate::pieces::sent(&copies);
         // Until this submission has finished (it is counted started), whose
         // queue runs behind the copies: the upload memory, and the buffer
         // written (a piece's own buffer is let go when its piece's release
         // has settled, which can be before the copy has run).
         retire_vec(copies);
+    }
+
+    /// D3D12 tracks tile hazards for a whole resource, even when the upload
+    /// and the idle unmap refer to different pages (#739). Keep one timeline
+    /// for geometry for the entire session, including after compute starts.
+    pub(crate) fn geometry_on_graphics(&self) -> bool {
+        static RDNA4: OnceLock<bool> = OnceLock::new();
+        self.direct_uploads || *RDNA4.get_or_init(|| self.is_rdna4())
+    }
+
+    /// Only the homogeneous piece batch goes through this path, under the submission lock.
+    fn send_piece_copies(&self, number: u64, copies: &[CopyUp]) {
+        crate::sparse::send(self);
+        if !self.direct_uploads && self.geometry_on_graphics() {
+            // Only piece destinations are pinned. These are never written by
+            // the independent copy queue, so no startup handoff is needed.
+            // graphics_send orders compute readers and tiles_send flushes
+            // deferred lists before any subsequent mapping change.
+            count_upload_batch(copies.len());
+            self.copy_send_on_graphics(
+                number,
+                copies.len(),
+                false,
+                |i| {
+                    let c = &copies[i];
+                    (c.class, &c.to, &c.from, c.offset, c.at, c.len)
+                },
+                |t| t,
+            );
+            return;
+        }
+        if !self.uploads_on_graphics() {
+            self.copies_behind_tiles();
+        }
+        self.copy_send(number, copies);
     }
 
     /// Ahead of submission `number`'s lists: what waits in

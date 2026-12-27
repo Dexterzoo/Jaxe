@@ -45,17 +45,13 @@
 //! later, behind the mapping in the graphics queue's order or by the compute queue's wait for
 //! the sends.
 //!
-//! The pieces' buffers ([`Class::Geometry`]) are written from the copy queue (a piece's bytes
-//! going up, `Host::pieces_send`), which nothing above orders against the graphics queue. So
-//! every send that maps a chunk of theirs is followed by a signal of a fence of its own on the
-//! graphics queue (`Host::geometry_tiles_sent`), and the copy queue waits for it before the
-//! copies of that submission or any later one (`Host::copies_behind_tiles`): a copy into a
-//! piece runs with the piece's chunks mapped. An unmapping needs no such wait: a chunk is
-//! unmapped only when no piece holds it, and one a piece takes after that is mapped anew, behind
-//! the unmapping on the same queue. A copy queued for a piece released since
-//! may run with its chunk unmapped, and is dropped there: such a buffer is reserved only from
-//! tier 2, where "writes to NULL mappings are discarded" and reads of them give zeros (a read
-//! rounded up past a piece's end may reach a chunk with no memory).
+//! Geometry updates use graphics queue order when Host::geometry_on_graphics is true.
+//! Otherwise the independent upload queue waits for new mappings, and the graphics
+//! queue waits for preceding uploads before changing mappings.
+//!
+//! A queued copy can outlive its piece. A write to an unmapped chunk is discarded.
+//! Such a buffer is reserved only from tier 2, where "writes to NULL mappings are discarded"
+//! and reads of them give zeros (a read rounded up past a piece's end may reach a chunk with no memory).
 //!
 //! Lock order: [`SPARSE`] is taken under any of `crate::rt`'s locks (a span dropped with a
 //! structure's record, a range of the positions' pool, what a top level holds or what a heap
@@ -674,7 +670,10 @@ pub(crate) fn send(host: &crate::host::Host) {
     if !unmaps.is_empty() || !maps.is_empty() {
         SENDS.fetch_add(1, Ordering::Relaxed);
     }
-    if geometry_any && (!unmaps.is_empty() || !maps.is_empty()) && tiles_after_copies() {
+    // When mapping and writing the resource on one timeline the native
+    // queue order already protects both directions. Avoid cross-queue waits.
+    let separate = geometry_any && !host.geometry_on_graphics();
+    if separate && (!unmaps.is_empty() || !maps.is_empty()) && tiles_after_copies() {
         host.tiles_behind_copies();
     }
     if !unmaps.is_empty() {
@@ -683,7 +682,7 @@ pub(crate) fn send(host: &crate::host::Host) {
     if !maps.is_empty() {
         host.tiles_send(false, |queue| update(queue, &mut maps));
     }
-    if geometry {
+    if geometry && separate {
         host.geometry_tiles_sent();
     }
     // The buffers before their pieces: no buffer left maps a piece given back.
