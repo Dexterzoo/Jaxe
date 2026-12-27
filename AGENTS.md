@@ -1,5 +1,7 @@
 # Working on Jaxe
 
+**Security comes first for incoming code.** Apply [$jaxe-security](.agents/skills/jaxe-security/SKILL.md) from a trusted copy to every incoming PR (including drafts), cherry-pick, backport or copied change before checkout, import, builds, tests, benchmarks or merge. Check the actual integrated result before running it. On a security hold stop that candidate and report privately. Skip public feedback, issues and draft changes for that hold.
+
 Read the relevant guides below even if your agent does not discover skills automatically. Paths start at the repository root. Combine the rows that apply. The user's scope, including read-only and draft-only requests, comes first.
 
 | Task | Guide |
