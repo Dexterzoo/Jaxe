@@ -1,4 +1,6 @@
-# Exercise model discovery and OptiScaler deployment without starting a game or downloading anything.
+# Offline by default. -CheckNativeDownload also fetches the pinned runtime (~114 MiB)
+# into the temporary fixture. No downloaded binaries are run.
+param([switch]$CheckNativeDownload)
 $ErrorActionPreference = 'Stop'
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile(
@@ -69,6 +71,29 @@ function Show-FileDialog($dialog) {
 }
 function Test-OwnOptiFg { $false }
 
+function Test-NativeDownload {
+    # Use the real transfer and pins only in this scope. The other cases stay offline.
+    Add-Type -AssemblyName System.Windows.Forms
+    foreach ($node in $ast.EndBlock.Statements) {
+        if (($node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-Background') -or
+            ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
+             $node.Left.Extent.Text -in '$LargeZipFetch','$NativeNrUrl','$NativeNrSha','$NativeNrDllSha','$NativeNrExtractorSha')) {
+            . ([scriptblock]::Create($node.Extent.Text))
+        }
+    }
+    $Bin = Join-Path $root 'download\bin'
+    $model = "$Bin\nr\dlssnr-amd\CC_SMALL_FP8.bin"
+    Write-NativeFixture $model
+    $before = Get-Sha256 $model
+    $answer = 'Install'
+    Assert-Equal (Initialize-AmdNrRuntime 'Native Mochi') 'Ready' 'Download and verify the pinned native runtime'
+    Assert-Equal (Test-NativeRuntime) $true 'Installed runtime passes Play checks'
+    Assert-Equal (Get-Sha256 $model) $before 'Download preserves the local model'
+    $answer = 'Cancel'
+    Assert-Equal (Initialize-AmdNrRuntime 'Native Mochi') 'Ready' 'Reuse installed runtime without prompting'
+    'Native Mochi download, verification and reuse passed'
+}
+
 $oldLocal = $env:LOCALAPPDATA
 $root = Join-Path $env:TEMP ("jaxe-nr-test-" + [guid]::NewGuid())
 $Bin = Join-Path $root 'bin'
@@ -77,6 +102,7 @@ $records = Join-Path $root 'AMDNR\records'
 $modelsDir = Join-Path $AmdNrDir 'dlssnr-amd'
 $env:LOCALAPPDATA = $root
 try {
+    if ($CheckNativeDownload) { Test-NativeDownload }
     $questions = $messages = $extractions = $toasts = 0
     $script:uiReadyForMsg = $true
     $answer = 'Skip'
