@@ -517,15 +517,19 @@ On Windows, select the **Newest** engine. In **System → Diagnostics → Advanc
 
 The RDNA 3 modes use the detected adapter (including RDNA 3.5), keep the cable fade and turn off conservative rasterization for one cable draw type. The indirect mesh guard stays at your chosen setting. Custom shaders take precedence.
 
-**Waxman Island test for RX 7000.** Leave LOD on Auto. In **System → Diagnostics → Advanced switches**, try one setting at a time and restart. Wait for shader preparation after each change. These trials only apply to the dock rope and carpet mesh/pixel pair on a detected Windows RDNA 3 adapter. They respect custom shader replacements. Disabling the LOD fix or selecting its legacy mode disables both trials.
+**Waxman Island test for RX 7000.** On Windows with a detected RDNA 3 adapter, leave LOD on Auto. In **System → Diagnostics → Advanced switches**, choose one test and restart. Wait for shader preparation after each change.
 
 | Setting | Effect |
 |---|---|
-| Unset or `JAXE_RDNA3_WAXMAN=0` | Keep normal rendering. |
-| `JAXE_RDNA3_WAXMAN=depth` | Test native mesh with depth rejection for the alpha cutout. Only eligible single-sample, reversed-depth pipelines use it. Quad-masked draws retain their original cutout. Watch for filled holes, sky specks and missing surfaces. |
-| `JAXE_RDNA3_WAXMAN=compute` | Test this pair through the existing compute mesh renderer. Other pairs stay native. Check geometry, shadows, frame pacing and memory use. |
+| Unset | Both trials are off unless you set DexterZoo’s original switch, `JAXE_MESH_COMPUTE=reported`. |
+| `JAXE_RDNA3_WAXMAN=auto` | Select the reported mesh program for compute with any pixel partner. Other meshes stay native. Up to 256 MiB of scratch space may be needed. `JAXE_MESH_COMPUTE=0` blocks Auto. |
+| `JAXE_RDNA3_WAXMAN=depth` | Keep native mesh and test depth rejection for the dock rope and carpet pair. Only eligible single-sample, reversed-depth pipelines use it. Quad-masked draws retain their original cutout. Watch for filled holes, sky specks and missing surfaces. |
+| `JAXE_RDNA3_WAXMAN=compute` | Restrict the same compute renderer to that exact mesh and pixel pair. Check geometry, shadows, frame pacing and memory use. |
+| `JAXE_RDNA3_WAXMAN=0` | Disable both trials, including the original reported-mesh switch. |
 
-Look for `RDNA3 Waxman trial pipeline created` and `compute=false` (depth) or `compute=true` (compute). This confirms pipeline creation only. If a variant cannot be built, Jaxe tries the original pipeline. Remove the switch and restart to roll back. Compare the same camera pan by the first guard and the return behind the containers with the same scale, guard and logging settings. Report attempts, hangs and any visible differences in [#158](https://github.com/JaxeMaster/Jaxe/issues/158). Test wide LOD separately.
+Depth and pair-only compute require the RDNA 3 LOD fix and skip custom replacements. The explicit Waxman setting takes priority over `reported`. Auto and `reported` are independent of the LOD fix. Remove any exclusion for the reported mesh before testing.
+
+Look for `RDNA3 Waxman trial pipeline created` for the pair trials or `JAXE_MESH_COMPUTE` for compute pipeline creation. `RDNA3 mesh compute draw recorded` confirms recording the first compute draw. Remove both switches and restart to roll back. Compare the same camera pan by the first guard and the return behind the containers with the same scale, guard and logging settings. Report attempts, hangs and any visible differences in [#158](https://github.com/JaxeMaster/Jaxe/issues/158). Test wide LOD separately.
 
 Look for `LOD dither disabled` in the log (`6590393ed93ff071` for the dive). Check for abrupt detail changes, overlapping objects and thinner cables while moving. If it hangs again, enable **Crash data** before repeating the same route, then use **Tools → Save Logs**. Note where it happened and which setting you used. Set `JAXE_AMD_LOD_FIX=0` and restart to restore the original fades and cable rendering. Remove the switch to return to automatic selection. No shader cache reset is needed.
 

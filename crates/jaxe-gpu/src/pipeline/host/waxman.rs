@@ -193,6 +193,7 @@ mod tests {
             shaders.resolve("mesh", MESH).unwrap(),
             shaders.resolve("pixel", PIXEL).unwrap(),
         ];
+        let program = emit::mesh_compute_enabled();
         let selected = requested().filter(|_| emit::rdna3_lod_trial());
         let original = &pair[1].translated().unwrap().host.dxil;
         let catalog = std::fs::read(path.with_file_name("created-pipelines.bin")).unwrap();
@@ -212,7 +213,7 @@ mod tests {
             strict.depth.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
             for quad in [false, true] {
                 let p = HostPipeline::new(&pair, Some(&g), quad).unwrap();
-                assert_eq!(p.mesh_emu.is_some(), selected == Some(Waxman::Compute));
+                assert_eq!(p.mesh_emu.is_some(), program || selected == Some(Waxman::Compute));
                 if !quad && p.mesh_emu.is_none() {
                     let ps = &p.stages[1].translated().host.dxil;
                     let depth = selected == Some(Waxman::Depth);
@@ -237,8 +238,26 @@ mod tests {
         assert!(build(&pair, &unsafe_depth, false, Waxman::Depth).is_none());
         assert!(build(&pair, &g, true, Waxman::Depth).is_none());
         assert!(build(&pair[..1], &g, false, Waxman::Compute).is_none());
+    }
+
+    // The global shader table interns containers across ListedShaders instances.
+    // Use a separate process for the other adapter, as a real restart does.
+    #[test]
+    #[ignore = "isolated D3D12 process with JAXE_TEST_SHADER_CACHE"]
+    fn waxman_rdna4_control_keeps_native_mesh_and_cutout() {
+        crate::shader_replace::open().unwrap();
+        host().unwrap();
+        emit::set_host_amd(true);
         emit::set_host_rdna3(0x7550, "AMD Radeon RX 9070 XT");
-        let control = HostPipeline::new(&pair, Some(&g), false).unwrap();
+        assert!(!emit::mesh_compute_enabled());
+        let data = std::fs::read(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap()).unwrap();
+        let mut fresh = crate::pipeline::created::ListedShaders::new(&data);
+        let control_pair = [
+            fresh.resolve("mesh", MESH).unwrap(),
+            fresh.resolve("pixel", PIXEL).unwrap(),
+        ];
+        let original = &control_pair[1].translated().unwrap().host.dxil;
+        let control = HostPipeline::new(&control_pair, Some(&state()), false).unwrap();
         assert!(control.mesh_emu.is_none());
         assert_eq!(&control.stages[1].translated().host.dxil, original);
     }

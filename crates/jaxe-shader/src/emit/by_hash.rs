@@ -309,6 +309,66 @@ pub fn amd_lod_fix(hash: u64) -> bool {
     lod_fades().any(|&(id, _)| id == hash)
 }
 
+/// Mesh programs that `JAXE_MESH_COMPUTE=reported` runs as compute, each its hash, code length and
+/// FNV-1a. An RX 7900 XT stops in the first at Waxman Island (#158) with its arguments checked and
+/// its draws ordered; leaving it out avoided the stop. As compute, the draw keeps its geometry and
+/// never uses the card's mesh stage. By DexterZoo.
+const MESH_COMPUTE: &[(u64, usize, u64)] = &[(0x4e12_d1e7_c112_dfc2, 4544, 0xdfd7_22b1_a244_a339)];
+
+// The combined selector owns the trial when set. Never apply depth rejection
+// to the same draw as the reported-program compute workaround.
+fn mesh_compute_asked(waxman: Option<&str>, legacy: Option<&str>) -> bool {
+    match waxman.map(str::trim) {
+        None | Some("") => legacy.is_some_and(|v| v.trim().eq_ignore_ascii_case("reported")),
+        Some("auto") => !matches!(legacy.map(str::trim), Some("0")),
+        _ => false,
+    }
+}
+
+/// Program-wide compute is opt-in. The pair-only trial uses the same lowering
+/// through a pipeline-local translation and leaves shared native entries alone.
+pub fn mesh_compute_enabled() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| mesh_compute_asked(
+        std::env::var("JAXE_RDNA3_WAXMAN").ok().as_deref(),
+        std::env::var("JAXE_MESH_COMPUTE").ok().as_deref(),
+    )) && cfg!(windows)
+        && super::live_quads_host()
+        && RDNA3.load(std::sync::atomic::Ordering::Relaxed)
+        && !super::emulate_mesh()
+}
+
+fn mesh_compute_program(len: usize, fnv: u64) -> bool {
+    MESH_COMPUTE.iter().any(|&(_, l, f)| (l, f) == (len, fnv))
+}
+
+/// Whether the mesh program with this code is translated as compute.
+pub(super) fn mesh_as_compute(code: &[u8]) -> bool {
+    super::emulate_mesh()
+        || super::WAXMAN.get() == Some(super::Waxman::Compute)
+        || mesh_compute_enabled() && mesh_compute_program(code.len(), code_key(code))
+}
+
+#[test]
+fn mesh_compute_is_opt_in_and_takes_only_the_exact_program() {
+    for value in [None, Some(""), Some("0"), Some("1"), Some("all")] {
+        assert!(!mesh_compute_asked(None, value), "{value:?}");
+    }
+    assert!(mesh_compute_asked(None, Some(" Reported ")));
+    assert!(mesh_compute_asked(Some("auto"), None));
+    assert!(!mesh_compute_asked(Some("auto"), Some("0")));
+    for mode in ["depth", "compute", "0", "unknown"] {
+        assert!(!mesh_compute_asked(Some(mode), Some("reported")));
+    }
+    let (_, len, fnv) = MESH_COMPUTE[0];
+    assert!(mesh_compute_program(len, fnv));
+    assert!(!mesh_compute_program(len + 4, fnv));
+    assert!(!mesh_compute_program(len, fnv ^ 1));
+    // The cable and crop field meshes keep the mesh stage.
+    assert!(!mesh_compute_program(2880, 0x1ad5_558d_f03f_1eee));
+    assert!(!mesh_compute_program(3584, 0xb406_eab6_5537_7f60));
+}
+
 fn reflection_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("JAXE_REFLECTION_RULES").map_or(cfg!(test), |s| s == "1"))
@@ -400,6 +460,16 @@ fn feed_code(f: &mut Feed, len: usize, fnv: u64) -> bool {
     if let Some(bytes) = lds_rule(len, fnv) {
         f.u64(10);
         f.u32(bytes);
+        any = true;
+    }
+    // Its two makers are not among the native translator's keyed sources as they are now
+    // ([`crate::key_sources`]): this program alone keys their text.
+    if mesh_compute_program(len, fnv) && mesh_compute_enabled() {
+        f.u64(22);
+        for text in [include_str!("lower.rs"), include_str!("mesh_emu.rs")] {
+            f.usize(text.len());
+            f.0.update(text.as_bytes());
+        }
         any = true;
     }
     any

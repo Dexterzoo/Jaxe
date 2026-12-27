@@ -103,7 +103,7 @@ pub use by_hash::gather_opt::{passes as rx6000_gather_passes, set_rx6000_gather_
 pub use by_hash::glass_opt::passes as rx6000_glass_passes;
 pub use by_hash::quad_edges::selected as rx6000_quad_edges;
 pub use by_hash::{
-    amd_lod_fix, code_key, fog_coordinate, rdna3_lod_trial, rules_for, set_host_rdna3,
+    amd_lod_fix, code_key, fog_coordinate, mesh_compute_enabled, rdna3_lod_trial, rules_for, set_host_rdna3,
 };
 mod container;
 mod counted;

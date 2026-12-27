@@ -4374,6 +4374,11 @@ impl State {
             );
             return Err(Miss::Kind);
         }
+        if p.mesh_emu.is_some() {
+            // Published since the caller chose the native path (`mesh_runs_as_compute`): its
+            // graphics half has no mesh stage. The next draw takes the compute path.
+            return Err(Miss::Pending);
+        }
         if p.rects && self.topology != RECTANGLES {
             // Its geometry stage would turn each triangle into a rectangle.
             once!("rectangle pipeline: drawn with another topology");
@@ -7394,8 +7399,23 @@ impl State {
                 self.topology_set = false;
                 self.set_topology(list, self.topology);
             }
+            if complete.is_ok() && !jaxe_shader::emit::emulate_mesh() {
+                static FIRST: std::sync::Once = std::sync::Once::new();
+                FIRST.call_once(|| tracing::info!(
+                    pipeline = %p.name, indirect = indirect.is_some(),
+                    "RDNA3 mesh compute draw recorded"
+                ));
+            }
             complete
         }
+    }
+
+    /// The bound pipeline's mesh program was translated as compute on a host with mesh
+    /// shaders (`JAXE_MESH_COMPUTE`): its host pipeline has no mesh stage to dispatch.
+    fn mesh_runs_as_compute(&self) -> bool {
+        jaxe_shader::emit::mesh_compute_enabled()
+            && crate::pipeline::published_host(self.pipeline as This)
+                .is_some_and(|p| p.mesh_emu.is_some())
     }
 
     pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32, ret_b_direct: bool) {
@@ -7439,7 +7459,7 @@ impl State {
             };
             p.mesh_emu.is_some()
         } else {
-            jaxe_shader::emit::emulate_mesh()
+            jaxe_shader::emit::emulate_mesh() || self.mesh_runs_as_compute()
         };
         if as_compute {
             // This branch bypasses prepare_for, including its draw boundary.
