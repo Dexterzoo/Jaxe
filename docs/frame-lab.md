@@ -50,12 +50,12 @@ The implementation adapts ideas from ReVIctory dev `97a29c8`. The timing, contro
 
 ## Ray tracing and variable refresh
 
-All four options are off by default. Unset the variables and restart to restore normal operation.
+RT standby and pass pruning are automatic when eligible. Both respect your ray tracing setting. VRR pacing and replacement lighting remain optional. Restart after changing an override.
 
 - Set `JAXE_VRR_HZ` to the display's maximum refresh rate. For example, `JAXE_VRR_HZ=144` requests a 141 FPS ceiling on an eligible native swap chain with tearing enabled. VSync, proxies and generated frames bypass this limiter.
-- `JAXE_RT_STANDBY=1` suspends eligible dynamic updates and top-level builds while rays are paused. Fresh inputs rebuild missing structures on resume. One-shot geometry, mixed batches, compaction and queries keep running.
+- Pausing rays automatically suspends eligible dynamic updates and top-level builds. Fresh inputs rebuild missing structures on resume. One-shot geometry, mixed batches, compaction and queries keep running. Set `JAXE_RT_STANDBY=0` to keep all builds running during a pause.
 - With `JAXE_RT=off`, set `JAXE_NO_RT_LIGHTING` to `low`, `medium` or `high` for directional contact shading with 4, 8 or 16 depth samples. Reflections and indirect lighting keep their existing fallback. Look for `replacement lighting dispatches` to confirm actual use. Queue selection follows the existing scheduler.
-- With `JAXE_RT=off`, `JAXE_NO_RT_PRUNE=1` skips selected ray binning, secondary traces and readback. The image and every signature must match before any work is skipped. A temporary RT pause alone leaves these passes intact.
+- Starting with `JAXE_RT=off` automatically skips selected ray binning, secondary traces and readback. The image and every signature must match before any work is skipped. A temporary RT pause alone leaves these passes intact. Set `JAXE_NO_RT_PRUNE=0` to keep the original passes.
 
 ## Camera stops and unattended runs
 

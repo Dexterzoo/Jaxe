@@ -4127,7 +4127,7 @@ fn suspendible(top: bool, flags: u32, posts: bool) -> bool {
 
 fn standby_enabled() -> bool {
     static ENABLE: OnceLock<bool> = OnceLock::new();
-    *ENABLE.get_or_init(|| std::env::var("JAXE_RT_STANDBY").as_deref() == Ok("1"))
+    *ENABLE.get_or_init(|| jaxe_core::config::frame_feature("JAXE_RT_STANDBY"))
 }
 
 impl Slots {

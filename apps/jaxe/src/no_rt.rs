@@ -100,10 +100,10 @@ const SITES: &[Site] = &[
     },
 ];
 
-fn enabled(hash: &str, rt: Option<&str>, switch: Option<&str>) -> bool {
+fn enabled(hash: &str, rt: Option<&str>, prune: bool) -> bool {
     hash == SUPPORTED_BUILD
         && rt.is_some_and(|s| s.trim().eq_ignore_ascii_case("off"))
-        && switch == Some("1")
+        && prune
 }
 
 fn window(site: &Site, size: usize) -> Option<std::ops::Range<usize>> {
@@ -120,7 +120,7 @@ pub(super) unsafe fn install(hash: &str, base: usize, size: usize) -> Result<(),
     if !enabled(
         hash,
         std::env::var("JAXE_RT").ok().as_deref(),
-        std::env::var("JAXE_NO_RT_PRUNE").ok().as_deref(),
+        jaxe_core::config::frame_feature("JAXE_NO_RT_PRUNE"),
     ) {
         return Ok(());
     }
@@ -165,10 +165,11 @@ pub(super) unsafe fn install(hash: &str, base: usize, size: usize) -> Result<(),
 
 #[test]
 fn no_rt_selects_only_known_images_and_complete_nonoverlapping_windows() {
-    assert!(enabled(SUPPORTED_BUILD, Some("off"), Some("1")));
-    assert!(!enabled(SUPPORTED_BUILD, None, Some("1")));
-    assert!(!enabled("other", Some("off"), Some("1")));
-    assert!(!enabled(SUPPORTED_BUILD, Some("off"), None));
+    assert!(enabled(SUPPORTED_BUILD, Some("off"), true));
+    assert!(!enabled(SUPPORTED_BUILD, None, true));
+    assert!(!enabled(SUPPORTED_BUILD, Some("on"), true));
+    assert!(!enabled("other", Some("off"), true));
+    assert!(!enabled(SUPPORTED_BUILD, Some("off"), false));
     for (i, site) in SITES.iter().enumerate() {
         let r = window(site, usize::MAX).unwrap();
         assert_ne!(&site.expected[r], site.replacement);
