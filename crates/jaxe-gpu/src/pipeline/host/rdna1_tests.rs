@@ -42,6 +42,7 @@ fn rx5000_triangle_weights_match_at_pixel_centers() {
     emit::set_rdna1(false, true, true, false);
     crate::mesh_emu::set_rdna1(6144, true);
     let s = Scratch::get().unwrap();
+    assert_eq!(s.compact_commands, std::env::var("JAXE_RDNA1_MESH_COMMANDS").as_deref() == Ok("1"));
     let idx = s.indexed.as_ref().unwrap();
     let info = MeshEmu {
         threads: 64,
@@ -187,7 +188,7 @@ fn rx5000_triangle_weights_match_at_pixel_centers() {
                 let at = slot * crate::mesh_emu::ARG_BYTES;
                 if !first {
                     list.ResourceBarrier(&[transition(&idx.buffer, index_state, uav)]);
-                    idx.record(&list, s, &info, 1, Some(at));
+                    idx.record(&list, s, &info, 1, Some(at), !s.compact_commands || slot == 0);
                     index_state = D3D12_RESOURCE_STATE_INDEX_BUFFER;
                 }
                 // Index conversion only changes the compute root. Keep the
@@ -203,7 +204,9 @@ fn rx5000_triangle_weights_match_at_pixel_centers() {
                     list.DrawInstanced(3, 1, 0, 0);
                 } else {
                     s.execute(&list, &idx.draw, at + 12);
-                    list.IASetIndexBuffer(None);
+                    if !s.compact_commands || slot == 3 {
+                        list.IASetIndexBuffer(None);
+                    }
                 }
             }
             if !first {

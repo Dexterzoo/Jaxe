@@ -372,6 +372,8 @@ pub(crate) struct Pending {
     /// Marked from the previous run's first-draw-ordered hot list.
     preload_resident: AtomicBool,
     hot_noted: AtomicBool,
+    /// Last sampling window that recorded a ready pipeline for the next Play.
+    recent_window: AtomicU64,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -426,6 +428,7 @@ impl Pending {
             base: None,
             preload_resident: AtomicBool::new(false),
             hot_noted: AtomicBool::new(false),
+            recent_window: AtomicU64::new(0),
             quad: false,
         }
     }
@@ -461,6 +464,7 @@ impl Pending {
             base: Some(base.clone()),
             preload_resident: AtomicBool::new(false),
             hot_noted: AtomicBool::new(false),
+            recent_window: AtomicU64::new(0),
         }
     }
 
@@ -879,7 +883,13 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             }
         }
     }
-    p.made.get()?.as_ref()
+    let pipeline = p.made.get()?.as_ref()?;
+    if super::warm::recent_enabled() {
+        // Quad variants are constructed from their catalog entry on startup.
+        let entry = p.base.as_ref().unwrap_or(p);
+        super::warm::record_recent(&entry.recent_window, &entry.key, frame);
+    }
+    Some(pipeline)
 }
 
 /// Whether a draw with `p` may still be dropped by a budgeted wait: before its first drop, and after it until the
@@ -1652,6 +1662,9 @@ fn listed() {
             let used = super::created::used();
             let mut list = super::created::prepare_list(list, &used);
             let ranked = super::warm::prioritize(&mut list, &hot_order);
+            if !PREWARMING.load(Ordering::Relaxed) {
+                super::warm::prioritize_recent(&mut list, &ranked, &hot_keys, &used);
+            }
             super::wait_rank::prioritize(&mut list);
             let mut candidates = Vec::new();
             if !used.is_empty() {

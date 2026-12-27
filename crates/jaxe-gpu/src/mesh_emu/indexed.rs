@@ -37,6 +37,7 @@ impl Indexed {
         info: &jaxe_shader::emit::MeshEmu,
         count: u32,
         at: Option<u64>,
+        bind_index: bool,
     ) {
         use crate::host::transition;
         let position = info
@@ -72,11 +73,13 @@ impl Indexed {
                 list.Dispatch(count, 1, 1);
             }
             list.ResourceBarrier(&[transition(&self.buffer, uav, ia)]);
-            list.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW {
-                BufferLocation: buffer,
-                SizeInBytes: self.bytes,
-                Format: DXGI_FORMAT_R32_UINT,
-            }));
+            if bind_index {
+                list.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW {
+                    BufferLocation: buffer,
+                    SizeInBytes: self.bytes,
+                    Format: DXGI_FORMAT_R32_UINT,
+                }));
+            }
         }
     }
 }

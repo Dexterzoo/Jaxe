@@ -72,16 +72,9 @@ const STEP: u64 = 64 << 10;
 /// GPL-3.0-or-later).
 const FIXED_TILE_HEAP: u64 = 4 << 20;
 
-/// `JAXE_COMPACT_HEAPS=1` (off by default): reduces pure unused heap slack on
-/// the card without altering any rendered asset by combining:
-/// 1. `heaps.rs`: 4 MiB [`Kind::CardTilesFixed`] heaps for RT sparse tiles and
-///    32 MiB `Kind::Card` buffer heaps (keeping `MOST = 32 MiB`);
-/// 2. `texheap.rs` + `d3d12ma/shim.cpp`: 5 size-segregated texture pools with a
-///    32 MiB top block (8 / 16 / 16 / 32 / 32 MiB) instead of 3 x 64 MiB pools.
-///
-/// Granular overrides `JAXE_CARD_HEAP_MB=32|64|128` and
-/// `JAXE_TEX_BLOCK_MB=8..256` also opt in independently. With all unset,
-/// behaviour is byte-identical to upstream. Ported from victory-bogdy V2.4
+/// `JAXE_COMPACT_HEAPS=1` splits out fixed RT tiles and selects five
+/// size-segregated texture pools. `JAXE_TEX_BLOCK_MB=8..256` can set
+/// the texture block size independently. Ported from victory-bogdy V2.4
 /// (`vb-engine` `heaps.rs`, `texheap.rs`, `d3d12ma/shim.cpp`, GPL-3.0-or-later).
 pub(crate) fn compact_heaps() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -94,60 +87,87 @@ pub(crate) fn compact_heaps() -> bool {
         });
         if on {
             tracing::info!(
-                "heaps: compact card buffer heaps (32 MiB + 4 MiB fixed tiles) and 32 MiB size-segregated texture pools (JAXE_COMPACT_HEAPS=1)"
+                "heaps: fixed RT tiles and size-segregated texture pools (JAXE_COMPACT_HEAPS=1)"
             );
         }
         on
     })
 }
 
-fn card_heap_override(raw: &str) -> Option<u64> {
-    match raw.trim() {
-        "32" => Some(32 << 20),
-        "64" => Some(64 << 20),
-        "128" => Some(128 << 20),
-        _ => None,
+/// Ordinary card buffers start at 8 MiB on every profile. Set
+/// `JAXE_CARD_HEAP_MB=0` for the previous compact or regular minimum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CardHeap {
+    minimum: u64,
+    split_tiles: bool,
+}
+
+impl CardHeap {
+    fn select(compact: bool, value: Option<&str>) -> Self {
+        // Keep the existing RT tile routing. Only the original manual
+        // overrides opt non-compact profiles into the fixed tile pool.
+        let value = value.map(str::trim);
+        let (minimum, split_tiles) = match value {
+            None | Some("8") => (8 << 20, compact),
+            Some("32") => (32 << 20, true),
+            Some("64") => (64 << 20, true),
+            Some("128") => (HEAP, true),
+            Some(raw) => {
+                if raw != "0" {
+                    tracing::warn!(
+                        "JAXE_CARD_HEAP_MB expects 0, 8, 32, 64 or 128, using legacy sizing"
+                    );
+                }
+                (if compact { 32 << 20 } else { HEAP }, compact)
+            }
+        };
+        Self {
+            minimum,
+            split_tiles,
+        }
+    }
+
+    fn size_for(self, len: u64) -> u64 {
+        // Both callers cap len at MOST. Keep larger requests placeable
+        // and round new heaps to reusable 8, 16 or 32 MiB sizes.
+        if len > self.minimum {
+            len.next_power_of_two()
+        } else {
+            self.minimum
+        }
     }
 }
 
-fn configured_card_heap() -> Option<u64> {
-    static CARD: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+fn configured_card_heap() -> CardHeap {
+    static CARD: std::sync::OnceLock<CardHeap> = std::sync::OnceLock::new();
     *CARD.get_or_init(|| {
-        let raw = std::env::var("JAXE_CARD_HEAP_MB").ok()?;
-        let size = card_heap_override(&raw);
-        if let Some(bytes) = size {
-            tracing::info!(
-                "heaps: card buffer heap override: {} MiB (JAXE_CARD_HEAP_MB)",
-                bytes >> 20
-            );
-        } else {
-            tracing::warn!("JAXE_CARD_HEAP_MB expects 32, 64 or 128; ignoring");
-        }
-        size
+        let raw = std::env::var("JAXE_CARD_HEAP_MB").ok();
+        let card = CardHeap::select(compact_heaps(), raw.as_deref());
+        tracing::info!(
+            minimum_mib = card.minimum >> 20,
+            fixed_rt_tiles = card.split_tiles,
+            "card buffer heap policy (JAXE_CARD_HEAP_MB)"
+        );
+        card
     })
 }
 
-fn selected_heap_size(kind: Kind, compact: bool, card_override: Option<u64>) -> u64 {
+fn heap_size_of(kind: Kind, len: u64) -> u64 {
     match kind {
         Kind::CardTilesFixed => FIXED_TILE_HEAP,
         Kind::OwnedCopy | Kind::UploadedCopy | Kind::TightOwned | Kind::TightUploaded => copies::capacity(),
-        Kind::Card => card_override.unwrap_or(if compact { 32 << 20 } else { HEAP }),
+        Kind::Card => configured_card_heap().size_for(len),
         Kind::Upload | Kind::ReadBack | Kind::Shared => HEAP,
     }
-}
-
-fn heap_size_of(kind: Kind) -> u64 {
-    selected_heap_size(kind, compact_heaps(), configured_card_heap())
 }
 
 fn tile_kind(
     kind: Kind,
     pool: crate::hostmem::Pool,
     len: u64,
-    compact: bool,
-    has_card_override: bool,
+    split_tiles: bool,
 ) -> Kind {
-    if (compact || has_card_override)
+    if split_tiles
         && kind == Kind::Card
         && matches!(pool, crate::hostmem::Pool::RayTracing)
         && len <= FIXED_TILE_HEAP
@@ -219,7 +239,7 @@ impl Kind {
 
 struct Heap {
     heap: ID3D12Heap,
-    /// This heap's capacity in bytes ([`heap_size_of`] its kind).
+    /// Actual capacity in bytes. Heaps of the same kind can differ in size.
     size: u64,
     /// Free pieces: offset to length, none touching another.
     free: BTreeMap<u64, u64>,
@@ -305,7 +325,7 @@ impl Pool {
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
     let copy_heap = kind.copy_pool();
     // The first budget lookup can acquire the card memory lock.
-    let heap_bytes = heap_size_of(kind);
+    let heap_bytes = heap_size_of(kind, len);
     let usable = heap_bytes - if kind.tight() { STEP } else { 0 };
     if len > usable {
         return None;
@@ -872,13 +892,7 @@ pub(crate) fn tiles(
     if len == 0 || !len.is_multiple_of(step) || len > MOST {
         return None;
     }
-    let kind = tile_kind(
-        kind,
-        pool,
-        len,
-        compact_heaps(),
-        configured_card_heap().is_some(),
-    );
+    let kind = tile_kind(kind, pool, len, configured_card_heap().split_tiles);
     let (heap, number, at) = take(device, kind, len)?;
     crate::hostmem::piece(pool, kind.place(), len);
     Some(Tiles {
@@ -912,6 +926,61 @@ mod release_tests {
     use super::*;
 
     #[test]
+    #[ignore = "run alone with JAXE_COMPACT_HEAPS=1 and JAXE_CARD_HEAP_MB unset"]
+    fn small_card_heaps_reuse_ranges_and_fit_larger_tiles() {
+        use crate::hostmem::Pool::{Geometry, RayTracing};
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
+
+        // SAFETY: WARP creation with an owned adapter and valid device output.
+        let device = unsafe {
+            let adapter: IDXGIAdapter = CreateDXGIFactory1::<IDXGIFactory4>()
+                .unwrap()
+                .EnumWarpAdapter()
+                .unwrap();
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).unwrap();
+            device.unwrap()
+        };
+        let take_tiles = |pool, len| tiles(&device, Kind::Card, pool, len).unwrap();
+        // SAFETY: GetDesc only reads the live heap held by the tiles.
+        let bytes = |t: &Tiles| unsafe { t.heap().GetDesc().SizeInBytes };
+        let first = take_tiles(Geometry, 4 << 20);
+        assert_eq!(bytes(&first), 8 << 20);
+        let second = take_tiles(Geometry, 4 << 20);
+        assert_eq!(first.heap(), second.heap());
+        assert_eq!(second.at(), 4 << 20);
+        drop(first);
+        let reused = take_tiles(Geometry, 4 << 20);
+        assert_eq!(reused.heap(), second.heap());
+        assert_eq!(reused.at(), 0);
+        let larger = take_tiles(Geometry, (8 << 20) + STEP);
+        let largest = take_tiles(Geometry, MOST);
+        let fixed = take_tiles(RayTracing, STEP);
+        assert_eq!(bytes(&larger), 16 << 20);
+        assert_eq!(bytes(&largest), MOST);
+        assert_eq!(bytes(&fixed), FIXED_TILE_HEAP);
+        assert!(tiles(&device, Kind::Card, Geometry, MOST + STEP).is_none());
+        // A placed buffer follows the same sizing rule after rounding to STEP.
+        let placed = buffer(
+            &device,
+            Kind::Card,
+            Geometry,
+            (16 << 20) + 1,
+            D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_FLAG_NONE,
+        )
+        .unwrap();
+        let tail = take_tiles(Geometry, (16 << 20) - STEP);
+        assert_eq!(bytes(&tail), MOST);
+        assert_eq!(tail.at(), (16 << 20) + STEP);
+        drop((placed, tail));
+        drop((second, reused, larger, largest, fixed));
+        trim_empty(u64::MAX, None, true);
+        assert_eq!(counts()[3], 0);
+    }
+
+    #[test]
     fn deferred_releases_stop_at_the_cap_and_past_the_target() {
         use crate::cardmem::Figures;
         let pending = AtomicU64::new(0);
@@ -925,41 +994,48 @@ mod release_tests {
     }
 
     #[test]
+    fn small_card_heaps_preserve_manual_sizes_and_tile_policy() {
+        for compact in [false, true] {
+            let auto = CardHeap::select(compact, None);
+            assert_eq!(auto, CardHeap::select(compact, Some("8")));
+            assert_eq!(auto.split_tiles, compact);
+            for (len, mib) in [
+                (STEP, 8),
+                (8 << 20, 8),
+                ((8 << 20) + STEP, 16),
+                (16 << 20, 16),
+                ((16 << 20) + STEP, 32),
+                (MOST, 32),
+            ] {
+                assert_eq!(auto.size_for(len), mib << 20);
+            }
+            for raw in ["0", "16", "invalid"] {
+                let prior = CardHeap::select(compact, Some(raw));
+                assert_eq!(prior.minimum, if compact { 32 << 20 } else { HEAP });
+                assert_eq!(prior.split_tiles, compact);
+            }
+            for (raw, mib) in [("32", 32), (" 64 ", 64), ("128", 128)] {
+                let manual = CardHeap::select(compact, Some(raw));
+                assert_eq!(manual.size_for(STEP), mib << 20);
+                assert_eq!(manual.size_for(MOST), mib << 20);
+                assert!(manual.split_tiles);
+            }
+        }
+        for kind in [Kind::Upload, Kind::ReadBack, Kind::Shared] {
+            assert_eq!(heap_size_of(kind, STEP), HEAP);
+        }
+        assert_eq!(heap_size_of(Kind::CardTilesFixed, STEP), FIXED_TILE_HEAP);
+    }
+
+    #[test]
     fn compact_heap_sizing_and_fixed_tile_routing() {
-        assert_eq!(card_heap_override("32"), Some(32 << 20));
-        assert_eq!(card_heap_override("64"), Some(64 << 20));
-        assert_eq!(card_heap_override("128"), Some(128 << 20));
-        assert_eq!(card_heap_override("16"), None);
-        assert_eq!(card_heap_override("invalid"), None);
-
-        // Default off: exact 128 MiB card heaps and no fixed-tile split.
-        assert_eq!(selected_heap_size(Kind::Card, false, None), 128 << 20);
-        assert_eq!(
-            tile_kind(Kind::Card, crate::hostmem::Pool::RayTracing, 64 << 10, false, false),
-            Kind::Card
-        );
-
-        // Compact mode: 32 MiB card heaps, 4 MiB fixed-tile heaps for <= 4 MiB RT tiles only.
-        assert_eq!(selected_heap_size(Kind::Card, true, None), 32 << 20);
-        assert_eq!(selected_heap_size(Kind::CardTilesFixed, true, None), 4 << 20);
-        assert_eq!(selected_heap_size(Kind::Upload, true, None), 128 << 20);
-        assert_eq!(
-            tile_kind(Kind::Card, crate::hostmem::Pool::RayTracing, 64 << 10, true, false),
-            Kind::CardTilesFixed
-        );
-        assert_eq!(
-            tile_kind(Kind::Card, crate::hostmem::Pool::RayTracing, 1 << 20, true, false),
-            Kind::CardTilesFixed
-        );
-        assert_eq!(
-            tile_kind(Kind::Card, crate::hostmem::Pool::RayTracing, 8 << 20, true, false),
-            Kind::Card
-        );
-        // 4 MiB streamed geometry chunks stay in 32 MiB Card heaps (avoid 4 MiB heap churn).
-        assert_eq!(
-            tile_kind(Kind::Card, crate::hostmem::Pool::Geometry, 4 << 20, true, false),
-            Kind::Card
-        );
+        use crate::hostmem::Pool::{Geometry, RayTracing};
+        assert_eq!(tile_kind(Kind::Card, RayTracing, STEP, false), Kind::Card);
+        for size in [STEP, 1 << 20, FIXED_TILE_HEAP] {
+            assert_eq!(tile_kind(Kind::Card, RayTracing, size, true), Kind::CardTilesFixed);
+        }
+        assert_eq!(tile_kind(Kind::Card, RayTracing, 8 << 20, true), Kind::Card);
+        assert_eq!(tile_kind(Kind::Card, Geometry, 4 << 20, true), Kind::Card);
         assert!(is_card_kind(Kind::Card as usize));
         assert!(is_card_kind(Kind::CardTilesFixed as usize));
         assert!(!is_card_kind(Kind::Upload as usize));

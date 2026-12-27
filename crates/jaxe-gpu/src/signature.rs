@@ -69,6 +69,16 @@ pub(crate) extern "system" fn create(
     object::hand_out(COMMAND_SIGNATURE, signature, iid, &SIGNATURE_IIDS, out)
 }
 
+/// The native engine boundary supplies an object handle before the usual
+/// list method has established that it is a command signature.
+pub(crate) fn checked_layout<'a>(this: This) -> Option<(u32, &'a [[u32; 4]])> {
+    // SAFETY: the title supplies a live device object or null.
+    if this.is_null() || unsafe { (*this).table() } != FUNCTIONS.0.as_ptr() {
+        return None;
+    }
+    layout(this)
+}
+
 /// A signature's record stride and arguments (type, then up to three
 /// fields each).
 pub(crate) fn layout<'a>(this: This) -> Option<(u32, &'a [[u32; 4]])> {

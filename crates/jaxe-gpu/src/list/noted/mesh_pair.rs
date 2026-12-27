@@ -23,20 +23,72 @@ pub(super) extern "system" fn indirect(
     {
         return super::indirect(this, signature, max, arguments, at, count, count_at);
     }
+    record(this, signature, arguments, at);
+}
+
+const MAX_EDITS: usize = 8;
+
+pub(super) fn batching() -> bool {
+    static BATCH: OnceLock<bool> = OnceLock::new();
+    !cfg!(feature = "diagnostics")
+        && jaxe_shader::emit::rdna1()
+        && !crate::barriers::legacy::enabled()
+        && pairs::mode() == pairs::Mode::Execute
+        && *BATCH.get_or_init(|| std::env::var("JAXE_RDNA1_BATCH").as_deref() == Ok("1"))
+}
+
+// A candidate always remains a complete, replayable stream entry. Its
+// method changes only while the original recorder owns the open chunk.
+// No lookahead past another command or a handover is permitted.
+pub(super) fn edit(this: This, edit: pairs::Edit, original: usize) -> bool {
+    if this.is_null() || cfg!(feature = "diagnostics") { return false; }
+    let s = stream(this);
+    let end = s.candidate_end.get();
+    if end == 0 { return false; }
+    let count = s.candidate_edits.get();
+    // SAFETY: this is the only recording thread. The candidate end is the
+    // exclusive end of the original five words, before the count and edits.
+    let words = unsafe { &mut *s.open.get() };
+    if count >= MAX_EDITS || words.len() != edit_end(end, count) {
+        return false;
+    }
+    if count == 0 {
+        words[end - 5] = with_edits::<false> as Run as usize as u64;
+        words.push(0);
+    }
+    words[end] = (count + 1) as u64;
+    words.extend(edit.words());
+    words[end - 4] = words.len() as u64;
+    s.candidate_edits.set(count + 1);
+    s.saved_words.set(s.saved_words.get() + original - 3 - usize::from(count == 0));
+    if full(s, words.len()) { hand_over(this, s); }
+    true
+}
+
+fn edit_end(end: usize, n: usize) -> usize {
+    if n == 0 { end } else { end + 1 + 3 * n }
+}
+
+pub(super) fn record(this: This, signature: This, arguments: This, at: u64) {
     let s = stream(this);
     // SAFETY: only the recording thread touches the open chunk.
     let joined = unsafe {
         let words = &mut *s.open.get();
         let end = s.candidate_end.replace(0);
-        pairs::single(words, end);
-        extend(
-            words,
-            end,
-            jaxe_shader::emit::rdna1(),
-            signature.word(),
-            arguments.word(),
-            at,
-        )
+        let count = s.candidate_edits.replace(0);
+        // Keep the existing adjacency statistics about the original calls.
+        pairs::single(words, end, count);
+        if count == 0 {
+            extend(words, end, jaxe_shader::emit::rdna1(), signature.word(), arguments.word(), at)
+        } else if end >= 5 && words.len() == edit_end(end, count) {
+            words[end - 5] = with_edits::<true> as Run as usize as u64;
+            words.extend([signature.word(), arguments.word(), at]);
+            words[end - 4] = words.len() as u64;
+            s.saved_words.set(s.saved_words.get() + 2);
+            true
+        } else {
+            false
+        }
     };
     if joined {
         // The extra call is not a separate stream entry.
@@ -69,7 +121,7 @@ fn extend(words: &mut Vec<u64>, end: usize, rdna1: bool, signature: u64, argumen
     true
 }
 
-unsafe fn single(this: This, w: *mut u64) {
+pub(super) unsafe fn single(this: This, w: *mut u64) {
     // SAFETY: indirect wrote exactly these three words.
     let [sig, args, at] = unsafe { w.cast::<[u64; 3]>().read() };
     execute_indirect(
@@ -86,6 +138,32 @@ unsafe fn single(this: This, w: *mut u64) {
 unsafe fn pair(this: This, w: *mut u64) {
     // SAFETY: extend wrote two complete single-call payloads.
     let calls = unsafe { w.cast::<[[u64; 3]; 2]>().read() };
+    replay(this, calls, pairs::Edits::default());
+}
+
+unsafe fn with_edits<const PAIRED: bool>(this: This, w: *mut u64) {
+    // SAFETY: edit writes three first-call words, a count and that many
+    // triples. Only record installs the paired variant, after appending the
+    // second triple in the same chunk.
+    let (a, edits) = unsafe {
+        let n = *w.add(3) as usize;
+        assert!((1..=MAX_EDITS).contains(&n));
+        (w.cast::<[u64; 3]>().read(), std::slice::from_raw_parts(w.add(4).cast::<[u64; 3]>(), n))
+    };
+    COUNTS[0].fetch_add(edits.len() as u64, Relaxed);
+    if PAIRED {
+        // SAFETY: second call follows the complete edit slice.
+        let b = unsafe { w.add(4 + edits.len() * 3).cast::<[u64; 3]>().read() };
+        replay(this, [a, b], pairs::Edits(edits));
+    } else {
+        // SAFETY: first three words retain the original call.
+        unsafe { single(this, w) };
+        with_state(this, |_, state| pairs::Edits(edits).apply(state));
+    }
+}
+
+fn replay(this: This, calls: [[u64; 3]; 2], mut edits: pairs::Edits<'_>) {
+    let changed = !edits.0.is_empty();
     let mut result = Outcome::Arguments;
     let inputs = calls.map(|[_, args, at]| {
         crate::resource::buffer_bytes(This::unword(args)).map(|(base, size)| (base as u64, size, at))
@@ -94,8 +172,14 @@ unsafe fn pair(this: This, w: *mut u64) {
         && let Some(addresses) = pairs::records([a, b])
     {
         with_state(this, |list, state| {
-            result = state.mesh_pair(list, addresses, pairs::mode());
+            result = state.mesh_pair(list, addresses, pairs::mode(), &mut edits);
         });
+    }
+    if changed {
+        pairs::WITH_EDITS.fetch_add(1, Relaxed);
+        if result == Outcome::Paired {
+            pairs::BATCHED.fetch_add(1, Relaxed);
+        }
     }
     pairs::count(result);
     let consumed = result.consumed();
@@ -103,7 +187,12 @@ unsafe fn pair(this: This, w: *mut u64) {
         crate::frame_lab::note(crate::frame_lab::Op::Indirect);
         count_draw();
     }
-    for [sig, args, at] in calls.into_iter().skip(consumed) {
+    for (i, [sig, args, at]) in calls.into_iter().enumerate().skip(consumed) {
+        // A refusal before draw two leaves the updates pending. If binding
+        // draw two failed, its updates have already been consumed.
+        if i == 1 && !edits.0.is_empty() {
+            with_state(this, |_, state| edits.apply(state));
+        }
         execute_indirect(this, This::unword(sig), 1, This::unword(args), at, std::ptr::null_mut(), 0);
     }
 }
@@ -111,6 +200,68 @@ unsafe fn pair(this: This, w: *mut u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "isolated device with recorded lists and JAXE_RDNA1_BATCH=1"]
+    fn rdna1_root_edits_batch_only_within_one_recording_chunk() {
+        use std::ptr::null;
+        let _h = crate::host::host().unwrap();
+        jaxe_shader::emit::set_rdna1(false, true, true, false);
+        crate::mesh_emu::set_rdna1(8192, true);
+        assert!(on());
+        let mut allocator = null();
+        let mut list = null();
+        assert_eq!(create_allocator(null(), 0, &ALLOCATOR_IIDS[0], &mut allocator), S_OK);
+        assert_eq!(create_list(null(), 0, 0, allocator, null(), &LIST_IIDS[0], &mut list), S_OK);
+        let s = stream(list);
+        // Missing handles deliberately force replay through the original calls.
+        let first = || record(list, null(), null(), 16);
+        let second = || record(list, null(), null(), 48);
+        first();
+        assert!(batching());
+        let newer = crate::device::newer();
+        let slot = |i| if newer { newer_slot(i) } else { i };
+        type Constant = extern "system" fn(This, u32, u32, u32);
+        type View = extern "system" fn(This, u32, u64);
+        // SAFETY: exercise the exact graphics constant and CBV slots on a live list.
+        let (constant, view) = unsafe {
+            let table = (*list).table();
+            (std::mem::transmute::<*const (), Constant>(*table.add(slot(38))),
+             std::mem::transmute::<*const (), View>(*table.add(slot(42))))
+        };
+        constant(list, 0, 42, 0);
+        view(list, 1, 1234);
+        second();
+        // SAFETY: sole recorder, the chunk has not been handed over.
+        let words = unsafe { &*s.open.get() };
+        assert_eq!(words[1] as usize, words.len());
+        assert_eq!(s.candidate_end.get(), 0);
+        submitted(&[list]);
+        let mut checked = false;
+        with_state(list, |_, state| {
+            state.assert_mesh_edits();
+            checked = true;
+        });
+        assert!(checked);
+        assert!(with_recording(list, |_, _| true).is_some());
+        first();
+        for n in 0..=MAX_EDITS { constant(list, 0, n as u32, 0); }
+        second();
+        assert_ne!(s.candidate_end.get(), 0);
+        submitted(&[list]);
+        first();
+        view(list, 2, 5678);
+        topology(list, 4);
+        second();
+        assert_ne!(s.candidate_end.get(), 0);
+        submitted(&[list]);
+        assert_eq!(s.candidate_end.get(), 0);
+        second();
+        assert_ne!(s.candidate_end.get(), 0);
+        submitted(&[list]);
+        assert_eq!(released(list), 0);
+        assert_eq!(allocator_release(allocator), 0);
+    }
 
     #[test]
     fn only_a_single_uncounted_twelve_byte_mesh_command_can_pair() {

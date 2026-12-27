@@ -12,6 +12,7 @@ impl State {
         list: &HostList,
         addresses: [u64; 2],
         mode: Mode,
+        edits: &mut crate::mesh_emu::pairs::Edits<'_>,
     ) -> Outcome {
         if mode == Mode::Off
             || list.kind != crate::allocators::DIRECT
@@ -80,7 +81,7 @@ impl State {
             let [a, b] = gpu.map(|addr| (addr & 15) as u32);
             let params = [1, 12, 0, 0, a, b, crate::mesh_emu::PAIR_ARGS, 0];
             let indirect = (gpu[0] & !15, gpu[1] & !15, params);
-            return match self.emulated_mesh(list, p, 1, Some(indirect)) {
+            return match self.emulated_mesh(list, p, 1, Some(indirect), edits) {
                 Ok(()) => Outcome::Paired,
                 Err(failure) => {
                     if matches!(failure, MeshFailure::FirstPartial | MeshFailure::SecondPartial) {
