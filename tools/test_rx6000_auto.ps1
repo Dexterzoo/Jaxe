@@ -7,7 +7,7 @@ if ($errors) { throw $errors[0] }
 foreach ($helper in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
     $n.Name -in 'Test-WantOldEngine','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Test-Rx6000Package','Test-OldEngine','Select-PlayEngine','Set-StreamPolicy','Test-MeshGuardGpu',
-        'Get-LinkedFrameGen','Set-UploadPolicy','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
+        'Get-LinkedFrameGen','Set-UploadPolicy','Set-LearnedFsrScale','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
         'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
         'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-GameSettings','Reset-GameSettings','Use-Engine',
         'Load-Settings','Save-Settings','Get-UserSwitches','Update-ProfileAdapter','Get-GpuGeneration'

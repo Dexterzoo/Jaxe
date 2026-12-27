@@ -43,15 +43,31 @@ try {
     try { Import-PortableProfile $profile $settings } catch { $failed = $true }
     if (!$failed) { throw 'Unknown path accepted' }
     $oldScale = $env:JAXE_UPSCALER_SCALE
+    $oldAdaptive = $env:JAXE_ADAPTIVE_FSR
+    $oldTarget = $env:JAXE_FSR_TARGET_FPS
+    $oldRate = $env:JAXE_FRAME_RATE
     try {
         $env:JAXE_UPSCALER_SCALE = $null
+        $env:JAXE_ADAPTIVE_FSR = $null
+        $env:JAXE_FSR_TARGET_FPS = $null
+        $env:JAXE_FRAME_RATE = $null
         $hw = @{Gpu='test';DriverVersion='a'}
-        $e = @{JAXE_ADAPTIVE_FSR='1';JAXE_UPSCALER='fsr'}
+        $e = @{JAXE_UPSCALER='fsr'}
         Set-LearnedFsrScale $e $settings $hw 1080 'Quality' 60 $false $Root
+        if (!$e.JAXE_FSR_LEARN_PROFILE -or $e.Contains('JAXE_UPSCALER_SCALE')) { throw 'First launch must learn without overriding scale' }
         $advice = Join-Path $Root 'fsr-recommendation.txt'
         [IO.File]::WriteAllLines($advice,@('Recommended FSR scale 0.62 (current 0.67, target 60 FPS)',$e.JAXE_FSR_LEARN_PROFILE))
         Set-LearnedFsrScale $e $settings $hw 1080 'Quality' 60 $false $Root
         if ($e.JAXE_UPSCALER_SCALE -cne '0.62') { throw 'Advice was not applied' }
+        $off = @{JAXE_UPSCALER='fsr';JAXE_ADAPTIVE_FSR='0'}
+        Set-LearnedFsrScale $off $settings $hw 1080 'Quality' 60 $false $Root
+        if ($off.Contains('JAXE_UPSCALER_SCALE') -or $off.Contains('JAXE_FSR_LEARN_PROFILE')) { throw 'FSR opt-out ignored' }
+        $capped = @{JAXE_UPSCALER='fsr'}
+        Set-LearnedFsrScale $capped $settings $hw 1080 'Quality' '30 game, 60 shown' $false $Root
+        if ($capped.JAXE_FSR_TARGET_FPS -ne '30') { throw 'Frame generation must use the base cap' }
+        $manual = @{JAXE_UPSCALER='fsr';JAXE_FSR_TARGET_FPS='45'}
+        Set-LearnedFsrScale $manual $settings $hw 1080 'Quality' 30 $false $Root
+        if ($manual.JAXE_FSR_TARGET_FPS -ne '45') { throw 'Explicit target lost' }
         $e.JAXE_UPSCALER_SCALE = '0.85'
         Set-LearnedFsrScale $e $settings $hw 1080 'Quality' 60 $false $Root
         if ($e.JAXE_UPSCALER_SCALE -cne '0.85') { throw 'Manual scale lost' }
@@ -61,7 +77,12 @@ try {
         $e.JAXE_DRIVE_BENCH = '1'
         Set-LearnedFsrScale $e $settings $hw 1080 'Quality' 60 $false $Root
         if ($e.Contains('JAXE_UPSCALER_SCALE')) { throw 'Benchmark inherited advice' }
-    } finally { $env:JAXE_UPSCALER_SCALE = $oldScale }
+    } finally {
+        $env:JAXE_UPSCALER_SCALE = $oldScale
+        $env:JAXE_ADAPTIVE_FSR = $oldAdaptive
+        $env:JAXE_FSR_TARGET_FPS = $oldTarget
+        $env:JAXE_FRAME_RATE = $oldRate
+    }
     Initialize-ShaderTransfer
     $dir = "$Root\cache"
     $key = 'a' * 62

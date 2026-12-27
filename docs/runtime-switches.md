@@ -170,7 +170,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_DROP_UNBUILT_RT` | [rt.rs](../crates/jaxe-gpu/src/rt.rs) |
 | `JAXE_DSP_FMA` | [dsp.rs](../crates/jaxe-hle/src/modules/dsp.rs) |
 | `JAXE_DSP_PREP` | [dsp.rs](../crates/jaxe-hle/src/modules/dsp.rs) |
-| `JAXE_DSP_THREAD` | [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_DSP_THREAD` | [dsp.rs](../crates/jaxe-hle/src/modules/dsp.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DSP_WORKERS` | [dsp.rs](../crates/jaxe-hle/src/modules/dsp.rs) |
 | `JAXE_DSTORAGE_BYPASS` | [dstorage.rs](../crates/jaxe-hle/src/modules/dstorage.rs) |
 | `JAXE_DSTORAGE_CACHE_CHECK` | [store.rs](../crates/jaxe-hle/src/modules/dstorage/store.rs) |
@@ -492,7 +492,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_RESOLVE_UPLOADS` | [heapfeed.rs](../crates/jaxe-gpu/src/heapfeed.rs) |
 | `JAXE_RETIRE_RT7` | [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs) |
 | `JAXE_ROAD_GRADIENTS` | [shader_cache.rs](../crates/jaxe-gpu/src/shader_cache.rs), [by_hash.rs](../crates/jaxe-shader/src/emit/by_hash.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [road.rs](../crates/jaxe-shader/tests/road.rs) |
-| `JAXE_ROTATE` | [frame_lab.rs](../crates/jaxe-gpu/src/frame_lab.rs) |
+| `JAXE_ROTATE` | [frame_lab.rs](../crates/jaxe-gpu/src/frame_lab.rs), [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
 | `JAXE_RT` | [rt.rs](../crates/jaxe-gpu/src/rt.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RT_BUILD_BARRIERS` | [rt.rs](../crates/jaxe-gpu/src/rt.rs) |
 | `JAXE_RT_CURRENT_FRAME` | [current.rs](../crates/jaxe-gpu/src/rt/current.rs) |
@@ -564,7 +564,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_STREAM_KEEP_TOTAL` | [pager.rs](../crates/jaxe-gpu/src/pager.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_STREAM_LOAN` | [pager.rs](../crates/jaxe-gpu/src/pager.rs) |
 | `JAXE_STREAM_PRESSURE_MB` | [pager.rs](../crates/jaxe-gpu/src/pager.rs) |
-| `JAXE_STREAM_WORK` | [config.rs](../crates/jaxe-core/src/config.rs), [avx2.rs](../crates/jaxe-formats/src/bcpack/avx2.rs), [tests.rs](../crates/jaxe-gpu/src/host/mip_tiles/tests.rs), [resource.rs](../crates/jaxe-gpu/src/resource.rs) |
+| `JAXE_STREAM_WORK` | [config.rs](../crates/jaxe-core/src/config.rs), [avx2.rs](../crates/jaxe-formats/src/bcpack/avx2.rs), [tests.rs](../crates/jaxe-gpu/src/host/mip_tiles/tests.rs), [resource.rs](../crates/jaxe-gpu/src/resource.rs), [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
 | `JAXE_STREET_ROUTE` | [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs) |
 | `JAXE_STRETCH` | [planes.rs](../crates/jaxe-gpu/src/planes.rs) |
 | `JAXE_STRICT_SHADERS` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [startup_tests.rs](../crates/jaxe-gpu/src/pipeline/make/startup_tests.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -615,6 +615,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_TEST_SHADER_LIST` | [startup_tests.rs](../crates/jaxe-gpu/src/pipeline/make/startup_tests.rs) |
 | `JAXE_TEST_SHADER_PACK` | [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs) |
 | `JAXE_TEST_SPIKE_ATTRIBUTION` | [hitches.rs](../crates/jaxe-gpu/src/host/hitches.rs) |
+| `JAXE_TEST_SPLIT_DEFAULT` | [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
 | `JAXE_TEST_STARTUP_CASE` | [startup_tests.rs](../crates/jaxe-gpu/src/pipeline/make/startup_tests.rs) |
 | `JAXE_TEST_STORY_LABELS` | [labels.rs](../crates/jaxe-hle/src/settings/menu/labels.rs) |
 | `JAXE_TEST_STREAM_BURSTS` | [stage.rs](../crates/jaxe-gpu/src/descriptor/stage.rs) |

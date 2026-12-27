@@ -20,10 +20,10 @@
 //! transform, so the layout is read off the assets, not off the code.
 // shortcut: stereo and 512-frame convolutions, and the other block
 // transforms, are not computed (the title activates none); their outputs
-// are zeros. A command is computed where it is submitted, on the title's
-// mixer thread, unless `JAXE_DSP_THREAD=1` (also read as `DSP_THREAD=1`)
-// is set: then a convolution's input is copied when it is submitted and
-// computed on a sound thread of ours ([`super::audio::sound_worker`]), and
+// are zeros. Two workers handle independent convolutions by default.
+// JAXE_DSP_WORKERS=0 keeps work on the submitting mixer thread.
+// With workers, the input is copied at submission and computed on an
+// audio thread ([`super::audio::sound_worker`]), and
 // the status block says it completed once its output is written, as the
 // coprocessor runs it beside the title. The title looks one block later
 // (21 ms at 1024 frames), and the computation takes a fraction of that; on
@@ -105,12 +105,6 @@ struct Job {
 // later, after the status says the command completed.
 unsafe impl Send for Job {}
 
-/// `JAXE_DSP_THREAD=1` (or `DSP_THREAD=1`): convolutions on a thread of
-/// ours.
-fn dsp_thread_on() -> bool {
-    parse_dsp_thread(super::audio::sound_switch("DSP_THREAD").as_deref())
-}
-
 fn parse_dsp_thread(value: Option<&str>) -> bool {
     value
         .and_then(|v| v.trim().parse::<u32>().ok())
@@ -119,11 +113,11 @@ fn parse_dsp_thread(value: Option<&str>) -> bool {
 
 // Streams are permanently striped across FIFO workers. Never run two
 // commands for the same impulse response concurrently.
-fn worker_count(value: Option<&str>, legacy: bool) -> usize {
+fn worker_count(value: Option<&str>, legacy: Option<&str>) -> usize {
     value
         .and_then(|s| s.trim().parse::<usize>().ok())
         .map(|n| n.min(8))
-        .unwrap_or(usize::from(legacy))
+        .unwrap_or_else(|| legacy.map_or(2, |v| usize::from(parse_dsp_thread(Some(v)))))
 }
 
 fn dsp_thread(worker: usize) -> Option<&'static mpsc::Sender<Job>> {
@@ -131,7 +125,7 @@ fn dsp_thread(worker: usize) -> Option<&'static mpsc::Sender<Job>> {
     let pool = THREADS.get_or_init(|| {
         let n = worker_count(
             std::env::var("JAXE_DSP_WORKERS").ok().as_deref(),
-            dsp_thread_on(),
+            super::audio::sound_switch("DSP_THREAD").as_deref(),
         );
         let mut pool = Vec::new();
         for index in 0..n {
@@ -157,11 +151,13 @@ fn dsp_thread(worker: usize) -> Option<&'static mpsc::Sender<Job>> {
 }
 
 #[test]
-fn dsp_workers_keep_legacy_defaults_and_limit_threads() {
-    assert_eq!(worker_count(None, false), 0);
-    assert_eq!(worker_count(None, true), 1);
-    assert_eq!(worker_count(Some("4"), false), 4);
-    assert_eq!(worker_count(Some("90"), false), 8);
+fn dsp_workers_default_to_two_and_keep_explicit_legacy_choices() {
+    assert_eq!(worker_count(None, None), 2);
+    assert_eq!(worker_count(None, Some("0")), 0);
+    assert_eq!(worker_count(None, Some("1")), 1);
+    assert_eq!(worker_count(Some("0"), Some("1")), 0);
+    assert_eq!(worker_count(Some("4"), Some("0")), 4);
+    assert_eq!(worker_count(Some("90"), None), 8);
 }
 
 /// Computes a job on the DSP thread and marks its command completed.
@@ -822,7 +818,9 @@ fn separate_streams_keep_ordered_tickets_and_drain_on_deactivate() {
     if std::env::var_os("JAXE_TEST_STREAM_PAIR").is_none() {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .env("JAXE_TEST_STREAM_PAIR", "1")
-            .env("JAXE_DSP_WORKERS", "2")
+            .env_remove("JAXE_DSP_WORKERS")
+            .env_remove("JAXE_DSP_THREAD")
+            .env_remove("DSP_THREAD")
             .arg("separate_streams_keep_ordered_tickets_and_drain_on_deactivate")
             .status()
             .unwrap();

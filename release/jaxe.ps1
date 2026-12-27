@@ -1591,12 +1591,20 @@ function Set-ReflectionSettings($game, $s, $low) {
     }
 }
 
-# $Menus says which mod menus Play has put in place. Without it (previews) the selected ones are expected to work.
 function Set-LearnedFsrScale($e, $s, $hw, $res, $uq, $rate, $oldEngine, $Root) {
-    if ($e.JAXE_ADAPTIVE_FSR -eq '1' -and !$s.Contains('_Bench') -and !$oldEngine -and
+    $adaptive = if ($e.Contains('JAXE_ADAPTIVE_FSR')) { $e.JAXE_ADAPTIVE_FSR } else { $env:JAXE_ADAPTIVE_FSR }
+    if (($null -eq $adaptive -or "$adaptive".Trim() -in '1','true','on','yes') -and !$s.Contains('_Bench') -and !$oldEngine -and
         $e.JAXE_UPSCALER -eq 'fsr' -and $e.JAXE_DRIVE_BENCH -ne '1' -and
         !$e.Contains('JAXE_UPSCALER_SCALE') -and !$env:JAXE_UPSCALER_SCALE) {
-        $profile = @($hw.Gpu,$hw.DriverVersion,$s.Profile,$s.Console,$res,$uq,$rate,$s.FsrVersion,$e.JAXE_FSR_TARGET_FPS) -join '|'
+        # A capped game cannot reach a higher target by reducing render size.
+        $cap = if ($e.Contains('JAXE_FRAME_RATE')) { $e.JAXE_FRAME_RATE }
+            elseif ($env:JAXE_FRAME_RATE) { $env:JAXE_FRAME_RATE }
+            elseif ($rate -eq '30 game, 60 shown') { '30' } else { $rate }
+        $target = if ($e.Contains('JAXE_FSR_TARGET_FPS')) { $e.JAXE_FSR_TARGET_FPS } else { $env:JAXE_FSR_TARGET_FPS }
+        if ($null -eq $target -and "$cap" -match '^[0-9]{2}$' -and [int]$cap -ge 24 -and [int]$cap -lt 60) {
+            $target = $e.JAXE_FSR_TARGET_FPS = "$cap"
+        }
+        $profile = @($hw.Gpu,$hw.DriverVersion,$s.Profile,$s.Console,$res,$uq,$rate,$s.FsrVersion,$target) -join '|'
         $e.JAXE_FSR_LEARN_PROFILE = $profile
         $advice = Join-Path $Root 'fsr-recommendation.txt'
         if ([IO.File]::Exists($advice)) {
@@ -1615,6 +1623,7 @@ function Set-LearnedFsrScale($e, $s, $hw, $res, $uq, $rate, $oldEngine, $Root) {
     }
 }
 
+# $Menus says which mod menus Play has put in place. Without it (previews) the selected ones are expected to work.
 function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $s = Resolve-AmdNrQuick $s $hw
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.

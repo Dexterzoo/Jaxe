@@ -16,9 +16,8 @@
 //! that group's two channels into a ring; a thread of ours plays the ring on
 //! channels 3 and 4 (the actuators) of the controller's 4-channel USB audio
 //! endpoint, "Speakers (DualSense Wireless Controller)", through WASAPI in
-//! shared mode. Channels 1 and 2 (the pad's speaker) stay silent. When the
-//! group has nothing to play the title skips it, and the endpoint plays
-//! silence.
+//! shared mode. The pad speaker mirrors the available scanner and Pad
+//! buses on channel 2 unless JAXE_DUALSENSE_SPEAKER=0 is set.
 //!
 //! Gain: the title's audio settings give haptics +14 dB on PC with a PS5
 //! controller (`Haptics_PC_With_PS5_Controller_Gain`, our case: Windows
@@ -180,6 +179,45 @@ impl Ring {
 // ReVIctory mixer routing (GPL-3.0-or-later). Keep each bus on its own timeline.
 static SPEAKER: Mutex<Option<[Ring; 3]>> = Mutex::new(None);
 static SPEAKER_ON: AtomicBool = AtomicBool::new(false);
+
+fn speaker_requested(channels: usize, setting: Option<&str>) -> bool {
+    channels == 4 && (setting.is_none() || super::playstation::parse_flag(setting))
+}
+
+// Only capture speaker buses while a compatible USB endpoint is playing.
+// Drop the old audio on disconnect, including WASAPI error exits.
+#[cfg(windows)]
+struct SpeakerSession;
+
+#[cfg(windows)]
+impl SpeakerSession {
+    fn open(channels: usize, setting: Option<&str>) -> Option<Self> {
+        if !speaker_requested(channels, setting) {
+            return None;
+        }
+        *SPEAKER.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(std::array::from_fn(|_| Ring::new(RING)));
+        SPEAKER_ON.store(true, Ordering::Release);
+        Some(Self)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SpeakerSession {
+    fn drop(&mut self) {
+        SPEAKER_ON.store(false, Ordering::Release);
+        *SPEAKER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+#[test]
+fn speaker_defaults_to_four_channel_usb_and_respects_opt_out() {
+    assert!(speaker_requested(4, None));
+    assert!(speaker_requested(4, Some("on")));
+    assert!(!speaker_requested(4, Some("0")));
+    assert!(!speaker_requested(2, None));
+    assert!(!speaker_requested(2, Some("1")));
+}
 
 fn speaker_mix(rings: &mut [Ring; 3], tmp: &mut [[f32; 2]], mono: &mut [f32]) -> usize {
     mono.fill(0.0);
@@ -362,11 +400,6 @@ fn start_player() {
         return;
     }
     *lock() = Some(Ring::new(RING));
-    if super::playstation::env_flag("JAXE_DUALSENSE_SPEAKER") {
-        *SPEAKER.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(std::array::from_fn(|_| Ring::new(RING)));
-        SPEAKER_ON.store(true, Ordering::Release);
-    }
     ACTIVE.store(true, Ordering::Release);
     if let Err(e) = std::thread::Builder::new()
         .name("jaxe-haptics".into())
@@ -823,7 +856,11 @@ mod player {
             );
             let target = TARGET_FRAMES.min(size);
             let mut frames = vec![[0f32; 2]; size as usize];
-            let speaker = channels >= 4 && super::SPEAKER_ON.load(Ordering::Acquire);
+            let session = super::SpeakerSession::open(
+                channels,
+                std::env::var("JAXE_DUALSENSE_SPEAKER").ok().as_deref(),
+            );
+            let speaker = session.is_some();
             let mut mono = vec![0.0; if speaker { size as usize } else { 0 }];
             let mut tmp = vec![[0.0; 2]; mono.len()];
             let mut mixed = vec![0f32; size as usize * channels];
@@ -854,7 +891,7 @@ mod player {
                     }
                     (got, stats)
                 };
-                let spoken = if speaker {
+                let spoken = if speaker && super::speaker_enabled() {
                     super::SPEAKER
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
