@@ -336,6 +336,8 @@ fn preload_resident_enabled() -> bool {
 
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
+    focus: bool,
+    alternate: OnceLock<Option<Box<HostPipeline>>>,
     shaders: Vec<Arc<Shader>>,
     /// The quad mask variant of another pipeline's ([`Pending::quad_of`]): the
     /// driver compiles its pixel program as another program.
@@ -412,6 +414,8 @@ impl Pending {
         key: String,
     ) -> Pending {
         Pending {
+            focus: shaders.iter().any(|s| crate::nodof::affects(&s.hash)),
+            alternate: OnceLock::new(),
             shaders,
             graphics,
             queue_state: AtomicU8::new(NOT_QUEUED),
@@ -447,6 +451,8 @@ impl Pending {
     /// of its own.
     pub(crate) fn quad_of(base: &Arc<Pending>) -> Pending {
         Pending {
+            focus: base.focus,
+            alternate: OnceLock::new(),
             shaders: base.shaders.clone(),
             quad: true,
             graphics: None,
@@ -488,7 +494,39 @@ impl Pending {
     }
 
     pub(super) fn published(&self) -> Option<&HostPipeline> {
+        if self.focus && crate::nodof::reversed() {
+            return self.alternate.get()?.as_deref();
+        }
         self.made.get()?.as_ref()
+    }
+
+    // Keep both host PSOs alive for in-flight lists. Never mutate the
+    // canonical shader, its history key or its already translated program.
+    fn other_focus(&self) -> Option<&HostPipeline> {
+        self.alternate.get_or_init(|| {
+            let shaders: Vec<_> = self.shaders.iter().map(|s| {
+                if !crate::nodof::affects(&s.hash) {
+                    return s.clone();
+                }
+                Arc::new(Shader {
+                    opposite_focus: true,
+                    cull: s.cull,
+                    reflection: s.reflection,
+                    stage: s.stage,
+                    hash: s.hash.clone(),
+                    container: s.container.clone(),
+                    phone: s.phone,
+                    ray_miss: s.ray_miss,
+                    translated: OnceLock::new(),
+                    quad: OnceLock::new(),
+                })
+            }).collect();
+            if left_out(&shaders).is_some() || super::skipped_shader(&shaders).is_some() {
+                return None;
+            }
+            let graphics = self.base.as_deref().unwrap_or(self).graphics.as_deref();
+            HostPipeline::new(&shaders, graphics, self.quad).map(Box::new)
+        }).as_deref()
     }
 
     pub(super) fn missing_cause(&self) -> crate::work::Miss {
@@ -853,6 +891,9 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             super::created::note_quad(&base.key);
         }
     }
+    if p.focus && crate::nodof::reversed() {
+        return p.other_focus();
+    }
     if p.made.get().is_none() {
         let _demand = Demand::begin();
         // ZonX 1.3.3: skipping even a pixel downsample can leave the next
@@ -1139,6 +1180,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let waited = started.elapsed();
+    crate::frame_trace::span(started, started + waited);
     note_wait(p, waited);
     if waited >= Duration::from_millis(250) {
         tracing::info!(
@@ -3122,7 +3164,13 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     }) {
         return Some(AMD_OMISSION);
     }
-    if let Some(why) = crate::nodof::composite_left_out(shaders.iter().map(|s| s.hash.as_str())) {
+    let hashes = shaders.iter().map(|s| s.hash.as_str());
+    let skip = if shaders.iter().any(|s| s.opposite_focus) {
+        crate::nodof::composite_variant(hashes, true)
+    } else {
+        crate::nodof::composite_left_out(hashes)
+    };
+    if let Some(why) = skip {
         return Some(why);
     }
     if amd_lens_left_out(shaders) {

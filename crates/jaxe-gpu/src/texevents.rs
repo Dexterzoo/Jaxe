@@ -1955,7 +1955,7 @@ fn make_ahead() {
 static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
 
 /// A busy queue must never block presentation. Omit the gauge in that case.
-pub(crate) fn pending_bytes() -> Option<u64> {
+pub fn pending_bytes() -> Option<u64> {
     QUEUE.try_lock().ok().map(|q| q.as_ref().map_or(0, |q| q.bytes))
 }
 

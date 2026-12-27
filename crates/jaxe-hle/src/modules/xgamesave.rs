@@ -32,6 +32,7 @@ use super::xgameruntime::{
 use super::{storage, xuser};
 use crate::runtime;
 
+pub mod ps5;
 pub(crate) mod slots;
 mod startup;
 use startup::StartupProfile;

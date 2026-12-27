@@ -215,6 +215,8 @@
     "quick.workers": "Aufnahmethreads (Neustart)",
     "quick.default": "Standard",
     "quick.rays": "Strahlabfragen (Sitzung)",
+    "quick.focus": "Tiefensch\u00e4rfe",
+    "quick.vignette": "Vignette",
     "quick.wire": "Drahtmodell (Sitzung)",
     "quick.write_failed": "Threadanzahl konnte nicht gespeichert werden",
     "quick.mark": "Szene speichern",

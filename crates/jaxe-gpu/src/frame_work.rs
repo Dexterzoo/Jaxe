@@ -120,3 +120,5 @@ mod tests {
         );
     }
 }
+
+pub use crate::nodof::{depth_of_field, toggle_depth_of_field};

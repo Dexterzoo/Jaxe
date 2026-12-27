@@ -16,3 +16,11 @@ feature!(budget, "JAXE_UPLOAD_BUDGET");
 feature!(frame_gate, "JAXE_FRAME_GATE");
 feature!(overlay, "JAXE_OVERLAP_OVERLAY");
 feature!(wc, "JAXE_WC_AVX2");
+
+pub(crate) fn split_present() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::frame_lab::policy(
+        "present",
+        *ASKED.get_or_init(|| std::env::var("JAXE_SPLIT_PRESENT").as_deref() == Ok("1")),
+    )
+}

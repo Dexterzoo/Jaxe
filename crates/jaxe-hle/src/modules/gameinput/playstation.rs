@@ -939,6 +939,22 @@ pub(super) fn rumble_report(
     rumble_report_with_lightbar(pad, bluetooth, length, low, high, triggers, None)
 }
 
+fn speaker_fields(r: &mut [u8]) {
+    r[1] |= 0xa0;
+    r[2] |= 0x80;
+    r[6] = 0x30;
+    r[8] = 0x30;
+    r[38] = 0x02;
+}
+
+#[test]
+fn speaker_fields_preserve_trigger_and_motor_flags() {
+    let mut r = [0x03; 48];
+    speaker_fields(&mut r);
+    assert_eq!(&r[1..5], &[0xa3, 0x83, 3, 3]);
+    assert_eq!([r[6], r[8], r[38]], [0x30, 0x30, 2]);
+}
+
 pub(super) fn rumble_report_with_lightbar(
     pad: Sony,
     bluetooth: bool,
@@ -987,6 +1003,9 @@ pub(super) fn rumble_report_with_lightbar(
         Sony::DualSense => common + 2,
         Sony::DualShock4 => common + 3,
     };
+    if pad == Sony::DualSense && !bluetooth && super::haptics::speaker_enabled() {
+        speaker_fields(&mut r);
+    }
     r[motors] = high;
     r[motors + 1] = low;
     match pad {
