@@ -132,7 +132,7 @@ process_cpu_pct,thread1,thread1_pct,thread2,thread2_pct,thread3,thread3_pct,subm
 ram_private_mb,ram_commit_mb,pc_free_mb,vram_used_mb,vram_budget_mb,shared_used_mb,\
 pipelines_making,shader_cache_hits,shader_cache_misses,\
 card_busy_pct,card_idle_ms,card_idle_behind_jaxe_ms,card_idle_title_ms,submit_stood_ms,card_both_queues_ms,\
-graphics_waits_compute_ms,compute_waits_graphics_ms,present_us";
+graphics_waits_compute_ms,compute_waits_graphics_ms,present_us,window_foreground";
 
 struct Log {
     out: std::io::BufWriter<std::fs::File>,
@@ -263,6 +263,10 @@ pub(crate) fn second(s: &Second<'_>) {
             row.push(' ');
         }
         write!(row, "{us}").unwrap();
+    }
+    row.push(',');
+    if let Some(active) = crate::host::window_foreground() {
+        row.push(if active { '1' } else { '0' });
     }
     row.push('\n');
     if log

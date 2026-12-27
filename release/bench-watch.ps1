@@ -64,8 +64,11 @@ elseif ($detached -and !$validView) { $out += 'Discard this lap and check tp-log
 elseif (-not $start) { $out += "The fly never started (see $tp and the run log)." }
 else {
     if (-not $end) { $end = [double]::MaxValue }
-    $rows = @(Import-Csv -LiteralPath $csv.FullName | Where-Object { $t = [double]$_.unix_ms / 1000; $t -ge ($start + 5) -and $t -le $end -and [double]$_.fps -gt 0 })
-    if ($rows.Count -lt 10) { $out += "Too few perf rows in the lap window ($($rows.Count))." }
+    $lapRows = @(Import-Csv -LiteralPath $csv.FullName | Where-Object { $t = [double]$_.unix_ms / 1000; $t -ge $start -and $t -le $end })
+    $rows = @($lapRows | Where-Object { [double]$_.unix_ms / 1000 -ge ($start + 5) -and [double]$_.fps -gt 0 })
+    $badFocus = @($lapRows | Where-Object { $_.window_foreground -ne '1' }).Count
+    if ($badFocus) { $out += "Unscored drive. Game window focus lost or unverified in $badFocus of $($lapRows.Count) samples." }
+    elseif ($rows.Count -lt 10) { $out += "Too few perf rows in the lap window ($($rows.Count))." }
     else {
         $fps = @($rows | ForEach-Object { [double]$_.fps } | Sort-Object)
         $p99 = @($rows | ForEach-Object { [double]$_.present_p99_ms } | Sort-Object)

@@ -154,6 +154,8 @@ def score(text, start, end):
     for row in rows:
         require(None not in row and None not in row.values(), "incomplete CSV row")
         now = int(row["unix_ms"])
+        if start <= now <= end and "window_foreground" in fields:
+            require(row["window_foreground"] == "1", "game window focus lost or unverified")
         misses = int(row["shader_cache_misses"])
         require(misses >= 0 and now > 0, "invalid telemetry")
         if previous is None:

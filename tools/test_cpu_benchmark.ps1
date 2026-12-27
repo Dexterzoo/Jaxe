@@ -43,9 +43,10 @@ function Invoke-TestLap([bool]$Balanced, [int]$Fps, [int]$Low, [string]$Ending =
             'oldlens' { if ($second -eq 118) { 'NaN' } elseif ($second -eq 119) { 'bad' } else { '' } }
             default { '80' }
         }
-        "$($second * 1000),$value,24,$cpu,10,5"
+        $active = if ($Ending -eq 'focus' -and $second -eq 109) { 0 } elseif ($Ending -eq 'unknown') { '' } else { 1 }
+        "$($second * 1000),$value,24,$cpu,10,5,$active"
     }
-    @('unix_ms,fps,present_p99_ms,process_cpu_pct,preparing_ms,gpu_wait_ms') + $rows |
+    @('unix_ms,fps,present_p99_ms,process_cpu_pct,preparing_ms,gpu_wait_ms,window_foreground') + $rows |
         Set-Content -LiteralPath (Join-Path $logs.FullName 'perf-test.csv')
     # Never enumerate or stop the user's game, even if a different session is running.
     function Get-Process { return }
@@ -61,9 +62,9 @@ function Invoke-TestLap([bool]$Balanced, [int]$Fps, [int]$Low, [string]$Ending =
         $result = Get-Content (Join-Path $Dir 'result.txt') -Raw
         if ($result -notmatch 'world was not reached in 600 s' -or $result -match 'camera check|avg [0-9]|perf log|never started') { throw 'Wrong timeout result' }
     }
-    if ($Ending -in 'cut', 'cleanup') {
+    if ($Ending -in 'cut', 'cleanup', 'focus', 'unknown') {
         $result = Get-Content -LiteralPath (Join-Path $dir 'result.txt') -Raw
-        if ($result -notmatch 'Unscored drive' -or $result -match 'avg [0-9]') { throw "Scored an invalid camera ($Ending)" }
+        if ($result -notmatch 'Unscored drive' -or $result -match 'avg [0-9]') { throw "Scored an invalid benchmark ($Ending)" }
     }
     if ((Split-Path -Parent $dir) -ne $logs.FullName) { throw 'Unexpected benchmark path' }
     Remove-Item -LiteralPath $dir -Recurse -Force
@@ -105,6 +106,8 @@ try {
     Invoke-TestLap $true 60 40 'respawn'
     Invoke-TestLap $true 60 40 'stalled'
     Invoke-TestLap $true 60 40 'missing'
+    Invoke-TestLap $true 60 40 'unknown'
+    Invoke-TestLap $true 60 40 'focus'
     Invoke-TestLap $true 60 40 'cut'
     Invoke-TestLap $true 60 40 'cleanup'
     Invoke-TestLap $true 60 40 'timeout'

@@ -20478,6 +20478,9 @@ fn title_window() -> Option<HWND> {
     found
 }
 
+mod window_sample;
+pub(crate) use window_sample::{window_foreground, window_sample};
+
 /// The window the swap chain shows the picture in; 0 before there is one.
 static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 

@@ -127,6 +127,7 @@ fn run(rx: mpsc::Receiver<Option<Hitch>>) {
             tracing::info!(pcie_current = %current, pcie_max = %maximum, "host GPU");
         }
     }
+    let mut last_window = None;
     let mut last_report = None;
     for hitch in rx {
         let at = Instant::now();
@@ -144,6 +145,13 @@ fn run(rx: mpsc::Receiver<Option<Hitch>>) {
         let readings = sensors::sample(counters.as_ref(), mask);
         if snapshot {
             last_report = Some(at);
+            let window = crate::host::window_sample();
+            if window != last_window {
+                if let Some(sample) = &window {
+                    tracing::info!("presentation window: {sample}");
+                }
+                last_window = window;
+            }
             let line = hardware_sample(figures.as_ref(), &readings, commit_mib());
             tracing::info!(
                 foreground = crate::frame::foreground(),
