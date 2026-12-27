@@ -2426,7 +2426,7 @@ struct Shown {
 struct Slots {
     // Suspended destinations must not be republished by a late retirement.
     suspended: std::collections::BTreeSet<u64>,
-    pending: HashMap<u64, Arc<()>>,
+    pending: HashMap<u64, Arc<BuildEpoch>>,
     by_handle: HashMap<u64, (u64, Option<Shown>)>,
     /// By title address, the newest top level whose build has finished: what a slot shows.
     built: HashMap<u64, Shown>,
@@ -2518,6 +2518,8 @@ fn shown_built(
         if let Some(s) = s.as_mut()
             && s.built.get(&dest).is_some_and(|b| b.gpu == gpu)
         {
+            // The synchronous refresh supersedes queued first publications.
+            s.pending.remove(&dest);
             // Built in place: the slots show this buffer already, and keep what it holds now
             // (the bottom levels of before go once the submissions running now have finished;
             // a list that binds the slots keeps them too, `heap_structures`).
@@ -2548,7 +2550,7 @@ fn shown_built(
     l.defer_host(move || {
         H[H_RETIRED].fetch_add(1, Ordering::Relaxed);
         crate::host::retire(Remake {
-            ticket: ticket.clone(),
+            ticket: ticket.as_ref().map(BuildEpoch::submitted),
             dest,
             shown: Some(shown.clone()),
         });
@@ -2557,7 +2559,7 @@ fn shown_built(
 
 /// Dropped when the submission that builds a top level has finished: the slots of `dest` show it.
 struct Remake {
-    ticket: Option<Arc<()>>,
+    ticket: Option<BuildTicket>,
     dest: u64,
     shown: Option<Shown>,
 }
@@ -4130,8 +4132,29 @@ fn standby_enabled() -> bool {
     *ENABLE.get_or_init(|| jaxe_core::config::frame_feature("JAXE_RT_STANDBY"))
 }
 
+#[derive(Default)]
+struct BuildEpoch {
+    issued: AtomicU64,
+    published: AtomicU64,
+}
+
+struct BuildTicket {
+    epoch: Arc<BuildEpoch>,
+    order: u64,
+}
+
+impl BuildEpoch {
+    // Stamp at submission. A recorded list can be abandoned or replayed.
+    fn submitted(self: &Arc<Self>) -> BuildTicket {
+        BuildTicket {
+            order: self.issued.fetch_add(1, Ordering::Relaxed) + 1,
+            epoch: self.clone(),
+        }
+    }
+}
+
 impl Slots {
-    fn begin_build(&mut self, dest: u64) -> Arc<()> {
+    fn begin_build(&mut self, dest: u64) -> Arc<BuildEpoch> {
         self.pending.entry(dest).or_default().clone()
     }
 
@@ -4142,11 +4165,12 @@ impl Slots {
 
     // Only retirement of a fresh build may reopen a suspended view. A
     // delayed pre-pause submission can finish after the replacement.
-    fn finish_build(&mut self, dest: u64, ticket: &Arc<()>) -> bool {
+    fn finish_build(&mut self, dest: u64, ticket: &BuildTicket) -> bool {
         if !self
             .pending
             .get(&dest)
-            .is_some_and(|p| Arc::ptr_eq(p, ticket))
+            .is_some_and(|p| Arc::ptr_eq(p, &ticket.epoch))
+            || ticket.epoch.published.fetch_max(ticket.order, Ordering::Relaxed) >= ticket.order
         {
             return false;
         }
@@ -4158,14 +4182,40 @@ impl Slots {
 #[test]
 fn stale_retirement_cannot_reopen_a_paused_or_replaced_view() {
     let mut slots = Slots::default();
-    let old = slots.begin_build(42);
+    let old = slots.begin_build(42).submitted();
     slots.suspend(42);
-    let new = slots.begin_build(42);
+    let new = slots.begin_build(42).submitted();
     assert!(!slots.finish_build(42, &old));
     assert!(slots.suspended.contains(&42));
     assert!(slots.finish_build(42, &new));
     assert!(!slots.suspended.contains(&42));
     assert!(!slots.finish_build(42, &old));
+}
+
+#[test]
+fn older_replacement_cannot_overwrite_a_newer_retirement_after_resume() {
+    let mut slots = Slots::default();
+    let before = slots.begin_build(42);
+    slots.suspend(42);
+    let first = slots.begin_build(42).submitted();
+    let second = slots.begin_build(42).submitted();
+    assert!(!slots.finish_build(42, &before.submitted()));
+    assert!(slots.finish_build(42, &second));
+    assert!(!slots.finish_build(42, &first));
+    assert!(!slots.finish_build(42, &second));
+}
+
+#[test]
+fn standby_orders_submissions_even_when_recording_order_differs() {
+    let mut slots = Slots::default();
+    slots.suspend(42);
+    let recorded = slots.begin_build(42);
+    let other = slots.begin_build(42);
+    let first = other.submitted();
+    let second = recorded.submitted();
+    assert!(slots.finish_build(42, &first));
+    assert!(slots.finish_build(42, &second));
+    assert!(slots.finish_build(42, &other.submitted()));
 }
 
 fn suspend_dynamic(jobs: &mut Vec<Job>) {
