@@ -54,7 +54,7 @@ All four options are off by default. Unset the variables and restart to restore 
 
 - Set `JAXE_VRR_HZ` to the display's maximum refresh rate. For example, `JAXE_VRR_HZ=144` requests a 141 FPS ceiling on an eligible native swap chain with tearing enabled. VSync, proxies and generated frames bypass this limiter.
 - `JAXE_RT_STANDBY=1` suspends eligible dynamic updates and top-level builds while rays are paused. Fresh inputs rebuild missing structures on resume. One-shot geometry, mixed batches, compaction and queries keep running.
-- With `JAXE_RT=off`, set `JAXE_NO_RT_LIGHTING` to `low`, `medium` or `high` for directional contact shading with 4, 8 or 16 depth samples. Reflections and indirect lighting keep their existing fallback. Look for `replacement lighting dispatches` to confirm actual use. Queue selection follows the existing scheduler.
+- With `JAXE_RT=off`, set `JAXE_NO_RT_LIGHTING` to `low`, `medium` or `high` for directional contact shading with 4, 8 or 16 depth samples. Reflections and indirect lighting keep their existing fallback. Look for `replacement lighting dispatches` to confirm actual use. On eligible hardware with automatic recording workers, selecting a contact tier can retain native compute lists even with `JAXE_LIGHTING_SCHEDULE=0`. Explicit worker choices and queue restrictions still apply. Compare dispatch counters with the same tier on the base version.
 - With `JAXE_RT=off`, `JAXE_NO_RT_PRUNE=1` skips selected ray binning, secondary traces and readback. The image and every signature must match before any work is skipped. A temporary RT pause alone leaves these passes intact.
 
 ## Camera stops and unattended runs
