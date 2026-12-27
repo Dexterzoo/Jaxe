@@ -24,7 +24,7 @@ foreach ($node in @($ast.EndBlock.Statements) + @($ui.Body.Statements)) {
     if (($node -is [Management.Automation.Language.FunctionDefinitionAst] -and
          $node.Name -in 'Set-IrradianceLimitProfile','Set-RadeonLighting','Test-RadeonLightingFiles',
             'Set-UploadPolicy','Test-MeshGuardGpu','Get-UltrawideSize','Update-FixRows','Test-Fix','Test-ExtraSwitch',
-            'Get-ExtraItems','Add-ExtraSwitch','Remove-ExtraSwitch','Get-LinkedFrameGen','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
+            'Get-ExtraItems','Add-ExtraSwitch','Remove-ExtraSwitch','Get-LinkedFrameGen','Set-LearnedFsrScale','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
             'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
             'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-UploadPolicy','Set-LensEffects',
             'Select-PlayEngine','Test-FlareEngine','Get-LensEffectsIssue','Test-WantOldEngine') -or
@@ -157,6 +157,12 @@ $Defaults.Resolution = '1440p'
 $Defaults.UpscaleQuality = 'Ultra Quality'
 $ExeMain = Join-Path $Bin $exe
 $script:FlareEngines = @{}
+foreach ($vendor in 'NVIDIA','Intel') {
+    $adapter = @{ Gen='Other'; IsAMD=$false; VramGB=24; RamGB=32; Threads=16; Gpu=$vendor }
+    if ((Get-Launch $adapter $Defaults).Env.JAXE_ALIAS_SHARE -ne 1) {
+        throw "Alias pool disabled by default on $vendor"
+    }
+}
 $Defaults.Extra = 'JAXE_RADEON_LIGHTING=0'
 $native = Get-Launch $hw $Defaults
 if ($native.Env.JAXE_RADEON_LIGHTING -or $native.Env.JAXE_STARBURST -or $native.Env.JAXE_SOFT_BLOOM) {
@@ -221,7 +227,7 @@ if ($normal.Game.frame_rate -ne '60' -or $normal.Game.upscaler_mode -ne 'ultra q
 }
 $Defaults.Extra = 'JAXE_RADEON_LIGHTING=0'
 $off = Get-Launch $hw $Defaults
-if ($off.Env.JAXE_IRRADIANCE_GUARD -or $off.Env.JAXE_RADEON_LIGHTING -or $off.Env.JAXE_ALIAS_SHARE -ne 0 -or
+if ($off.Env.JAXE_IRRADIANCE_GUARD -or $off.Env.JAXE_RADEON_LIGHTING -or $off.Env.JAXE_ALIAS_SHARE -ne 1 -or
     $off.Env.JAXE_FAST_COMPUTE_SHADERS -ne 1 -or $off.Env.JAXE_RT_FAST_TRACE -ne 1) { throw 'Opt-out failed' }
 $Defaults.Extra = 'JAXE_LOG=info;JAXE_IRRADIANCE_LIMIT_TRACE=0'
 $custom = Get-Launch $hw $Defaults
@@ -244,11 +250,16 @@ foreach ($gen in 'RDNA3','RDNA4') {
             throw "Upload path changed on $gen with $gb GB"
         }
         if ($result.LightingDefault -or $result.Env.JAXE_RADEON_LIGHTING -or $result.Env.JAXE_IRRADIANCE_GUARD -or
-            $result.Env.JAXE_ALIAS_SHARE -ne [int]($gb -lt 16)) { throw "Default on $gen with $gb GB" }
+            $result.Env.JAXE_ALIAS_SHARE -ne 1) { throw "Default on $gen with $gb GB" }
     }
     $hw.VramGB = 8
     $Defaults.Extra = 'JAXE_RT=off'
-    if ((Get-Launch $hw $Defaults).Env.JAXE_ALIAS_SHARE -ne 0) { throw 'RT off shared phone targets' }
+    if ((Get-Launch $hw $Defaults).Env.JAXE_ALIAS_SHARE -ne 1) { throw 'RT off disabled alias sharing' }
+    $Defaults.Extra = 'JAXE_ALIAS_SHARE=0;JAXE_ALIAS_PACK_SEARCH=0;JAXE_ALIAS_HEAP_MAX_MB=0'
+    $optOut = (Get-Launch $hw $Defaults).Env
+    foreach ($key in 'JAXE_ALIAS_SHARE','JAXE_ALIAS_PACK_SEARCH','JAXE_ALIAS_HEAP_MAX_MB') {
+        if ($optOut[$key] -ne '0') { throw "Lost manual override for $key" }
+    }
     $Defaults.Extra = 'JAXE_RT=off;JAXE_ALIAS_SHARE=1;JAXE_STREAM_KEEP_TOTAL=0'
     $manual = (Get-Launch $hw $Defaults).Env
     if ($manual.JAXE_ALIAS_SHARE -ne 1 -or $manual.JAXE_STREAM_KEEP_TOTAL -ne 0) { throw 'Phone override ignored' }
@@ -322,7 +333,17 @@ $row = $script:fixRows | Where-Object { $_.Fix.K -eq 'radeonLighting' }
 $water = $script:fixRows | Where-Object { $_.Fix.K -eq 'waterTint' }
 Update-FixRows
 if ($row.State.Label.Text -ne 'Not applied' -or $row.Apply.Label.Text -ne 'Apply' -or $row.Reset.Visibility -ne 'Collapsed' -or
-    $water.State.Label.Text -ne 'Auto (on)' -or $water.Reset.Visibility -ne 'Collapsed') { throw 'Wrong default fix states' }
+    $water.State.Label.Text -ne 'Not applied' -or $water.Reset.Visibility -ne 'Collapsed') { throw 'Wrong default fix states' }
+$xt.Text = $s.Extra = 'JAXE_ALIAS_SHARE=0'
+Update-FixRows
+if ($water.State.Label.Text -ne 'Applied' -or (Get-Launch $hw $s).Env.JAXE_ALIAS_SHARE -ne 0) {
+    throw 'Water tint override lost'
+}
+$xt.Text = $s.Extra = ''
+Update-FixRows
+if ($water.State.Label.Text -ne 'Not applied' -or (Get-Launch $hw $s).Env.JAXE_ALIAS_SHARE -ne 1) {
+    throw 'Water tint reset did not restore sharing'
+}
 & {
     $hw = $hw.Clone()
     $s = @{} + $Defaults

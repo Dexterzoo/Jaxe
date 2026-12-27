@@ -3735,6 +3735,22 @@ impl State {
         Quad::Pixels(pixels, fields.iter().any(|&f| f != 0 && f != all))
     }
 
+    // Empty direct draws have no vertex invocations or fragments. Preserve
+    // query accounting, capture boundaries and the diagnostic path.
+    fn empty_draw(&mut self, list: &HostList) -> bool {
+        if cfg!(feature = "diagnostics") || !crate::gpu_cost::empty()
+            || crate::hudless::wanted() || list.queries().open()
+        {
+            return false;
+        }
+        self.reflection = None;
+        if crate::perf_flags::stage_barriers() {
+            list.stages.shader(false);
+        }
+        crate::gpu_cost::DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        true
+    }
+
     /// A draw with the bound pipeline whose quad sample mask enables no pixel
     /// and whose first stage stores nothing: it is not recorded (no pixel of
     /// it exists, and its vertices leave nothing behind).
@@ -4327,11 +4343,18 @@ impl State {
     /// Brings the host list up to date for a draw; false if the draw cannot
     /// run on the host.
     fn prepare(&mut self, list: &HostList, indexed: bool) -> Result<(), Miss> {
-        self.prepare_for(list, indexed, false)
+        self.prepare_for(list, indexed, None).map(|_| ())
     }
 
-    /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
-    fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> Result<(), Miss> {
+    /// Returns whether a mesh barrier was recorded for this specific call.
+    /// The selected quad pipeline may have different replacement shaders.
+    fn prepare_for(
+        &mut self,
+        list: &HostList,
+        indexed: bool,
+        call: Option<crate::barriers::MeshCall>,
+    ) -> Result<bool, Miss> {
+        let mesh = call.is_some();
         if crate::perf_flags::stage_barriers() {
             list.stages.shader(false);
         }
@@ -4370,9 +4393,7 @@ impl State {
             list.local_shadow.drawn(list, self.depth, p);
         }
         // Shared by direct and indirect mesh calls, before their DRED markers.
-        if mesh {
-            crate::barriers::cable_wait(list, p.stages.iter().map(|s| s.shader.hash.as_str()));
-        }
+        let ordered = call.is_some_and(|call| p.mesh_order.record(list, call, &p.name));
         REC_PARTS[2].fetch_add(rec_tsc().wrapping_sub(ti), Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         {
@@ -4381,7 +4402,7 @@ impl State {
             (&self.target_handles, self.depth_handle).hash(&mut key);
             crate::barriers::drawn(list, key.finish());
         }
-        Ok(())
+        Ok(ordered)
     }
 
     /// The vertex buffers the pipeline's input layout reads (`slots`) and,
@@ -5974,6 +5995,13 @@ impl State {
             list.stages.shader(true);
         }
         let prior = self.reflection.take();
+        // Direct grids have exact dimensions. Never infer these from a
+        // GPU-populated indirect argument buffer. Consume reflection state
+        // just like a dispatch, including on an RT-enabled frame.
+        if !cfg!(feature = "diagnostics") && [x, y, z].contains(&0) && crate::gpu_cost::empty() {
+            crate::gpu_cost::GRIDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
         if crate::pipeline::is_skipped(self.pipeline as This) {
             crate::pipeline::chain_drop(self.pipeline as This, "skipped");
             lost_draw(self.pipeline, Miss::Skipped);
@@ -6057,8 +6085,25 @@ impl State {
         #[cfg(feature = "diagnostics")]
         let recorded = self.record_before(list, true, || format!("dispatch {x}x{y}x{z}"));
         let probe = crate::lighting_probe::before(list, p, crate::lighting_probe::trace::Work::Direct([x,y,z]), || self.record_views(p, true));
-        match group_base(p) {
-            Some((param, dword)) if x > crate::indirect::PART => {
+        let base = group_base(p);
+        let packed = base.and_then(|_| {
+            packed_strand_groups(p.stages[0].translated().packed_strands, x)
+        });
+        match (base, packed) {
+            (Some((param, dword)), Some(groups)) => {
+                // A high bit distinguishes packed direct calls from ordinary
+                // indirect group bases. The low bits bound the partial wave.
+                // SAFETY: group_base found the active pipeline's root constant.
+                // Restore the default before any subsequent or indirect dispatch.
+                list.note_gpu_work();
+                unsafe {
+                    list.list.SetComputeRoot32BitConstant(param, x | 0x8000_0000, dword);
+                    list.list.Dispatch(groups, y, z);
+                    list.list.SetComputeRoot32BitConstant(param, 0, dword);
+                }
+                self.sent.forget(true, param);
+            }
+            (Some((param, dword)), None) if x > crate::indirect::PART => {
                 // More than the host runs in one dimension: in parts.
                 // SAFETY: an open list with everything set; the parameter
                 // and dword are the pipeline's.
@@ -7351,6 +7396,9 @@ impl State {
     }
 
     pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32, ret_b_direct: bool) {
+        if x == 0 && self.empty_draw(list) {
+            return;
+        }
         if self.masked_out() {
             return;
         }
@@ -7398,7 +7446,7 @@ impl State {
             }
             return;
         }
-        let ready = self.prepare_for(list, false, true);
+        let ready = self.prepare_for(list, false, Some(crate::barriers::MeshCall::Direct));
         let ran = ready.is_ok()
             && if crate::host::draw_fast() {
                 list.note_gpu_work();
@@ -9456,6 +9504,9 @@ impl State {
         first: u32,
         first_instance: u32,
     ) {
+        if (vertices == 0 || instances == 0) && self.empty_draw(list) {
+            return;
+        }
         if self.masked_out() {
             return;
         }
@@ -9662,6 +9713,9 @@ impl State {
         base: i32,
         first_instance: u32,
     ) {
+        if (indices == 0 || instances == 0) && self.empty_draw(list) {
+            return;
+        }
         if self.masked_out() {
             return;
         }
@@ -9898,7 +9952,7 @@ impl State {
             .filter(|_| exempt.is_none())
             .zip(host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
         use std::borrow::Cow;
-        let (reads_from, at, mesh_guarded) = {
+        let (reads_from, at, mesh_check) = {
             args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
             if let Some((s, at)) = &counter {
                 s.refresh(list, *at, 4, Ask::sized(Who::Indirect, 4));
@@ -9910,8 +9964,8 @@ impl State {
             // write, passed through, or its wait for the writer's value: a
             // barrier at the start of the host list after it, `crate::list`
             // `cut`). Only split dispatches and explicitly guarded mesh
-            // draws use the clamp's scratch buffer and the list's budget.
-            let mut mesh_guarded = false;
+            // draws use scratch. Single-record validation skips the budget.
+            let mut mesh_check = None;
             let bounded = if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset))
                     .map(|(scratch, at)| (Cow::Owned(scratch), at))
@@ -9925,33 +9979,42 @@ impl State {
             {
                 let count_arg = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
                 let src = (&args.buffer, offset);
-                use crate::indirect::MeshWatch;
+                use crate::indirect::{MeshCheck, MeshGuard, MeshWatch};
                 match crate::indirect::bound_mesh(list, src, stride, max, count_arg, watch) {
-                    Some(scratch) => {
-                        mesh_guarded = true;
+                    Some((scratch, at, check)) => {
+                        mesh_check = Some(check);
                         if let Some(probe) = crate::mesh_report::probe(watch) {
                             probe.recorded();
                         }
                         if watch == MeshWatch::Original {
                             static PAIR: std::sync::Once = std::sync::Once::new();
                             PAIR.call_once(|| {
-                                tracing::info!(frame = crate::frame::current(), pair = %p.name, "indirect mesh guard watching pair")
+                                tracing::info!(frame = crate::frame::current(), pair = %p.name, ?check, "indirect mesh guard watching pair")
                             });
                         }
-                        static FIRST: std::sync::Once = std::sync::Once::new();
-                        FIRST.call_once(|| {
+                        static BUDGETED: std::sync::Once = std::sync::Once::new();
+                        static LITE: std::sync::Once = std::sync::Once::new();
+                        let first = match check {
+                            MeshCheck::Dimensions => &LITE,
+                            MeshCheck::Budgeted => &BUDGETED,
+                        };
+                        first.call_once(|| {
                             let mode = crate::indirect::mesh_guard();
-                            let setting = if mode == crate::indirect::MeshGuard::Reported {
-                                "reported"
-                            } else {
-                                "1"
-                            };
+                            let setting = if mode == MeshGuard::All { "1" } else { "reported" };
                             tracing::info!(
-                                ?mode, pair = %p.name,
+                                ?mode, ?check, pair = %p.name,
                                 "indirect mesh guard recorded (JAXE_GUARD_MESH_INDIRECT={setting})"
                             )
                         });
-                        Some((Cow::Owned(scratch.0), scratch.1))
+                        Some((Cow::Owned(scratch), at))
+                    }
+                    None if crate::indirect::mesh_guard() == MeshGuard::ReportedLite => {
+                        static FAILED: std::sync::Once = std::sync::Once::new();
+                        FAILED.call_once(|| tracing::warn!(
+                            stride, max, offset, pair = %p.name,
+                            "mesh validation unavailable, skipping selected draw (reported once)"
+                        ));
+                        return dropped("reported mesh validation unavailable");
                     }
                     None => {
                         if let Some(probe) = crate::mesh_report::probe(watch) {
@@ -9986,20 +10049,24 @@ impl State {
             #[cfg(not(feature = "diagnostics"))]
             let checked = false;
             // (A clamp or a check bound its own compute pipeline and root.)
-            if parts.is_some() || mesh_guarded || checked {
+            if parts.is_some() || mesh_check.is_some() || checked {
                 self.host_pipeline = 0;
                 self.host_depth_bias = None;
                 self.host_roots[1] = 0;
             }
             // Where the record is in what the execution reads: in the
             // scratch buffer, or in the host copy itself.
-            (bounded, at, mesh_guarded)
+            (bounded, at, mesh_check)
         };
         let bounded: &ID3D12Resource = &reads_from;
         let ready = match kind {
-            DRAW | INDEXED => self.prepare(list, kind == INDEXED),
-            MESH => self.prepare_for(list, false, true),
-            DISPATCH if self.bind(list, p, true) => Ok(()),
+            DRAW | INDEXED => self.prepare_for(list, kind == INDEXED, None),
+            MESH => self.prepare_for(
+                list,
+                false,
+                Some(crate::barriers::MeshCall::indirect(stride, max, counter.is_some())),
+            ),
+            DISPATCH if self.bind(list, p, true) => Ok(false),
             DISPATCH => Err(Miss::Bind),
             _ => Err(Miss::Kind),
         };
@@ -10191,6 +10258,7 @@ impl State {
             )
         });
         // A DRED marker for each physical command, including split scratch reads.
+        let mesh_ordered = matches!(ready, Ok(true));
         let note_indirect = |part: Option<u32>, actual_offset: u64| {
             let label = || {
                 use std::fmt::Write;
@@ -10208,8 +10276,11 @@ impl State {
                     args.writes_pending(),
                     base + actual_offset
                 );
-                if mesh_guarded {
-                    let _ = write!(text, " mesh_guard=1 src_offset={offset:#x}");
+                if mesh_ordered {
+                    text.push_str(" mesh_barrier=1");
+                }
+                if let Some(check) = mesh_check {
+                    let _ = write!(text, " mesh_guard=1 src_offset={offset:#x} mesh_check={check:?}");
                 }
                 if let Some((s, addr)) = &counter {
                     let _ = write!(
@@ -10473,6 +10544,27 @@ fn split_report(frames: f64) {
             format!("{tag:08x}")
         },
     );
+}
+
+fn packed_strand_groups(packed: bool, x: u32) -> Option<u32> {
+    (packed && (1..=65_535 * 32).contains(&x)).then(|| x.div_ceil(32))
+}
+
+#[test]
+fn strand_dispatch_preserves_partial_groups_and_oversized_splits() {
+    for (count, expected) in [
+        (0, None),
+        (1, Some(1)),
+        (31, Some(1)),
+        (32, Some(1)),
+        (33, Some(2)),
+        (65_535 * 32, Some(65_535)),
+        (65_535 * 32 + 1, None),
+        (u32::MAX, None),
+    ] {
+        assert_eq!(packed_strand_groups(true, count), expected);
+        assert_eq!(packed_strand_groups(false, count), None);
+    }
 }
 
 /// Where a compute pipeline's program takes the number of its first thread

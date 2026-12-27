@@ -1,8 +1,10 @@
 //! Windows counters and optional hardware readings. Used only on the sampler
 //! thread. A missing driver field or counter leaves just that reading empty.
 
+use std::cell::Cell;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Performance::*;
 use windows_sys::core::w;
 
@@ -25,6 +27,8 @@ pub(super) struct Readings {
     pub vram: Option<[[u64; 4]; 2]>,
     pub disk_read_mbps: Option<f64>,
     pub disk_read_ms: Option<f64>,
+    pub disk_interval: Option<Duration>,
+    pub drives: [DiskReadings; 2],
     pub extra: ExtraReadings,
 }
 
@@ -33,6 +37,8 @@ pub(super) struct Counters {
     performance: PDH_HCOUNTER,
     reads: PDH_HCOUNTER,
     latency: PDH_HCOUNTER,
+    disk_idle: PDH_HCOUNTER,
+    previous: Cell<Option<Instant>>,
     nominal: Option<f64>,
     extra: Option<ExtraCounters>,
 }
@@ -67,6 +73,8 @@ impl Counters {
             )),
             reads: add(w!("\\PhysicalDisk(_Total)\\Disk Read Bytes/sec")),
             latency: add(w!("\\PhysicalDisk(_Total)\\Avg. Disk sec/Read")),
+            disk_idle: add(w!("\\PhysicalDisk(*)\\% Idle Time")),
+            previous: Cell::new(None),
             nominal: nominal_ghz(),
             extra: extra.then(|| ExtraCounters {
                 load: add(w!("\\Processor(_Total)\\% Processor Time")),
@@ -82,15 +90,20 @@ impl Counters {
         };
         // Rate counters require two samples.
         // SAFETY: the query belongs to this thread.
-        unsafe { PdhCollectQueryData(query) };
+        if unsafe { PdhCollectQueryData(query) } == 0 {
+            counters.previous.set(Some(Instant::now()));
+        }
         Some(counters)
     }
 
-    fn collect(&self, out: &mut Readings) {
+    fn collect(&self, out: &mut Readings, show_drives: bool) {
         // SAFETY: all counters belong to this query on the sampler thread.
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
+            self.previous.set(None);
             return;
         }
+        let now = Instant::now();
+        let previous = self.previous.replace(Some(now));
         let value = |counter: PDH_HCOUNTER| {
             const PDH_FMT_NOCAP100: u32 = 0x8000;
             let mut v = PDH_FMT_COUNTERVALUE::default();
@@ -122,19 +135,39 @@ impl Counters {
                 cpu_limit: value(extra.limit),
                 cpu_limit_flags: value(extra.flags).map(|n| n as u32),
                 page_reads: value(extra.page_reads),
-                ..Default::default()
             };
-            if let Some(disks) = super::drives::DISKS.get() {
-                let read = disk_values(extra.disk_reads, disks);
-                let latency = disk_values(extra.disk_latency, disks);
-                let queue = disk_values(extra.disk_queue, disks);
-                for (i, d) in out.extra.drives.iter_mut().enumerate() {
-                    d.mbps = read[i].map(|n| n / 1e6);
-                    d.ms = latency[i]
-                        .filter(|_| read[i].is_some_and(|v| v > 0.0))
-                        .map(|n| n * 1e3);
-                    d.queue = queue[i];
-                }
+        }
+        if self.extra.is_none() && !show_drives {
+            return;
+        }
+        let Some(disks) = super::drives::DISKS.get() else {
+            return;
+        };
+        // The first present can immediately follow priming. Don't turn a
+        // tiny interval (or a failed previous collection) into a load spike.
+        let Some(interval) = previous
+            .map(|t| now - t)
+            .filter(|&d| d >= Duration::from_millis(500))
+        else {
+            return;
+        };
+        out.disk_interval = Some(interval);
+        let idle = disk_values(self.disk_idle, disks);
+        for (drive, idle) in out.drives.iter_mut().zip(idle) {
+            // Overlapping requests can push % Disk Time above 100. The
+            // complement of idle time counts each busy interval only once.
+            drive.busy_pct = idle.map(|n| 100.0 - n.min(100.0));
+        }
+        if let Some(extra) = &self.extra {
+            let read = disk_values(extra.disk_reads, disks);
+            let latency = disk_values(extra.disk_latency, disks);
+            let queue = disk_values(extra.disk_queue, disks);
+            for (i, d) in out.drives.iter_mut().enumerate() {
+                d.mbps = read[i].map(|n| n / 1e6);
+                d.ms = latency[i]
+                    .filter(|_| read[i].is_some_and(|v| v > 0.0))
+                    .map(|n| n * 1e3);
+                d.queue = queue[i];
             }
         }
     }
@@ -156,11 +189,11 @@ pub(super) struct ExtraReadings {
     pub cpu_limit: Option<f64>,
     pub cpu_limit_flags: Option<u32>,
     pub page_reads: Option<f64>,
-    pub drives: [DiskReadings; 2],
 }
 
 #[derive(Default, Debug, Clone, Copy)]
 pub(super) struct DiskReadings {
+    pub busy_pct: Option<f64>,
     pub mbps: Option<f64>,
     pub ms: Option<f64>,
     pub queue: Option<f64>,
@@ -271,7 +304,7 @@ pub(super) fn sample(counters: Option<&Counters>, mask: u32) -> Readings {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut out = Readings::default();
     if let Some(c) = counters {
-        c.collect(&mut out);
+        c.collect(&mut out, mask & super::perf::DRIVES != 0);
     }
     if mask & (RAM | SYSTEM) != 0 {
         let mut m = MEMORYSTATUSEX {
@@ -438,10 +471,12 @@ mod tests {
         let c = Counters::open_with(true).unwrap();
         std::thread::sleep(std::time::Duration::from_secs(1));
         let reading = sample(Some(&c), super::super::perf::ALL_ITEMS);
-        eprintln!("{:?}", reading.extra);
-        assert!(reading.extra.drives[0].mbps.is_some());
-        assert!(reading.extra.drives[0].queue.is_some());
-        assert!(reading.extra.drives[1].mbps.is_none());
+        eprintln!("{:?}", reading.drives);
+        assert!(reading.drives[0].mbps.is_some());
+        assert!(reading.drives[0].queue.is_some());
+        assert!((0.0..=100.0).contains(&reading.drives[0].busy_pct.unwrap()));
+        assert!(reading.drives[1].mbps.is_none());
+        assert!(reading.drives[1].busy_pct.is_none());
         assert!(reading.extra.page_reads.is_some());
         assert!(Counters::open_with(false).unwrap().extra.is_none());
     }
@@ -449,6 +484,7 @@ mod tests {
     #[test]
     fn unavailable_counters_are_optional() {
         let reading = sample(None, 0);
+        assert!(reading.drives.iter().all(|d| d.busy_pct.is_none()));
         assert!(reading.cpu_ghz.is_none() && reading.cpu_temp.is_none());
         assert!(reading.gpu.ghz.is_none() && reading.disk_read_mbps.is_none());
     }

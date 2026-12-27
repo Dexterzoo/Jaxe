@@ -56,12 +56,60 @@ pub fn storage(elapsed: Duration, bytes: u32) {
     STORAGE_BYTES.fetch_add(u64::from(bytes), Relaxed);
 }
 
+// Durations from multiple threads cannot be added. Intersect completed
+// foreground spans with this presentation interval and take their union.
+// If the recorder is busy or saturated the residual stays conservative.
+use std::time::Instant;
+static SPANS: std::sync::Mutex<Vec<(Instant, Instant)>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn span(start: Instant, end: Instant) {
+    if matches!(MODE.get(), Some(Mode::All | Mode::Auto))
+        && end.saturating_duration_since(start).as_micros() >= 50
+        && let Ok(mut spans) = SPANS.try_lock()
+        && spans.len() < 512
+    {
+        spans.push((start, end));
+    }
+}
+
+fn coverage(spans: &mut Vec<(Instant, Instant)>, begin: Instant, end: Instant) -> u64 {
+    spans.sort_unstable_by_key(|s| s.0);
+    let mut through = begin;
+    let mut total = Duration::ZERO;
+    for &(a, b) in spans.iter() {
+        let until = b.min(end);
+        total += until.saturating_duration_since(through.max(a));
+        through = through.max(until);
+    }
+    spans.retain(|s| s.1 > end);
+    total.as_micros() as u64
+}
+
+#[test]
+fn overlapping_and_cross_frame_work_is_counted_once() {
+    let now = Instant::now();
+    let t = |us| now + Duration::from_micros(us);
+    let mut spans = vec![
+        (t(90), t(120)),
+        (t(20), t(70)),
+        (now, t(40)),
+        (t(30), t(35)),
+    ];
+    assert_eq!(coverage(&mut spans, t(10), t(100)), 70);
+    assert_eq!(coverage(&mut spans, t(100), t(200)), 20);
+    assert!(spans.is_empty());
+}
+
 pub(crate) fn residency(elapsed: Duration) {
+    let end = Instant::now();
+    span(end - elapsed, end);
     RESIDENCY_US.fetch_add(elapsed.as_micros() as u64, Relaxed);
 }
 
 pub(crate) fn present(elapsed: Duration, result: i32) {
     if matches!(MODE.get(), Some(Mode::All | Mode::Auto)) {
+        let end = Instant::now();
+        span(end - elapsed, end);
         PRESENT_US.fetch_add(elapsed.as_micros() as u64, Relaxed);
         PRESENT_CALLS.fetch_add(1, Relaxed);
         if result != 0 {
@@ -96,6 +144,7 @@ struct Sample {
     frame: u64,
     mark: u32,
     interval: u32,
+    covered: u64,
     preparing: u64,
     gpu: u64,
     gpu_busy_est_us: Option<u64>,
@@ -146,6 +195,8 @@ impl Sample {
                 interval_us = self.interval,
                 signal = %signal,
                 strongest_us,
+                accounted_us = self.covered,
+                unexplained_us = u64::from(self.interval).saturating_sub(self.covered),
                 phase,
                 phase_us = self.stages[slowest],
                 submission_lock_us = self.stages[0],
@@ -221,6 +272,7 @@ struct Window {
     recent: VecDeque<Sample>,
     mark: u32,
     cooldown_us: u32,
+    slow_us: u32,
     remaining: u8,
 }
 
@@ -230,6 +282,7 @@ impl Window {
             recent: VecDeque::with_capacity(BEFORE),
             mark,
             cooldown_us: 0,
+            slow_us: 0,
             remaining: 0,
         }
     }
@@ -239,11 +292,26 @@ impl Window {
         let marked = self.mark != sample.mark;
         self.mark = sample.mark;
         let non_ok = sample.delta[4];
-        if marked
+        let event = marked
             || (self.cooldown_us == 0
-                && (sample.spike || sample.interval >= 100_000 || non_ok != 0))
-        {
-            self.cooldown_us = 5_000_000;
+                && (sample.spike || sample.interval >= 100_000 || non_ok != 0));
+
+        // One sample window per trace for consistently low FPS without a
+        // hitch. Do not spend the real hitch budget on this extra capture.
+        const CAPTURED: u32 = 1_000_000;
+        let mut slow = false;
+        if self.slow_us < CAPTURED {
+            if self.cooldown_us == 0 && !event && (50_000..100_000).contains(&sample.interval) {
+                self.slow_us += sample.interval;
+                slow = self.slow_us >= CAPTURED;
+            } else {
+                self.slow_us = 0;
+            }
+        }
+        if event || slow {
+            if event {
+                self.cooldown_us = 5_000_000;
+            }
             self.remaining = 3;
             for prior in self.recent.drain(..) {
                 emit(prior);
@@ -351,6 +419,7 @@ impl Trace {
     pub(crate) fn record(
         &mut self,
         interval: u32,
+        end: Instant,
         preparing: u64,
         gpu: u64,
         pipeline: u64,
@@ -362,7 +431,13 @@ impl Trace {
         let stages = crate::submitzones::totals();
         let elapsed = std::array::from_fn(|i| stages[i].saturating_sub(self.stages[i]));
         self.stages = stages;
+        let begin = end - Duration::from_micros(interval.into());
+        // Never delay the presenting thread behind another producer.
+        let covered = SPANS
+            .try_lock()
+            .map_or(0, |mut spans| coverage(&mut spans, begin, end));
         let sample = Sample {
+            covered,
             stages: elapsed,
             spike,
             frame: crate::frame::current(),
@@ -445,6 +520,24 @@ mod tests {
     }
 
     #[test]
+    fn steady_low_fps_captures_once_without_masking_a_real_hitch() {
+        let mut window = Window::new(0);
+        let mut frames = Vec::new();
+        for frame in 1..=201 {
+            let interval = match frame {
+                1..=30 => 33_333,
+                31..=42 => 66_667,
+                43 => 16_666,
+                201 => 100_000,
+                _ => 66_667,
+            };
+            window.record(Sample { frame, interval, ..Sample::default() }, |s| frames.push(s.frame));
+        }
+        // Fifteen consecutive intervals at 15 FPS, eight prior and three following.
+        assert_eq!(frames, (50..=61).chain(193..=201).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn sustained_hitches_are_rate_limited_and_rearm_after_five_seconds() {
         let mut window = Window::new(0);
         let mut frames = Vec::new();
@@ -481,15 +574,15 @@ mod tests {
         assert_eq!(trace.busy(100, None), None);
         assert_eq!(trace.busy(100, Some(40)), None);
         trace.baseline(900);
-        trace.record(16_000, 1_000, 800, 4_000, false);
-        trace.record(80_000, 1_500, 300, 8_000, false);
+        trace.record(16_000, Instant::now(), 1_000, 800, 4_000, false);
+        trace.record(80_000, Instant::now(), 1_500, 300, 8_000, false);
         trace.reset_preparing(1_570);
         let first = rx.try_recv().unwrap();
         assert_eq!(
             (first.preparing, first.gpu, first.pipeline),
             (100, 800, 4_000)
         );
-        trace.record(17_000, 120, 450, 700, false);
+        trace.record(17_000, Instant::now(), 120, 450, 700, false);
         let last = rx.try_recv().unwrap();
         assert_eq!(
             (last.interval, last.preparing, last.skipped),

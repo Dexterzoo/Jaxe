@@ -3348,6 +3348,12 @@ thread_local! {
     static FORCED_WAVE32: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Compute replacements require both explicit wave widths and native RDNA.
+pub fn shader_work_adapter() -> bool {
+    host_is_amd_vendor() && HOST_RDNA.load(std::sync::atomic::Ordering::Relaxed)
+        && host_runs_wave64() && !host_uses_wave32() && !super::emulate_mesh()
+}
+
 /// Whether the host runs waves of 64 lanes as its widest, and so (AMD RDNA) waves of 32
 /// too: a program may then also be translated with the forms for 32 lanes
 /// ([`with_forced_wave32`]).
@@ -6890,6 +6896,23 @@ impl<'a> Lower<'a> {
     /// the structurisation has it once that table is full.
     fn boolean(&mut self, b: Bool, at: usize) -> Result<V, Why> {
         let st = self.x.st;
+        if super::shader_work() {
+            if let Some(&v) = self.bools.get(&(at, false, b)) {
+                return Ok(v);
+            }
+            if let Some([test, yes, no]) = st.bools.compact_gate(b) {
+                let a = self.boolean(test, at)?;
+                let y = self.boolean(yes, at)?;
+                let n = self.boolean(no, at)?;
+                let v = match (yes, no) {
+                    (_, Bool::FALSE) => self.s.m.bin(at, Bin::And, a, y),
+                    (Bool::TRUE, _) => self.s.m.bin(at, Bin::Or, a, n),
+                    _ => self.s.m.select(at, a, y, n),
+                };
+                self.bools.insert((at, false, b), v);
+                return Ok(v);
+            }
+        }
         match self.reordered.import(&st.bools, b) {
             Some(r) => self.lowered(r, true, at),
             None => self.lowered(b, false, at),

@@ -494,6 +494,7 @@ function Get-Hardware {
 }
 
 $Defaults = [ordered]@{
+    KeroseneChannel = 'Jaxe managed'
     ShaderOptimizer = 'Auto'
     FlickerProtection = 'Auto'; FlickerSaved = ''
     CameraFov = 'Default'
@@ -584,6 +585,7 @@ function Load-Settings {
         if ($s.ProfileRules -ne 'Updated') { $s.ProfileRules = 'Classic' }
     }
     if ($s.Contains('Language')) { $s['Language'] = ([string]$s['Language'] -replace '\s*\([^)]+\)$', '') }
+    if ($s.KeroseneChannel -ne 'Latest upstream') { $s.KeroseneChannel = 'Jaxe managed' }
     if ($s.FlickerProtection -notin 'Auto','Off','Aggressive') { $s.FlickerProtection = 'Auto' }
     # Read profiles saved by the single-selector preview too. Keep the two
     # established keys on disk so Auto can retain its numeric height limit.
@@ -1591,6 +1593,38 @@ function Set-ReflectionSettings($game, $s, $low) {
     }
 }
 
+function Set-LearnedFsrScale($e, $s, $hw, $res, $uq, $rate, $oldEngine, $Root) {
+    $adaptive = if ($e.Contains('JAXE_ADAPTIVE_FSR')) { $e.JAXE_ADAPTIVE_FSR } else { $env:JAXE_ADAPTIVE_FSR }
+    if (($null -eq $adaptive -or "$adaptive".Trim() -in '1','true','on','yes') -and !$s.Contains('_Bench') -and !$oldEngine -and
+        $e.JAXE_UPSCALER -eq 'fsr' -and $e.JAXE_DRIVE_BENCH -ne '1' -and
+        !$e.Contains('JAXE_UPSCALER_SCALE') -and !$env:JAXE_UPSCALER_SCALE) {
+        # A capped game cannot reach a higher target by reducing render size.
+        $cap = if ($e.Contains('JAXE_FRAME_RATE')) { $e.JAXE_FRAME_RATE }
+            elseif ($env:JAXE_FRAME_RATE) { $env:JAXE_FRAME_RATE }
+            elseif ($rate -eq '30 game, 60 shown') { '30' } else { $rate }
+        $target = if ($e.Contains('JAXE_FSR_TARGET_FPS')) { $e.JAXE_FSR_TARGET_FPS } else { $env:JAXE_FSR_TARGET_FPS }
+        if ($null -eq $target -and "$cap" -match '^[0-9]{2}$' -and [int]$cap -ge 24 -and [int]$cap -lt 60) {
+            $target = $e.JAXE_FSR_TARGET_FPS = "$cap"
+        }
+        $profile = @($hw.Gpu,$hw.DriverVersion,$s.Profile,$s.Console,$res,$uq,$rate,$s.FsrVersion,$target) -join '|'
+        $e.JAXE_FSR_LEARN_PROFILE = $profile
+        $advice = Join-Path $Root 'fsr-recommendation.txt'
+        if ([IO.File]::Exists($advice)) {
+            try {
+                $lines = [IO.File]::ReadAllLines($advice)
+                if ($lines.Count -eq 2 -and $lines[1] -ceq $profile -and
+                    $lines[0] -match '^Recommended FSR scale (0[.][0-9]{2}|1[.]00) \(current (0[.][0-9]{2}|1[.]00), target [0-9.]+ FPS\)$') {
+                    $next = [double]::Parse($Matches[1], [cultureinfo]::InvariantCulture)
+                    $base = [double]::Parse($Matches[2], [cultureinfo]::InvariantCulture)
+                    if ($next -ge 0.33 -and [math]::Abs($next - $base) -le 0.051) {
+                        $e.JAXE_UPSCALER_SCALE = $next.ToString('0.00',[cultureinfo]::InvariantCulture)
+                    }
+                }
+            } catch { Write-Verbose "Ignoring unreadable FSR advice" }
+        }
+    }
+}
+
 # $Menus says which mod menus Play has put in place. Without it (previews) the selected ones are expected to work.
 function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $s = Resolve-AmdNrQuick $s $hw
@@ -1844,10 +1878,12 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         $e.JAXE_RX6000_GLASS_OPT = 'both'
     }
 
+    # Classic can describe a different card. Use the probed adapter for the
+    # profile, then let the engine check the selected device for barriers.
+    $meshProfile = $s.MeshGuard -eq 'Profile' -and !$oldEngine -and $rxAdapter.IsAMD -and
+        $rxAdapter.Gpu -match '\bRX\s*7900\s*XTX?\s*$'
     if ($s.MeshGuard -eq 'Profile') {
-        # Limit the default to the two affected models on the current engine.
-        $e.JAXE_GUARD_MESH_INDIRECT = if (!$oldEngine -and $hw.IsAMD -and
-            $hw.Gpu -match '\bRX\s*7900\s*XTX?\b') { 'reported' } else { 0 }
+        $e.JAXE_GUARD_MESH_INDIRECT = if ($meshProfile) { 'reported' } else { 0 }
     } elseif ($s.MeshGuard -eq 'On' -or ($s.MeshGuard -eq 'Auto' -and (Test-MeshGuardGpu $hw))) {
         $e.JAXE_GUARD_MESH_INDIRECT = 1
     } elseif ($s.MeshGuard -eq 'Off') {
@@ -1902,9 +1938,13 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     if ($rdna) {
         foreach ($k in 'SMART_TRIM', 'COMPACT_HEAPS', 'VIEW_RESIDENCY', 'OBJECT_DIRECT', 'FAST_COMPUTE_SHADERS', 'COPY_ON_GRAPHICS') { $e["JAXE_$k"] = 1 }
     }
-    # Sharing can tint water and grass. Keep the 16 GB rule independent of the lighting selection.
-    if ($hw.VramGB -ge 16) { $e.JAXE_ALIAS_SHARE = 0 }
-    elseif ($rdna) { $e.JAXE_ALIAS_SHARE = 1 }
+    # New engine shares the pool at every capacity. Advanced switches and
+    # the water-tint workaround can still turn sharing off.
+    if (!$oldEngine) {
+        $e.JAXE_ALIAS_SHARE = if ($env:JAXE_ALIAS_SHARE -eq '0') { 0 } else { 1 }
+    } elseif ($hw.VramGB -ge 16) {
+        $e.JAXE_ALIAS_SHARE = 0
+    }
     # Allow native compute submissions, including lighting. Preserve the
     # ordered mode when a guard explicitly depends on it.
     if ($rdna) { $e.JAXE_ASYNC_COMPUTE = 1 }
@@ -2167,6 +2207,13 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         $extra.Remove('JAXE_POLARIS_AUTO')
     }
     foreach ($k in $extra.Keys) { $e[$k] = $extra[$k] }
+    # Keep manual guard modes, diagnostic launches and individual opt-outs.
+    if ($meshProfile -and $e.JAXE_GUARD_MESH_INDIRECT -ceq 'reported') {
+        if (!$e.Contains('JAXE_MESH_GUARD_LITE')) { $e.JAXE_MESH_GUARD_LITE = '1' }
+        if (!$e.Contains('JAXE_MESH_BARRIER')) { $e.JAXE_MESH_BARRIER = 'reported' }
+        if (!$e.Contains('JAXE_CABLE_BARRIER')) { $e.JAXE_CABLE_BARRIER = 'full8' }
+    }
+    Set-LearnedFsrScale $e $s $hw $res $uq $rate $oldEngine $Root
     if ($e.JAXE_IRRADIANCE_GUARD -eq '1') { $e.JAXE_ASYNC_COMPUTE = 0 }
     # Larger RDNA systems otherwise default to a recording mode that does
     # not submit the title's compute lists. Leave manual worker policy intact.
@@ -2189,8 +2236,8 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $cmd = @('--console', $(if ($pro) { 'ps5-pro' } elseif ($console -eq 'Series S') { 'series-s' } else { 'series-x' }))
     # Explicit sizes override automatic pool management.
     $budget = 0
-    # Darner 533e1cb7. RT-off sessions can spare separate render targets.
-    if ($hw.IsAMD -and !$extra.Contains('JAXE_ALIAS_SHARE') -and !$env:JAXE_ALIAS_SHARE -and
+    # Preserve the legacy engine's RT-off profile.
+    if ($oldEngine -and $hw.IsAMD -and !$extra.Contains('JAXE_ALIAS_SHARE') -and !$env:JAXE_ALIAS_SHARE -and
         ($e.JAXE_RT -eq 'off' -or (!$e.JAXE_RT -and $env:JAXE_RT -eq 'off'))) {
         $e.JAXE_ALIAS_SHARE = 0
     }
@@ -2738,7 +2785,7 @@ function Invoke-Background([scriptblock]$work, [object[]]$workArgs, [int]$limitS
 # What the background runspace does for a pinned download: the zip at $Url, checked against $Sha, unpacked into $Tmp\x.
 # The unpacked folder, or $null.
 $PinnedFetch = {
-    param($Url, $Sha, $Tmp)
+    param($Url, $Sha, $Tmp, $Timeout = 110)
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     try {
@@ -2747,7 +2794,7 @@ $PinnedFetch = {
         $zip = Join-Path $Tmp 'p.zip'
         $h = @{ 'User-Agent' = 'jaxe-launcher' }
         if ($Url -match '/releases/assets/\d+$') { $h['Accept'] = 'application/octet-stream' }  # a release asset by its id
-        Invoke-WebRequest $Url -OutFile $zip -UseBasicParsing -Headers $h -TimeoutSec 110
+        Invoke-WebRequest $Url -OutFile $zip -UseBasicParsing -Headers $h -TimeoutSec $Timeout
         if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $Sha) { return $null }
         Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, (Join-Path $Tmp 'x'))
         Join-Path $Tmp 'x'
@@ -3290,14 +3337,11 @@ function Remove-OldSixm {
 }
 try { Remove-OldSixm } catch { }
 
-# Kerosene (MIT; github.com/ACDevkit/Kerosene): a second mod menu (F12), Off by default. Its host ViceHook.dll and data come
-# from the pinned release (hash checked) into kerosene\; the menu itself is our rebuild (kerosene-patched\, the source
-# change in kerosene-patched\kerosene.patch): F12 opens it, no pad combo opens it (the pad still navigates it), and its
-# quick actions (clean mode, ghost, no-clip, first person) have no key unless the player picks one in its settings.
-# On: ViceHook.dll, Kerosene.asi and Kerosene\ go in mods\ (the mods loader loads ViceHook, ViceHook its .asi).
-$KeroseneTag = 'v0.13.5-alpha'
-$KeroseneUrl = 'https://api.github.com/repos/ACDevkit/Kerosene/releases/assets/900904023'  # v0.13.5-alpha's build for this host
-$KeroseneSha = '4B45EC4AFCD5E666E7FAFE6F1897EC344801C5C8EBD1540F3AF5F7274AA3D30E'
+# ACDevkit/Kerosene (MIT). Only the managed channel uses our matching F12 build.
+# Keep the caches separate even when both channels currently have the same tag.
+$KeroseneTag = 'v0.15.0-alpha'
+$KeroseneUrl = 'https://api.github.com/repos/ACDevkit/Kerosene/releases/assets/939492447'
+$KeroseneSha = '480609EB6048BFA68319C38ED4B0310E8FF0346D68AE27D82520BC67FB3F90BC'
 $KeroseneDir = Join-Path $Root 'kerosene'
 # Publish the host and its companion together. Stage both copies before touching either live file.
 function Install-PackageFiles([string]$destination, [string[]]$sources) {
@@ -3336,53 +3380,87 @@ function Test-KeroseneTree($dir) {
     [IO.File]::Exists("$dir\mods\ViceHook.dll") -and [IO.File]::Exists("$dir\mods\Kerosene.asi") -and
         [IO.Directory]::Exists("$dir\mods\Kerosene")
 }
-function Get-Kerosene([bool]$fresh = $false) {
-    $old = "$KeroseneDir.old"
-    if (![IO.Directory]::Exists($KeroseneDir) -and (Test-KeroseneTree $old)) {
-        try { [IO.Directory]::Move($old, $KeroseneDir) } catch { return $false }
-    }
-    $have = Test-KeroseneTree $KeroseneDir
-    $current = $have -and "$(Get-Content -LiteralPath (Join-Path $KeroseneDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim() -eq $KeroseneTag
-    if ($current -and -not $fresh) { return $true }
-    $tmp = Join-Path $env:TEMP "jaxe-kerosene-$(Get-Random)"
-    $new = "$KeroseneDir.new-$([guid]::NewGuid())"
+function Get-KeroseneVersion($path) {
     try {
-        $x = Invoke-Background $PinnedFetch @($KeroseneUrl, $KeroseneSha, $tmp) 120
+        $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($path).ProductVersion
+        if ($v -match '^\d+\.\d+\.\d+(-[a-z0-9.]+)?$') { return "v$v" }
+    } catch { }
+}
+function Get-KeroseneRelease {
+    $rel = Invoke-Background {
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-RestMethod 'https://api.github.com/repos/ACDevkit/Kerosene/releases/latest' -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 15
+    } @() 20
+    # Other variants have a different host. Only use GitHub's ID and SHA-256 for this exact archive.
+    if (!$rel -or $rel.tag_name -notmatch '^v(\d+\.\d+\.\d+(-[a-z0-9.]+)?)$') { return }
+    $name = "Kerosene-$($Matches[1])-larp.zip"
+    $files = @($rel.assets | Where-Object { $_.name -ceq $name })
+    if ($files.Count -ne 1 -or $files[0].id -notmatch '^\d+$' -or $files[0].digest -notmatch '^sha256:([a-f0-9]{64})$') { return }
+    @{ Tag = $rel.tag_name; Sha = $Matches[1]; Url = "https://api.github.com/repos/ACDevkit/Kerosene/releases/assets/$($files[0].id)" }
+}
+function Get-Kerosene([bool]$fresh = $false, [bool]$upstream = ($s.KeroseneChannel -eq 'Latest upstream'), $release = $null) {
+    $dir = if ($upstream) { "$KeroseneDir.upstream" } else { $KeroseneDir }
+    $old = "$dir.old"
+    if (![IO.Directory]::Exists($dir) -and (Test-KeroseneTree $old)) {
+        try { [IO.Directory]::Move($old, $dir) } catch { return $false }
+    }
+    $have = Test-KeroseneTree $dir
+    $installed = "$(Get-Content -LiteralPath "$dir\version.txt" -Raw -ErrorAction SilentlyContinue)".Trim()
+    $tag, $url, $sha = $KeroseneTag, $KeroseneUrl, $KeroseneSha
+    if ($upstream) {
+        if (!$fresh) {
+            $checked = [IO.File]::GetLastWriteTimeUtc("$dir\checked.txt")
+            if ($have -and $checked -gt [datetime]::UtcNow.AddHours(-6)) { return $true }
+            $release = Get-KeroseneRelease
+            if ($have) { try { [IO.File]::WriteAllText("$dir\checked.txt", $installed) } catch { } }
+        }
+        if (!$release) { return (!$fresh -and $have) }
+        $tag, $url, $sha = $release.Tag, $release.Url, $release.Sha
+    }
+    if (!$fresh -and $have -and $installed -eq $tag) { return $true }
+    $tmp = Join-Path $env:TEMP "jaxe-kerosene-$(Get-Random)"
+    $new = "$dir.new-$([guid]::NewGuid())"
+    try {
+        $x = Invoke-Background $PinnedFetch @($url, $sha, $tmp, 300) 310
         # Play may use a complete older copy offline. Tools must report a failed refresh.
-        if (!$x -or !(Test-KeroseneTree $x)) { return (!$fresh -and $have) }
+        if (!$x -or !(Test-KeroseneTree $x) -or (Get-KeroseneVersion "$x\mods\Kerosene.asi") -ne $tag) { return (!$fresh -and $have) }
         [void][IO.Directory]::CreateDirectory($new)
         Copy-Item -LiteralPath (Join-Path $x 'mods') $new -Recurse -Force -ErrorAction Stop
-        Set-Content -LiteralPath (Join-Path $new 'version.txt') $KeroseneTag -ErrorAction Stop
+        Set-Content -LiteralPath (Join-Path $new 'version.txt') $tag -ErrorAction Stop
+        if ($upstream) { [IO.File]::WriteAllText("$new\checked.txt", $tag) }
         if (!(Test-KeroseneTree $new)) { return (!$fresh -and $have) }
-        $had = [IO.Directory]::Exists($KeroseneDir)
+        $had = [IO.Directory]::Exists($dir)
         if ($had) {
             if ([IO.Directory]::Exists($old)) { $old = "$new.previous" }
-            [IO.Directory]::Move($KeroseneDir, $old)
+            [IO.Directory]::Move($dir, $old)
         }
-        try { [IO.Directory]::Move($new, $KeroseneDir) }
+        try { [IO.Directory]::Move($new, $dir) }
         catch {
-            if ($had -and ![IO.Directory]::Exists($KeroseneDir)) { [IO.Directory]::Move($old, $KeroseneDir) }
+            if ($had -and ![IO.Directory]::Exists($dir)) { [IO.Directory]::Move($old, $dir) }
             throw
         }
         if ($had) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
         $true
-    } catch { !$fresh -and (Test-KeroseneTree $KeroseneDir) }
+    } catch { !$fresh -and (Test-KeroseneTree $dir) }
     finally {
         foreach ($d in $tmp, $new) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue } }
     }
 }
-function Set-Kerosene($on) {
+function Set-Kerosene($on, [bool]$upstream = ($s.KeroseneChannel -eq 'Latest upstream'), [switch]$Prepared) {
     $mods = Join-Path $Root 'mods'
     if ($on) {
-        if (!(Get-Kerosene)) { return $false }
+        if (!$Prepared -and !(Get-Kerosene -upstream $upstream)) { return $false }
+        $dir = if ($upstream) { "$KeroseneDir.upstream" } else { $KeroseneDir }
+        $menu = "$dir\mods\Kerosene.asi"
         $patched = Join-Path $Root 'kerosene-patched\Kerosene.asi'
-        # Launcher-only updates may lack the rebuilt menu. Keep the upstream host and menu paired.
-        if (![IO.File]::Exists($patched)) { $patched = Join-Path $KeroseneDir 'mods\Kerosene.asi' }
+        # Launcher-only updates can leave an older patch or an older offline cache.
+        if (!$upstream -and (Get-KeroseneVersion $patched) -eq $KeroseneTag -and
+            (Get-KeroseneVersion $menu) -eq $KeroseneTag) { $menu = $patched }
         try {
             [void][IO.Directory]::CreateDirectory($mods)
-            & robocopy (Join-Path $KeroseneDir 'mods\Kerosene') (Join-Path $mods 'Kerosene') /E /XF settings.ini /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+            & robocopy (Join-Path $dir 'mods\Kerosene') (Join-Path $mods 'Kerosene') /E /XF settings.ini /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
             if ($LASTEXITCODE -ge 8) { return $false }
-            Install-PackageFiles $mods @("$KeroseneDir\mods\ViceHook.dll", $patched)
+            Install-PackageFiles $mods @("$dir\mods\ViceHook.dll", $menu)
             return $true
         } catch { return $false }
     }
@@ -3390,26 +3468,51 @@ function Set-Kerosene($on) {
     foreach ($f in 'ViceHook.dll', 'Kerosene.asi') { Remove-Item -LiteralPath (Join-Path $mods $f) -Force -ErrorAction SilentlyContinue }
     $false
 }
-function Update-Kerosene {
-    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update Kerosene.' 'OK' 'Warning' | Out-Null; return }
-    if (!(Get-Kerosene $true)) {
-        Show-Msg ((TL 'pkg.menuFailed' 'Could not download or install Kerosene {0}. Check your connection and folder permissions, then retry Update Kerosene.') -f $KeroseneTag) 'OK' 'Warning' | Out-Null
+function Update-Kerosene([switch]$Rollback) {
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) {
+        Show-Msg (TL 'pkg.menuBusy' 'Close the game first, then update Kerosene.') 'OK' 'Warning' | Out-Null
         return
     }
-    if ($s.Kerosene -eq 'On' -and !(Set-Kerosene $true)) {
+    $upstream = !$Rollback -and $s.KeroseneChannel -eq 'Latest upstream'
+    $release = if (!$Rollback) { Get-KeroseneRelease }
+    if ($script:closing) { return }
+    $available = if ($release) { $release.Tag } else { TL 'pkg.unknown' 'Unavailable' }
+    $installed = Get-KeroseneVersion "$Root\mods\Kerosene.asi"
+    if (!$installed) {
+        $dir = if ($upstream) { "$KeroseneDir.upstream" } else { $KeroseneDir }
+        if (Test-KeroseneTree $dir) { $installed = Get-KeroseneVersion "$dir\mods\Kerosene.asi" }
+    }
+    if (!$installed) { $installed = TL 'pkg.inactive' 'Inactive or unknown' }
+    $tag = if ($upstream) { $available } else { $KeroseneTag }
+    if ($Rollback) {
+        $prompt = (TL 'pkg.menuRestore' 'Switch to Jaxe managed Kerosene {0} and stop automatic upstream updates?') -f $tag
+    } else {
+        $prompt = (TL 'pkg.menuVersions' "Kerosene installed: {0}`nJaxe managed: {1}`nLatest upstream: {2}") -f $installed, $KeroseneTag, $available
+        if ($upstream -and !$release) {
+            Show-Msg ($prompt + "`n`n" + (TL 'pkg.menuUnavailable' 'Could not verify an upstream package. Try again later or restore Jaxe managed.')) 'OK' 'Warning' | Out-Null
+            return
+        }
+        $prompt += "`n`n" + ((TL 'pkg.menuForce' 'Download and reinstall {0} ({1}) now?') -f $tag, (TL "opt.$($s.KeroseneChannel)" $s.KeroseneChannel))
+    }
+    if ((Show-Msg $prompt 'YesNo' 'Question') -ne 'Yes') { return }
+    if (!(Get-Kerosene (!$Rollback) $upstream $release) -or
+        ($Rollback -and (Get-KeroseneVersion "$KeroseneDir\mods\Kerosene.asi") -ne $KeroseneTag)) {
+        Show-Msg ((TL 'pkg.menuFailed' 'Could not download or install Kerosene {0}. Check your connection and folder permissions, then retry Update Kerosene.') -f $tag) 'OK' 'Warning' | Out-Null
+        return
+    }
+    $activate = $s.Kerosene -eq 'On' -and $s.Mods -ne 'Off' -and
+        ($s.Multiplayer -ne 'On' -or [IO.File]::Exists("$Root\vise-patched\vise_core.dll"))
+    if ($script:closing) { return }
+    if ($activate -and !(Set-Kerosene $true $upstream -Prepared)) {
         Show-Msg (TL 'pkg.menuLocked' 'Kerosene downloaded but could not be activated. Close programs using the mods folder and retry Update Kerosene.') 'OK' 'Warning' | Out-Null
         return
     }
-    $newer = ''
-    try {
-        $rel = Invoke-Background {
-            $ProgressPreference = 'SilentlyContinue'
-            Invoke-RestMethod 'https://api.github.com/repos/ACDevkit/Kerosene/releases/latest' -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 20
-        } @() 25
-        if ($script:closing) { return }
-        if ($rel.tag_name -and $rel.tag_name -ne $KeroseneTag) { $newer = " Kerosene $($rel.tag_name) is out upstream: it comes with a jaxe update (rebuilt without the pad combo and quick keys)." }
-    } catch {}
-    Show-Msg (((TL 'pkg.menuReady' 'Kerosene {0} is installed and checked.') -f $KeroseneTag) + $newer) | Out-Null
+    if ($Rollback) {
+        $s.KeroseneChannel = 'Jaxe managed'
+        Set-Val 'KeroseneChannel'
+        Save-Settings $s
+    }
+    Show-Msg ((TL 'pkg.menuReady' 'Kerosene {0} is installed and checked.') -f $tag) | Out-Null
 }
 
 . "$PSScriptRoot\launcher\mod-catalog.ps1"
@@ -3686,7 +3789,7 @@ function Set-OptiScaler($opti) {
 # - AMDNR-Launcher-0.3.5.144.exe (76 MB): optional official AMDNR Launcher (local NR model extractor, Anywhere & Desktop NR)
 # VGLALALA/vodka-rdna v1.4.2 ABI 2, kept separate from the AMD-NR proxy and shaders.
 $NativeNrVer = '1.4.2'
-$NativeNrUrl = 'https://github.com/VGLALALA/vodka-rdna/releases/download/v1.4.2/vodka-nr-win64.zip'
+$NativeNrUrl = 'https://git.gtahub.st/github/VGLALALA--vodka-rdna/releases/download/v1.4.2/vodka-nr-win64.zip'
 $NativeNrSha = '80D6C7E83BE50C2E1344A1A900407667E34902FA1B38AF4E2B0B23E7FE3428A8'
 $NativeNrDllSha = '1E33EE940B99813D2D5749AF0D3095300B45666B810E378F3F5F5AB2C4378C94'
 $NativeNrExtractorSha = '63B978B7B5776E930FF71FED3262E56B314A42A6EF4EEBAB5D07ED8509142F6F'
@@ -4661,6 +4764,7 @@ function Install-Radio($RadioUrl, $RadioSha, $Bin) {
 # no mod menus or multiplayer. Every Detail pick stays the profile's.
 # It only overrides this launch: jaxe.ini keeps the player's own settings.
 $BenchPreset = [ordered]@{
+    Intro = 'Skip'
     Profile = 'High end'; Console = 'Series X'; Resolution = '1080p'; Upscaler = 'FSR'; UpscaleQuality = 'Native'; FsrVersion = '4.1 (FSR 4)'; Taa = 'Default'
     FrameRate = '60'; FrameGen = 'Off'; AntiLag = 'Off'; Hdr = 'Off'; Ultrawide = 'Off'; Window = 'Borderless'; RayTracing = 'Profile'
     MemoryManagement = 'Auto'; StreamBudget = 'Auto'; Vignette = 'Off'; DepthOfField = 'Off'; SpeckleFilter = 'Off'; HeatHaze = 'Off'; ModMenu = 'Off'; Kerosene = 'Off'; Multiplayer = 'Off'; Overlay = 'Off'
@@ -5015,6 +5119,9 @@ function Get-RecipeId($settings, $hw, $engineHash) {
     $inputs = @('launch-v1',$TitleId,$game.FullName,$game.Length,$game.LastWriteTimeUtc.Ticks,
         $DataRoot,$Cache,$hw.Gpu,$engineHash,$settings.Extra,$settings.Mods,$settings.Multiplayer,
         $settings.ModMenu,$settings.Kerosene,$settings.Engine,$(foreach ($k in $ModCatalog.Keys) { $settings[$k] })) -join [char]0
+    if ($settings.Kerosene -eq 'On' -and $settings.KeroseneChannel -eq 'Latest upstream') {
+        $inputs += [string][char]0 + 'Latest upstream'
+    }
     $sha = [Security.Cryptography.SHA256]::Create()
     try { [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($inputs))).Replace('-','') }
     finally { $sha.Dispose() }
@@ -5195,13 +5302,20 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     # Kerosene loads through the mods folder; tested with multiplayer and the mod menu together (12-11).
     $keroOn = $s.Kerosene -eq 'On' -and $s.Mods -ne 'Off' -and ($s.Multiplayer -ne 'On' -or $viseFixed)
     $keroInstalled = $keroOn -and (Set-Kerosene $true)
-    if ($keroOn -and !$keroInstalled) { Show-Msg 'Kerosene could not be installed or activated. Close the game and retry Tools > Update Kerosene.' | Out-Null }
+    if ($keroOn -and !$keroInstalled) {
+        Show-Msg 'Kerosene could not be installed or activated. Close the game and retry Tools > Update Kerosene.' | Out-Null
+        # A previous channel may still be deployed. Do not silently run it after a failed switch.
+        if ([IO.File]::Exists("$Root\mods\Kerosene.asi")) { return }
+    }
     if (-not $keroOn) { [void](Set-Kerosene $false) }
     if ((Set-Addons $s $viseDeployed) -eq $false -or $script:closing) { return }
     if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with. The game may not start. Check your connection and folder permissions, then retry Tools > Update DirectX." 'OK' 'Warning' | Out-Null }
     if (-not $TuneInput) { Initialize-Cache }
+    # Keep the benchmark preset or explicit test override across the Play form refresh.
+    if ($s.Contains('_Bench')) { $benchIntro = $s.Intro }
     # Sync-FromGame reads the window, which would replace the current Tune step with the player's picks.
     if (!$TuneInput -and !$Replay) { [void](Sync-FromGame) }
+    if ($s.Contains('_Bench')) { $s.Intro = $benchIntro }
     $engineHash = try { (Get-FileHash -LiteralPath $Exe -Algorithm SHA256 -ErrorAction Stop).Hash } catch { 'unknown' }
     $plan = $null
     if (!$Replay -and !$TuneInput -and !$s.Contains('_Bench') -and !$NoGui -and $Exe -eq $ExeMain -and
@@ -6537,7 +6651,7 @@ function Read-ReportTail([string]$path, [int]$limit, [switch]$KeepHardware) {
         if ($cut -lt $text.Length -and [char]::IsLowSurrogate($text[$cut])) { $cut++ }
         if ($skipped + $cut -gt 0) {
             $header = ''
-            # For manual compact exports only, preserve up to four known startup
+            # For manual compact exports only, preserve up to five known startup
             # records. Bound both the extra read and the space taken from the tail.
             if ($KeepHardware -and $limit -ge 8192) {
                 $reader.DiscardBufferedData()
@@ -6548,6 +6662,7 @@ function Read-ReportTail([string]$path, [int]$limit, [switch]$KeepHardware) {
                 $fields = @(
                     'jaxe::advisor: memory configuration dimms=\d+ configured_min_mts=(?:Some\(\d+\)|None) firmware_max_at_min_mts=(?:Some\(\d+\)|None)'
                     'jaxe_gpu::overlay::threads: host processor cpu="[A-Za-z0-9 .()+_@/-]{1,64}" logical_threads=(?:Some\(\d+\)|None)'
+                    'jaxe_gpu::overlay::threads: host GPU pcie_current=(?:Gen[1-7]x\d{1,2}|unknown) pcie_max=(?:Gen[1-7]x\d{1,2}|unknown)'
                     'jaxe_gpu::overlay::drives: storage device role="(?:game|decoded_cache)" (?:same_disk_as_game=true|info=bus=\w+ media_hint=\w+ model="[^"\\:\r\n]{1,80}"(?: pcie_current=Gen\d+x\d+)?(?: temperature_c=-?\d+)?)'
                 ) -join '|'
                 $pattern = '(?m)^[0-9T:.-]+Z +INFO (?:' + $fields + ')(?=\r?\n)'
@@ -6557,7 +6672,7 @@ function Read-ReportTail([string]$path, [int]$limit, [switch]$KeepHardware) {
                     $line = Protect-ReportText $match.Value
                     if ($header.Length + $line.Length + 2 -gt 1024) { break }
                     if (!$tail.Contains($line)) { $header += $line + "`r`n" }
-                    if (++$count -ge 4) { break }
+                    if (++$count -ge 5) { break }
                 }
                 $cut = [Math]::Max($cut, $text.Length - $limit + $header.Length)
                 if ($cut -lt $text.Length -and [char]::IsLowSurrogate($text[$cut])) { $cut++ }
@@ -7375,6 +7490,11 @@ function Wait-CompileInline($process, [string]$log) {
         $line = Get-Content -LiteralPath $w.Log -Tail 1 -ErrorAction SilentlyContinue
         if (!$line -or $line -notmatch '^precompile: (.+)$') { return }
         $uiCompileSub.Text = $Matches[1]
+        # The final count precedes cache writes and process exit. Leave
+        # subsequent cache progress and intermediate phase counts visible.
+        if ($line -match '^precompile: [^|]+ (\d+) / \1\s+100% in [\d.]+s$') {
+            $uiCompileSub.Text = TL 'msg.compileFinishing' 'Finishing shader preparation...'
+        }
         if ($line -match '(\d+) / (\d+)' -and [double]$Matches[2] -gt 0) {
             $part = [math]::Min([double]1, [double]$Matches[1] / [double]$Matches[2])
             $uiCompileDone.Width = New-Object Windows.GridLength $part, 'Star'
@@ -7877,7 +7997,7 @@ $help = @{
     FrameGen       = "Extra generated frames between the game's own: smoother motion, not faster game speed or input. Use only from about 40 real fps up; below that it smears.`nFSR 2x / XeSS 2x: any card. XeSS 3x / 4x: Intel Arc only (other cards get 2x). XeSS 3x / 4x (OptiScaler): any card via OptiFG -> XeFG with XeLL low latency (Home opens menu). XeSS 5x / 6x (AMD-NR): up to 6x Multi-Frame Generation via AMD-NR (3zwr1/AMD-NR---OptiScaler; downloaded on demand). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, downloaded on demand, any card. Selecting ANR uses standalone OptiScaler and skips AMD-NR Suite for that launch.`nTurns FSR on if the upscaler is Game. Turns Anti-Lag 2 off."
     AntiLag        = "AMD Radeon Anti-Lag 2: less delay between your input and the picture.`nAMD cards with a 2024 or newer driver only (RX 6000 and up). Works with Frame generation Off or FSR 2x (for a steady 60 shown: frame rate '30 game, 60 shown' with Frame generation FSR 2x); not with XeSS, ANR or OptiScaler frame generation."
     Engine         = "Which jaxe engine runs the game.`nAuto: the newest engine on every card; on RX 6000 it uses the RX 6000 shader set (downloaded once). If your RX 6000 card crashes on it, pick RX 6000 build (the engine of 2026.12.12.2). Newest: the latest engine on any card. RX 6000 build: the older engine on any card. The RX 6000 build has its own shader cache, so the first start after a change prepares shaders again. The ultrawide output needs Newest, and the Benchmark button always runs Newest."
-    MeshGuard      = "Profile checks three reported mesh and pixel shader pairs on RX 7900 XT and XTX. Auto checks all pairs on RX 6700M, 6700 XT, 7900 XT and XTX. On checks all pairs on any GPU. Full checks can reduce FPS substantially. Choose Off to disable."
+    MeshGuard      = "On RX 7900 XT and XTX, Profile checks and orders three reported shader pairs and groups full-thickness cable draws in eights. Auto checks all pairs on RX 6700M, 6700 XT, 7900 XT and XTX. On checks all pairs on any GPU. Full checks can reduce FPS substantially. Choose Off to disable."
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
     CompileThreads = "Controls CPU threads for both Compile Shaders and Play. Auto adapts to your CPU and GPU. Max uses up to 32 threads, Fewer about half your CPU threads and Few about a quarter.`nMemory and driver limits still apply. If compilation crashes, try Few."
     ShaderOptimizer = "On every GPU, Auto and Combined apply PLACE followed by Split Joins to the screen probe lighting shader. Original disables both passes."
@@ -7897,7 +8017,8 @@ $help = @{
     Language       = "The language of the launcher's own text: tabs, titles, labels, help and buttons. It changes at once, without restarting. Texts that have no translation yet stay in English."
     UiScale        = "Scales the entire launcher UI (fonts, row heights, sidebar, cards, and buttons) for 1080p, 1440p, or 4K displays. Auto scales smoothly with window width."
     ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). Insert opens it. Your own Luau mods go in bin\scripts (Tools > Open VISE Scripts Folder). Offline single player only.`nOff: not loaded at all."
-    Kerosene       = "Kerosene mod menu (third-party, MIT; downloaded once). F12 opens it; on a pad it is navigated once open (no pad combo opens it). Its quick actions have no key unless you pick one in its own settings. Needs Mods > Mods On; stays off while Multiplayer is on."
+    Kerosene       = "The Jaxe menu opens with F12 by default. Requires Mods. You can navigate with a controller after opening it. Upstream shortcuts can differ."
+    KeroseneChannel = "Choose who supplies updates. Jaxe managed keeps the version bundled with Jaxe. Latest upstream checks for updates on Play every six hours when enabled. Use Tools to force an update or restore Jaxe managed."
     AddProne       = "Lie down, crawl and shoot while lying down (Prone Firing by StuartVoid, from Zyder's and worldsmithh's work, GPL-3.0). F3, or hold A and press the left stick. Works without VISE. On by default and preinstalled. Off while Multiplayer is on. Third-party."
     AddHustling    = "A street dealing career run from a phone app (Vice Hustling by sylvester, CC BY-NC 4.0). Needs Mod menu (VISE 0.5.0 or newer) and its Luau plugin. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (1 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
     AddGarage      = "Four parking lots to buy for your cars, marinas for your boats and pictures in the delivery app (ViceGarage suite, MIT). NEEDS Mod menu (VISE) ON. WARNING: if the game saves without this mod, the cars and boats you keep in its lots and marinas are gone for good. Move them out before you turn it off, or turn on Multiplayer. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (4 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
@@ -9416,11 +9537,15 @@ function Show-SwitchesGuide {
         JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '1'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
         JAXE_OWNED_SLAB = '0'; JAXE_PERF_OVERLAY = '0'; JAXE_NO_MODS = '0'; JAXE_OWNED_ADDONS = '1'
         JAXE_VIGNETTE = 'off'; JAXE_DOF = 'off'; JAXE_GUARD_MESH_INDIRECT = '0'; JAXE_CABLE_BARRIER = '0'
+        JAXE_MESH_GUARD_LITE = '0'; JAXE_MESH_BARRIER = '0'
         JAXE_WEATHER_FIX = '1'; JAXE_RAIN_FIX = '1'; JAXE_RADEON_LIGHTING = '0'
     }
     # Rows that apply to this PC's graphics card are drawn in the accent colour.
     $swHwSet = @{}
     if (Test-MeshGuardGpu $hw) { $swHwSet['JAXE_GUARD_MESH_INDIRECT'] = $true }
+    if ($swStockEnv.JAXE_GUARD_MESH_INDIRECT -ceq 'reported') {
+        foreach ($key in 'JAXE_MESH_GUARD_LITE','JAXE_MESH_BARRIER','JAXE_CABLE_BARRIER') { $swHwSet[$key] = $true }
+    }
     if ($hw.Gen -eq 'RDNA3') { $swHwSet['JAXE_OWNED_SLAB'] = $true }
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA4') { $swHwSet['JAXE_HEAP_FIRST_LANE'] = $true; $swHwSet['JAXE_MESH_COUNTS'] = $true }
     if ($hw.VramGB -lt 12) { $swHwSet['JAXE_LOAD_RESET'] = $true }
@@ -9533,7 +9658,9 @@ function Show-SwitchesGuide {
         ,@('JAXE_KEEP_MIN_FREE_MB', '8192', 'Free space to keep on the cache drive in MiB, minimum 2048. New cache writes pause when space runs low.')
         ,@('JAXE_MESH_COUNTS', 'exact', 'AMD crash fix, part 2: mesh programs declare the counts they really write.')
         ,@('JAXE_GUARD_MESH_INDIRECT', '1', 'Use reported for three shader pairs (default on RX 7900 XT and XTX), 1 for full checks or 0 to disable. Checks may reduce performance or hide geometry.')
-        ,@('JAXE_CABLE_BARRIER', '1', 'Experimental. Synchronizes power line draws to investigate GPU hangs. May lower FPS. Off by default.')
+        ,@('JAXE_MESH_GUARD_LITE', '1', 'RX 7900 XT/XTX Profile checks single records without a workload budget. Set 0 to restore the budget and GPU counters.')
+        ,@('JAXE_MESH_BARRIER', 'reported', 'RX 7900 XT/XTX Profile orders single indirect draws for three shader pairs. Set 0 to disable ordering. May lower FPS.')
+        ,@('JAXE_CABLE_BARRIER', '1', 'RX 7900 XT/XTX Profile uses full8 for full-thickness lines with up to eight direct draws per barrier. Use full for every draw, 1 for ordering alone or 0 to disable. May lower FPS.')
         ,@('JAXE_OWNED_SLAB', '1', 'Disables placing GPU-owned copies into shared heaps to prevent world-load GPU hangs on AMD RX 7000 (RDNA 3) cards.')
         ,@('JAXE_D3D12_DRED', '1', 'Crash data: records GPU crash details. Costs frame rate (about 13 % measured elsewhere); use only to catch a crash.')
         ,@('JAXE_PERF_OVERLAY', '1', 'F1 performance panel on at start.')
@@ -10108,6 +10235,10 @@ $script:editTimer.Interval = [TimeSpan]::FromMilliseconds(90)
 $script:editTimer.Add_Tick({ $script:editTimer.Stop(); Show-Tier -FromEdit })
 function Invoke-RowChanged([string]$key) {
     if ($script:uiSetting -or -not $script:ready) { return }
+    if ($key -eq 'KeroseneChannel' -and (Get-Val $boxes[$key]) -eq 'Latest upstream') {
+        $warning = TL 'pkg.menuWarning' 'Play will automatically download and run third-party Kerosene releases. They may be incompatible with Jaxe and use different keyboard and controller shortcuts. Continue?'
+        if ((Show-Msg $warning 'YesNo' 'Warning' -DefaultNo) -ne 'Yes') { Set-Val $key; return }
+    }
     if ($key -eq 'Theme') {
         $nm = Get-Val $boxes['Theme']
         if ($nm -and $nm -ne $script:CurTheme) { Read-Form; Save-Settings $s; Switch-Theme $nm }
@@ -11443,7 +11574,8 @@ $pMo = New-UiPage 'Mods' 'Mod menus, multiplayer and the mods folder.' 'E74C' $t
 $sec = New-UiSection $pMo 'Mods and content'
 Add-Choice $sec 'Mod menu (VISE, Insert)' 'ModMenu' @('Off', 'On')
 Update-ViseMenuLabel
-Add-Choice $sec 'Kerosene menu (F12)' 'Kerosene' @('Off', 'On')
+Add-Choice $sec 'Kerosene menu' 'Kerosene' @('Off', 'On')
+Add-Choice $sec 'Kerosene updates' 'KeroseneChannel' @('Jaxe managed', 'Latest upstream') -Combo
 Add-Choice $sec 'Multiplayer (FasterMP, F7)' 'Multiplayer' @('Off', 'On')
 Add-Choice $sec 'Mods (mods folder)' 'Mods' @('Off', 'On')
 Add-Choice $sec 'Ultimate edition' 'Ultimate' @('Off', 'On')
@@ -11845,6 +11977,39 @@ function Import-PortableProfile($path,$settings) {
     $backup
 }
 
+function Invoke-ShaderArchive($engine, $folder, $path, $tag, $restore) {
+    if ($restore) {
+        $reader = [IO.File]::OpenRead($path)
+        try {
+            $head = [byte[]]::new(13)
+            if ($reader.Read($head,0,$head.Length) -ne $head.Length) { throw 'Incomplete shader archive.' }
+        } finally { $reader.Dispose() }
+        if ([Text.Encoding]::ASCII.GetString($head) -ceq "JaxeShaders1`n") {
+            Initialize-ShaderTransfer
+            $task = [JaxeShaderTransfer]::Run((Join-Path $folder 'shaders'),$path,$tag,$true)
+            while (!$task.IsCompleted) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 80 }
+            return $task.GetAwaiter().GetResult()
+        }
+    }
+    $identity = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($tag))
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $engine
+    $info.Arguments = 'shader-archive "{0}" "{1}" {2}' -f $folder.TrimEnd('\'),$path,$identity
+    if ($restore) { $info.Arguments += ' --restore' }
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $proc = [Diagnostics.Process]::Start($info)
+    try {
+        $output = $proc.StandardOutput.ReadToEndAsync()
+        $errors = $proc.StandardError.ReadToEndAsync()
+        while (!$proc.WaitForExit(80)) { [Windows.Forms.Application]::DoEvents() }
+        if ($proc.ExitCode -ne 0) { throw ("Shader archive failed. " + $errors.Result.Trim()) }
+        return [int]($output.Result.Trim().Split([char]10)[-1])
+    } finally { $proc.Dispose() }
+}
+
 function Invoke-PortableTransfer([switch]$Shaders) {
     if (Get-Process jaxe,jaxe-rx6000,jaxe-rx6000-auto,jaxe-irradiance-limit -ErrorAction SilentlyContinue) {
         Show-Msg (TL 'msg.repairBusy' 'Close the game and shader compiler first.') | Out-Null
@@ -11865,13 +12030,10 @@ function Invoke-PortableTransfer([switch]$Shaders) {
         if ($restore -and (Show-Msg (TL 'portable.confirm' 'Only import your own trusted backup. Continue?') 'YesNo' 'Warning') -ne 'Yes') { return }
         if ($Shaders) {
             if (!$hw.Gpu -or !$hw.DriverVersion -or !$TitleId) { throw 'Unknown adapter, driver or title.' }
-            Initialize-ShaderTransfer
             $tag = @($TitleId,$hw.Gpu,$hw.DriverVersion,(Get-FileHash -LiteralPath $ExeMain -Algorithm SHA256).Hash) -join '|'
-            $task = [JaxeShaderTransfer]::Run((Join-Path $Cache 'shaders'),$path,$tag,$restore)
             $script:uiWin.IsEnabled = $false
             try {
-                while (!$task.IsCompleted) { [Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 80 }
-                $count = $task.GetAwaiter().GetResult()
+                $count = Invoke-ShaderArchive $ExeMain $Cache $path $tag $restore
             } finally { $script:uiWin.IsEnabled = $true }
             Show-Msg "$label ($count)" | Out-Null
         } elseif ($restore) {
@@ -12205,7 +12367,8 @@ Add-Tool 'Mods and add-ons' 'E896' 'Get ANR FG' "Download and set up Apex Neural
 Add-Tool 'Mods and add-ons' 'EC05' 'Get Custom Radio' "Download Custom Radio Station (a community mod by kunaiss) from its GitHub release: your own music on a radio station (play, pause, next, volume, your station's name). Needs the mod menu on (System > Mod menu). Music goes in the music folder it opens; run it again to update (your music and settings stay)." { if (Get-Radio) { Show-Msg "Custom Radio Station is installed.`n`nPut your music in the folder that opens now, then start the game with the mod menu on (System > Mod menu)." | Out-Null; Start-Process (Join-Path $script:radioDir 'music') } else { Show-Msg 'Custom Radio Station could not be downloaded (offline, or the download changed). Try again later.' 'OK' 'Warning' | Out-Null } }
 Add-Tool 'Mods and add-ons' 'E716' 'Update Multiplayer' "Get the newest FasterMP (online multiplayer, Mods > Multiplayer). It also updates by itself at every launch." { Update-Sixm }
 Add-Tool 'Mods and add-ons' 'E777' 'Update VISE' "Check for the newest VISE mod menu now (System > Mod menu) and repair it. It also checks by itself every 6 hours; a release known to break something is skipped." { Update-ViseNow }
-Add-Tool 'Mods and add-ons' 'E777' 'Update Kerosene' "Check and repair Kerosene (System > Kerosene menu); tells you when a newer one is out." { Update-Kerosene }
+Add-Tool 'Mods and add-ons' 'E777' 'Update Kerosene' "Compare installed and available versions and reinstall the selected channel." { Update-Kerosene }
+Add-Tool 'Mods and add-ons' 'E777' 'Restore managed Kerosene' "Return to the Jaxe version and stop upstream updates. Keeps your settings." { Update-Kerosene -Rollback }
 Add-Tool 'Mods and add-ons' 'E7F8' 'Update DirectX' "Check and repair the DirectX 12 Agility SDK in bin\D3D12 (it is also checked at every start)." { Update-Agility }
 Add-Tool 'Mods and add-ons' 'E7FC' 'AMD Fluid Motion Frames' "AMD Fluid Motion Frames is the graphics driver's own frame generation: only AMD Software (Adrenalin) turns it on (Gaming > Graphics > AMD Fluid Motion Frames). This opens AMD Software. Set Frame generation Off here while it is on (two generators at once smear)." { $a = @("$env:ProgramFiles\AMD\CNext\CNext\RadeonSoftware.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1; if ($a) { Start-Process $a } else { Show-Msg 'AMD Software (Adrenalin) was not found. Install it from amd.com to use AMD Fluid Motion Frames.' 'OK' 'Information' | Out-Null } }
 Add-Tool 'Diagnostics and support' 'E74E' 'Save Logs' "Save the full logs and settings to your desktop. Large reports also get a smaller ZIP for sharing." { Save-Logs }
@@ -13631,6 +13794,12 @@ function Invoke-CrashCheck($check) {
     if ($diagnosis) { $fatal = $true }
     $clean = $tail -match 'title: suspending \((window closed|quit)'
     $freshTitleCrash = $check.Started -and $last -and $last.Name -like '*.crash.log' -and $last.LastWriteTimeUtc -ge $check.Started.ToUniversalTime()
+    # bench-watch terminates the child after the drive writes its stop
+    # marker. Only accept that exit for the same run without crash evidence.
+    if (!$check.Startup -and $check.Code -eq -1 -and !$fatal -and !$last -and
+        $tail -match 'drive bench: the done file is written \(STOP: the world was not reached in \d+ s\)') {
+        Write-CrashDecision "skip: benchmark timed out before world entry, exit $code"; return
+    }
     if (!$fatal -and !$freshTitleCrash -and $clean -and (!$last -or $last.LastWriteTimeUtc -le $run.LastWriteTimeUtc) -and
         (!$abnormal -or $check.Code -in -1,1,-1073741510)) {
         Write-CrashDecision "skip: normal quit, exit $code"; return

@@ -5,6 +5,8 @@ description: Plan and run Jaxe regression tests for changes to Rust, graphics, t
 
 # Verify a Jaxe change
 
+For incoming code, apply the trusted [$jaxe-security](../jaxe-security/SKILL.md) review first. Require clearance for each revision and actual test input before reproduction, bisect checkout, running helpers, building or listing tests. On a security hold use static evidence only.
+
 ## Before editing
 
 1. Read [AGENTS.md](../../../AGENTS.md). Record the baseline SHA, local changes, target build, trigger, expected result and closest unaffected case. Identify how to tell the changed path actually ran. Check related issues, tests and earlier attempts. For a suspected regression establish a last-good / first-bad boundary with the **same** fixture. If bisecting, use a separate clean checkout, skip untestable revisions and confirm the boundary on both sides.

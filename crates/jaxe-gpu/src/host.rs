@@ -3576,8 +3576,26 @@ fn polaris(vendor: u32, name: &str) -> bool {
         return false;
     };
     let model = model.split_ascii_whitespace().next().unwrap_or("");
+    // The RX 550 driver also advertises "Radeon RX550/550 Series".
+    // Keep unrelated slash-delimited strings out of the legacy route.
+    if model == "550/550" {
+        return true;
+    }
     let digits = model.strip_suffix(['X', 'D', 'M']).unwrap_or(model);
     matches!(digits.as_bytes(), [b'4' | b'5', b'5'..=b'9', b'0'])
+}
+
+#[test]
+fn polaris_combined_rx550_name_respects_barrier_support_and_opt_out() {
+    let absent = check_barrier_support(Ok(false)).map(|_| false);
+    let name = "Radeon RX550/550 Series";
+    assert_eq!(adapter_route(0x1002, name, &absent, true), Route::Fallback);
+    assert_eq!(adapter_route(0x1002, name, &absent, false), Route::Reject);
+    assert_eq!(adapter_route(0x10de, name, &absent, true), Route::Reject);
+    assert_eq!(adapter_route(0x1002, name, &Ok(true), true), Route::Native(true));
+    for other in ["RX550/5500", "RX550/560", "RX5500/5500", "RX550/550/550"] {
+        assert_eq!(adapter_route(0x1002, other, &absent, true), Route::Reject);
+    }
 }
 
 #[test]
@@ -3837,6 +3855,7 @@ const HELD_LATELY: usize = 8;
 pub(crate) struct HostList {
     legacy_buffers: Mutex<crate::barriers::legacy::Buffers>,
     pub(crate) stages: crate::barriers::Stages,
+    pub(crate) cable_batch: crate::barriers::CableBatch,
     pub(crate) local_shadow: crate::local_shadow::OnList,
     pub(crate) list: ID3D12GraphicsCommandList,
     /// Its allocator kind (`crate::allocators`): a compute list where host
@@ -6884,6 +6903,26 @@ fn across(
     (shared, (latest > 0).then_some((latest, found)))
 }
 
+// Combine only the case that could have issued two waits. Otherwise
+// order() already discards the weaker dependency without a fence query.
+fn combined_dependency(shared: u64, untold: u64) -> bool {
+    shared > 0 && untold > shared
+}
+
+#[test]
+fn compute_dependency_never_loses_the_stronger_wait() {
+    for shared in 0..8 {
+        for untold in 0..8 {
+            if combined_dependency(shared, untold) {
+                assert_eq!(untold, shared.max(untold));
+                assert!(shared > 0 && untold > shared);
+            } else {
+                assert!(shared == 0 || untold <= shared);
+            }
+        }
+    }
+}
+
 /// Whether `ranges` (sorted and joined, of one host copy) meet any of
 /// `other`'s.
 fn ranges_meet(ranges: &[(usize, usize)], other: &[(usize, usize)]) -> bool {
@@ -9288,6 +9327,7 @@ impl Host {
             Ok(HostList {
                 legacy_buffers: Mutex::default(),
                 stages: Default::default(),
+                cable_batch: Default::default(),
                 local_shadow: Default::default(),
                 list,
                 kind,
@@ -11038,14 +11078,13 @@ impl Host {
                                     destination.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                                 }
                             }
-                            let defer = defer && d.uploads.iter().all(|u| {
-                                u.hosted.made().is_some_and(|texture| {
-                                    !stream_copy::consumes(readers, texture)
-                                })
-                            });
+                            let defer = defer && d.uploads.iter().all(|u| u.hosted.made().is_some());
                             if let Some((value, copy)) = stream.finish(self, bytes, defer)? {
                                 if defer {
                                     stream_copy::park(value, copy, d);
+                                    // The new upload itself is not a refill dependency. The
+                                    // earlier resolve already handled outstanding writes.
+                                    stream_copy::resolve(self, number, readers, &[], None)?;
                                     parked = true;
                                 } else {
                                     retire(copy);
@@ -13325,6 +13364,17 @@ impl Host {
         }) else {
             return;
         };
+        // The same monotonically increasing compute fence covers both
+        // dependencies. No graphics work is issued between these waits.
+        if crate::gpu_cost::schedule() && crate::queues::hw_compute()
+            && let Some((latest, found)) = untold
+            && combined_dependency(shared, latest)
+        {
+            let waited = self.order(GRAPHICS, latest, crate::queues::WHY_UNTOLD);
+            crate::queues::untold_textures(GRAPHICS, found, waited);
+            crate::gpu_cost::WAITS.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         self.order(GRAPHICS, shared, crate::queues::WHY_SHARED);
         if let Some((latest, found)) = untold {
             let waited = self.order(GRAPHICS, latest, crate::queues::WHY_UNTOLD);
@@ -14604,6 +14654,7 @@ impl Host {
         crate::cardzones::layers_unread();
         FINISHED.store(this_submission, Ordering::Release);
         let gpu = prepared.elapsed();
+        crate::frame_trace::span(started, prepared + gpu);
         SUBMISSION_US[0].fetch_add((prepared - started).as_micros() as u64, Ordering::Relaxed);
         SUBMISSION_US[1].fetch_add(gpu.as_micros() as u64, Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
@@ -15298,6 +15349,7 @@ impl HostList {
     /// it held before.
     pub(crate) fn open(&self) {
         self.stages.reset();
+        self.cable_batch.reset();
         if let Err(e) = self.open_side(LEASE_LIST, &self.list) {
             fail(format_args!("a host command list did not reset ({e})"));
         }
@@ -18661,6 +18713,8 @@ struct Presenter {
     /// present in the air, and the submission it last flew as (it is used
     /// again once that one has finished).
     ahead: Vec<(HostList, u64)>,
+    // Same retirement index as the base copy. Both lists execute on DIRECT.
+    panels: Vec<HostList>,
     hwnd: HWND,
     meter: Meter,
     /// The display the window is on, followed across presents.
@@ -18869,7 +18923,7 @@ impl Meter {
                 .hitches
                 .frame(us, SUBMISSION_US[1].load(Ordering::Relaxed), pipeline);
             if let Some(trace) = &mut self.trace {
-                trace.record(us, SUBMISSION_US[0].load(Ordering::Relaxed), gpu, pipeline, spike);
+                trace.record(us, now, SUBMISSION_US[0].load(Ordering::Relaxed), gpu, pipeline, spike);
             }
         } else {
             if let Some(trace) = &mut self.trace {
@@ -19804,7 +19858,7 @@ impl Host {
             } else {
                 None
             };
-            let prepared = if crate::stream_work::overlay()
+            let prepared = if crate::frame_lab::policy("overlay", crate::stream_work::overlay())
                 && slot.is_some()
                 && whole
                 && !read_now
@@ -19816,6 +19870,16 @@ impl Host {
             } else {
                 None
             };
+            if prepared.is_some() { crate::frame_lab::activated("overlay"); }
+            let panel = slot.filter(|_| prepared.is_some() && crate::stream_work::split_present())
+                .and_then(|i| {
+                    while p.panels.len() <= i {
+                        let panel = self.new_list().ok()?;
+                        panel.close();
+                        p.panels.push(panel);
+                    }
+                    p.panels.get(i)
+                });
             let copy = match slot {
                 Some(i) => &p.ahead[i].0,
                 None => &p.copy,
@@ -20057,6 +20121,31 @@ impl Host {
             } else {
                 None
             };
+            // Submit the copy before waiting for panel preparation. Only
+            // the final list transitions the back buffer to PRESENT. DIRECT
+            // FIFO ordering makes its fence cover both command allocators.
+            let (copy, list) = if let Some(panel) = panel {
+                if state != D3D12_RESOURCE_STATE_COPY_DEST {
+                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                }
+                crate::barriers::record_textures(list, &unread);
+                unread.clear();
+                crate::cardzones::layer_close(list);
+                copy.close();
+                if self.execute_own(copy) == 0 {
+                    fail(format_args!("present copy submission failed"));
+                }
+                crate::frame_lab::activated("present");
+                panel.reset();
+                crate::cardzones::layer(&panel.list, false, "layer: present overlay");
+                (panel, &panel.list)
+            } else {
+                (copy, list)
+            };
+            let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
+                list.ResourceBarrier(&[transition(&back, *state, next)]);
+                *state = next;
+            };
             drop(prepared);
             let show_overlay = crate::overlay::shown();
             if show_overlay && state != D3D12_RESOURCE_STATE_COPY_DEST {
@@ -20093,6 +20182,9 @@ impl Host {
             let flown = match slot {
                 Some(i) => {
                     let flown = self.execute_own(copy);
+                    if panel.is_some() && flown == 0 {
+                        fail(format_args!("present overlay submission failed"));
+                    }
                     LAST_PRESENT.store(flown, Ordering::Relaxed);
                     p.ahead[i].1 = flown;
                     flown
@@ -20325,6 +20417,7 @@ impl Host {
                 format,
                 copy,
                 ahead: Vec::new(),
+                panels: Vec::new(),
                 hwnd,
                 meter: Meter::new(),
                 follow: crate::hdr::Follow::new(),
@@ -22529,8 +22622,8 @@ fn share_prelude(
     group: bool,
 ) -> bool {
     (full && first.full())
-        || edge.zip(first.single()).is_some_and(|(a, b)| crate::barriers::Batch::compatible(a, b))
-        || (group && (full || edge.is_some()) && (first.full() || first.single().is_some()))
+        || edge.zip(first.first_edge()).is_some_and(|(a, b)| crate::barriers::Batch::compatible(a, b))
+        || (group && (full || edge.is_some()) && (first.full() || first.first_edge().is_some()))
 }
 
 // This is an inexpensive rejection test, never authorization to reorder.
@@ -22556,7 +22649,7 @@ fn has_foldable_boundary(runs: &[&HostList]) -> bool {
         {
             return true;
         }
-        previous = batches.last().map(|b| (list.kind, b.full(), b.single()));
+        previous = batches.last().map(|b| (list.kind, b.full(), b.first_edge()));
     }
     false
 }
@@ -22648,6 +22741,26 @@ mod fold_barrier_tests {
     }
 
     #[test]
+    #[ignore = "isolated D3D12 process with JAXE_EMPTY_GRIDS=1"]
+    fn zero_sized_commands_leave_a_skippable_list_but_preserve_write_marks() {
+        let h = host().unwrap();
+        let list = h.new_list().unwrap();
+        let mut state = crate::draw::State::default();
+        for [x, y, z] in [[0, 1, 1], [1, 0, 1], [1, 1, 0]] {
+            state.dispatch(&list, x, y, z, false);
+            state.dispatch(&list, x, y, z, true);
+        }
+        state.draw(&list, 3, 0, 0, 0);
+        state.draw_indexed(&list, 0, 1, 0, 0, 0);
+        state.dispatch_mesh(&list, 0, true);
+        list.close_title();
+        assert_eq!(crate::gpu_cost::GRIDS.load(Ordering::Relaxed), 6);
+        assert_eq!(crate::gpu_cost::DRAWS.load(Ordering::Relaxed), 3);
+        assert!(list.can_skip_empty(Repeat::default(), false));
+        assert!(!list.can_skip_empty(Repeat::default(), true));
+    }
+
+    #[test]
     #[ignore = "isolated D3D12 host with automatic barrier folding"]
     fn automatic_folding_keeps_ordinary_closes_and_requires_a_boundary() {
         assert!(folding() == Folding::Compatible);
@@ -22681,7 +22794,7 @@ mod fold_barrier_tests {
         // Check the automatic boundary decision without submitting a synthetic texture.
         let edge = crate::barriers::test_edge(1);
         let texture = host.new_list().unwrap();
-        texture.note_barriers(&[], &[edge.single().unwrap()]);
+        texture.note_barriers(&[], &[edge.first_edge().unwrap()]);
         let full = make();
         assert_eq!(has_foldable_boundary(&[&full, &texture]), grouping);
         assert!(!has_foldable_boundary(&[&full, &ordinary, &texture]));
@@ -22691,8 +22804,8 @@ mod fold_barrier_tests {
     fn grouping_keeps_unrelated_texture_barriers_in_order() {
         let a = crate::barriers::test_edge(1);
         let b = crate::barriers::test_edge(2);
-        assert!(!share_prelude(false, a.single(), &b, false));
-        assert!(share_prelude(false, a.single(), &b, true));
+        assert!(!share_prelude(false, a.first_edge(), &b, false));
+        assert!(share_prelude(false, a.first_edge(), &b, true));
         assert!(share_prelude(true, None, &b, true));
         let mut work: Vec<PreludeWork<u32>> = Vec::new();
         queue_barriers(&mut work, vec![a]);

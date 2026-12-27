@@ -7,7 +7,7 @@ $ast = [Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path -LiteralPath $Launcher).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 $functions = 'Invoke-Tune','Wait-TuneStep','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Set-StreamPolicy','Select-PlayEngine','Start-Game','Start-Benchmark','Confirm-Rx6000Bench','Initialize-BenchmarkSave','Get-SaveSlots','Get-SaveAccount','Sync-FromGame','Sync-FromGameNow','Read-Form','Save-Settings',
-    'Set-GameSettings','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-ProfileDisplay','Get-Series',
+    'Set-GameSettings','Set-LearnedFsrScale','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-ProfileDisplay','Get-Series',
     'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
     'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets','Set-StoryQuicksave','Read-ViseMenuProfile'
@@ -325,8 +325,12 @@ try {
     if ($experiment.Action -ne 'moving') { throw 'Expected a Series X shadow test' }
     $script:flickerTrial = $experiment.Key
     $beforeBench = [IO.File]::ReadAllText("$dir\settings.ini")
+    $boxes.Intro = 'Play'
+    Read-Form
     $beforePicks = [IO.File]::ReadAllText("$dir\launcher-wrote.ini")
     Start-Benchmark $s $hw | Out-Null
+    if ($script:lastArguments[-2] -ne '--' -or $script:lastArguments[-1] -ne '-skipToIIS' -or
+        $script:lastStartupProfile -or $s.Intro -ne 'Play') { throw 'Benchmark must skip the intro independently of Play' }
     if (!($runs[-1] -match '^release=2026\.12\.22\.2 mode=benchmark startedUtc=')) { throw 'Benchmark mislabeled as Play' }
     if ([IO.File]::ReadAllText("$dir\settings.ini") -cne $beforeBench -or
         [IO.File]::ReadAllText("$dir\launcher-wrote.ini") -cne $beforePicks -or
@@ -335,6 +339,11 @@ try {
         $env:JAXE_DATA_DIR -eq $DataRoot -or [IO.File]::ReadAllText("$env:JAXE_DATA_DIR\$TitleId\saves\$account\$slot\0") -ne 'bundled' -or
         [IO.File]::ReadAllText("$personal\0") -ne 'personal') { throw 'Benchmark save isolation failed' }
     $firstData = $env:JAXE_DATA_DIR
+    $boxes.Intro = 'Skip'
+    $env:JAXE_BENCH_SET = 'Intro=Play'
+    Start-Benchmark $s $hw | Out-Null
+    if ('-skipToIIS' -in $script:lastArguments) { throw 'Benchmark ignored explicit Intro=Play' }
+    Read-Form
     $bench = [ordered]@{_Bench=1}
     foreach ($k in $s.Keys) { $bench[$k] = $s[$k] }
     Start-Game $bench $hw | Out-Null

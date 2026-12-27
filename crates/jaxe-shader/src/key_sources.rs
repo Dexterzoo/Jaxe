@@ -45,7 +45,7 @@ const KEPT: &[Kept] = &[
     // rules_for. Ordinary translations retain the v2026.12.20.1 fingerprint.
     Kept {
         path: "emit/bitcode/opt.rs",
-        ours: 0x7503872b22a8c7eb,
+        ours: 0xf05c75ad3efd9df8,
         upstream: include_str!("../key-sources/v2026.12.20.1/emit/bitcode/opt.rs.txt"),
         upstream_fnv: 0x04338ce8b84ce098,
     },
@@ -87,7 +87,7 @@ const KEPT: &[Kept] = &[
     // Keep the original key for unchanged translations after DexterZoo's jump fix.
     Kept {
         path: "structure.rs",
-        ours: 0x220669b878304d92,
+        ours: 0x967c4ddac6157362,
         upstream: include_str!("../key-sources/v2026.12.22.2/structure.rs.txt"),
         upstream_fnv: 0xf00508108f8f8273,
     },
@@ -106,10 +106,12 @@ const KEPT: &[Kept] = &[
         upstream_fnv: 0x8a6bb11c635001f6,
     },
     Kept {
+        // #780 corrected packed pixel signatures. Only the exact trial-off
+        // source matches that revision. Never restore the older signature key.
         path: "emit/shader.rs",
-        ours: 0xdf53da2d343e675c,
-        upstream: include_str!("../key-sources/ea616ed/emit/shader.rs.txt"),
-        upstream_fnv: 0x5deb40122648860d,
+        ours: 0xddd81408da6117a2,
+        upstream: include_str!("../key-sources/a8041f8/emit/shader.rs.txt"),
+        upstream_fnv: 0x067d576ba19af974,
     },
     Kept {
         path: "emit/sites.rs",
@@ -123,7 +125,7 @@ const KEPT: &[Kept] = &[
     // Polaris uses the current sources directly, bypassing this alias.
     Kept {
         path: "emit/lower.rs",
-        ours: 0xdb4f54e9b395e55e,
+        ours: 0x8bed7db7cc87674c,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/lower.rs.txt"),
         upstream_fnv: 0x0a889a00ccaeb94f,
     },
@@ -131,7 +133,7 @@ const KEPT: &[Kept] = &[
     // lib.rs adds per-program switches to the test allowlist.
     Kept {
         path: "lib.rs",
-        ours: 0xd46521a5864cf8dc,
+        ours: 0xd7d5dff8b3bc8678,
         upstream: include_str!("../key-sources/v2026.12.22.3/lib.rs.txt"),
         upstream_fnv: 0xab11cfb7d02ff7f9,
     },
@@ -141,11 +143,31 @@ const KEPT: &[Kept] = &[
     // Windows+RADV is keyed separately via join_edges(), no_live_quads_key(), and kills_go_on_key().
     Kept {
         path: "emit/mod.rs",
-        ours: 0x954b47c5ee004a04,
+        ours: 0xb2afacbf11b3cf06,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
         upstream_fnv: 0xdfe8dedf6d1e83a7,
     },
 ];
+
+// The native translator changes in these six files are guarded by shader_work().
+// Keep the existing, byte-checked aliases only for the original path. Never
+// hide an edit to a file participating in the optimized program's identity.
+const WORK_FILES: &[&str] = &[
+    "emit/bitcode/opt.rs",
+    "emit/lower.rs",
+    "emit/mod.rs",
+    "emit/shader.rs",
+    "lib.rs",
+    "structure.rs",
+];
+
+pub(crate) fn for_shader_work(path: &str, text: &'static str, work: bool) -> &'static str {
+    if work && WORK_FILES.contains(&path) {
+        text
+    } else {
+        keyed(path, text)
+    }
+}
 
 /// The text the key takes for the file at `path` (under `src`), whose text
 /// is `text`.
@@ -182,6 +204,18 @@ mod tests {
                 k.path
             );
             assert_eq!(keyed(k.path, text), k.upstream);
+        }
+    }
+
+    #[test]
+    fn original_sources_keep_their_keys_and_work_passes_key_current_sources() {
+        for &path in WORK_FILES {
+            let item = KEPT.iter().find(|k| k.path == path).unwrap();
+            let &(_, text) = crate::OWN_SOURCES.iter().find(|&&(p, _)| p == path).unwrap();
+            assert_eq!(for_shader_work(path, text, false), item.upstream);
+            assert_eq!(for_shader_work(path, text, true), text);
+            assert_eq!(for_shader_work(path, "future edit", false), "future edit");
+            assert_eq!(for_shader_work(path, "future edit", true), "future edit");
         }
     }
 

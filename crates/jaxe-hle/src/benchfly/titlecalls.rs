@@ -104,7 +104,7 @@ pub(super) unsafe fn install(base: usize) {
 }
 
 /// Runs before each call of the per-frame update, on its thread.
-unsafe extern "C" fn boundary(_regs: *mut Regs) {
+pub(super) unsafe extern "C" fn boundary(_regs: *mut Regs) {
     // SAFETY: no preconditions.
     let me = unsafe { GetCurrentThreadId() };
     match THREAD.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
@@ -127,6 +127,7 @@ unsafe extern "C" fn boundary(_regs: *mut Regs) {
         Err(_) => {}
     }
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
+    super::law::tick();
     if TICKING.load(Ordering::Acquire) {
         tick(frame);
     }

@@ -224,6 +224,20 @@ fn compile(
 
 fn replacements() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    // Every profile writes the same files: a second build waits here, then
+    // finds them made. The lock ends with this function, also when it fails,
+    // and its file stays out of the packaged folder.
+    let target = repo.join("target");
+    std::fs::create_dir_all(&target).expect("create the target folder");
+    let lock = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(target.join("shader-replace.lock"))
+        .expect("open the replacement shader lock");
+    if let Err(e) = lock.lock() {
+        println!("cargo:warning=replacement shaders built without a lock: {e}");
+    }
     replacements_in(
         &repo.join("shaders").join("replace"),
         &repo.join("target").join("shader-replace"),
@@ -245,6 +259,11 @@ fn replacements() {
     replacements_in(
         &repo.join("shaders").join("replace").join("vignette"),
         &repo.join("target").join("shader-replace").join("vignette"),
+    );
+    // ReVIctory kernels use Jaxe table slots and the original shader layout.
+    replacements_in(
+        &repo.join("shaders").join("replace").join("shader-work"),
+        &repo.join("target").join("shader-replace").join("shader-work"),
     );
     // Opt-in structured -O3 / native Wave32 compute replacements (`JAXE_FAST_COMPUTE_SHADERS=1`).
     // Ported from victory-bogdy V2.4 (`vb-engine`, GPL-3.0-or-later) and `larp-sousa` (upstream #6164,
@@ -296,6 +315,18 @@ fn lighting_variants(src: &Path, root: &Path) {
         &root.join("ray-binning-guard").join(&key[..16]),
         &["JAXE_RAY_BINNING_GUARD=1"],
     );
+    for hash in include_str!("../../shaders/replace/volume-work.txt").lines() {
+        let base = std::fs::read(root.join(format!("{hash}.compute.dxil")))
+            .expect("water volume base DXIL");
+        let key = blake3::hash(&base).to_hex();
+        compile_variant(
+            &compiler,
+            "",
+            hash,
+            &root.join("volume-work").join(&key[..16]),
+            &["JAXE_VOLUME_WORK=1"],
+        );
+    }
     // Keep miss variants separate and tied to the exact bundled base. Their
     // resource interfaces deliberately omit the native .views sidecars.
     for hash in include_str!("../../shaders/replace/polaris-compute.txt").lines() {

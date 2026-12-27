@@ -104,6 +104,8 @@ lbl.FrameGen|Generaci\u00f3n de fotogramas
 lbl.AntiLag|Anti-Lag 2 (AMD)
 lbl.Hdr|HDR
 lbl.StreamBudget|Memoria de streaming
+lbl.MeshGuard|Protecci\u00f3n de llamadas de malla indirectas
+help.MeshGuard|En RX 7900 XT/XTX, Perfil verifica y sincroniza tres pares de sombreadores y agrupa los cables de ocho en ocho. Auto verifica todos los pares en RX 6700M, 6700 XT, 7900 XT y XTX. Activado comprueba todos los pares en cualquier GPU y puede reducir mucho los FPS. Desactivado anula el perfil.
 lbl.CrashFix|Correcci\u00f3n de fallos AMD
 lbl.D_texture_detail|Texturas
 lbl.D_texture_streaming_quality|Streaming de texturas
@@ -256,6 +258,7 @@ tooldesc.Cache Storage|Mide cada cach\u00e9 y env\u00eda un grupo a la papelera.
 tool.Delete Mod|Eliminar mod
 tooldesc.Delete Mod|Env\u00eda un DLL o ASI a la Papelera. Elimina los mods de la comunidad desde Mods.
 btn.deleteMod|Eliminar
+msg.compileFinishing|Finalizando la preparaci\u00f3n de sombreadores...
 msg.compileCanceled|Se cancel\u00f3 la compilaci\u00f3n de sombreadores. El compilador no se inici\u00f3.
 msg.retiredRadioBusy|No se pudieron eliminar los archivos anteriores de Spotify Radio. Cierra los programas que usan la carpeta de Jaxe y vuelve a intentarlo.
 msg.addonBlocked|Windows bloque\u00f3 {0} ({1}). Las descargas autom\u00e1ticas de este mod est\u00e1n en pausa. Mant\u00e9n activa la protecci\u00f3n y consulta el historial del antivirus.
@@ -447,7 +450,10 @@ sw.JAXE_LOAD_RESET|0 desactiva el reinicio autom\u00e1tico de fotogramas tras la
 sw.JAXE_HEAP_FIRST_LANE|Correcci\u00f3n de cierres en AMD, parte 1: los \u00edndices del heap de descriptores se leen como un solo valor por wave. 0 lo fuerza a off.
 sw.JAXE_TITLE_PRIO_CLAMP|Las prioridades de los hilos del juego se limitan a 'por encima de lo normal': los hilos que el juego eleva a la m\u00e1xima prioridad desplazan a los que espera (la inversi\u00f3n de prioridad; en el build de referencia, los frames de m\u00e1s de 50 ms bajaron del 13-28 % al 2 %). 0 lo desactiva.
 sw.JAXE_MESH_COUNTS|Correcci\u00f3n de cierres en AMD, parte 2: los programas de malla declaran los recuentos que realmente escriben.
-sw.JAXE_CABLE_BARRIER|Experimental. Sincroniza el renderizado de cables para investigar bloqueos de la GPU. Puede reducir los FPS. Desactivado por defecto.
+sw.JAXE_GUARD_MESH_INDIRECT|reported comprueba tres pares de sombreadores, 1 todos y 0 ninguno. Puede reducir los FPS u ocultar geometr\u00eda.
+sw.JAXE_MESH_GUARD_LITE|El perfil de RX 7900 XT/XTX comprueba registros individuales sin l\u00edmite de carga. Usa 0 para recuperar el l\u00edmite y los contadores de GPU.
+sw.JAXE_MESH_BARRIER|El perfil de RX 7900 XT/XTX sincroniza las llamadas indirectas individuales de tres pares de sombreadores. 0 desactiva la sincronizaci\u00f3n. Puede reducir los FPS.
+sw.JAXE_CABLE_BARRIER|En RX 7900 XT/XTX, el perfil usa full8 para l\u00edneas de grosor normal con hasta ocho llamadas directas por barrera. full usa una barrera por llamada, 1 solo sincroniza y 0 desactiva la funci\u00f3n. Puede reducir los FPS.
 sw.JAXE_OWNED_SLAB|Desactiva colocar copias propiedad de la GPU en heaps compartidos para evitar bloqueos de la GPU al cargar el mundo en tarjetas AMD RX 7000 (RDNA 3).
 sw.JAXE_D3D12_DRED|Datos de cierres: registra detalles de los cierres de la GPU. Cuesta fps (alrededor de un 13 % medido en otro lugar); \u00fasalo solo para captar un cierre.
 sw.JAXE_PERF_OVERLAY|Panel de rendimiento F1 activado al inicio.
@@ -463,4 +469,22 @@ msg.launchInfoCopied|\u00a1Informaci\u00f3n de inicio copiada al portapapeles!
 msg.image32|Jaxe requiere una imagen de juego compatible de 64 bits. Revisa la carpeta del juego seleccionada. El archivo es de 32 bits.
 msg.cacheFull|La unidad de la cach\u00e9 est\u00e1 llena (error 112 de Windows). Libera espacio en la unidad donde est\u00e1 la cach\u00e9 de Jaxe y vuelve a intentarlo.
 msg.rx6000Package|El paquete RX 6000 est\u00e1 incompleto. Jaxe usar\u00e1 el motor m\u00e1s reciente con los shaders est\u00e1ndar. Comprueba la conexi\u00f3n y el espacio disponible. La descarga se reintentar\u00e1 al iniciar el juego.
+lbl.Kerosene|Men\xfa de Kerosene
+help.Kerosene|Requiere Mods. La versi\xf3n de Jaxe se abre con F12 y permite navegar con el mando. Los atajos de la versi\xf3n original pueden variar.
+lbl.KeroseneChannel|Actualizaciones de Kerosene
+help.KeroseneChannel|Jaxe usa una versi\xf3n fija. La original busca actualizaciones al jugar cada seis horas. En Herramientas puedes actualizar al instante o volver a la versi\xf3n de Jaxe.
+opt.Jaxe managed|Gestionado por Jaxe
+opt.Latest upstream|\xdaltima original
+tool.Update Kerosene|Actualizar Kerosene
+tooldesc.Update Kerosene|Compara versiones y reinstala el canal elegido.
+tool.Restore managed Kerosene|Restaurar Kerosene de Jaxe
+tooldesc.Restore managed Kerosene|Vuelve a la versi\xf3n de Jaxe y det\xe9n las actualizaciones autom\xe1ticas sin perder tus ajustes.
+pkg.menuWarning|Al jugar se descargar\xe1n y ejecutar\xe1n autom\xe1ticamente versiones de Kerosene de terceros. Pueden ser incompatibles con Jaxe o cambiar los atajos del teclado y del mando. \xbfContinuar?
+pkg.menuRestore|\xbfVolver a Kerosene {0} de Jaxe y detener las actualizaciones autom\xe1ticas?
+pkg.menuVersions|Kerosene instalado: {0}\nVersi\xf3n de Jaxe: {1}\n\xdaltima original: {2}
+pkg.menuUnavailable|No se pudo verificar el paquete original. Int\xe9ntalo m\xe1s tarde o restaura la versi\xf3n de Jaxe.
+pkg.menuForce|\xbfDescargar y reinstalar {0} ({1}) ahora?
+pkg.menuBusy|Cierra el juego primero.
+pkg.unknown|No disponible
+pkg.inactive|Inactivo o desconocido
 '@

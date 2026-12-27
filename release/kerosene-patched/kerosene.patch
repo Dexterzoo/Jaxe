@@ -1,0 +1,52 @@
+diff --git a/src/Kerosene.rc b/src/Kerosene.rc
+index 62b9e09..760bc90 100644
+--- a/src/Kerosene.rc
++++ b/src/Kerosene.rc
+@@ -23,3 +23,3 @@ BEGIN
+             VALUE "CompanyName",      "ACDevkit and the Kerosene contributors"
+-            VALUE "FileDescription",  "Kerosene, a story-mode mod menu for ViceHook"
++            VALUE "FileDescription",  "Kerosene for Jaxe (F12), a story-mode mod menu for ViceHook"
+             VALUE "FileVersion",      KEROSENE_VERSION_STRING
+diff --git a/src/main.cpp b/src/main.cpp
+index 42e663c..77d481b 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -236,4 +236,7 @@ void uiMain() {
+     else
+-        util::toast("Kerosene v%s ready: %s opens the menu (pad: %s)", KEROSENE_VERSION_STRING, key.c_str(),
+-                    ui::padComboName(ui::padCombo(ui::Hotkey::Menu)).c_str());
++    {
++        const std::string pad = ui::padComboName(ui::padCombo(ui::Hotkey::Menu));
++        if (pad.empty()) util::toast("Kerosene v%s ready: %s opens the menu", KEROSENE_VERSION_STRING, key.c_str());
++        else util::toast("Kerosene v%s ready: %s opens the menu (pad: %s)", KEROSENE_VERSION_STRING, key.c_str(), pad.c_str());
++    }
+     wine::startup();  // Linux (0.12.1): Wine, Proton and Gamescope; nothing on Windows
+diff --git a/src/ui.cpp b/src/ui.cpp
+index 4a280f8..c2ebcfa 100644
+--- a/src/ui.cpp
++++ b/src/ui.cpp
+@@ -2226,2 +2226,3 @@ Layer layer() {
+         }
++        if (_wcsnicmp(name, L"jaxe", 4) == 0) return Layer::Larp;
+         if (_wcsnicmp(name, L"minixs", 6) == 0) return Layer::Larp;
+@@ -2242,2 +2243,6 @@ static bool programIs(const wchar_t* start) {
+ }
++static bool underJaxe() {
++    static const bool detected = programIs(L"jaxe");
++    return detected;
++}
+ static bool underBogdy() {
+@@ -2420,2 +2425,4 @@ static bool pickedKey(int vk) { return vk && !keyName(vk).empty() && !reservedKe
+ int autoHotkey(Hotkey h) {
++    // Let hotkey() keep explicit bindings and resolve conflicts with the menu key.
++    if (underJaxe()) return h == Hotkey::Menu ? VK_F12 : 0;
+     switch (layer()) {
+@@ -2548,3 +2555,3 @@ int padCombo(Hotkey h) {
+     if (validCombo(c)) return c;
+-    return h == Hotkey::Menu ? kMenuPadAuto : 0;
++    return h == Hotkey::Menu && !underJaxe() ? kMenuPadAuto : 0;
+ }
+@@ -6462,2 +6469,3 @@ void drawMenu() {
+             std::string combo = padComboName(padCombo(Hotkey::Menu));  // in this pad's labels, without the spaces
++            if (combo.empty()) combo = keyName(hotkey(Hotkey::Menu));
+             for (size_t at; (at = combo.find(" + ")) != std::string::npos;) combo.replace(at, 3, "+");

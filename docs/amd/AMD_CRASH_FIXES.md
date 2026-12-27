@@ -38,6 +38,29 @@ For an indirect compute stop at `6d7fe7745ab9c6d8`, see [Radeon GPU hangs at ray
 | RX 7000 / RDNA 3 | mesh counts, float max/min, precompile, removed-device report |
 | RX 9000 / RDNA 4 | wave32 mesh, ray tracing, precompile, removed-device report |
 
+## RX 7900 XT and XTX profile
+
+On the current Windows engine, the launcher selects the following settings when **Indirect mesh dispatch guard** is set to **Profile** on an RX 7900 XT or XTX. Preparation and Play use the same settings. Other models keep their existing defaults. Saved Off, Auto and On choices and individual Advanced overrides take precedence.
+
+| Switch | Profile value | Effect |
+|---|---|---|
+| `JAXE_GUARD_MESH_INDIRECT` | `reported` | Selects three mesh and pixel shader pairs from [Waxman and Log Jam](https://github.com/JaxeMaster/Jaxe/issues/158). |
+| `JAXE_MESH_GUARD_LITE` | `1` | Checks dimensions without the cumulative workload limit or GPU counters for single 12-byte records without a count buffer. |
+| `JAXE_MESH_BARRIER` | `reported` | Orders the mesh and pixel stages before each such indirect call. |
+| `JAXE_CABLE_BARRIER` | `full8` | Keeps [power lines](https://github.com/JaxeMaster/Jaxe/issues/3#issuecomment-8039660501) at original thickness and orders direct cable draws in groups of up to eight. |
+
+The new barriers require original shaders and enhanced barriers on native Windows. The engine rechecks the selected adapter. Full cable coverage also requires the RDNA3 LOD fix. The first direct cable draw on each command list gets a barrier, then every eighth such draw. Each indirect cable call gets a barrier and restarts the count. A barrier cannot separate records inside a single indirect call.
+
+Lightweight checks preserve empty draws and reject oversized X counts. A sequence of valid draws may still be expensive. Counted or larger calls and lightweight shader creation failures use the budgeted path. When lightweight mode is selected and validation is unavailable, the engine skips the affected draw with a warning. Geometry may be missing in that case. Frame cost, motion quality and crash prevention on the two affected cards remain unverified.
+
+### Verification and rollback
+
+- Look for `check=Dimensions` and `ordered indirect mesh and pixel work` for the matching pair. Waxman uses mesh `4e12d1e7c112dfc2` and pixel `a5650efaef2741c6`. A recorded barrier adds `mesh_barrier=1` to that draw's DRED marker. Look for `full_cables=true` and `every=8` near power lines.
+- For the previous Profile behavior, set `JAXE_MESH_GUARD_LITE=0;JAXE_MESH_BARRIER=0;JAXE_CABLE_BARRIER=0` in Advanced and restart. This restores the reported guard's workload budget, counters and thinner lines. To disable the whole profile, choose **Off** and clear manual overrides.
+- To isolate a difference, change one setting at a time and repeat the same save after restarting. `JAXE_MESH_GUARD_LITE=0` alone restores counters. `JAXE_CABLE_BARRIER=full` orders every cable call at full thickness. The older `1` option still requests ordering alone. Clear overrides and choose **Profile** to return to the new defaults.
+
+The ordering options use Jaxe's existing barrier. See [KXR 1.8.7](https://github.com/AGVibecoder/KXR/releases/tag/v1.8.7), [LARP-AMD #1447](https://git.gtahub.st/iceboerg00/larp-amd/pulls/1447) and [#1460](https://git.gtahub.st/iceboerg00/larp-amd/pulls/1460) for background.
+
 ## Verification
 
 - For [#592](https://github.com/JaxeMaster/Jaxe/issues/592), keep AMD crash fix on Auto and clear any `JAXE_RX6000_LIVE_LANES` override. Restart and pan across the pink bedroom carpet, then hold still. Check for bright and dark specks. The RX 6000 guard defers rejection in `a5650efaef2741c6` while keeping the alpha cutout and distance fade. Check that thin cutouts and fading objects still look right.

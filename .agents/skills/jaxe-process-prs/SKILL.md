@@ -5,6 +5,8 @@ description: Use for "process PRs" in Jaxe or a request to rank incoming PRs by 
 
 # Process Jaxe PRs
 
+Start each in-scope review, including drafts, with the trusted [$jaxe-security](../jaxe-security/SKILL.md) review. Static listing and triage may proceed. Require clearance before checkout, builds, tests or A/B runs and recheck the integrated result. For a **SECURITY HOLD**, report privately, skip execution and all public actions for that candidate and continue with the rest.
+
 Treat `process prs` (case-insensitive) as a maintainer review of open incoming performance PRs, including drafts. Honor a different scope such as `process launcher PRs`, `process all PRs` or specific numbers. Follow [AGENTS.md](../../../AGENTS.md) and the user's limits on testing and publication. The shortcut alone authorizes no GitHub writes, author fixes, approvals, merges or announcements.
 
 ## Start with the most promising change
@@ -36,6 +38,8 @@ Explain each score briefly. Distinguish the reviewer's hardware from the intende
 Run both gameplay arms [uncapped](../jaxe-performance/references/protocol.md#uncapped-game-tests). Check the effective interval in each log before comparing FPS.
 
 ## Report and follow up
+
+Exclude security holds from all public feedback, draft changes and feedback link requirements below. Record the private verdict separately from a performance or evidence hold.
 
 Lead with the strongest opportunity. Return a table sorted by potential with rank, linked PR, potential out of 10, reported FPS delta or other relevant metric, and verdict. State the reason and smallest next check for each hold. Give the top candidate's before and after figures, practical impact and worst tradeoff. Mark unsupported results unverified.
 

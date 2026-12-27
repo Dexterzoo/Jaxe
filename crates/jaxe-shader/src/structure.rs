@@ -91,6 +91,8 @@ pub struct Bools {
     nodes: Vec<(u32, Bool, Bool)>,
     unique: Map<(u32, Bool, Bool), Bool>,
     memo: Map<(Bool, Bool, Bool), Bool>,
+    // Original mask operations before canonical decision-tree expansion.
+    gates: Map<Bool, [Bool; 3]>,
     atoms: Vec<Atom>,
     /// Reverse-postorder index of the block that defines each atom.
     born: Vec<usize>,
@@ -153,6 +155,7 @@ impl Bools {
             ],
             unique: Map::default(),
             memo: Map::default(),
+            gates: Map::default(),
             atoms: Vec::new(),
             born: Vec::new(),
             ids: Map::default(),
@@ -181,6 +184,7 @@ impl Bools {
             nodes: self.nodes.clone(),
             unique: self.unique.clone(),
             memo: Map::default(),
+            gates: Map::default(),
             atoms: self.atoms.clone(),
             born: self.born.clone(),
             ids: self.ids.clone(),
@@ -296,21 +300,73 @@ impl Bools {
         r
     }
 
+    // ReVIctory 99ad001. Never introduce a dependency on a value which
+    // canonicalization eliminated (it might not dominate the current block).
+    fn gate(&mut self, f: Bool, yes: Bool, no: Bool) -> Bool {
+        let result = self.ite(f, yes, no);
+        if crate::emit::shader_work()
+            && !self.overflow
+            && [f, yes, no].iter().all(|x| x.0 < result.0)
+        {
+            self.gates.entry(result).or_insert([f, yes, no]);
+        }
+        result
+    }
+
+    pub(crate) fn compact_gate(&self, b: Bool) -> Option<[Bool; 3]> {
+        let &gate = self.gates.get(&b)?;
+        let mut support = Set::default();
+        let mut visited = Set::default();
+        let mut pending = vec![b];
+        let mut original = 0;
+        while let Some(x) = pending.pop() {
+            let (id, lo, hi) = self.nodes[x.0 as usize];
+            if id == TERMINAL || !visited.insert(x) {
+                continue;
+            }
+            support.insert(id);
+            if (lo, hi) != (Bool::FALSE, Bool::TRUE) {
+                original += 1;
+            }
+            pending.extend([lo, hi]);
+        }
+        if original < 4 {
+            return None;
+        }
+        visited.clear();
+        pending.extend(gate);
+        let mut cost = 1;
+        while let Some(x) = pending.pop() {
+            let (id, lo, hi) = self.nodes[x.0 as usize];
+            if id == TERMINAL || !visited.insert(x) {
+                continue;
+            }
+            if !support.contains(&id) || cost >= original {
+                return None;
+            }
+            if (lo, hi) != (Bool::FALSE, Bool::TRUE) {
+                cost += 1;
+            }
+            pending.extend([lo, hi]);
+        }
+        (cost < original).then_some(gate)
+    }
+
     pub(crate) fn and(&mut self, a: Bool, b: Bool) -> Bool {
-        self.ite(a, b, Bool::FALSE)
+        self.gate(a, b, Bool::FALSE)
     }
 
     pub(crate) fn or(&mut self, a: Bool, b: Bool) -> Bool {
-        self.ite(a, Bool::TRUE, b)
+        self.gate(a, Bool::TRUE, b)
     }
 
     pub(crate) fn not(&mut self, a: Bool) -> Bool {
-        self.ite(a, Bool::FALSE, Bool::TRUE)
+        self.gate(a, Bool::FALSE, Bool::TRUE)
     }
 
     pub(crate) fn xor(&mut self, a: Bool, b: Bool) -> Bool {
         let nb = self.not(b);
-        self.ite(a, nb, b)
+        self.gate(a, nb, b)
     }
 
     /// Whether some lane can satisfy every `(b, holds)` of `all` at once:
@@ -474,7 +530,7 @@ impl Bools {
         }
         let hi = self.restrict(b, v, true, &mut Map::default());
         let lo = self.restrict(b, v, false, &mut Map::default());
-        self.ite(f, hi, lo)
+        self.gate(f, hi, lo)
     }
 
     /// `b` with every atom born at a reverse-postorder index for which `gone` holds
@@ -1558,7 +1614,7 @@ impl<'a> Lanes<'a> {
                 } else {
                     let born = self.born(scc);
                     let u = self.b.atom(Atom::Uniform(scc), born);
-                    (self.b.ite(u, a, c), None)
+                    (self.b.gate(u, a, c), None)
                 }
             }
             _ => {
@@ -1906,6 +1962,22 @@ mod tests {
         let mut insts = p.blocks.iter().flat_map(|b| &b.insts);
         let and = insts.find(|i| i.name() == "s_and_b32").expect("the and");
         st.active.contains(&and.write(Reg::S(9)).expect("its mask"))
+    }
+
+    #[test]
+    fn compact_gate_rejects_canceled_inputs_and_expensive_expansions() {
+        let mut b = Bools::new();
+        let [a, x, y, z, spare] = std::array::from_fn(|i| b.atom(Atom::Lane(Value(i as u32)), 0));
+        let ax = b.xor(a, y);
+        let yz = b.xor(x, z);
+        let result = b.and(ax, yz);
+        b.gates.insert(result, [ax, yz, Bool::FALSE]);
+        assert_eq!(b.compact_gate(result), Some([ax, yz, Bool::FALSE]));
+        let with_spare = b.or(result, spare);
+        b.gates.insert(result, [result, with_spare, Bool::FALSE]);
+        assert_eq!(b.compact_gate(result), None);
+        b.gates.insert(ax, [a, y, Bool::FALSE]);
+        assert_eq!(b.compact_gate(ax), None);
     }
 
     #[test]

@@ -104,6 +104,8 @@ lbl.FrameGen|Gera\u00e7\u00e3o de quadros
 lbl.AntiLag|Anti-Lag 2 (AMD)
 lbl.Hdr|HDR
 lbl.StreamBudget|Mem\u00f3ria de streaming
+lbl.MeshGuard|Prote\u00e7\u00e3o de chamadas indiretas de malha
+help.MeshGuard|Na RX 7900 XT/XTX, Perfil verifica e sincroniza tr\u00eas pares de shaders e agrupa o desenho dos cabos de oito em oito. Auto verifica todos os pares na RX 6700M, 6700 XT, 7900 XT e XTX. Ativado verifica todos os pares em qualquer GPU e pode reduzir muito os FPS. Desativado desliga o perfil.
 lbl.CrashFix|Corre\u00e7\u00e3o de falhas AMD
 lbl.D_texture_detail|Texturas
 lbl.D_texture_streaming_quality|Streaming de texturas
@@ -256,6 +258,7 @@ tooldesc.Cache Storage|Veja os tamanhos e envie um grupo para a lixeira.
 tool.Delete Mod|Excluir mod
 tooldesc.Delete Mod|Envie um arquivo DLL ou ASI para a Lixeira. Exclua mods da comunidade em Mods.
 btn.deleteMod|Excluir
+msg.compileFinishing|Finalizando a prepara\u00e7\u00e3o dos shaders...
 msg.compileCanceled|A compila\u00e7\u00e3o de shaders foi cancelada. O compilador n\u00e3o foi iniciado.
 msg.retiredRadioBusy|N\u00e3o foi poss\u00edvel remover os arquivos anteriores do Spotify Radio. Feche os programas que usam a pasta do Jaxe e tente novamente.
 msg.addonBlocked|O Windows bloqueou {0} ({1}). Os downloads autom\u00e1ticos deste mod est\u00e3o pausados. Mantenha a prote\u00e7\u00e3o ativa e consulte o hist\u00f3rico do antiv\u00edrus.
@@ -446,7 +449,10 @@ sw.JAXE_PRELOAD_THREADS|Threads de constru\u00e7\u00e3o de shaders: low, medium 
 sw.JAXE_LOAD_RESET|0 desliga o rein\u00edcio autom\u00e1tico de quadros ap\u00f3s carregamentos (o launcher o liga em placas abaixo de 12 GB).
 sw.JAXE_HEAP_FIRST_LANE|Corre\u00e7\u00e3o de falhas na AMD, parte 1: os \u00edndices do heap de descritores s\u00e3o lidos como um \u00fanico valor por wave. 0 for\u00e7a o off.
 sw.JAXE_MESH_COUNTS|Corre\u00e7\u00e3o de falhas na AMD, parte 2: os programas de malha declaram as contagens que realmente escrevem.
-sw.JAXE_CABLE_BARRIER|Experimental. Sincroniza a renderiza\u00e7\u00e3o dos cabos para investigar travamentos da GPU. Pode reduzir o FPS. Desativado por padr\u00e3o.
+sw.JAXE_GUARD_MESH_INDIRECT|reported verifica tr\u00eas pares de shaders, 1 todos e 0 nenhum. Pode reduzir os FPS ou ocultar geometria.
+sw.JAXE_MESH_GUARD_LITE|O perfil da RX 7900 XT/XTX verifica registros individuais sem limite de carga. Use 0 para restaurar o limite e os contadores da GPU.
+sw.JAXE_MESH_BARRIER|O perfil da RX 7900 XT/XTX sincroniza chamadas indiretas individuais de tr\u00eas pares de shaders. Use 0 para desativar a sincroniza\u00e7\u00e3o. Pode reduzir os FPS.
+sw.JAXE_CABLE_BARRIER|Na RX 7900 XT/XTX, o perfil usa full8 para cabos com espessura normal e at\u00e9 oito chamadas diretas por barreira. full usa uma barreira por chamada, 1 apenas sincroniza e 0 desativa a fun\u00e7\u00e3o. Pode reduzir os FPS.
 sw.JAXE_OWNED_SLAB|Desativa colocar c\u00f3pias pertencentes \u00e0 GPU em heaps compartilhados, para evitar travamentos da GPU ao carregar o mundo em placas AMD RX 7000 (RDNA 3).
 sw.JAXE_D3D12_DRED|Dados de falhas: registra detalhes das falhas da GPU. Custa FPS (cerca de 13 % medido em outro lugar); use s\u00f3 para capturar uma falha.
 sw.JAXE_PERF_OVERLAY|Painel de desempenho F1 ligado ao iniciar.
@@ -462,4 +468,22 @@ msg.launchInfoCopied|Informa\u00e7\u00f5es de in\u00edcio copiadas para a \u00e1
 msg.image32|O Jaxe requer uma imagem de jogo de 64 bits compat\u00edvel. Confira a pasta do jogo selecionada. O arquivo \u00e9 de 32 bits.
 msg.cacheFull|A unidade do cache est\u00e1 cheia (erro 112 do Windows). Libere espa\u00e7o na unidade que cont\u00e9m o cache do Jaxe e tente novamente.
 msg.rx6000Package|O pacote RX 6000 est\u00e1 incompleto. O Jaxe usar\u00e1 o motor mais recente com os shaders padr\u00e3o. Confira a conex\u00e3o e o espa\u00e7o livre em disco. O download ser\u00e1 tentado novamente ao iniciar o jogo.
+lbl.Kerosene|Menu Kerosene
+help.Kerosene|Requer Mods. A vers\xe3o do Jaxe abre com F12 e permite navegar com o controle. Os atalhos da vers\xe3o original podem mudar.
+lbl.KeroseneChannel|Atualiza\xe7\xf5es do Kerosene
+help.KeroseneChannel|O Jaxe usa uma vers\xe3o fixa. A original busca atualiza\xe7\xf5es ao jogar a cada seis horas. Em Ferramentas voc\xea pode atualizar agora ou voltar \xe0 vers\xe3o do Jaxe.
+opt.Jaxe managed|Gerido pelo Jaxe
+opt.Latest upstream|Original mais recente
+tool.Update Kerosene|Atualizar Kerosene
+tooldesc.Update Kerosene|Compare vers\xf5es e reinstale o canal escolhido.
+tool.Restore managed Kerosene|Restaurar Kerosene do Jaxe
+tooldesc.Restore managed Kerosene|Volte \xe0 vers\xe3o do Jaxe e pare as atualiza\xe7\xf5es autom\xe1ticas sem perder as configura\xe7\xf5es.
+pkg.menuWarning|Ao jogar, vers\xf5es de terceiros do Kerosene ser\xe3o baixadas e executadas automaticamente. Elas podem ser incompat\xedveis com o Jaxe ou mudar os atalhos do teclado e do controle. Continuar?
+pkg.menuRestore|Voltar ao Kerosene {0} do Jaxe e parar as atualiza\xe7\xf5es autom\xe1ticas?
+pkg.menuVersions|Kerosene instalado: {0}\nVers\xe3o do Jaxe: {1}\nOriginal mais recente: {2}
+pkg.menuUnavailable|N\xe3o foi poss\xedvel verificar o pacote original. Tente mais tarde ou restaure a vers\xe3o do Jaxe.
+pkg.menuForce|Baixar e reinstalar {0} ({1}) agora?
+pkg.menuBusy|Feche o jogo primeiro.
+pkg.unknown|Indispon\xedvel
+pkg.inactive|Inativo ou desconhecido
 '@

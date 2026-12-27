@@ -1911,19 +1911,41 @@ impl Batch {
         (textures.is_empty() && globals == [FULL]) || Self::edge(globals, textures).is_some()
     }
 
+    // The first edge is just a cheap hint for prelude grouping. Joining
+    // requires an exact match for every transition in both batches.
     fn edge(globals: &[Global], textures: &[Texture]) -> Option<Texture> {
-        let [t] = textures else { return None };
-        (globals.is_empty()
-            && !t.resource.is_null()
+        if globals.is_empty() && Self::edges(textures) {
+            textures.first().copied()
+        } else {
+            None
+        }
+    }
+
+    fn edges(textures: &[Texture]) -> bool {
+        match textures {
+            [one] => Self::eligible(one),
+            [_, _, ..] if textures.len() <= 8 && crate::gpu_cost::barriers() => Self::group(textures),
+            _ => false,
+        }
+    }
+
+    fn group(textures: &[Texture]) -> bool {
+        textures.iter().enumerate().all(|(i, t)| {
+            Self::eligible(t)
+                && !textures[..i].iter().any(|other| other.resource == t.resource)
+        })
+    }
+
+    fn eligible(t: &Texture) -> bool {
+        !t.resource.is_null()
             && t.flags == 0
             && t.layout[0] != t.layout[1]
             && !t.layout.contains(&LAYOUT_UNDEFINED)
             && t.sync == [SYNC_ALL; 2]
-            && (0..2).any(|i| t.layout[i] == LAYOUT_COMMON && t.access[i] == ACCESS_COMMON))
-        .then_some(*t)
+            && (0..2).any(|i| t.layout[i] == LAYOUT_COMMON && t.access[i] == ACCESS_COMMON)
     }
 
-    pub(crate) fn single(&self) -> Option<Texture> {
+    pub(crate) fn first_edge(&self) -> Option<Texture> {
         Self::edge(&self.globals, &self.textures)
     }
 
@@ -1938,14 +1960,42 @@ impl Batch {
     // Only collapse across the boundary of two barrier-only lists. Keep
     // both global scopes, discard/split barriers and UAV ordering intact.
     pub(crate) fn join_texture(&mut self, next: &Self) -> bool {
-        let (Some(a), Some(b)) = (self.single(), next.single()) else {
-            return false;
-        };
-        if !Self::compatible(a, b) {
+        let n = self.textures.len();
+        if n != next.textures.len() || !self.globals.is_empty() || !next.globals.is_empty() {
             return false;
         }
-        self.textures[0].layout[1] = b.layout[1];
-        self.textures[0].access[1] = b.access[1];
+        if n == 1 {
+            let (a, b) = (self.textures[0], next.textures[0]);
+            if !Self::eligible(&a) || !Self::eligible(&b) || !Self::compatible(a, b) {
+                return false;
+            }
+            self.textures[0].layout[1] = b.layout[1];
+            self.textures[0].access[1] = b.access[1];
+            return true;
+        }
+        if !(2..=8).contains(&n) || !crate::gpu_cost::barriers() || !self.join_group(next) {
+            return false;
+        }
+        crate::gpu_cost::TRANSITIONS.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        true
+    }
+
+    fn join_group(&mut self, next: &Self) -> bool {
+        // Validate the entire ordered group before mutating even the first edge.
+        if self.textures.len() != next.textures.len()
+            || !Self::group(&self.textures)
+            || !self
+                .textures
+                .iter()
+                .zip(&next.textures)
+                .all(|(&a, &b)| Self::eligible(&b) && Self::compatible(a, b))
+        {
+            return false;
+        }
+        for (a, b) in self.textures.iter_mut().zip(&next.textures) {
+            a.layout[1] = b.layout[1];
+            a.access[1] = b.access[1];
+        }
         true
     }
 
@@ -2321,42 +2371,115 @@ pub(crate) fn upscale_transitions(
     }
 }
 
-// Based on BoogieWoogie23's skuza-oss/vodka#3683 (68947162af2a, GPL-3.0).
-// Limit the experiment to the cable pair in Jaxe #3. A barrier between
-// mesh calls cannot separate records inside a single ExecuteIndirect.
-fn cable_barrier<'a>(enabled: bool, mut programs: impl Iterator<Item = &'a str>) -> Option<Global> {
+// The existing cable barrier is based on BoogieWoogie23's
+// skuza-oss/vodka#3683 (68947162af2a, GPL-3.0). Both trials reuse its
+// vertex (including mesh) and pixel stages. This does not synchronize
+// argument producers or separate records inside one ExecuteIndirect.
+fn mesh_barrier() -> Global {
     use windows::Win32::Graphics::Direct3D12::{
         D3D12_BARRIER_SYNC_PIXEL_SHADING, D3D12_BARRIER_SYNC_VERTEX_SHADING,
     };
-    if !enabled {
-        return None;
-    }
-    const MESH: &str = "38ad582f523fd7cf";
-    const PIXEL: &str = "d42a2d8a9d2c954a";
-    match (programs.next()?, programs.next()?, programs.next()) {
-        (MESH, PIXEL, None) | (PIXEL, MESH, None) => {}
-        _ => return None,
-    }
     let stages = D3D12_BARRIER_SYNC_VERTEX_SHADING.0 | D3D12_BARRIER_SYNC_PIXEL_SHADING.0;
-    Some(Global {
+    Global {
         sync: [stages as u32; 2],
         access: [ACCESS_UNORDERED_ACCESS; 2],
-    })
+    }
 }
 
-/// Keep the draw and its marker together. Other pipelines take no barrier.
-#[inline]
-pub(crate) fn cable_wait<'a>(list: &HostList, programs: impl Iterator<Item = &'a str>) -> bool {
-    static ENABLED: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::var("JAXE_CABLE_BARRIER").as_deref() == Ok("1"));
-    let Some(order) = cable_barrier(*ENABLED, programs) else {
-        return false;
-    };
-    list.note_gpu_work();
-    record(&list.list7, &[order], &[]);
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| tracing::info!("JAXE_CABLE_BARRIER: ordered cable mesh and pixel work"));
-    true
+/// Each recording starts at a barrier, including when a pooled list reopens.
+/// Only direct cable draws count. An indirect cable call gets its own barrier
+/// and starts a fresh batch for the following direct draw.
+#[derive(Default)]
+pub(crate) struct CableBatch(std::sync::atomic::AtomicU8);
+
+impl CableBatch {
+    pub(crate) fn reset(&self) {
+        self.0.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn needs_barrier(&self, call: MeshCall) -> bool {
+        if matches!(call, MeshCall::Direct) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 8 == 0
+        } else {
+            self.reset();
+            true
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MeshOrder {
+    Off,
+    Cable,
+    Full,
+    Full8,
+    Reported(crate::indirect::ReportedPair),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MeshCall {
+    Direct,
+    Indirect { single: bool },
+}
+
+impl MeshCall {
+    pub(crate) const fn indirect(stride: u32, max: u32, counted: bool) -> Self {
+        Self::Indirect {
+            single: crate::indirect::single_mesh_record(stride, max, counted),
+        }
+    }
+}
+
+impl MeshOrder {
+    fn needed(self, batch: &CableBatch, call: MeshCall) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Cable | Self::Full => true,
+            Self::Full8 => batch.needs_barrier(call),
+            Self::Reported(_) => matches!(call, MeshCall::Indirect { single: true }),
+        }
+    }
+
+    /// The pipeline and layout have both been selected. Keep this just
+    /// before the draw's DRED marker, after any argument validation.
+    #[inline]
+    pub(crate) fn record(self, list: &HostList, call: MeshCall, name: &str) -> bool {
+        if !self.needed(&list.cable_batch, call) {
+            return false;
+        }
+        list.note_gpu_work();
+        record(&list.list7, &[mesh_barrier()], &[]);
+        self.log_first(name);
+        true
+    }
+
+    fn log_first(self, name: &str) {
+        use crate::indirect::ReportedPair;
+        use std::sync::Once;
+        match self {
+            Self::Reported(pair) => {
+                static WORLD: Once = Once::new();
+                static TREES: Once = Once::new();
+                static WAXMAN: Once = Once::new();
+                let first = match pair {
+                    ReportedPair::World => &WORLD,
+                    ReportedPair::Trees => &TREES,
+                    ReportedPair::Waxman => &WAXMAN,
+                };
+                first.call_once(|| tracing::info!(
+                    pair = name, "JAXE_MESH_BARRIER=reported: ordered indirect mesh and pixel work"
+                ));
+            }
+            _ => {
+                static FIRST: Once = Once::new();
+                FIRST.call_once(|| tracing::info!(
+                    full_cables = matches!(self, Self::Full | Self::Full8),
+                    every = if self == Self::Full8 { 8 } else { 1 },
+                    "JAXE_CABLE_BARRIER: ordered cable mesh and pixel work"
+                ));
+            }
+        }
+    }
 }
 
 // The distant window mask is written by compute. Its indirect arguments
@@ -3023,40 +3146,76 @@ pub(crate) mod stats {
 mod tests {
     use super::*;
 
-    const CABLE: [&str; 2] = ["38ad582f523fd7cf", "d42a2d8a9d2c954a"];
+    const SINGLE: MeshCall = MeshCall::indirect(12, 1, false);
 
     #[test]
-    fn cable_draw_orders_both_shading_stages_only_when_requested() {
-        assert_eq!(cable_barrier(false, CABLE.into_iter()), None);
-        for other in [
-            [CABLE[0], "387423b7209fa45c"],
-            ["72da0ba1efaec1e0", CABLE[1]],
-            ["72da0ba1efaec1e0", "f337b57e3bff37d6"],
+    fn only_reported_single_indirect_calls_use_the_new_barrier() {
+        let batch = CableBatch::default();
+        for pair in [
+            crate::indirect::ReportedPair::Trees,
+            crate::indirect::ReportedPair::World,
+            crate::indirect::ReportedPair::Waxman,
         ] {
-            assert_eq!(cable_barrier(true, other.into_iter()), None);
+            let order = MeshOrder::Reported(pair);
+            assert!(order.needed(&batch, SINGLE));
+            for other in [
+                MeshCall::Direct,
+                MeshCall::indirect(12, 1, true),
+                MeshCall::indirect(16, 1, false),
+                MeshCall::indirect(12, 2, false),
+                MeshCall::indirect(12, 0, false),
+            ] {
+                assert!(!order.needed(&batch, other));
+            }
         }
-        let order = cable_barrier(true, CABLE.into_iter()).expect("missing cable draw barrier");
+        let order = mesh_barrier();
         assert_eq!(order.sync, [0x8 | 0x10; 2]);
         assert_eq!(order.access, [ACCESS_UNORDERED_ACCESS; 2]);
     }
 
     #[test]
-    #[ignore = "requires D3D12 with enhanced barriers and JAXE_CABLE_BARRIER=1"]
+    fn cable_batches_are_per_list_and_restart_after_an_indirect_call() {
+        let (a, b) = (CableBatch::default(), CableBatch::default());
+        for i in 0..259 {
+            assert_eq!(MeshOrder::Full8.needed(&a, MeshCall::Direct), i % 8 == 0);
+            assert!(!MeshOrder::Off.needed(&a, MeshCall::Direct));
+            assert!(!MeshOrder::Off.needed(&a, SINGLE));
+        }
+        assert!(MeshOrder::Full8.needed(&b, MeshCall::Direct));
+        assert!(MeshOrder::Full8.needed(&a, SINGLE));
+        assert!(MeshOrder::Full8.needed(&a, MeshCall::Direct));
+        assert!(!MeshOrder::Full8.needed(&b, MeshCall::Direct));
+        b.reset();
+        assert!(MeshOrder::Full8.needed(&b, MeshCall::Direct));
+    }
+
+    #[test]
+    #[ignore = "requires D3D12 with enhanced barriers"]
     fn cable_barrier_records_and_executes_on_device() {
         let host = crate::host::host().unwrap();
         let list = host.new_list().unwrap();
-        assert!(!cable_wait(
-            &list,
-            [CABLE[0], "387423b7209fa45c"].into_iter()
-        ));
-        for _ in 0..2 {
-            assert!(cable_wait(&list, CABLE.into_iter()));
+        for pass in 0..2 {
+            if pass == 1 {
+                list.reset();
+            }
+            for i in 0..17 {
+                assert_eq!(
+                    MeshOrder::Full8.record(&list, MeshCall::Direct, "cable test"),
+                    i % 8 == 0
+                );
+                let pair = MeshOrder::Reported(crate::indirect::ReportedPair::Waxman);
+                assert!(pair.record(&list, SINGLE, "indirect test"));
+                assert!(!pair.record(&list, MeshCall::Direct, "direct control"));
+                for mode in [MeshOrder::Cable, MeshOrder::Full] {
+                    assert!(mode.record(&list, MeshCall::Direct, "cable test"));
+                }
+            }
+            list.close();
+            host.execute(&[&list]);
+            assert_eq!(host.log_messages(), None);
+            // SAFETY: the live device is queried after the submission completed.
+            unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
         }
-        list.close();
-        host.execute(&[&list]);
-        assert_eq!(host.log_messages(), None);
-        // SAFETY: the live device is queried after the submission completed.
-        unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
     }
 
     #[test]
@@ -3519,6 +3678,45 @@ mod tests {
         assert_eq!(r.textures.len(), 1);
         assert_eq!(r.says.len(), 1);
         assert_eq!(r.has_twin.len(), 1);
+    }
+
+    #[test]
+    fn texture_groups_join_atomically_and_preserve_access() {
+        let a = mk_tex(
+            0x1000usize as *mut _, [SYNC_ALL; 2], [ACCESS_COMMON; 2],
+            [LAYOUT_RENDER_TARGET, LAYOUT_COMMON], WHOLE,
+        );
+        let b = Texture { resource: 0x2000usize as *mut _, ..a };
+        let x = Texture {
+            layout: [LAYOUT_COMMON, LAYOUT_SHADER_RESOURCE],
+            access: [ACCESS_COMMON, ACCESS_SHADER_RESOURCE],
+            ..a
+        };
+        let y = Texture { resource: b.resource, ..x };
+        for bad in [
+            [x, x], [y, x], [x, Texture { flags: 1, ..y }],
+            [x, Texture { sub: [0; 6], ..y }],
+            [x, Texture { sync: [0; 2], ..y }],
+            [x, Texture { layout: [LAYOUT_COMMON, LAYOUT_RENDER_TARGET], ..y }],
+        ] {
+            let mut first = Batch::new(&[], &[a, b]);
+            assert!(!first.join_group(&Batch::new(&[], &bad)));
+            assert_eq!(first.textures[0].layout, a.layout);
+        }
+        assert!(!Batch::group(&[a, a]));
+        let active = crate::gpu_cost::barriers();
+        assert_eq!(Batch::candidate(&[], &[a, b]), active);
+        assert!(!Batch::candidate(&[FULL], &[a, b]));
+        let mut selected = Batch::new(&[], &[a, b]);
+        assert!(!selected.join_texture(&Batch::new(&[], &[x])));
+        assert!(!selected.join_texture(&Batch::new(&[], &[x, x])));
+        assert_eq!(selected.join_texture(&Batch::new(&[], &[x, y])), active);
+        let mut first = Batch::new(&[], &[a, b]);
+        assert!(first.join_group(&Batch::new(&[], &[x, y])));
+        for t in first.textures {
+            assert_eq!(t.layout, [LAYOUT_RENDER_TARGET, LAYOUT_SHADER_RESOURCE]);
+            assert_eq!(t.access, x.access);
+        }
     }
 
     #[test]

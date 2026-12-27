@@ -9,11 +9,7 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::OnceLock;
-use windows_sys::Win32::Devices::{DeviceAndDriverInstallation::*, Properties::*};
-use windows_sys::Win32::Foundation::DEVPROPKEY;
-use windows_sys::Win32::NetworkManagement::WiFi::{
-    DEVPKEY_PciDevice_CurrentLinkSpeed, DEVPKEY_PciDevice_CurrentLinkWidth,
-};
+use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::{IO::DeviceIoControl, Ioctl::*};
 
@@ -21,15 +17,21 @@ pub(super) static DISKS: OnceLock<[Option<u32>; 2]> = OnceLock::new();
 
 /// Resolve the original executable and decoded store, never the translated image.
 pub fn probe_drives(game: &Path, cache: &Path) {
-    if !super::hardware_log() || crate::host::on_wine() {
+    if crate::host::on_wine() {
         return;
     }
+    let log = super::hardware_log();
     let roots = [game.to_owned(), cache.to_owned()];
     let _ = std::thread::Builder::new()
         .name("jaxe-storage-info".into())
         .spawn(move || {
             let numbers = roots.each_ref().map(|p| volume_disk(p));
             let _ = DISKS.set(numbers);
+            // F1 needs only the disk numbers. Keep descriptor queries and
+            // device details behind the run-log switch.
+            if !log {
+                return;
+            }
             for (role, number) in ["game", "decoded_cache"].into_iter().zip(numbers) {
                 if role == "decoded_cache" && number.is_some() && number == numbers[0] {
                     tracing::info!(role, same_disk_as_game = true, "storage device");
@@ -275,46 +277,13 @@ fn link(disk: u32) -> Option<(u32, u32)> {
         {
             continue;
         }
-        let mut id = [0u16; 256];
-        let mut size = size_of_val(&id) as u32;
-        let (mut ty, mut node, mut controller) = (0, 0, 0);
-        // SAFETY: terminated interface, bounded instance ID, and local output words.
-        unsafe {
-            if CM_Get_Device_Interface_PropertyW(
-                path.as_ptr(),
-                &DEVPKEY_Device_InstanceId,
-                &mut ty,
-                id.as_mut_ptr().cast(),
-                &mut size,
-                0,
-            ) != CR_SUCCESS
-                || ty != DEVPROP_TYPE_STRING
-                || !id.contains(&0)
-                || CM_Locate_DevNodeW(&mut node, id.as_ptr(), 0) != CR_SUCCESS
-                || CM_Get_Parent(&mut controller, node, 0) != CR_SUCCESS
-            {
-                return None;
-            }
+        let node = super::pcie::interface_node(path)?;
+        let mut controller = 0;
+        // SAFETY: the disk node came from Configuration Manager.
+        if unsafe { CM_Get_Parent(&mut controller, node, 0) } != CR_SUCCESS {
+            return None;
         }
-        let property = |key: &DEVPROPKEY| {
-            let (mut value, mut ty, mut size) = (0u32, 0, 4);
-            // SAFETY: only accept a complete 32-bit property from this node.
-            let ok = unsafe {
-                CM_Get_DevNode_PropertyW(
-                    controller,
-                    key,
-                    &mut ty,
-                    (&raw mut value).cast(),
-                    &mut size,
-                    0,
-                )
-            };
-            (ok == CR_SUCCESS && ty == DEVPROP_TYPE_UINT32 && size == 4).then_some(value)
-        };
-        let generation = property(&DEVPKEY_PciDevice_CurrentLinkSpeed)?;
-        let width = property(&DEVPKEY_PciDevice_CurrentLinkWidth)?;
-        return ((1..=7).contains(&generation) && (1..=32).contains(&width))
-            .then_some((generation, width));
+        return super::pcie::current(controller);
     }
     None
 }
