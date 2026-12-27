@@ -104,7 +104,7 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 | <kbd>F5</kbd> | Request a story autosave with [Quicksave](#mods-and-multiplayer). |
 | <kbd>F6</kbd> | Reload the active story slot. Unsaved progress is lost. |
 | <kbd>F7</kbd> | Open the FasterMP server browser in free roam. |
-| <kbd>F12</kbd> | Open Kerosene when enabled. |
+| <kbd>F12</kbd> | Open the managed Kerosene menu with its default binding. |
 | <kbd>Home</kbd> | Open the AMD-NR or OptiScaler menu when active. |
 
 **F10 → Picture → First-person view** shows the current camera. Open the row to edit the saved choice. Confirm **Off** or **Default (Off)** to leave first person, even if that choice was already saved. If a mod keeps forcing first person, turn it off in the mod too.
@@ -308,6 +308,10 @@ Close the game and compiler. **Tools → Repair Pipelines** checks the lengths a
   - **Vice Hustling** needs VISE 0.5.0 or newer and its Luau plugin. If a RydeMe trip crashes, keep a backup and compare a stock destination and driving to the same building. Include the mod version, destination and **Save Logs** in [#652](https://github.com/JaxeMaster/Jaxe/issues/652).
 - [VISF](https://github.com/fxceless/VISF) lists VODKA and LARP as supported hosts. Compatibility with Jaxe is unverified. VISF and VISE both install `xinput1_4.dll`. Keep them in separate installations to avoid replacing either loader.
 - **Kerosene** and **FasterMP** require **Mods (mods folder)**. Multiplayer requires the matching VISE 0.4.0 bundle and patched core to run the mod menu. Kerosene retains its separate compatibility check.
+- **Mods → Kerosene menu** is off by default. Choose a channel under **Kerosene updates**.
+  - **Jaxe managed** (default) pins [Kerosene v0.15.0-alpha](https://github.com/ACDevkit/Kerosene/releases/tag/v0.15.0-alpha). The full package uses F12 by default and supports controller navigation once open. Launcher-only installs without a matching patch use the original menu and its shortcuts.
+  - **Latest upstream** lets Play automatically download and run third-party releases. Shortcuts and compatibility can change. When the menu is enabled and eligible, Play checks at most once every six hours after installation. It verifies the matching archive against the SHA-256 published by GitHub. If a check fails, Play can reuse a complete cached copy from the selected channel.
+  - With the game closed, **Tools → Update Kerosene** shows the installed, managed and latest available versions. Confirm to download again, even if the version is unchanged. **Tools → Restore managed Kerosene** returns to the Jaxe pin, stops upstream updates and keeps your settings. Restoring offline requires a cached copy of the managed version.
 
 To join a server, enable both **Mods → Mods (mods folder)** and **Mods → Multiplayer**, enter free roam and press <kbd>F7</kbd>. Press <kbd>R</kbd> to refresh and <kbd>Enter</kbd> to join.
 
@@ -579,6 +583,8 @@ For story hotkeys, [build the Quicksave mod](tools/quicksave/README.md) separate
 
 For every Windows package, include `jaxe Launcher.cmd` beside the exported `jaxe.ps1`.
 Omit `jaxe Launcher.exe` while [#536](https://github.com/JaxeMaster/Jaxe/issues/536) is under investigation.
+Follow the [managed Kerosene build instructions](release/kerosene-patched/README.md) to stage its matching menu, patch and notices.
+
 Check the final ZIP against its tag, for example
 `python -B tools/check_release_zip.py jaxe-v2026.12.24.2.zip --tag v2026.12.24.2`.
 Use the same check for NVIDIA 4 GB prereleases with `--tag nvidia-v<version>`.

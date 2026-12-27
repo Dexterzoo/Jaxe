@@ -573,7 +573,6 @@ help.FwSmooth|B\u00fck\u00fclen g\u00f6r\u00fcnt\u00fcn\u00fcn titremesini sakin
 help.FwStrength|Bekleyen d\u00f6n\u00fc\u015f\u00fcn ne kadar\u0131n\u0131n g\u00f6sterilece\u011fi. %100: tamam\u0131. Daha d\u00fc\u015f\u00fck: daha sakin kenarlar, daha az h\u0131zlanma. %100 \u00fczeri: biraz ilerisini \u00e7izer (durdu\u011funda fazla savrulabilir).
 help.FwWithFg|Kare \u00fcretimiyle (XeSS 2x-6x veya FSR 2x) frame warp'\u0131 a\u00e7\u0131k tutar. \u00dcretilen kareler b\u00fck\u00fclm\u00fc\u015f g\u00f6r\u00fcnt\u00fclerden olu\u015fturulur: Kapal\u0131 haliyle kar\u015f\u0131la\u015ft\u0131r.
 help.HdrPaperWhite|HDR a\u00e7\u0131kken men\u00fclerin, HUD'un ve beyaz ka\u011f\u0131t benzeri y\u00fczeylerin nit cinsinden parlakl\u0131\u011f\u0131. G\u00f6r\u00fcnt\u00fc Windows'a g\u00f6re s\u00f6n\u00fck g\u00f6r\u00fcn\u00fcyorsa art\u0131r; karanl\u0131k odada d\u00fc\u015f\u00fcr.
-help.Kerosene|Kerosene mod men\u00fcs\u00fc (\u00fc\u00e7\u00fcnc\u00fc taraf, MIT; bir kez indirilir). F12 a\u00e7ar; kumandada a\u00e7\u0131ld\u0131ktan sonra gezinilir (kumanda k\u0131sayolu yoktur). Kendi ayarlar\u0131ndan tu\u015f se\u00e7medik\u00e7e h\u0131zl\u0131 eylemlerde tu\u015f atanmaz. Modlar > Modlar A\u00e7\u0131k gerektirir; \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131 kal\u0131r.
 help.Multiplayer|FasterMP \u00e7evrimi\u00e7i \u00e7ok oyunculu (\u00fc\u00e7\u00fcnc\u00fc taraf, GPL-3.0; bir kez indirilir). A\u00e7\u0131k: serbest dola\u015f\u0131mda sunucu taray\u0131c\u0131s\u0131 kendili\u011finden a\u00e7\u0131l\u0131r veya F7'ye bas (kumanda: RB + y\u00f6n yukar\u0131). Yukar\u0131/A\u015fa\u011f\u0131 se\u00e7er, Enter kat\u0131l\u0131r, R yeniler. F8 konsolunu a\u00e7ar (ara\u00e7 kameras\u0131 otomatik ortalamay\u0131 da a\u00e7\u0131p kapat\u0131r). A\u00e7\u0131kken hikaye g\u00f6revleri kapal\u0131d\u0131r (konsol: story on). Mod men\u00fcs\u00fc (VISE) bununla birlikte y\u00fcklenmez (ikisi birden a\u00e7\u0131l\u0131\u015fta \u00e7\u00f6ker).\nAra\u00e7lar > \u00c7ok Oyunculuyu G\u00fcncelle en yeni s\u00fcr\u00fcm\u00fc al\u0131r. Modlar > Modlar A\u00e7\u0131k gerektirir. Kapal\u0131: y\u00fcklenmez.
 help.OverlayCorner|F1 performans katman\u0131n\u0131n ekran\u0131n hangi k\u00f6\u015fesinde duraca\u011f\u0131.
 help.RainFix|1.0.2.1 s\u00fcr\u00fcm\u00fcnde serbest dola\u015f\u0131mda eksik olan ya\u011fmuru geri getirir. G\u00f6revler ve ara sahneler kendi hava durumunu korur (VODKA'dan uyarland\u0131). Varsay\u0131lan olarak a\u00e7\u0131k; oyunda F10 > G\u00f6r\u00fcnt\u00fc alt\u0131ndan canl\u0131 de\u011fi\u015ftirilebilir.
@@ -637,7 +636,6 @@ lbl.FwSmooth|Yumu\u015fatma
 lbl.FwStrength|G\u00fc\u00e7
 lbl.FwWithFg|Kare \u00fcretimi ile
 lbl.HdrPaperWhite|HDR ka\u011f\u0131t beyaz\u0131 (nit)
-lbl.Kerosene|Kerosene men\u00fcs\u00fc (F12)
 lbl.Multiplayer|\u00c7ok oyunculu (FasterMP, F7)
 lbl.OverlayCorner|F1 katman konumu
 lbl.RainFix|Ya\u011fmur D\u00fczeltmesi (Deneysel)
@@ -917,7 +915,6 @@ tool.Send Feedback|Geri Bildirim G\u00f6nder
 tool.Start Benchmark Preset|K\u0131yaslama \u00d6n Ayar\u0131n\u0131 Ba\u015flat
 tool.Tester Key|Test Anahtar\u0131
 tool.Update DirectX|DirectX'i G\u00fcncelle
-tool.Update Kerosene|Kerosene'i G\u00fcncelle
 tool.Update Multiplayer|\u00c7ok Oyunculuyu G\u00fcncelle
 tool.Update VISE|VISE'\u0131 G\u00fcncelle
 tooldesc.Create Desktop Shortcut|Simgesiyle birlikte masa\u00fcst\u00fcnde jaxe ba\u015flat\u0131c\u0131 k\u0131sayolunu (jaxe.lnk) olu\u015fturur veya onar\u0131r.
@@ -930,7 +927,6 @@ tooldesc.Send Feedback|Bu jaxe derlemesinin geli\u015ftiricilerine yaz: bir soru
 tooldesc.Start Benchmark Preset|Derlemeleri ve PC'leri kar\u015f\u0131la\u015ft\u0131rmak i\u00e7in oyunu sabit k\u0131yaslama ayarlar\u0131yla (Series X, 1080p, yerel FSR, 60 fps, kare \u00fcretimi yok, mod men\u00fcs\u00fc yok) bir kez ba\u015flat\u0131r. Kendi ayarlar\u0131n de\u011fi\u015fmez. K\u0131sayol: jaxe.ps1 -NoGui -Benchmark.
 tooldesc.Tester Key|Yaln\u0131zca geli\u015ftiricilerden test anahtar\u0131 alan test\u00e7iler, y\u00f6neticiler ve moderat\u00f6rler i\u00e7indir: bu PC daha fazla raporu tam ayr\u0131nt\u0131 ve test\u00e7i ad\u0131yla g\u00f6nderebilir. Aksi halde bo\u015f b\u0131rak.
 tooldesc.Update DirectX|bin\\D3D12 i\u00e7indeki DirectX 12 Agility SDK'y\u0131 denetler ve onar\u0131r (her a\u00e7\u0131l\u0131\u015fta da denetlenir).
-tooldesc.Update Kerosene|Kerosene'i (Modlar > Kerosene men\u00fcs\u00fc) denetler ve onar\u0131r; yeni s\u00fcr\u00fcm \u00e7\u0131kt\u0131\u011f\u0131nda haber verir.
 tooldesc.Update Multiplayer|En yeni FasterMP s\u00fcr\u00fcm\u00fcn\u00fc al\u0131r (\u00e7evrimi\u00e7i \u00e7ok oyunculu, Modlar > \u00c7ok oyunculu). Her a\u00e7\u0131l\u0131\u015fta kendili\u011finden de g\u00fcncellenir.
 tooldesc.Update VISE|En yeni VISE mod men\u00fcs\u00fcn\u00fc \u015fimdi denetler (Modlar > Mod men\u00fcs\u00fc) ve onar\u0131r. Ayr\u0131ca 6 saatte bir kendili\u011finden denetler; sorunlu oldu\u011fu bilinen s\u00fcr\u00fcmler atlan\u0131r.
 ui.apply|Uygula
@@ -1097,4 +1093,22 @@ pkg.sdkFailed|DirectX 12 Agility SDK {0} indirilemedi veya y\u00fcklenemedi. Ba\
 msg.image32|Jaxe desteklenen bir 64 bit oyun g\u00f6r\u00fcnt\u00fcs\u00fc gerektirir. Se\u00e7ilen oyun klas\u00f6r\u00fcn\u00fc kontrol edin. Dosya 32 bit.
 msg.cacheFull|\u00d6nbellek diski dolu (Windows hatas\u0131 112). Jaxe \u00f6nbelle\u011finin bulundu\u011fu diskte yer a\u00e7\u0131p tekrar deneyin.
 msg.rx6000Package|RX 6000 paketi eksik. Jaxe en yeni motoru standart g\u00f6lgelendiricilerle kullanacak. Ba\u011flant\u0131y\u0131 ve bo\u015f disk alan\u0131n\u0131 kontrol edin. Oyun tekrar ba\u015flat\u0131ld\u0131\u011f\u0131nda indirme yeniden denenecek.
+lbl.Kerosene|Kerosene men\xfcs\xfc
+help.Kerosene|Modlar a\xe7\u0131k olmal\u0131. Jaxe s\xfcr\xfcm\xfcnde F12 ile a\xe7\u0131l\u0131r, kumandayla gezinilir. Orijinal s\xfcr\xfcmde tu\u015flar de\u011fi\u015febilir.
+lbl.KeroseneChannel|Kerosene g\xfcncellemeleri
+help.KeroseneChannel|Jaxe s\xfcr\xfcm\xfc sabittir. Orijinal s\xfcr\xfcm, men\xfc etkinse oyunu ba\u015flat\u0131rken alt\u0131 saatte bir g\xfcncelleme arar. Ara\xe7lar'dan hemen g\xfcncelleyebilir veya geri d\xf6nebilirsin.
+opt.Jaxe managed|Jaxe y\xf6netiminde
+opt.Latest upstream|Son orijinal s\xfcr\xfcm
+tool.Update Kerosene|Kerosene'i g\xfcncelle
+tooldesc.Update Kerosene|S\xfcr\xfcmleri kar\u015f\u0131la\u015ft\u0131r ve se\xe7ili kanal\u0131 yeniden y\xfckle.
+tool.Restore managed Kerosene|Jaxe Kerosene'e geri d\xf6n
+tooldesc.Restore managed Kerosene|Ayarlar\u0131n\u0131 koruyarak Jaxe s\xfcr\xfcm\xfcne d\xf6n ve otomatik g\xfcncellemeleri durdur.
+pkg.menuWarning|Oyun ba\u015flat\u0131ld\u0131\u011f\u0131nda \xfc\xe7\xfcnc\xfc taraf Kerosene s\xfcr\xfcmleri otomatik indirilip \xe7al\u0131\u015ft\u0131r\u0131lacak. Jaxe ile uyumsuz olabilirler. Klavye ve kumanda k\u0131sayollar\u0131 farkl\u0131 olabilir. Devam edilsin mi?
+pkg.menuRestore|Jaxe y\xf6netimindeki Kerosene {0} s\xfcr\xfcm\xfcne d\xf6n\xfcls\xfcn ve otomatik g\xfcncellemeler durdurulsun mu?
+pkg.menuVersions|Y\xfckl\xfc Kerosene: {0}\nJaxe s\xfcr\xfcm\xfc: {1}\nSon orijinal s\xfcr\xfcm: {2}
+pkg.menuUnavailable|Orijinal paket do\u011frulanamad\u0131. Daha sonra tekrar dene veya Jaxe s\xfcr\xfcm\xfcne d\xf6n.
+pkg.menuForce|{0} ({1}) \u015fimdi indirilip yeniden y\xfcklensin mi?
+pkg.menuBusy|\xd6nce oyunu kapat.
+pkg.unknown|Kullan\u0131lam\u0131yor
+pkg.inactive|Etkin de\u011fil veya bilinmiyor
 '@

@@ -494,6 +494,7 @@ function Get-Hardware {
 }
 
 $Defaults = [ordered]@{
+    KeroseneChannel = 'Jaxe managed'
     ShaderOptimizer = 'Auto'
     FlickerProtection = 'Auto'; FlickerSaved = ''
     CameraFov = 'Default'
@@ -584,6 +585,7 @@ function Load-Settings {
         if ($s.ProfileRules -ne 'Updated') { $s.ProfileRules = 'Classic' }
     }
     if ($s.Contains('Language')) { $s['Language'] = ([string]$s['Language'] -replace '\s*\([^)]+\)$', '') }
+    if ($s.KeroseneChannel -ne 'Latest upstream') { $s.KeroseneChannel = 'Jaxe managed' }
     if ($s.FlickerProtection -notin 'Auto','Off','Aggressive') { $s.FlickerProtection = 'Auto' }
     # Read profiles saved by the single-selector preview too. Keep the two
     # established keys on disk so Auto can retain its numeric height limit.
@@ -2775,7 +2777,7 @@ function Invoke-Background([scriptblock]$work, [object[]]$workArgs, [int]$limitS
 # What the background runspace does for a pinned download: the zip at $Url, checked against $Sha, unpacked into $Tmp\x.
 # The unpacked folder, or $null.
 $PinnedFetch = {
-    param($Url, $Sha, $Tmp)
+    param($Url, $Sha, $Tmp, $Timeout = 110)
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     try {
@@ -2784,7 +2786,7 @@ $PinnedFetch = {
         $zip = Join-Path $Tmp 'p.zip'
         $h = @{ 'User-Agent' = 'jaxe-launcher' }
         if ($Url -match '/releases/assets/\d+$') { $h['Accept'] = 'application/octet-stream' }  # a release asset by its id
-        Invoke-WebRequest $Url -OutFile $zip -UseBasicParsing -Headers $h -TimeoutSec 110
+        Invoke-WebRequest $Url -OutFile $zip -UseBasicParsing -Headers $h -TimeoutSec $Timeout
         if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $Sha) { return $null }
         Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, (Join-Path $Tmp 'x'))
         Join-Path $Tmp 'x'
@@ -3327,14 +3329,11 @@ function Remove-OldSixm {
 }
 try { Remove-OldSixm } catch { }
 
-# Kerosene (MIT; github.com/ACDevkit/Kerosene): a second mod menu (F12), Off by default. Its host ViceHook.dll and data come
-# from the pinned release (hash checked) into kerosene\; the menu itself is our rebuild (kerosene-patched\, the source
-# change in kerosene-patched\kerosene.patch): F12 opens it, no pad combo opens it (the pad still navigates it), and its
-# quick actions (clean mode, ghost, no-clip, first person) have no key unless the player picks one in its settings.
-# On: ViceHook.dll, Kerosene.asi and Kerosene\ go in mods\ (the mods loader loads ViceHook, ViceHook its .asi).
-$KeroseneTag = 'v0.13.5-alpha'
-$KeroseneUrl = 'https://api.github.com/repos/ACDevkit/Kerosene/releases/assets/900904023'  # v0.13.5-alpha's build for this host
-$KeroseneSha = '4B45EC4AFCD5E666E7FAFE6F1897EC344801C5C8EBD1540F3AF5F7274AA3D30E'
+# ACDevkit/Kerosene (MIT). Only the managed channel uses our matching F12 build.
+# Keep the caches separate even when both channels currently have the same tag.
+$KeroseneTag = 'v0.15.0-alpha'
+$KeroseneUrl = 'https://api.github.com/repos/ACDevkit/Kerosene/releases/assets/939492447'
+$KeroseneSha = '480609EB6048BFA68319C38ED4B0310E8FF0346D68AE27D82520BC67FB3F90BC'
 $KeroseneDir = Join-Path $Root 'kerosene'
 # Publish the host and its companion together. Stage both copies before touching either live file.
 function Install-PackageFiles([string]$destination, [string[]]$sources) {
@@ -3373,53 +3372,87 @@ function Test-KeroseneTree($dir) {
     [IO.File]::Exists("$dir\mods\ViceHook.dll") -and [IO.File]::Exists("$dir\mods\Kerosene.asi") -and
         [IO.Directory]::Exists("$dir\mods\Kerosene")
 }
-function Get-Kerosene([bool]$fresh = $false) {
-    $old = "$KeroseneDir.old"
-    if (![IO.Directory]::Exists($KeroseneDir) -and (Test-KeroseneTree $old)) {
-        try { [IO.Directory]::Move($old, $KeroseneDir) } catch { return $false }
-    }
-    $have = Test-KeroseneTree $KeroseneDir
-    $current = $have -and "$(Get-Content -LiteralPath (Join-Path $KeroseneDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim() -eq $KeroseneTag
-    if ($current -and -not $fresh) { return $true }
-    $tmp = Join-Path $env:TEMP "jaxe-kerosene-$(Get-Random)"
-    $new = "$KeroseneDir.new-$([guid]::NewGuid())"
+function Get-KeroseneVersion($path) {
     try {
-        $x = Invoke-Background $PinnedFetch @($KeroseneUrl, $KeroseneSha, $tmp) 120
+        $v = [Diagnostics.FileVersionInfo]::GetVersionInfo($path).ProductVersion
+        if ($v -match '^\d+\.\d+\.\d+(-[a-z0-9.]+)?$') { return "v$v" }
+    } catch { }
+}
+function Get-KeroseneRelease {
+    $rel = Invoke-Background {
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-RestMethod 'https://api.github.com/repos/ACDevkit/Kerosene/releases/latest' -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 15
+    } @() 20
+    # Other variants have a different host. Only use GitHub's ID and SHA-256 for this exact archive.
+    if (!$rel -or $rel.tag_name -notmatch '^v(\d+\.\d+\.\d+(-[a-z0-9.]+)?)$') { return }
+    $name = "Kerosene-$($Matches[1])-larp.zip"
+    $files = @($rel.assets | Where-Object { $_.name -ceq $name })
+    if ($files.Count -ne 1 -or $files[0].id -notmatch '^\d+$' -or $files[0].digest -notmatch '^sha256:([a-f0-9]{64})$') { return }
+    @{ Tag = $rel.tag_name; Sha = $Matches[1]; Url = "https://api.github.com/repos/ACDevkit/Kerosene/releases/assets/$($files[0].id)" }
+}
+function Get-Kerosene([bool]$fresh = $false, [bool]$upstream = ($s.KeroseneChannel -eq 'Latest upstream'), $release = $null) {
+    $dir = if ($upstream) { "$KeroseneDir.upstream" } else { $KeroseneDir }
+    $old = "$dir.old"
+    if (![IO.Directory]::Exists($dir) -and (Test-KeroseneTree $old)) {
+        try { [IO.Directory]::Move($old, $dir) } catch { return $false }
+    }
+    $have = Test-KeroseneTree $dir
+    $installed = "$(Get-Content -LiteralPath "$dir\version.txt" -Raw -ErrorAction SilentlyContinue)".Trim()
+    $tag, $url, $sha = $KeroseneTag, $KeroseneUrl, $KeroseneSha
+    if ($upstream) {
+        if (!$fresh) {
+            $checked = [IO.File]::GetLastWriteTimeUtc("$dir\checked.txt")
+            if ($have -and $checked -gt [datetime]::UtcNow.AddHours(-6)) { return $true }
+            $release = Get-KeroseneRelease
+            if ($have) { try { [IO.File]::WriteAllText("$dir\checked.txt", $installed) } catch { } }
+        }
+        if (!$release) { return (!$fresh -and $have) }
+        $tag, $url, $sha = $release.Tag, $release.Url, $release.Sha
+    }
+    if (!$fresh -and $have -and $installed -eq $tag) { return $true }
+    $tmp = Join-Path $env:TEMP "jaxe-kerosene-$(Get-Random)"
+    $new = "$dir.new-$([guid]::NewGuid())"
+    try {
+        $x = Invoke-Background $PinnedFetch @($url, $sha, $tmp, 300) 310
         # Play may use a complete older copy offline. Tools must report a failed refresh.
-        if (!$x -or !(Test-KeroseneTree $x)) { return (!$fresh -and $have) }
+        if (!$x -or !(Test-KeroseneTree $x) -or (Get-KeroseneVersion "$x\mods\Kerosene.asi") -ne $tag) { return (!$fresh -and $have) }
         [void][IO.Directory]::CreateDirectory($new)
         Copy-Item -LiteralPath (Join-Path $x 'mods') $new -Recurse -Force -ErrorAction Stop
-        Set-Content -LiteralPath (Join-Path $new 'version.txt') $KeroseneTag -ErrorAction Stop
+        Set-Content -LiteralPath (Join-Path $new 'version.txt') $tag -ErrorAction Stop
+        if ($upstream) { [IO.File]::WriteAllText("$new\checked.txt", $tag) }
         if (!(Test-KeroseneTree $new)) { return (!$fresh -and $have) }
-        $had = [IO.Directory]::Exists($KeroseneDir)
+        $had = [IO.Directory]::Exists($dir)
         if ($had) {
             if ([IO.Directory]::Exists($old)) { $old = "$new.previous" }
-            [IO.Directory]::Move($KeroseneDir, $old)
+            [IO.Directory]::Move($dir, $old)
         }
-        try { [IO.Directory]::Move($new, $KeroseneDir) }
+        try { [IO.Directory]::Move($new, $dir) }
         catch {
-            if ($had -and ![IO.Directory]::Exists($KeroseneDir)) { [IO.Directory]::Move($old, $KeroseneDir) }
+            if ($had -and ![IO.Directory]::Exists($dir)) { [IO.Directory]::Move($old, $dir) }
             throw
         }
         if ($had) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
         $true
-    } catch { !$fresh -and (Test-KeroseneTree $KeroseneDir) }
+    } catch { !$fresh -and (Test-KeroseneTree $dir) }
     finally {
         foreach ($d in $tmp, $new) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue } }
     }
 }
-function Set-Kerosene($on) {
+function Set-Kerosene($on, [bool]$upstream = ($s.KeroseneChannel -eq 'Latest upstream'), [switch]$Prepared) {
     $mods = Join-Path $Root 'mods'
     if ($on) {
-        if (!(Get-Kerosene)) { return $false }
+        if (!$Prepared -and !(Get-Kerosene -upstream $upstream)) { return $false }
+        $dir = if ($upstream) { "$KeroseneDir.upstream" } else { $KeroseneDir }
+        $menu = "$dir\mods\Kerosene.asi"
         $patched = Join-Path $Root 'kerosene-patched\Kerosene.asi'
-        # Launcher-only updates may lack the rebuilt menu. Keep the upstream host and menu paired.
-        if (![IO.File]::Exists($patched)) { $patched = Join-Path $KeroseneDir 'mods\Kerosene.asi' }
+        # Launcher-only updates can leave an older patch or an older offline cache.
+        if (!$upstream -and (Get-KeroseneVersion $patched) -eq $KeroseneTag -and
+            (Get-KeroseneVersion $menu) -eq $KeroseneTag) { $menu = $patched }
         try {
             [void][IO.Directory]::CreateDirectory($mods)
-            & robocopy (Join-Path $KeroseneDir 'mods\Kerosene') (Join-Path $mods 'Kerosene') /E /XF settings.ini /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+            & robocopy (Join-Path $dir 'mods\Kerosene') (Join-Path $mods 'Kerosene') /E /XF settings.ini /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
             if ($LASTEXITCODE -ge 8) { return $false }
-            Install-PackageFiles $mods @("$KeroseneDir\mods\ViceHook.dll", $patched)
+            Install-PackageFiles $mods @("$dir\mods\ViceHook.dll", $menu)
             return $true
         } catch { return $false }
     }
@@ -3427,26 +3460,51 @@ function Set-Kerosene($on) {
     foreach ($f in 'ViceHook.dll', 'Kerosene.asi') { Remove-Item -LiteralPath (Join-Path $mods $f) -Force -ErrorAction SilentlyContinue }
     $false
 }
-function Update-Kerosene {
-    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update Kerosene.' 'OK' 'Warning' | Out-Null; return }
-    if (!(Get-Kerosene $true)) {
-        Show-Msg ((TL 'pkg.menuFailed' 'Could not download or install Kerosene {0}. Check your connection and folder permissions, then retry Update Kerosene.') -f $KeroseneTag) 'OK' 'Warning' | Out-Null
+function Update-Kerosene([switch]$Rollback) {
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) {
+        Show-Msg (TL 'pkg.menuBusy' 'Close the game first, then update Kerosene.') 'OK' 'Warning' | Out-Null
         return
     }
-    if ($s.Kerosene -eq 'On' -and !(Set-Kerosene $true)) {
+    $upstream = !$Rollback -and $s.KeroseneChannel -eq 'Latest upstream'
+    $release = if (!$Rollback) { Get-KeroseneRelease }
+    if ($script:closing) { return }
+    $available = if ($release) { $release.Tag } else { TL 'pkg.unknown' 'Unavailable' }
+    $installed = Get-KeroseneVersion "$Root\mods\Kerosene.asi"
+    if (!$installed) {
+        $dir = if ($upstream) { "$KeroseneDir.upstream" } else { $KeroseneDir }
+        if (Test-KeroseneTree $dir) { $installed = Get-KeroseneVersion "$dir\mods\Kerosene.asi" }
+    }
+    if (!$installed) { $installed = TL 'pkg.inactive' 'Inactive or unknown' }
+    $tag = if ($upstream) { $available } else { $KeroseneTag }
+    if ($Rollback) {
+        $prompt = (TL 'pkg.menuRestore' 'Switch to Jaxe managed Kerosene {0} and stop automatic upstream updates?') -f $tag
+    } else {
+        $prompt = (TL 'pkg.menuVersions' "Kerosene installed: {0}`nJaxe managed: {1}`nLatest upstream: {2}") -f $installed, $KeroseneTag, $available
+        if ($upstream -and !$release) {
+            Show-Msg ($prompt + "`n`n" + (TL 'pkg.menuUnavailable' 'Could not verify an upstream package. Try again later or restore Jaxe managed.')) 'OK' 'Warning' | Out-Null
+            return
+        }
+        $prompt += "`n`n" + ((TL 'pkg.menuForce' 'Download and reinstall {0} ({1}) now?') -f $tag, (TL "opt.$($s.KeroseneChannel)" $s.KeroseneChannel))
+    }
+    if ((Show-Msg $prompt 'YesNo' 'Question') -ne 'Yes') { return }
+    if (!(Get-Kerosene (!$Rollback) $upstream $release) -or
+        ($Rollback -and (Get-KeroseneVersion "$KeroseneDir\mods\Kerosene.asi") -ne $KeroseneTag)) {
+        Show-Msg ((TL 'pkg.menuFailed' 'Could not download or install Kerosene {0}. Check your connection and folder permissions, then retry Update Kerosene.') -f $tag) 'OK' 'Warning' | Out-Null
+        return
+    }
+    $activate = $s.Kerosene -eq 'On' -and $s.Mods -ne 'Off' -and
+        ($s.Multiplayer -ne 'On' -or [IO.File]::Exists("$Root\vise-patched\vise_core.dll"))
+    if ($script:closing) { return }
+    if ($activate -and !(Set-Kerosene $true $upstream -Prepared)) {
         Show-Msg (TL 'pkg.menuLocked' 'Kerosene downloaded but could not be activated. Close programs using the mods folder and retry Update Kerosene.') 'OK' 'Warning' | Out-Null
         return
     }
-    $newer = ''
-    try {
-        $rel = Invoke-Background {
-            $ProgressPreference = 'SilentlyContinue'
-            Invoke-RestMethod 'https://api.github.com/repos/ACDevkit/Kerosene/releases/latest' -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 20
-        } @() 25
-        if ($script:closing) { return }
-        if ($rel.tag_name -and $rel.tag_name -ne $KeroseneTag) { $newer = " Kerosene $($rel.tag_name) is out upstream: it comes with a jaxe update (rebuilt without the pad combo and quick keys)." }
-    } catch {}
-    Show-Msg (((TL 'pkg.menuReady' 'Kerosene {0} is installed and checked.') -f $KeroseneTag) + $newer) | Out-Null
+    if ($Rollback) {
+        $s.KeroseneChannel = 'Jaxe managed'
+        Set-Val 'KeroseneChannel'
+        Save-Settings $s
+    }
+    Show-Msg ((TL 'pkg.menuReady' 'Kerosene {0} is installed and checked.') -f $tag) | Out-Null
 }
 
 . "$PSScriptRoot\launcher\mod-catalog.ps1"
@@ -5052,6 +5110,9 @@ function Get-RecipeId($settings, $hw, $engineHash) {
     $inputs = @('launch-v1',$TitleId,$game.FullName,$game.Length,$game.LastWriteTimeUtc.Ticks,
         $DataRoot,$Cache,$hw.Gpu,$engineHash,$settings.Extra,$settings.Mods,$settings.Multiplayer,
         $settings.ModMenu,$settings.Kerosene,$settings.Engine,$(foreach ($k in $ModCatalog.Keys) { $settings[$k] })) -join [char]0
+    if ($settings.Kerosene -eq 'On' -and $settings.KeroseneChannel -eq 'Latest upstream') {
+        $inputs += [string][char]0 + 'Latest upstream'
+    }
     $sha = [Security.Cryptography.SHA256]::Create()
     try { [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($inputs))).Replace('-','') }
     finally { $sha.Dispose() }
@@ -5232,7 +5293,11 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     # Kerosene loads through the mods folder; tested with multiplayer and the mod menu together (12-11).
     $keroOn = $s.Kerosene -eq 'On' -and $s.Mods -ne 'Off' -and ($s.Multiplayer -ne 'On' -or $viseFixed)
     $keroInstalled = $keroOn -and (Set-Kerosene $true)
-    if ($keroOn -and !$keroInstalled) { Show-Msg 'Kerosene could not be installed or activated. Close the game and retry Tools > Update Kerosene.' | Out-Null }
+    if ($keroOn -and !$keroInstalled) {
+        Show-Msg 'Kerosene could not be installed or activated. Close the game and retry Tools > Update Kerosene.' | Out-Null
+        # A previous channel may still be deployed. Do not silently run it after a failed switch.
+        if ([IO.File]::Exists("$Root\mods\Kerosene.asi")) { return }
+    }
     if (-not $keroOn) { [void](Set-Kerosene $false) }
     if ((Set-Addons $s $viseDeployed) -eq $false -or $script:closing) { return }
     if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with. The game may not start. Check your connection and folder permissions, then retry Tools > Update DirectX." 'OK' 'Warning' | Out-Null }
@@ -7939,7 +8004,8 @@ $help = @{
     Language       = "The language of the launcher's own text: tabs, titles, labels, help and buttons. It changes at once, without restarting. Texts that have no translation yet stay in English."
     UiScale        = "Scales the entire launcher UI (fonts, row heights, sidebar, cards, and buttons) for 1080p, 1440p, or 4K displays. Auto scales smoothly with window width."
     ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). Insert opens it. Your own Luau mods go in bin\scripts (Tools > Open VISE Scripts Folder). Offline single player only.`nOff: not loaded at all."
-    Kerosene       = "Kerosene mod menu (third-party, MIT; downloaded once). F12 opens it; on a pad it is navigated once open (no pad combo opens it). Its quick actions have no key unless you pick one in its own settings. Needs Mods > Mods On; stays off while Multiplayer is on."
+    Kerosene       = "The Jaxe menu opens with F12 by default. Requires Mods. You can navigate with a controller after opening it. Upstream shortcuts can differ."
+    KeroseneChannel = "Choose who supplies updates. Jaxe managed keeps the version bundled with Jaxe. Latest upstream checks for updates on Play every six hours when enabled. Use Tools to force an update or restore Jaxe managed."
     AddProne       = "Lie down, crawl and shoot while lying down (Prone Firing by StuartVoid, from Zyder's and worldsmithh's work, GPL-3.0). F3, or hold A and press the left stick. Works without VISE. On by default and preinstalled. Off while Multiplayer is on. Third-party."
     AddHustling    = "A street dealing career run from a phone app (Vice Hustling by sylvester, CC BY-NC 4.0). Needs Mod menu (VISE 0.5.0 or newer) and its Luau plugin. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (1 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
     AddGarage      = "Four parking lots to buy for your cars, marinas for your boats and pictures in the delivery app (ViceGarage suite, MIT). NEEDS Mod menu (VISE) ON. WARNING: if the game saves without this mod, the cars and boats you keep in its lots and marinas are gone for good. Move them out before you turn it off, or turn on Multiplayer. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (4 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
@@ -10150,6 +10216,10 @@ $script:editTimer.Interval = [TimeSpan]::FromMilliseconds(90)
 $script:editTimer.Add_Tick({ $script:editTimer.Stop(); Show-Tier -FromEdit })
 function Invoke-RowChanged([string]$key) {
     if ($script:uiSetting -or -not $script:ready) { return }
+    if ($key -eq 'KeroseneChannel' -and (Get-Val $boxes[$key]) -eq 'Latest upstream') {
+        $warning = TL 'pkg.menuWarning' 'Play will automatically download and run third-party Kerosene releases. They may be incompatible with Jaxe and use different keyboard and controller shortcuts. Continue?'
+        if ((Show-Msg $warning 'YesNo' 'Warning' -DefaultNo) -ne 'Yes') { Set-Val $key; return }
+    }
     if ($key -eq 'Theme') {
         $nm = Get-Val $boxes['Theme']
         if ($nm -and $nm -ne $script:CurTheme) { Read-Form; Save-Settings $s; Switch-Theme $nm }
@@ -11485,7 +11555,8 @@ $pMo = New-UiPage 'Mods' 'Mod menus, multiplayer and the mods folder.' 'E74C' $t
 $sec = New-UiSection $pMo 'Mods and content'
 Add-Choice $sec 'Mod menu (VISE, Insert)' 'ModMenu' @('Off', 'On')
 Update-ViseMenuLabel
-Add-Choice $sec 'Kerosene menu (F12)' 'Kerosene' @('Off', 'On')
+Add-Choice $sec 'Kerosene menu' 'Kerosene' @('Off', 'On')
+Add-Choice $sec 'Kerosene updates' 'KeroseneChannel' @('Jaxe managed', 'Latest upstream') -Combo
 Add-Choice $sec 'Multiplayer (FasterMP, F7)' 'Multiplayer' @('Off', 'On')
 Add-Choice $sec 'Mods (mods folder)' 'Mods' @('Off', 'On')
 Add-Choice $sec 'Ultimate edition' 'Ultimate' @('Off', 'On')
@@ -12277,7 +12348,8 @@ Add-Tool 'Mods and add-ons' 'E896' 'Get ANR FG' "Download and set up Apex Neural
 Add-Tool 'Mods and add-ons' 'EC05' 'Get Custom Radio' "Download Custom Radio Station (a community mod by kunaiss) from its GitHub release: your own music on a radio station (play, pause, next, volume, your station's name). Needs the mod menu on (System > Mod menu). Music goes in the music folder it opens; run it again to update (your music and settings stay)." { if (Get-Radio) { Show-Msg "Custom Radio Station is installed.`n`nPut your music in the folder that opens now, then start the game with the mod menu on (System > Mod menu)." | Out-Null; Start-Process (Join-Path $script:radioDir 'music') } else { Show-Msg 'Custom Radio Station could not be downloaded (offline, or the download changed). Try again later.' 'OK' 'Warning' | Out-Null } }
 Add-Tool 'Mods and add-ons' 'E716' 'Update Multiplayer' "Get the newest FasterMP (online multiplayer, Mods > Multiplayer). It also updates by itself at every launch." { Update-Sixm }
 Add-Tool 'Mods and add-ons' 'E777' 'Update VISE' "Check for the newest VISE mod menu now (System > Mod menu) and repair it. It also checks by itself every 6 hours; a release known to break something is skipped." { Update-ViseNow }
-Add-Tool 'Mods and add-ons' 'E777' 'Update Kerosene' "Check and repair Kerosene (System > Kerosene menu); tells you when a newer one is out." { Update-Kerosene }
+Add-Tool 'Mods and add-ons' 'E777' 'Update Kerosene' "Compare installed and available versions and reinstall the selected channel." { Update-Kerosene }
+Add-Tool 'Mods and add-ons' 'E777' 'Restore managed Kerosene' "Return to the Jaxe version and stop upstream updates. Keeps your settings." { Update-Kerosene -Rollback }
 Add-Tool 'Mods and add-ons' 'E7F8' 'Update DirectX' "Check and repair the DirectX 12 Agility SDK in bin\D3D12 (it is also checked at every start)." { Update-Agility }
 Add-Tool 'Mods and add-ons' 'E7FC' 'AMD Fluid Motion Frames' "AMD Fluid Motion Frames is the graphics driver's own frame generation: only AMD Software (Adrenalin) turns it on (Gaming > Graphics > AMD Fluid Motion Frames). This opens AMD Software. Set Frame generation Off here while it is on (two generators at once smear)." { $a = @("$env:ProgramFiles\AMD\CNext\CNext\RadeonSoftware.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1; if ($a) { Start-Process $a } else { Show-Msg 'AMD Software (Adrenalin) was not found. Install it from amd.com to use AMD Fluid Motion Frames.' 'OK' 'Information' | Out-Null } }
 Add-Tool 'Diagnostics and support' 'E74E' 'Save Logs' "Save the full logs and settings to your desktop. Large reports also get a smaller ZIP for sharing." { Save-Logs }

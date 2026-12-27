@@ -463,4 +463,22 @@ msg.launchInfoCopied|Startinfos in die Zwischenablage kopiert!
 msg.image32|Jaxe erfordert ein unterst\u00fctztes 64-Bit-Spielabbild. Pr\u00fcfe den gew\u00e4hlten Spielordner. Die Datei ist eine 32-Bit-Datei.
 msg.cacheFull|Das Cache-Laufwerk ist voll (Windows-Fehler 112). Schaffe auf dem Laufwerk mit dem Jaxe-Cache Platz und versuche es erneut.
 msg.rx6000Package|Das RX 6000-Paket ist unvollst\u00e4ndig. Jaxe nutzt die neueste Engine mit Standard-Shadern. Pr\u00fcfe die Verbindung und den freien Speicherplatz. Beim n\u00e4chsten Start des Spiels wird der Download erneut versucht.
+lbl.Kerosene|Kerosene-Men\xfc
+help.Kerosene|Erfordert Mods. Die Jaxe-Version \xf6ffnet das Men\xfc mit F12. Danach kannst du mit dem Controller navigieren. Andere Versionen k\xf6nnen andere Tasten verwenden.
+lbl.KeroseneChannel|Kerosene-Updates
+help.KeroseneChannel|Jaxe w\xe4hlt eine feste Version. Die Originalversion sucht beim Spielstart alle sechs Stunden nach Updates. Unter Tools kannst du sofort aktualisieren oder zur\xfcckwechseln.
+opt.Jaxe managed|Von Jaxe verwaltet
+opt.Latest upstream|Neuestes Original
+tool.Update Kerosene|Kerosene aktualisieren
+tooldesc.Update Kerosene|Versionen vergleichen und den gew\xe4hlten Kanal neu installieren.
+tool.Restore managed Kerosene|Jaxe-Version wiederherstellen
+tooldesc.Restore managed Kerosene|Automatische Updates beenden und Einstellungen behalten.
+pkg.menuWarning|Beim Spielen werden automatisch Kerosene-Versionen von Dritten geladen und ausgef\xfchrt. Sie k\xf6nnen mit Jaxe inkompatibel sein oder andere Tastatur- und Controllerbelegungen verwenden. Fortfahren?
+pkg.menuRestore|Zur Jaxe-Version {0} wechseln und automatische Updates f\xfcr Kerosene beenden?
+pkg.menuVersions|Kerosene installiert: {0}\nJaxe-Version: {1}\nNeuestes Original: {2}
+pkg.menuUnavailable|Originalpaket nicht verifizierbar. Versuche es sp\xe4ter erneut oder stelle die Jaxe-Version wieder her.
+pkg.menuForce|{0} ({1}) jetzt herunterladen und neu installieren?
+pkg.menuBusy|Schlie\xdfe zuerst das Spiel.
+pkg.unknown|Nicht verf\xfcgbar
+pkg.inactive|Inaktiv oder unbekannt
 '@

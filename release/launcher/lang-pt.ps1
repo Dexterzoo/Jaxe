@@ -463,4 +463,22 @@ msg.launchInfoCopied|Informa\u00e7\u00f5es de in\u00edcio copiadas para a \u00e1
 msg.image32|O Jaxe requer uma imagem de jogo de 64 bits compat\u00edvel. Confira a pasta do jogo selecionada. O arquivo \u00e9 de 32 bits.
 msg.cacheFull|A unidade do cache est\u00e1 cheia (erro 112 do Windows). Libere espa\u00e7o na unidade que cont\u00e9m o cache do Jaxe e tente novamente.
 msg.rx6000Package|O pacote RX 6000 est\u00e1 incompleto. O Jaxe usar\u00e1 o motor mais recente com os shaders padr\u00e3o. Confira a conex\u00e3o e o espa\u00e7o livre em disco. O download ser\u00e1 tentado novamente ao iniciar o jogo.
+lbl.Kerosene|Menu Kerosene
+help.Kerosene|Requer Mods. A vers\xe3o do Jaxe abre com F12 e permite navegar com o controle. Os atalhos da vers\xe3o original podem mudar.
+lbl.KeroseneChannel|Atualiza\xe7\xf5es do Kerosene
+help.KeroseneChannel|O Jaxe usa uma vers\xe3o fixa. A original busca atualiza\xe7\xf5es ao jogar a cada seis horas. Em Ferramentas voc\xea pode atualizar agora ou voltar \xe0 vers\xe3o do Jaxe.
+opt.Jaxe managed|Gerido pelo Jaxe
+opt.Latest upstream|Original mais recente
+tool.Update Kerosene|Atualizar Kerosene
+tooldesc.Update Kerosene|Compare vers\xf5es e reinstale o canal escolhido.
+tool.Restore managed Kerosene|Restaurar Kerosene do Jaxe
+tooldesc.Restore managed Kerosene|Volte \xe0 vers\xe3o do Jaxe e pare as atualiza\xe7\xf5es autom\xe1ticas sem perder as configura\xe7\xf5es.
+pkg.menuWarning|Ao jogar, vers\xf5es de terceiros do Kerosene ser\xe3o baixadas e executadas automaticamente. Elas podem ser incompat\xedveis com o Jaxe ou mudar os atalhos do teclado e do controle. Continuar?
+pkg.menuRestore|Voltar ao Kerosene {0} do Jaxe e parar as atualiza\xe7\xf5es autom\xe1ticas?
+pkg.menuVersions|Kerosene instalado: {0}\nVers\xe3o do Jaxe: {1}\nOriginal mais recente: {2}
+pkg.menuUnavailable|N\xe3o foi poss\xedvel verificar o pacote original. Tente mais tarde ou restaure a vers\xe3o do Jaxe.
+pkg.menuForce|Baixar e reinstalar {0} ({1}) agora?
+pkg.menuBusy|Feche o jogo primeiro.
+pkg.unknown|Indispon\xedvel
+pkg.inactive|Inativo ou desconhecido
 '@

@@ -64,6 +64,18 @@ def check_release(path, *, tag=None):
             raise ValueError("remove the Spotify Radio download from the packaged launcher")
         if b"$PSScriptRoot\\launcher\\" in launcher:
             raise ValueError("package the standalone jaxe.ps1 from tools/Export-Launcher.ps1")
+        if b"KeroseneChannel =" in launcher:
+            tag = re.search(rb"\$KeroseneTag = 'v([^']+)'", launcher)
+            folder = root / "kerosene-patched"
+            for file in ("Kerosene.asi", "kerosene.patch", "LICENSE", "THIRD-PARTY.txt"):
+                if not (folder / file).is_file() or not (folder / file).stat().st_size:
+                    raise ValueError(f"missing managed Kerosene file {file}")
+            # Check Windows resource strings without loading the ASI, including on Linux.
+            menu = (folder / "Kerosene.asi").read_bytes()
+            if (not tag or b"MZ" != menu[:2]
+                    or "Kerosene for Jaxe (F12)".encode("utf-16le") not in menu
+                    or ("\0" + tag[1].decode("ascii") + "\0").encode("utf-16le") not in menu):
+                raise ValueError("managed Kerosene build does not match the launcher")
         if not any((root / "bin/shader-replace").glob("*.dxil")):
             raise ValueError("missing extracted bin/shader-replace shaders")
         if any(name.lower().startswith("vise-scripts/") for name in names):
