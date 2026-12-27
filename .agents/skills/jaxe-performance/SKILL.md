@@ -5,6 +5,8 @@ description: Design, run or audit Jaxe performance tests. Use before changing or
 
 # Test one performance change
 
+For incoming code, apply the trusted [$jaxe-security](../jaxe-security/SKILL.md) review first. Require clearance of the exact candidate before builds, diagnostic A/B runs or benchmarks. A security hold blocks execution and merge even with a performance waiver.
+
 Use [$jaxe-regression](../jaxe-regression/SKILL.md) for functional coverage. Read [the measurement protocol](references/protocol.md) before collecting or scoring. An analysis-only request uses existing evidence.
 
 Run all live game tests [uncapped](references/protocol.md#uncapped-game-tests) and verify the effective frame interval in each run, including short diagnostic pairs.
