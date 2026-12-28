@@ -151,6 +151,34 @@ fn lod_fix_keeps_mesh_draws_alpha_clipping_and_quad_masks() {
             let asm = disassemble(&ps.dxil);
             let kills = asm.matches("call void @dx.op.discard").count();
             if pixel == "a5650efaef2741c6" {
+                if fixed && !quad {
+                    let variant = emit::translate_waxman(samples[pixel], emit::Waxman::Depth).unwrap();
+                    validator.validate(&mut variant.dxil.clone()).unwrap();
+                    host.mesh_pipeline(&ms, &variant).unwrap();
+                    let depth = disassemble(&variant.dxil);
+                    assert!(depth.contains("SV_Depth"), "missing cutout depth");
+                    assert!(!depth.contains("call void @dx.op.discard"));
+                    // Trace the exported depth back to the position Z input and zero.
+                    let pos = depth.lines().find(|line| line.contains(
+                        "call float @dx.op.loadInput.f32(i32 4, i32 0, i32 0, i8 2,"
+                    )).unwrap().split_whitespace().next().unwrap();
+                    let store = depth.lines().find(|line| line.contains(
+                        "call void @dx.op.storeOutput.f32(i32 5, i32 6, i32 0, i8 0, float "
+                    )).unwrap();
+                    let value = store.split("float ").nth(1).unwrap().split(')').next().unwrap();
+                    let select = depth.lines().find(|line|
+                        line.trim_start().starts_with(&format!("{value} = select i1 "))
+                    ).unwrap();
+                    assert!(select.contains(&format!("float {pos},")) || select.ends_with(&format!("float {pos}")));
+                    assert!(select.contains("float 0.000000e+00"));
+                    let cs = emit::translate_waxman(samples[mesh], emit::Waxman::Compute).unwrap();
+                    assert!(cs.mesh_emu.is_some());
+                    validator.validate(&mut cs.dxil.clone()).unwrap();
+                    assert!(emit::translate_waxman(samples[pixel], emit::Waxman::Compute).is_err());
+                    assert!(emit::translate_waxman(samples[mesh], emit::Waxman::Depth).is_err());
+                    assert_eq!(emit::translate(samples[mesh]).unwrap().dxil, ms.dxil);
+                    assert_eq!(emit::translate(samples[pixel]).unwrap().dxil, ps.dxil);
+                }
                 assert!(kills > usize::from(quad), "lost alpha cutout");
                 assert_eq!(
                     emit::live_quad_kills(samples[pixel]),

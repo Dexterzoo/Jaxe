@@ -517,6 +517,16 @@ On Windows, select the **Newest** engine. In **System → Diagnostics → Advanc
 
 The RDNA 3 modes use the detected adapter (including RDNA 3.5), keep the cable fade and turn off conservative rasterization for one cable draw type. The indirect mesh guard stays at your chosen setting. Custom shaders take precedence.
 
+**Waxman Island test for RX 7000.** Leave LOD on Auto. In **System → Diagnostics → Advanced switches**, try one setting at a time and restart. Wait for shader preparation after each change. These trials only apply to the dock rope and carpet mesh/pixel pair on a detected Windows RDNA 3 adapter. They respect custom shader replacements. Disabling the LOD fix or selecting its legacy mode disables both trials.
+
+| Setting | Effect |
+|---|---|
+| Unset or `JAXE_RDNA3_WAXMAN=0` | Keep normal rendering. |
+| `JAXE_RDNA3_WAXMAN=depth` | Test native mesh with depth rejection for the alpha cutout. Only eligible single-sample, reversed-depth pipelines use it. Quad-masked draws retain their original cutout. Watch for filled holes, sky specks and missing surfaces. |
+| `JAXE_RDNA3_WAXMAN=compute` | Test this pair through the existing compute mesh renderer. Other pairs stay native. Check geometry, shadows, frame pacing and memory use. |
+
+Look for `RDNA3 Waxman trial pipeline created` and `compute=false` (depth) or `compute=true` (compute). This confirms pipeline creation only. If a variant cannot be built, Jaxe tries the original pipeline. Remove the switch and restart to roll back. Compare the same camera pan by the first guard and the return behind the containers with the same scale, guard and logging settings. Report attempts, hangs and any visible differences in [#158](https://github.com/JaxeMaster/Jaxe/issues/158). Test wide LOD separately.
+
 Look for `LOD dither disabled` in the log (`6590393ed93ff071` for the dive). Check for abrupt detail changes, overlapping objects and thinner cables while moving. If it hangs again, enable **Crash data** before repeating the same route, then use **Tools → Save Logs**. Note where it happened and which setting you used. Set `JAXE_AMD_LOD_FIX=0` and restart to restore the original fades and cable rendering. Remove the switch to return to automatic selection. No shader cache reset is needed.
 
 The launcher defaults **Indirect mesh dispatch guard** to **Profile**. On RX 7900 XT and XTX the current engine checks three shader pairs reported in [Log Jam and Waxman Island hangs](https://github.com/JaxeMaster/Jaxe/issues/158). Other GPUs keep the guard off under Profile. Saved choices take precedence, so select Profile if you previously saved Off. Restart after changing it. The guard may discard invalid draws or cost FPS. A hang was also reported with full checks enabled. Look for `indirect mesh guard recorded` and `Reported` in the log. For a direct launch set `JAXE_GUARD_MESH_INDIRECT=reported`. An explicit override wins over the launcher choice. Use 0 to disable or 1 for full checks.

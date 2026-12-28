@@ -6,6 +6,7 @@
 //! the immediate samplers, and directly indexed heaps.
 
 pub(crate) mod ret_b;
+pub(crate) mod waxman;
 
 #[cfg(test)]
 mod fog_tests;
@@ -896,6 +897,16 @@ impl HostPipeline {
         g: Option<&GraphicsState>,
         quad: bool,
     ) -> Option<HostPipeline> {
+        if let Some(trial) = waxman::requested()
+            && let Some(state) = g
+            && let Some(pipeline) = waxman::build(shaders, state, quad, trial)
+        {
+            return Some(pipeline);
+        }
+        Self::ordinary(shaders, g, quad)
+    }
+
+    fn ordinary(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool) -> Option<HostPipeline> {
         let dynamic =
             g.is_some_and(|g| g.host_raster(true).1.is_some()) && host()?.dynamic_depth_bias;
         let made = Self::build(shaders, g, quad, dynamic);
@@ -1768,6 +1779,10 @@ impl HostPipeline {
                 slots: 0,
                 inputs: Vec::new(),
                 rects: false,
+                // Expose the exact blob-key descriptor to pipeline replay tests.
+                #[cfg(test)]
+                state,
+                #[cfg(not(test))]
                 state: String::new(),
                 coarse_geometry: false,
                 samples: g.samples.Count.max(1),

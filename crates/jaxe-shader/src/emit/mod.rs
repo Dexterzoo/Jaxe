@@ -179,6 +179,35 @@ pub fn compatibility() -> u8 { COMPAT.load(std::sync::atomic::Ordering::Acquire)
 pub fn polaris() -> bool { compatibility() & POLARIS != 0 }
 pub fn rdna1() -> bool { compatibility() & RDNA1 != 0 }
 pub fn emulate_mesh() -> bool { compatibility() != 0 }
+
+thread_local! {
+    static WAXMAN: std::cell::Cell<Option<Waxman>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pipeline-local translations. Never publish either variant to the shared shader cache.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Waxman {
+    Depth,
+    Compute,
+}
+
+/// Only the exact native pair can be translated with these overrides.
+/// The caller checks both hashes, replacements and the graphics state.
+pub fn translate_waxman(container: &[u8], variant: Waxman) -> Result<HostShader, ShaderError> {
+    let expected = match variant {
+        Waxman::Depth => 0xa565_0efa_ef27_41c6,
+        Waxman::Compute => 0x4e12_d1e7_c112_dfc2,
+    };
+    if !rdna3_lod_trial() || emulate_mesh() || by_hash::hash(&Container::parse(container)?) != expected {
+        return Err(ShaderError::Unsupported { offset: 0, what: "not a Waxman trial program" });
+    }
+    struct Reset(Option<Waxman>);
+    impl Drop for Reset {
+        fn drop(&mut self) { WAXMAN.set(self.0); }
+    }
+    let _reset = Reset(WAXMAN.replace(Some(variant)));
+    translate(container)
+}
 pub fn ray_misses() -> bool { compatibility() & NO_RT != 0 }
 pub fn triangle_weights() -> bool { compatibility() & EXACT != 0 }
 fn approximate_bary() -> bool { compatibility() & (NO_BARY | EXACT) == NO_BARY }
@@ -1464,6 +1493,9 @@ fn translate_built(
     let hash = by_hash::hash(c);
     let host = live_quads_host();
     let mode = kills_go_on();
+    if WAXMAN.get() == Some(Waxman::Depth) {
+        return lower::with_kills_going_on(|| translate_structured(c, native, p));
+    }
     let guarded_kills = if guard_pixel_lanes() { live_kills(p) } else { 0 };
     if guarded_kills != 0 {
         // Keep quad neighbors for the texture derivatives after both cuts.
@@ -2090,6 +2122,12 @@ fn emit_for_binding(
     let pixel = native.stage == HwStage::Ps;
     let mut inputs = sig(FourCC::ISG1)?;
     let mut outputs = sig(FourCC::OSG1)?;
+    if WAXMAN.get() == Some(Waxman::Depth) {
+        outputs.push(container::SigElement {
+            name: "SV_Depth".into(), index: 0, kind: 17, comp: 9, interp: 0,
+            row: None, col: 0, cols: 1, usage: 1, half: false,
+        });
+    }
     // Interpolation as the console container's PSV0 declares it, falling back
     // to DXC's defaults when no PSV0 is present; pixel inputs that are read
     // also get the mode their barycentrics say.

@@ -278,8 +278,9 @@ fn lod_fix_keys_only_exact_programs_on_the_selected_host() {
             assert!(!selected(code.len, code.fnv ^ 1));
         }
         // Same mesh, alpha-clipped material: only `wide` takes its fade.
-        assert!(!amd_lod_fix(0x8a53_5182_2b1a_4929));
-        assert!(!selected(5056, 0xb889_2794_add4_ae85));
+        let wide = lod_fix() == LodFix::Wide;
+        assert_eq!(amd_lod_fix(0x8a53_5182_2b1a_4929), wide);
+        assert_eq!(selected(5056, 0xb889_2794_add4_ae85), wide);
         super::lower::TEST_HOST_AMD.set(prior);
     }
 }
