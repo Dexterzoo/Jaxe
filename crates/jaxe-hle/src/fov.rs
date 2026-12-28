@@ -8,8 +8,11 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const RETAIL: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
-const VIEWPORT_CALL: usize = 0x04a2_4896;
-const CREATE_VIEWPORT: usize = 0x0087_4e80;
+// Adjust the temporary pose before validation. The character-dependent
+// call at 0x04a2_4884 reads this same position before viewport creation
+// at 0x04a2_4896. Changing it only at the latter splits the two views.
+const VIEWPORT_CALL: usize = 0x04a2_484c;
+const VALIDATE_VIEW: usize = 0x04a2_48b0;
 const VERTICAL_DEGREES: usize = 0x50;
 // The fourth row of the packed viewport transform contains x, y, z and
 // the two cell indices. Z is in metres, independent of the XY cells.
@@ -136,10 +139,10 @@ unsafe extern "C" fn viewport(regs: *mut Regs) {
         return;
     }
     // SAFETY: installation checks the full build and the exact viewport call.
-    // The title passes its temporary frame as the second argument. No address
+    // The title passes its temporary frame as the first argument. No address
     // into the frame is kept after this callback.
     unsafe {
-        let frame = (*regs).rdx as *mut u8;
+        let frame = (*regs).rcx as *mut u8;
         if frame.is_null() || !crate::mousehook::gameplay_camera_in(camera.base) {
             return;
         }
@@ -187,7 +190,7 @@ pub unsafe fn install(hash: &str, base: usize, fallback: Option<f64>) -> bool {
     // SAFETY: the verified image above and the caller's startup guarantee.
     // redirect_call also verifies the destination before changing anything.
     if let Err(error) =
-        unsafe { callhook::redirect_call(base + VIEWPORT_CALL, base + CREATE_VIEWPORT, viewport) }
+        unsafe { callhook::redirect_call(base + VIEWPORT_CALL, base + VALIDATE_VIEW, viewport) }
     {
         tracing::warn!(%error, "camera multiplier unavailable");
         return false;
@@ -211,7 +214,7 @@ pub(crate) fn test_camera(fallback: f32) -> impl Fn(f32) -> f32 {
         // full lens field and the synthetic image stays alive in the child.
         unsafe {
             let mut regs: Regs = std::mem::zeroed();
-            regs.rdx = frame.as_mut_ptr() as u64;
+            regs.rcx = frame.as_mut_ptr() as u64;
             viewport(&mut regs);
         }
         f32::from_ne_bytes(frame[VERTICAL_DEGREES..].try_into().unwrap())
@@ -229,8 +232,23 @@ pub(crate) unsafe fn test_vehicle_view(base: usize) -> impl Fn() -> (f32, f32) {
         // SAFETY: the isolated process owns the camera image and this frame.
         unsafe {
             let mut regs: Regs = std::mem::zeroed();
+            // Model both call sites in order. The character pass reads the eye
+            // after validation and before the final viewport is created.
+            regs.rcx = frame.as_mut_ptr() as u64;
+            if VIEWPORT_CALL == 0x04a2_484c {
+                viewport(&mut regs);
+            }
+            let character_eye = frame[EYE_Z / 4];
+            regs.rcx = 0;
             regs.rdx = frame.as_mut_ptr() as u64;
-            viewport(&mut regs);
+            if VIEWPORT_CALL == 0x04a2_4896 {
+                viewport(&mut regs);
+            }
+            assert_eq!(
+                character_eye,
+                frame[EYE_Z / 4],
+                "character and viewport eye"
+            );
         }
         (frame[VERTICAL_DEGREES / 4], frame[EYE_Z / 4])
     }
