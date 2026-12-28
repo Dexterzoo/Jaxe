@@ -96,6 +96,7 @@ page.Changelog.sub|Verbesserungen des angepassten Launchers gegen\u00fcber dem o
 lbl.Console|Konsolenprofil
 lbl.Resolution|Aufl\u00f6sung
 lbl.Upscaler|Upscaler
+lbl.NativeFsrExact|Natives FSR 4 Exact (RX 6000/7000)
 lbl.FsrVersion|FSR-Version
 lbl.UpscaleQuality|Upscale-Qualit\u00e4t
 lbl.Ultrawide|Ultrawide
@@ -169,6 +170,7 @@ lbl.CameraFov|Sichtfeld
 help.CameraFov|Nach Neustart mit F10 anpassen. 1.0 stellt die urspr\u00fcngliche Skalierung wieder her.
 help.Upscaler|Das Profil nutzt FSR. Du kannst XeSS oder die Skalierung des Spiels w\u00e4hlen oder die Skalierung ausschalten. Frame Generation erfordert FSR oder XeSS.
 help.UpscaleQuality|Interne Render-Skalierung vor dem FSR- oder XeSS-Upscaling:\n- Native (1.0x): volle Ausgabeaufl\u00f6sung (nur Kantengl\u00e4ttung) \u2014 sch\u00e4rfstes Bild, h\u00f6chste GPU-Last\n- Ultra Quality (0.77x / 1.3x Skalierung): fast native Sch\u00e4rfe mit leichtem FPS-Plus\n- Quality (0.67x / 1.5x Skalierung): 2/3 pro Achse (1440p -> 960p, 4K -> 1440p) \u2014 beste Balance\n- Balanced (0.58x / 1.72x Skalierung): guter Mittelweg f\u00fcr fordernde Szenen\n- Performance (0.50x / 2.0x Skalierung): halbe Aufl\u00f6sung pro Achse (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / 3.0x Skalierung): ein Drittel pro Achse \u2014 maximale FPS, weichstes Bild\nBei FSR oder XeSS w\u00e4hlt das Profil die Skalierung je nach Grafikkarte und Bildschirm.
+help.NativeFsrExact|Cyboman Exact (bin/fsr-exact/rx6000, rx7000). Separate Installation erforderlich. AMD-NR und OptiScaler haben Vorrang. Bei fehlenden oder falschen Dateien wird die Standardversion verwendet.
 help.FsrVersion|Auto fordert FSR 4.1 f\u00fcr die Skalierung an. Die verf\u00fcgbare Version h\u00e4ngt vom Treiber ab. Au\u00dferhalb der RX-9000-Serie nutzt FSR 2x f\u00fcr Frame Generation die Version 3.1.
 help.FrameRate|Das klassische Profil begrenzt auf 60 FPS. Das aktualisierte Profil begrenzt bei weniger als 12 logischen Prozessoren auf 40 FPS, sonst auf 60.
 help.FrameGen|Zus\u00e4tzlich erzeugte Bilder zwischen den eigenen des Spiels: fl\u00fcssigere Bewegung, aber weder h\u00f6heres Spieltempo noch weniger Eingabeverz\u00f6gerung. Erst ab etwa 40 echten fps nutzen; darunter verschmiert das Bild.\nFSR 2x / XeSS 2x: jede Karte. XeSS 3x / 4x: nur Intel Arc (andere Karten bekommen 2x). XeSS 3x / 4x (OptiScaler): jede Karte \u00fcber OptiFG -> XeFG mit XeLL-Low-Latency (Einfg \u00f6ffnet das Men\u00fc). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, wird bei Bedarf geladen, jede Karte.\nSchaltet FSR ein, wenn der Upscaler Game ist. Schaltet Anti-Lag 2 aus.
