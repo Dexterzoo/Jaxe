@@ -34,6 +34,8 @@ use crate::mesh_emu::pairs;
 
 mod mesh_pair;
 mod profile;
+pub(super) mod packet;
+pub(super) use packet::record_bound;
 
 /// Words after which a stream is handed to the threads while the title still
 /// records (some sixty calls).
@@ -89,6 +91,11 @@ pub(super) struct Stream {
     // Recording thread only. Keep the 512-word handoff at the original call,
     // even when indexed calls occupy fewer words in the physical stream.
     saved_words: std::cell::Cell<usize>,
+    // First word of an extendible native record. Recording thread only.
+    packet: std::cell::Cell<Option<usize>>,
+    // Physical end and sync mask of the most recent eligible UAV ordering.
+    // Any other recorded command changes the end, even if it is a packet.
+    last_uav: std::cell::Cell<Option<(usize, u32)>>,
     line: Mutex<Line>,
     ended: Condvar,
 }
@@ -162,6 +169,8 @@ fn take_open(s: &Stream) -> Vec<u64> {
     s.candidate_end.set(0);
     s.candidate_edits.set(0);
     s.saved_words.set(0);
+    s.packet.set(None);
+    s.last_uav.set(None);
     // SAFETY: the recording thread's own.
     std::mem::take(unsafe { &mut *s.open.get() })
 }
@@ -211,7 +220,16 @@ fn run_line(this: This, s: &Stream) -> bool {
 fn make(this: This, words: &mut [u64]) {
     let (end, base) = (words.len(), words.as_mut_ptr());
     let (mut at, mut calls) = (0, 0);
+    let mut totals = packet::Totals::default();
     while at < end {
+        // Zero cannot be a Run pointer. Native blocks have the same end
+        // offset as ordinary records and never span a worker handoff.
+        if words[at] == 0 {
+            let next = words[at + 1] as usize;
+            calls += packet::execute(this, &words[at + 2..next], &mut totals);
+            at = next;
+            continue;
+        }
         // SAFETY: [`note`] wrote a function, where the call ends, then the
         // arguments that function takes.
         unsafe {
@@ -220,6 +238,10 @@ fn make(this: This, words: &mut [u64]) {
             at = *base.add(at + 1) as usize;
         }
         calls += 1;
+    }
+    totals.publish();
+    if crate::native_trials::options().roots {
+        crate::draw::native_roots::publish();
     }
     COUNTS[0].fetch_add(calls, Relaxed);
     profile::chunk(end);
@@ -565,6 +587,58 @@ extern "system" fn groups(this: This, count: u32, groups: *const u8) {
         barrier_groups(this, count, groups);
         return;
     }
+    let trial = crate::native_trials::options();
+    if count == 1 && !this.is_null() && trial.sync
+        // SAFETY: exactly one live group for the duration of this call.
+        && let Some(sync) = unsafe { crate::barriers::single_uav(groups) }
+    {
+        let s = stream(this);
+        // SAFETY: only the recording thread owns the open stream.
+        let len = unsafe { (*s.open.get()).len() };
+        if crate::native_trials::profile() {
+            crate::native_trials::UAV_ELIGIBLE.add(1);
+            if s.last_uav.get().is_some_and(|(end, _)| end == len) {
+                crate::native_trials::UAV_ADJACENT.add(1);
+            }
+        }
+        if s.last_uav.get() == Some((len, sync)) {
+            // The original global orders the same accesses, with no command
+            // in between. Preserve the ten-word logical handoff point.
+            s.saved_words.set(s.saved_words.get() + 10);
+            crate::native_trials::SYNC_SAVED.add(1);
+            if full(s, len) { hand_over(this, s); }
+            return;
+        }
+        let words = if trial.barriers { 5 } else { 10 };
+        s.last_uav.set(Some((len + words, sync)));
+    }
+    if count == 1 && !this.is_null() && trial.barriers
+        // SAFETY: one live group. The iterator is consumed before returning.
+        && let Some(scopes) = unsafe { crate::barriers::buffer_scopes(groups) }
+    {
+        unsafe fn buffers(this: This, w: *mut u64) {
+            if let Some(list) = host_list(this) {
+                // SAFETY: count followed by two fully initialized words per
+                // Global, repr(C), alignment 4. The stream lives for this call.
+                let scopes = unsafe {
+                    std::slice::from_raw_parts(w.add(1).cast::<crate::barriers::Global>(), *w as usize)
+                };
+                crate::barriers::title_buffers(list, scopes);
+                crate::native_trials::BUFFERS.add(scopes.len() as u64);
+            }
+        }
+        let s = stream(this);
+        let count = scopes.len();
+        // Omit the group header and three resource words per buffer.
+        s.saved_words.set(s.saved_words.get() + 2 + 3 * count);
+        note(this, buffers, |w| {
+            w.push(count as u64);
+            for g in scopes {
+                w.extend([g.sync, g.access].map(|[a, b]| u64::from(a) | (u64::from(b) << 32)));
+            }
+        });
+        return;
+    }
     note(this, run, |w| {
         let from = w.len();
         w.push(count.word());
@@ -756,6 +830,10 @@ extern "system" fn clear_colour(
     let Some(view) = crate::descriptor::rtv_record(handle).filter(|_| !color.is_null()) else {
         return;
     };
+    if count == 0 && crate::native_trials::options().transfer {
+        // SAFETY: non-null four-component colour supplied by this call.
+        return packet::color(this, view, unsafe { color.read_unaligned() });
+    }
     note(this, run, |w| {
         w.extend(RtvRecord::words(Some(view)));
         push_items(w, color, 1);
@@ -784,6 +862,9 @@ extern "system" fn clear_depth(
     let Some(view) = crate::descriptor::dsv_record(handle) else {
         return;
     };
+    if count == 0 && crate::native_trials::options().transfer {
+        return packet::depth(this, view, flags, depth, stencil);
+    }
     note(this, run, |w| {
         w.extend(RtvRecord::words(Some(view)));
         w.extend([flags.word(), depth.word(), stencil.word(), count.word()]);
@@ -993,6 +1074,9 @@ pub(super) static BATCHED: [[Table<160>; 2]; 2] = [
 ];
 
 pub(super) fn functions(newer: bool) -> &'static Table<160> {
+    if newer && let Some(table) = packet::methods() {
+        return table;
+    }
     if mesh_pair::batching() {
         return &BATCHED[newer as usize][compact_indexed() as usize];
     }
@@ -1119,7 +1203,14 @@ mod tests {
             assert_eq!(words[2], 4);
             assert_eq!(words[1], 3);
             assert_eq!(words.len(), if compact_indexed() { 8 } else { 10 });
-            let base = if compact_indexed() { (words[6] >> 32) as i32 } else { words[8] as i32 };
+            let base = if !compact_indexed() {
+                words[8] as i32
+            } else if crate::native_trials::options().bind {
+                assert_eq!(words[3], 0);
+                words[7] as i32
+            } else {
+                (words[6] >> 32) as i32
+            };
             assert_eq!(base, -7);
             submitted(&[list]);
             assert!((*s.open.get()).is_empty());
@@ -1240,5 +1331,173 @@ mod tests {
         let mut none = Vec::new();
         push_maybe(&mut none, std::ptr::null::<u32>(), 9);
         assert_eq!(none, [0]);
+    }
+}
+
+#[cfg(test)]
+mod recording_checks {
+    use super::*;
+    #[test]
+    #[ignore = "isolated D3D12 worker, enable JAXE_NOTED_LISTS"]
+    fn native_dynamic_state_reaches_the_list_and_preserves_cut_accounting() {
+        use windows::Win32::Graphics::Direct3D12::D3D12_VIEWPORT;
+        use windows::Win32::Foundation::RECT;
+        use std::ptr::null;
+        let mut device = null();
+        let iid = guid(0x5405c344, 0xd457, 0x444e, [0xb4, 0xdd, 0x23, 0x66, 0xe4, 0x5a, 0xee, 0x39]);
+        assert_eq!(crate::device::create(null(), &crate::device::CHECKED_VERSION, &iid, &mut device), S_OK);
+        crate::require_gameplay_device().unwrap();
+        assert!(native::select(native::Mode::WorkerCallbacks));
+        let (mut allocator, mut list) = (null(), null());
+        assert_eq!(create_allocator(null(), 0, &ALLOCATOR_IIDS[0], &mut allocator), S_OK);
+        assert_eq!(create_list(null(), 0, 0, allocator, null(), &LIST_IIDS[0], &mut list), S_OK);
+        let s = stream(list);
+        let enabled = std::env::var("JAXE_NATIVE_STATE").as_deref() == Ok("1");
+        // SAFETY: the live list uses the newer vtable. Arrays remain valid through each call.
+        unsafe {
+            let f = &*list.cast::<*const *const ()>();
+            let ia: extern "system" fn(This, u32) = std::mem::transmute(*f.add(newer_slot(20)));
+            let vp: extern "system" fn(This, u32, *const D3D12_VIEWPORT) =
+                std::mem::transmute(*f.add(newer_slot(21)));
+            let sc: extern "system" fn(This, u32, *const RECT) = std::mem::transmute(*f.add(newer_slot(22)));
+            let blend: extern "system" fn(This, *const [f32; 4]) = std::mem::transmute(*f.add(newer_slot(23)));
+            let stencil: extern "system" fn(This, u32) = std::mem::transmute(*f.add(newer_slot(24)));
+            let mut viewport = D3D12_VIEWPORT { Width: 320., Height: 200., MaxDepth: 1., ..Default::default() };
+            let rect = RECT { left: -1, top: 3, right: 301, bottom: 198 };
+            ia(list, 4);
+            vp(list, 1, &viewport);
+            sc(list, 1, &rect);
+            blend(list, &[0.25, 0.5, 0.75, 1.0]);
+            stencil(list, 7);
+            viewport.Width = 1.;
+            assert_eq!((*s.open.get()).len() + s.saved_words.get(), 24);
+            assert_eq!((*s.open.get()).len(), if enabled { 14 } else { 24 });
+            assert_eq!(super::super::with_recording(list, |_, s| s.native_state_probe()),
+                       Some((4, 320., -1, Some(0.75), Some(7))));
+            assert_eq!(s.saved_words.get(), 0);
+            vp(list, 2, [viewport; 2].as_ptr());
+            blend(list, null());
+            stencil(list, 11);
+            assert_eq!(super::super::with_recording(list, |_, s| s.native_state_probe()),
+                       Some((4, 1., -1, None, Some(11))));
+        }
+        assert_eq!(crate::native_trials::DIRECT_STATE.get(), if enabled { 6 } else { 0 });
+        assert_eq!(released(list), 0);
+        assert_eq!(allocator_release(allocator), 0);
+    }
+
+    #[test]
+    #[ignore = "isolated D3D12 device, recorded lists with native bindings"]
+    fn native_list_combines_bindings_and_drains_across_a_boundary() {
+        use std::ptr::null;
+        let mut device = null();
+        let iid = guid(0x5405c344, 0xd457, 0x444e, [0xb4, 0xdd, 0x23, 0x66, 0xe4, 0x5a, 0xee, 0x39]);
+        assert_eq!(crate::device::create(null(), &crate::device::CHECKED_VERSION, &iid, &mut device), S_OK);
+        crate::require_gameplay_device().unwrap();
+        assert!(native::select(native::Mode::WorkerCallbacks));
+        let (mut allocator, mut list) = (null(), null());
+        assert_eq!(create_allocator(null(), 0, &ALLOCATOR_IIDS[0], &mut allocator), S_OK);
+        assert_eq!(create_list(null(), 0, 0, allocator, null(), &LIST_IIDS[0], &mut list), S_OK);
+        let s = stream(list);
+        // SAFETY: the live list uses the newer method layout. No other thread
+        // records to its open chunk, even when a completed chunk is handed off.
+        unsafe {
+            let f = &*list.cast::<*const *const ()>();
+            let constant: extern "system" fn(This, u32, u32, u32) =
+                std::mem::transmute(*f.add(newer_slot(38)));
+            constant(list, 0, 5, 0);
+            constant(list, 0, 7, 1);
+            let target = native::target(list as usize).unwrap();
+            target.emit(native::Work::Groups(0, 1, 1));
+            let words = &*s.open.get();
+            assert_eq!(words.len(), 8, "uncombined stream has {} words", words.len());
+            assert_eq!(s.saved_words.get(), 7);
+            let gfx: extern "system" fn(This, u32, u64) =
+                std::mem::transmute(*f.add(newer_slot(42)));
+            let compute: extern "system" fn(This, u32, u64) =
+                std::mem::transmute(*f.add(newer_slot(41)));
+            gfx(list, 1, 256);
+            compute(list, 1, 512);
+            gfx(list, 1, 256);
+            constant(list, 1, 1, 0);
+            gfx(list, 1, 256);
+            gfx(list, 1, 768);
+            assert_eq!(super::super::with_recording(list, |_, state| {
+                (state.same_root_view(false, 1, 768, 0), state.same_root_view(true, 1, 512, 0))
+            }), Some((true, true)));
+            assert_eq!(crate::native_trials::HITS.get(), 1);
+            assert_eq!(crate::native_trials::DESCRIPTORS.get(), 5);
+            // Ordinary methods separate blocks without requiring a handoff.
+            let blocks = crate::native_trials::BLOCKS.get();
+            let commands = crate::native_trials::COMMANDS.get();
+            for i in 0..12 {
+                gfx(list, 1, 768);
+                constant(list, 0, i, 0);
+                topology(list, 4);
+            }
+            drain(list);
+            assert_eq!(crate::native_trials::BLOCKS.get() - blocks, 12);
+            assert_eq!(crate::native_trials::COMMANDS.get() - commands, 24);
+            assert_eq!(crate::native_trials::HITS.get(), 13);
+            assert_eq!(crate::native_trials::DESCRIPTORS.get(), 17);
+            if crate::native_trials::options().sync {
+                let barrier: extern "system" fn(This, u32, *const u8) =
+                    std::mem::transmute(*f.add(146));
+                let emit = |mask: u32| {
+                    let record = [(mask as u64) * 0x100000001, 0x1000000010, 0, 0, u64::MAX];
+                    let header = [0x100000002u64, record.as_ptr() as u64];
+                    barrier(list, 1, header.as_ptr().cast());
+                };
+                emit(0x80);
+                emit(0x80);
+                assert_eq!((*s.open.get()).len() + s.saved_words.get(), 20);
+                topology(list, 4);
+                emit(0x80);
+                emit(0x1000);
+                assert_eq!(crate::native_trials::SYNC_SAVED.get(), 1);
+                drain(list);
+                emit(0x1000);
+                drain(list);
+                assert_eq!(crate::native_trials::SYNC_SAVED.get(), 1);
+                if crate::native_trials::profile() {
+                    assert_eq!(crate::native_trials::UAV_ELIGIBLE.get(), 5);
+                    assert_eq!(crate::native_trials::UAV_ADJACENT.get(), 2);
+                }
+            }
+            if crate::native_trials::options().transfer {
+                let mut slot = [0u64; 16];
+                let handle = slot.as_mut_ptr() as u64;
+                let clear: extern "system" fn(This, u64, *const [f32; 4], u32, *const Rect) =
+                    std::mem::transmute(*f.add(newer_slot(52)));
+                let query: extern "system" fn(This, This, u32, u32) =
+                    std::mem::transmute(*f.add(newer_slot(29)));
+                crate::descriptor::create_rtv(null(), null(), &[1; 6], handle);
+                let before = RtvRecord::words(crate::descriptor::rtv_record(handle));
+                clear(list, handle, &[1., 0., 0., 1.], 0, null());
+                crate::descriptor::create_rtv(null(), null(), &[2; 6], handle);
+                assert_ne!(before, RtvRecord::words(crate::descriptor::rtv_record(handle)));
+                query(list, null(), crate::query::TIMESTAMP, 9);
+                let words = &*s.open.get();
+                assert_eq!(&words[3..8], &before);
+                assert_eq!(words.len() + s.saved_words.get(), 16);
+                assert_eq!(words[1], 13);
+                constant(list, 0, 9, 0);
+                assert_eq!((&*s.open.get())[13], 0);
+                drain(list);
+                assert_eq!(crate::native_trials::TRANSFERS[1].load(Relaxed), 1);
+                assert_eq!(crate::native_trials::TRANSFERS[2].load(Relaxed), 1);
+            }
+            topology(list, 4);
+            for i in 0..250 { constant(list, 0, i, 0); }
+            assert_eq!(super::super::with_recording(list, |_, s| {
+                (s.recorded_constant(false,0,0),s.recorded_constant(false,0,1))
+            }), Some((Some(249),Some(7))));
+            constant(list, 0, 3, 0);
+            submitted(&[list]);
+            assert!((*s.open.get()).is_empty());
+            assert_eq!(s.saved_words.get(), 0);
+        }
+        assert_eq!(released(list), 0);
+        assert_eq!(allocator_release(allocator), 0);
     }
 }

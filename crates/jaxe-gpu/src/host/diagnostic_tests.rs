@@ -375,3 +375,86 @@ fn rolling_capture_keeps_the_trigger_and_surrounding_frames() {
     assert_eq!(files[0], files[2]);
     assert_eq!(files[2], files[3]);
 }
+
+#[test]
+#[ignore = "isolated D3D12 render target readback"]
+fn null_blend_reset_restores_white_after_an_explicit_factor() {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    use windows::core::s;
+    let h = host().unwrap();
+    let list = h.new_list().unwrap();
+    let cmd = &list.list;
+    let root = root_signature_from_params(&h.device, &[]).unwrap();
+    let vs = compile(PLANE_CORNERS, s!("corner"), s!("vs_5_1")).unwrap();
+    let ps = compile("float4 white() : SV_Target { return float4(1,1,1,1); }",
+        s!("white"), s!("ps_5_1")).unwrap();
+    let code = |b: &[u8]| D3D12_SHADER_BYTECODE {
+        pShaderBytecode: b.as_ptr().cast(),
+        BytecodeLength: b.len(),
+    };
+    let samples = DXGI_SAMPLE_DESC { Count: 1, Quality: 0 };
+    let format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    let read = h.read_back_buffer(Pool::ReadBack, 256).unwrap();
+    let heap = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_DEFAULT, CreationNodeMask: 1, VisibleNodeMask: 1, ..Default::default()
+    };
+    let texture = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D, Width: 2, Height: 1,
+        DepthOrArraySize: 1, MipLevels: 1, Format: format, SampleDesc: samples,
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, ..Default::default()
+    };
+    // SAFETY: all descriptors borrow live resources. Submit the direct list
+    // and wait for its fence before mapping the two pixels or freeing the PSO.
+    unsafe {
+        let mut target: Option<ID3D12Resource> = None;
+        h.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture,
+            D3D12_RESOURCE_STATE_RENDER_TARGET, None, &mut target).unwrap();
+        let target = target.unwrap();
+        let mut p = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+            pRootSignature: std::mem::transmute_copy(&root),
+            VS: code(&vs), PS: code(&ps), SampleMask: u32::MAX,
+            RasterizerState: D3D12_RASTERIZER_DESC {
+                FillMode: D3D12_FILL_MODE_SOLID, CullMode: D3D12_CULL_MODE_NONE,
+                DepthClipEnable: true.into(), ..Default::default()
+            },
+            PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+            NumRenderTargets: 1, SampleDesc: samples, ..Default::default()
+        };
+        p.RTVFormats[0] = format;
+        p.BlendState.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: true.into(), SrcBlend: D3D12_BLEND_BLEND_FACTOR,
+            DestBlend: D3D12_BLEND_ZERO, BlendOp: D3D12_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D12_BLEND_ONE, DestBlendAlpha: D3D12_BLEND_ZERO,
+            BlendOpAlpha: D3D12_BLEND_OP_ADD, RenderTargetWriteMask: 15, ..Default::default()
+        };
+        let pipeline: ID3D12PipelineState = h.device.CreateGraphicsPipelineState(&p).unwrap();
+        let rtv = h.rtv(0, Some(&target), None);
+        cmd.OMSetRenderTargets(1, Some(&rtv), false, None);
+        cmd.SetGraphicsRootSignature(&root);
+        cmd.SetPipelineState(&pipeline);
+        cmd.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        cmd.RSSetViewports(&[D3D12_VIEWPORT { Width: 2., Height: 1., MaxDepth: 1., ..Default::default() }]);
+        let mut state = crate::draw::State::default();
+        for (x, factor) in [(0, Some(&[0., 1., 0., 1.])), (1, None)] {
+            cmd.RSSetScissorRects(&[RECT { left: x, right: x + 1, top: 0, bottom: 1 }]);
+            state.set_blend_factor(&list, factor);
+            cmd.DrawInstanced(3, 1, 0, 0);
+        }
+        cmd.ResourceBarrier(&[transition(&target, D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+        let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+        h.device.GetCopyableFootprints(&texture, 0, 1, 0, Some(&mut footprint), None, None, None);
+        cmd.CopyTextureRegion(&placed(&read, footprint), 0, 0, 0, &sub(&target, 0), None);
+        list.close();
+        h.execute(&[&list]);
+        h.device.GetDeviceRemovedReason().unwrap();
+        let mut ptr = std::ptr::null_mut();
+        read.Map(0, None, Some(&mut ptr)).unwrap();
+        let pixels = ptr.cast::<[u8; 8]>().read();
+        read.Unmap(0, Some(&D3D12_RANGE::default()));
+        assert_eq!(pixels, [0, 255, 0, 255, 255, 255, 255, 255]);
+    }
+    assert_eq!(h.log_messages(), None);
+}

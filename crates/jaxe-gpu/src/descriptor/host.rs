@@ -1751,6 +1751,17 @@ impl HostHeap {
         self.set_shift(index, 0);
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_keep_returning_slot(&self, index: u32, resource: &ID3D12Resource) {
+        use std::sync::atomic::Ordering;
+        let mut made = self.made.lock().unwrap();
+        assert_eq!(made[index as usize], 0);
+        assert_eq!(self.made_fast[index as usize].load(Ordering::Acquire), 0);
+        self.keep(index, Some(resource.clone()));
+        made[index as usize] = REMADE_AWAY;
+        self.made_fast[index as usize].store(REMADE_AWAY, Ordering::Release);
+    }
+
     /// Slot `index` now views `resource` (or nothing of the host's).
     fn keep(&self, index: u32, resource: Option<ID3D12Resource>) {
         drop(self.replace_kept(index, resource));

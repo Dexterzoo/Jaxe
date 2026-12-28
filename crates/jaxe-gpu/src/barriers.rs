@@ -88,6 +88,7 @@ use windows::Win32::Graphics::Direct3D12::{
 use windows::core::Interface;
 
 pub(crate) mod legacy;
+mod native_ranges;
 use crate::host::HostList;
 
 // D3D12_BARRIER_SYNC bits.
@@ -723,6 +724,8 @@ pub(crate) struct Read {
     /// title's order ([`Read::texture`]), and the host textures they
     /// borrow.
     textures: Vec<Texture>,
+    // Scratch only for the final driver call. The original edges still drive folding.
+    packed: Vec<Texture>,
     copies: Vec<std::sync::Arc<crate::resource::HostTexture>>,
     /// What each of `textures` says of its texture to the list
     /// (`crate::host::HostList::stated`): its place in `copies`, its
@@ -770,6 +773,46 @@ pub(crate) struct Read {
 /// 1..=1024, a call of more than 256 groups, and an entry with a value
 /// outside the title's mappings, become [`FULL`] (counted).
 pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
+    read_groups(count, groups, read, None);
+}
+
+// Buffer records lose their address at the host boundary because title
+// storage may be shared or change backing. Preserve every sync and access
+// pair and pass through the same ordering and validation code at replay.
+//
+// SAFETY: the single group and its records must remain live while iterating.
+pub(crate) unsafe fn buffer_scopes(groups: *const u8) -> Option<impl ExactSizeIterator<Item = Global>> {
+    // SAFETY: the caller checked there is exactly one live group.
+    let g = unsafe { groups.cast::<Group>().as_ref()? };
+    if g.kind != GROUP_BUFFER || !(1..=MOST_RECORDS).contains(&g.count) || g.records.is_null() {
+        return None;
+    }
+    let records = g.records.cast::<BufferRecord>();
+    Some((0..g.count as usize).map(move |i| {
+        // SAFETY: accessed synchronously by the recorder inside the list call.
+        let r = unsafe { &*records.add(i) };
+        Global { sync: r.sync, access: r.access }
+    }))
+}
+
+/// The buffer path currently emits global scopes, independent of the resource.
+/// Only an exact, symmetric shader UAV ordering can repeat without intervening
+/// work. Never skip indirect, copy, split, global, texture or mixed groups.
+///
+/// # Safety
+/// One live group with its declared records must be readable for this call.
+pub(crate) unsafe fn single_uav(groups: *const u8) -> Option<u32> {
+    // SAFETY: guaranteed by the caller.
+    let mut scopes = unsafe { buffer_scopes(groups)? };
+    if scopes.len() != 1 { return None; }
+    let g = scopes.next()?;
+    (g.access == [ACCESS_UNORDERED_ACCESS; 2]
+        && g.sync[0] == g.sync[1]
+        && matches!(g.sync[0], SYNC_COMPUTE_SHADING | SYNC_ALL_SHADING))
+        .then_some(g.sync[0])
+}
+
+fn read_groups(count: u32, groups: *const u8, read: &mut Read, buffers: Option<&[Global]>) {
     read.kept.clear();
     read.dropped = [0; 2];
     read.orders_indirect = false;
@@ -789,7 +832,11 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
         read.told.clear();
         read.ranged_named.clear();
     }
-    if groups.is_null() || count > MOST_GROUPS {
+    if let Some(scopes) = buffers {
+        for &g in scopes {
+            read.take(g);
+        }
+    } else if groups.is_null() || count > MOST_GROUPS {
         #[cfg(feature = "diagnostics")]
         stats::add(stats::UNKNOWN_GROUPS, 1);
         read.keep(FULL);
@@ -2203,12 +2250,30 @@ fn compute_history_preserves_unknown_and_mixed_producers() {
 /// say of each texture (`HostList::stated`). Whether an entry orders
 /// execute-indirect after it.
 pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bool {
+    record_groups(list, count, groups, None, true)
+}
+
+pub(crate) fn title_buffers(list: &HostList, scopes: &[Global]) {
+    record_groups(list, 0, std::ptr::null(), Some(scopes), true);
+}
+
+fn record_groups(
+    list: &HostList, count: u32, groups: *const u8, buffers: Option<&[Global]>, enhanced: bool,
+) -> bool {
+    let split = enhanced && crate::native_trials::profile();
+    if enhanced && !split {
+        crate::cardzones::title(list, crate::cardzones::TITLE_BARRIERS);
+    }
     crate::frame_lab::note(crate::frame_lab::Op::Barrier);
     thread_local! {
         static READ: std::cell::RefCell<Read> = Default::default();
     }
     READ.with_borrow_mut(|read| {
-        self::read(count, groups, read);
+        if buffers.is_some() {
+            read_groups(count, groups, read, buffers);
+        } else {
+            self::read(count, groups, read);
+        }
         let order_fix = barrier_order_fix();
         if order_fix {
             process_barriers(read, true, |read| {
@@ -2276,6 +2341,15 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
                 }
             }
         }
+        // Use the translated groups after deduplication. Never split a driver
+        // call for timing. Include any work on a texture's depth twin.
+        if split {
+            let zone = crate::cardzones::barrier_kind(
+                !read.kept.is_empty(),
+                !read.textures.is_empty() || !read.twins.is_empty(),
+            );
+            crate::cardzones::title(list, zone);
+        }
         // Tell the list what every title texture entry states: those that
         // became host texture barriers (parallel `says`), and those that
         // were dropped (no-op transitions per `noop_tex_drop`, cross-call
@@ -2314,7 +2388,14 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
             if zeroing {
                 zero_textures(list, read);
             } else {
-                record(&list.list7, &read.kept, &read.textures);
+                // All statements and touches above retain their individual
+                // subresources. Only the final driver representation changes.
+                let trials = crate::native_trials::options();
+                let packed = enhanced && (trials.barriers || trials.textures)
+                    && read.textures.len() > 1 && read.twins.is_empty()
+                    && !read.has_twin.contains(&true) && !legacy::enabled()
+                    && native_ranges::compact(read, trials.textures);
+                record(&list.list7, &read.kept, if packed { &read.packed } else { &read.textures });
             }
             #[cfg(feature = "diagnostics")]
             recorded(list, stats::SITE_TITLE);
@@ -2378,7 +2459,8 @@ fn record_transitions(list: &HostList, records: &[TextureRecord]) {
         count: records.len() as u32,
         records: records.as_ptr().cast(),
     };
-    title_groups(list, 1, std::ptr::from_ref(&group).cast());
+    // A legacy transition already has a mark at its original call.
+    record_groups(list, 1, std::ptr::from_ref(&group).cast(), None, false);
 }
 
 /// Make the writes to FSR's separate format views visible to compute.

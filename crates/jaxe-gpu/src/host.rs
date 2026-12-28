@@ -10939,14 +10939,25 @@ impl Host {
                             unsafe { list.ResourceBarrier(barriers) };
                             barriers.clear();
                         }
-                        for (op_idx, a, b) in batch_ops.drain(..) {
+                        let prune = crate::native_trials::options().uploads;
+                        let mut batch = batch_ops.drain(..).peekable();
+                        while let Some((op_idx, a, b)) = batch.next() {
                             match &ops[op_idx] {
                                 Op::Upload { buffer, copies, .. } => {
-                                    if crate::gpu_cost::gates::enabled() {
-                                        crate::gpu_cost::gates::MIP_REGIONS
-                                            .fetch_add(copies.len() as u64, Ordering::Relaxed);
-                                    }
+                                    let mut emitted = 0u64;
+                                    let following = if prune {
+                                        let next = batch.peek().and_then(|&(i, _, _)|
+                                            (i == op_idx + 1).then(|| &ops[i]));
+                                        streaming::next_upload(&ops[op_idx], next)
+                                    } else {
+                                        &[]
+                                    };
                                     for &(subresource, footprint) in copies {
+                                        if following.iter().any(|(sub, f)|
+                                            subresource == *sub && footprint.Footprint == f.Footprint) {
+                                            crate::native_trials::OVERWRITTEN.fetch_add(1, Ordering::Relaxed);
+                                            continue;
+                                        }
                                         let to = D3D12_TEXTURE_COPY_LOCATION {
                                             pResource: unsafe {
                                                 std::mem::transmute_copy(&seen[a].texture)
@@ -10966,6 +10977,11 @@ impl Host {
                                         unsafe {
                                             list.CopyTextureRegion(&to, 0, 0, 0, &from, None)
                                         };
+                                        emitted += 1;
+                                    }
+                                    if crate::gpu_cost::gates::enabled() {
+                                        crate::gpu_cost::gates::MIP_REGIONS
+                                            .fetch_add(emitted, Ordering::Relaxed);
                                     }
                                 }
                                 Op::Copy { subresources, .. } => {

@@ -1676,6 +1676,13 @@ fn end_at(at: u64) {
         C_FREED_OTHER
     }]
     .fetch_add(1, Ordering::Relaxed);
+    // Only the explicit release owns this record. The common cleanup
+    // path can also receive an eviction for a different address.
+    let gone = if crate::native_trials::retention() {
+        gone.and_then(static_reuse::retire_explicit)
+    } else {
+        gone
+    };
     ended(at, gone);
 }
 
@@ -5146,6 +5153,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             crate::cardzones::own(
                 l,
                 match (top, update) {
+                    (false, false) if crate::native_trials::profile() => {
+                        crate::rtfast::build_zone(jobs[*k].flags, desc.Inputs.Flags.0 as u32, rehydrate)
+                    }
                     (false, false) => "layer: RT BLAS build",
                     (false, true) => "layer: RT BLAS refit",
                     (true, false) => "layer: RT TLAS build",
@@ -7666,4 +7676,62 @@ fn batch_reuse_observes_last_write_and_skips_only_immutable_interleavings() {
     seen.remember(&b, 3);
     assert_eq!(seen.visit(a.dest), (false, None));
     assert_eq!(seen.visit(b.dest), (false, None));
+}
+
+#[test]
+#[ignore = "isolated D3D12 ray tracing device with ordinary fast trace policy"]
+fn dynamic_blas_keeps_prebuild_flags_through_a_real_refit() {
+    crate::native_trials::start();
+    let host = host().unwrap();
+    let ready = make_ready().unwrap();
+    let (vertices, data) = host.upload_buffer(crate::hostmem::Pool::RayTracing, 256).unwrap();
+    let xyz = [0f32, 0., 0., 1., 0., 0., 0., 1., 0.];
+    // SAFETY: mapped buffer covers the triangle and lives through both submissions.
+    let gpu = unsafe {
+        std::ptr::copy_nonoverlapping(xyz.as_ptr(), data.cast(), xyz.len());
+        vertices.GetGPUVirtualAddress()
+    };
+    let make = |update| {
+        let mut j = static_job();
+        j.flags = ALLOW_UPDATE | 4 | if update { PERFORM_UPDATE } else { 0 };
+        // SAFETY: static_job has one triangle descriptor.
+        let t = unsafe { &mut j.geometries[0].Anonymous.Triangles };
+        t.VertexCount = 3;
+        t.VertexFormat = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32G32B32_FLOAT;
+        t.VertexBuffer.StartAddress = gpu;
+        t.VertexBuffer.StrideInBytes = 12;
+        size_job(&ready, &mut j);
+        j
+    };
+    let first = make(false);
+    let next = make(true);
+    let expected = if crate::native_trials::options().dynamic { 8 } else { 4 };
+    assert_eq!(first.layout.flags, ALLOW_UPDATE | expected);
+    assert_eq!(first.layout.flags, next.layout.flags);
+    let block = buffer(first.info.ResultDataMaxSizeInBytes,
+        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, "test dynamic BLAS").unwrap();
+    // SAFETY: held through both executions.
+    let dest = unsafe { block.GetGPUVirtualAddress() };
+    for mut j in [first, next] {
+        j.dest = dest;
+        j.block = Some(block.clone());
+        let list = host.new_list().unwrap();
+        list.note_gpu_work();
+        record_jobs(&ready, &list, vec![j], false);
+        list.close();
+        host.execute(&[&list]);
+        // SAFETY: host owns the live test device.
+        unsafe { ready.device.GetDeviceRemovedReason() }.unwrap();
+        assert_eq!(map().as_ref().unwrap()[&dest].layout.flags, ALLOW_UPDATE | expected);
+    }
+    assert_eq!(crate::native_trials::DYNAMIC.load(Ordering::Relaxed),
+        if crate::native_trials::options().dynamic { 2 } else { 0 });
+    #[cfg(feature = "bench")]
+    {
+        let mut counts = String::new();
+        append_build_profile(&mut counts);
+        assert!(counts.contains(" rt_blas_dynamic=1 "), "{counts}");
+        assert!(counts.contains(" rt_blas_refit=1 "), "{counts}");
+    }
+    gone(map().as_mut().unwrap(), dest);
 }

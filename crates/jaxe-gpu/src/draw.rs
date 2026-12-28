@@ -10,6 +10,7 @@
 
 pub(crate) mod cull_trace;
 mod mesh_pair;
+pub(crate) mod native_roots;
 mod ret_b;
 pub(crate) mod vrs;
 
@@ -3875,6 +3876,37 @@ impl State {
         set(self.roots(compute), slot, Root::Table(handle));
     }
 
+    // The draw state's live roots are the cache. A list reset, bind point
+    // change or intervening constant/table write cannot leave a stale hit.
+    // Always consume a fresh table fill, even at an identical GPU handle.
+    #[inline]
+    pub(crate) fn same_root_view(&self, compute: bool, slot: u32, address: u64, size: u64) -> bool {
+        matches!(self.roots_ref(compute).get(slot as usize),
+            Some(Root::View(a, n)) if (*a, *n) == (address, size))
+    }
+
+    #[inline]
+    pub(crate) fn same_root_table(&self, compute: bool, slot: u32, handle: u64) -> bool {
+        let i = slot as usize;
+        matches!(self.roots_ref(compute).get(i), Some(Root::Table(h)) if *h == handle)
+            && self.table_slots[usize::from(compute)].get(i)
+                .is_some_and(|s| s.table == handle && s.described != Described::None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn native_state_probe(&self) -> (u32, f32, i32, Option<f32>, Option<u32>) {
+        (self.topology, self.viewports[0].Width, self.scissors[0].left,
+         self.blend.map(|b| b[2]), self.stencil)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recorded_constant(&self, compute: bool, slot: usize, i: usize) -> Option<u32> {
+        match self.roots_ref(compute).get(slot)? {
+            Root::Constants(c) => c.get(i).copied(),
+            _ => None,
+        }
+    }
+
     #[inline]
     pub(crate) fn set_view(&mut self, compute: bool, slot: u32, address: u64, size: u64) {
         set(self.roots(compute), slot, Root::View(address, size));
@@ -4874,7 +4906,12 @@ impl State {
             ));
             // The instance arrays of the top levels bound to the structure views (`crate::rt`).
             let mut arrays = [None; jaxe_shader::emit::sites::RTAS_VIEWS as usize];
-            for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
+            let done = self.bind_cached(list, compute, host_compute, &stage.native_reads);
+            let cbvs = stage.root_cbvs.len();
+            for (views, srv) in [
+                (&stage.root_cbvs[done.min(cbvs)..], false),
+                (&stage.root_srvs[done.saturating_sub(cbvs)..], true),
+            ] {
                 for &(slot, param) in views {
                     if srv && slot == jaxe_shader::emit::SLOT_MEMORY {
                         // Ours: the directory of title memory by address.
@@ -11298,7 +11335,9 @@ pub(crate) fn scissors(list: &HostList, rects: &[RECT]) {
 
 pub(crate) fn blend_factor(list: &HostList, factor: Option<&[f32; 4]>) {
     // SAFETY: an open list.
-    unsafe { list.list.OMSetBlendFactor(factor) };
+    // A null reset can reach the driver unchanged. Supply D3D12's default
+    // explicitly while keeping the caller's optional state for replay.
+    unsafe { list.list.OMSetBlendFactor(Some(factor.unwrap_or(&[1.; 4]))) };
 }
 
 pub(crate) fn stencil_ref(list: &HostList, reference: u32) {

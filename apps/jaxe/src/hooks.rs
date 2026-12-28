@@ -4157,7 +4157,15 @@ extern "system" fn planes_written_back(player: u64, b: u64, c: u64, d: u64) -> u
     // SAFETY: the function as it was.
     let original: extern "system" fn(u64, u64, u64, u64) -> u64 =
         unsafe { std::mem::transmute(WRITEBACK.load(Ordering::Acquire)) };
-    let result = original(player, b, c, d);
+    let result = if crate::native_render::commands::shared_active() {
+        // Coherent PC memory needs the publication fence and texture
+        // notification below, without the console plane flush loop.
+        jaxe_gpu::list::native::command_recorded(19);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        0
+    } else {
+        original(player, b, c, d)
+    };
     let field = |i: usize| VIDEO_FIELDS[i].load(Ordering::Relaxed);
     let [
         no_textures_at,
@@ -4207,6 +4215,10 @@ extern "system" fn planes_written_back(player: u64, b: u64, c: u64, d: u64) -> u
     }
     jaxe_hle::texevents::video_written(pager_windows(), player as usize, set, &present);
     result
+}
+
+pub(crate) fn native_recycling_ready() -> bool {
+    WRITEBACK.load(Ordering::Acquire) != 0 && VIEW_POOL_FREE.load(Ordering::Acquire) != 0
 }
 
 /// Detours the video player's write-back of a decoded frame's planes in

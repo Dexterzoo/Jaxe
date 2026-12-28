@@ -552,6 +552,7 @@ pub(crate) struct Stage {
     /// The root parameter of its user data, and its size in dwords.
     pub(crate) user_data: Option<(u32, u32)>,
     /// Root parameters of its root views: (title root parameter, ours).
+    pub(crate) native_reads: Box<[crate::draw::native_roots::Read]>,
     pub(crate) root_cbvs: Vec<(u8, u32)>,
     pub(crate) root_srvs: Vec<(u8, u32)>,
     /// Root UAVs: one-view tables.
@@ -775,6 +776,14 @@ impl Plan {
 }
 
 impl Stage {
+    fn prepare_reads(&mut self) {
+        if crate::native_trials::options().roots {
+            self.native_reads = crate::draw::native_roots::compile(
+                &self.root_cbvs, &self.root_srvs, |s| self.plan.biased(s),
+            );
+        }
+    }
+
     pub(crate) fn translated(&self) -> &Translated {
         if self.quad {
             self.shader.quad_translated()
@@ -1030,6 +1039,7 @@ impl HostPipeline {
                 let mut stage = Stage {
                     shader: shader.clone(),
                     user_data: None,
+                    native_reads: Box::default(),
                     root_cbvs: Vec::new(),
                     root_srvs: Vec::new(),
                     root_uavs: Vec::new(),
@@ -1144,6 +1154,7 @@ impl HostPipeline {
                         ShaderVisibility: visibility,
                     });
                 }
+                stage.prepare_reads();
                 Some(stage)
             };
 
@@ -1440,6 +1451,7 @@ impl HostPipeline {
             let mut stage = Stage {
                 shader: shader.clone(),
                 user_data: None,
+                native_reads: Box::default(),
                 root_cbvs: Vec::new(),
                 root_srvs: Vec::new(),
                 root_uavs: Vec::new(),
@@ -1563,6 +1575,7 @@ impl HostPipeline {
                     ShaderVisibility: visibility,
                 });
             }
+            stage.prepare_reads();
             bound.push(stage);
         }
         let (root, root_blob) =
