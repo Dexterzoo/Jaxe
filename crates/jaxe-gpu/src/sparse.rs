@@ -243,7 +243,7 @@ pub(crate) fn tier(device: &ID3D12Device) -> i32 {
     if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && rt_whole() {
         tracing::info!(
             tier,
-            "JAXE_RT_WHOLE: ray tracing's structure memory and positions' pool are made whole although the host \
+            "whole RT buffers: ray tracing's structure memory and positions' pool are made whole although the host \
              device has tiled resources; streamed geometry follows its own policy"
         );
     } else if tier < D3D12_TILED_RESOURCES_TIER_1.0 {
@@ -272,7 +272,7 @@ pub(crate) fn tier(device: &ID3D12Device) -> i32 {
 /// of 256 MB on a Series S run), which a test of the structures' memory must not change.
 fn rt_whole() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("JAXE_RT_WHOLE").is_some())
+    *ON.get_or_init(|| std::env::var_os("JAXE_RT_WHOLE").is_some() || crate::cardmem::radeon::tuning().whole_rt)
 }
 
 // Avoid reserved geometry copies on legacy AMD drivers. This

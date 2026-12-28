@@ -3797,7 +3797,8 @@ impl State {
         }
         match crate::pipeline::quad_pipeline(self.pipeline as This) {
             // (the same geometry stage, or none, as the draw was checked for)
-            Some(v) if v.rects == p.rects && v.mesh == p.mesh => {
+            Some(v) if v.rects == p.rects && v.mesh == p.mesh
+                && v.mesh_emu.is_some() == p.mesh_emu.is_some() => {
                 #[cfg(feature = "diagnostics")]
                 quad_count(QuadN::Variant, 1);
                 self.quad_bits = pixels;
@@ -4372,6 +4373,11 @@ impl State {
                 "draw: a draw or mesh dispatch with another kind of pipeline is dropped"
             );
             return Err(Miss::Kind);
+        }
+        if p.mesh_emu.is_some() {
+            // Published since the caller chose the native path (`mesh_runs_as_compute`): its
+            // graphics half has no mesh stage. The next draw takes the compute path.
+            return Err(Miss::Pending);
         }
         if p.rects && self.topology != RECTANGLES {
             // Its geometry stage would turn each triangle into a rectangle.
@@ -7393,8 +7399,23 @@ impl State {
                 self.topology_set = false;
                 self.set_topology(list, self.topology);
             }
+            if complete.is_ok() && !jaxe_shader::emit::emulate_mesh() {
+                static FIRST: std::sync::Once = std::sync::Once::new();
+                FIRST.call_once(|| tracing::info!(
+                    pipeline = %p.name, indirect = indirect.is_some(),
+                    "RDNA3 mesh compute draw recorded"
+                ));
+            }
             complete
         }
+    }
+
+    /// The bound pipeline's mesh program was translated as compute on a host with mesh
+    /// shaders (`JAXE_MESH_COMPUTE`): its host pipeline has no mesh stage to dispatch.
+    fn mesh_runs_as_compute(&self) -> bool {
+        jaxe_shader::emit::mesh_compute_enabled()
+            && crate::pipeline::published_host(self.pipeline as This)
+                .is_some_and(|p| p.mesh_emu.is_some())
     }
 
     pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32, ret_b_direct: bool) {
@@ -7420,7 +7441,27 @@ impl State {
         };
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
-        if jaxe_shader::emit::emulate_mesh() {
+        // The targeted trial mixes native and compute pipelines on one device.
+        // Resolve once before choosing a path so a pending PSO cannot race the choice.
+        let targeted = crate::pipeline::host::waxman::compute_candidate(self.pipeline as This)
+            && !crate::pipeline::is_skipped(self.pipeline as This);
+        let as_compute = if targeted {
+            let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+                self.reflection = None;
+                if crate::perf_flags::stage_barriers() {
+                    list.stages.shader(false);
+                }
+                self.queried(list, false);
+                lost_draw(self.pipeline, crate::pipeline::missing_cause(self.pipeline as This));
+                #[cfg(feature = "diagnostics")]
+                dropped(self.pipeline);
+                return;
+            };
+            p.mesh_emu.is_some()
+        } else {
+            jaxe_shader::emit::emulate_mesh() || self.mesh_runs_as_compute()
+        };
+        if as_compute {
             // This branch bypasses prepare_for, including its draw boundary.
             self.reflection = None;
             if crate::perf_flags::stage_barriers() {

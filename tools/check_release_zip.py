@@ -1,6 +1,7 @@
 """Check a local Jaxe release ZIP before publishing it. Never run its contents."""
 
 import argparse
+import hashlib
 import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -64,6 +65,14 @@ def check_release(path, *, tag=None):
             raise ValueError("remove the Spotify Radio download from the packaged launcher")
         if b"$PSScriptRoot\\launcher\\" in launcher:
             raise ValueError("package the standalone jaxe.ps1 from tools/Export-Launcher.ps1")
+        # The standalone mod has no online fallback. Read its pin from the exported catalog.
+        prone = re.search(rb"(?m)^[ \t]*AddProne\s*=\s*@\{", launcher)
+        if prone:
+            entry = re.split(rb"(?m)^[ \t]*Add\w+\s*=\s*@\{", launcher[prone.end():], maxsplit=1)[0]
+            packed = re.search(rb"\bPacked\s*=\s*'([a-fA-F0-9]{64})'", entry)
+            bundle = root / "preinstalled/AddProne.zip"
+            if not packed or not bundle.is_file() or hashlib.sha256(bundle.read_bytes()).hexdigest() != packed[1].decode().lower():
+                raise ValueError("missing or mismatched preinstalled/AddProne.zip for this launcher")
         if b"KeroseneChannel =" in launcher:
             tag = re.search(rb"\$KeroseneTag = 'v([^']+)'", launcher)
             folder = root / "kerosene-patched"

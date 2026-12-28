@@ -66,6 +66,18 @@ play.tuneStopped|Le r\u00e9glage automatique s\u2019est arr\u00eat\u00e9 faute d
 play.tuneNote|L'optimisation lance un benchmark : le jeu red\u00e9marre plusieurs fois tout seul (jusqu'\u00e0 25 min).
 help.SpeckleFilter|Profil filtre les ombres sur les RX 5000 et d\u00e9sactive le filtre sur les autres cartes. Activ\u00e9 filtre aussi les zones en mouvement.
 play.prof.RX 5000|RX 5000\nSeries S, \u00e9mulation de maillage et FSR pour RDNA 1.
+ui.gpuSeries|S\u00e9rie {0}
+ui.gpuDetected|D\u00e9tect\u00e9e
+ui.gpuIdentified|{0} d\u00e9tect\u00e9e. Profil {1} actif.
+ui.genericActive|Profil g\u00e9n\u00e9rique actif. V\u00e9rifiez le syst\u00e8me et les options avanc\u00e9es.
+sec.GPU compatibility|Compatibilit\u00e9 GPU
+lbl.LegacyGpu|Anciennes cartes graphiques
+opt.Experimental|Exp\u00e9rimental
+help.LegacyGpu|Auto active la prise en charge exp\u00e9rimentale des GTX 10 et Vega 56/64. Exp\u00e9rimental teste aussi la m\u00e9moire, les transferts, l\u2019\u00e9clairage sur GTX 16 et les shaders Polaris. D\u00e9sactiv\u00e9 r\u00e9tablit le comportement pr\u00e9c\u00e9dent. Red\u00e9marrez apr\u00e8s modification.
+lbl.GenericProfile|Profil GPU g\u00e9n\u00e9rique (avanc\u00e9)
+help.GenericProfile|Utilise le profil g\u00e9n\u00e9rique sur ce PC. D\u00e9sactivez-le pour r\u00e9tablir le choix pr\u00e9c\u00e9dent. Les protections mat\u00e9rielles restent actives.
+play.prof.Auto|Auto\nLe niveau de d\u00e9tail d\u00e9pend de la m\u00e9moire vid\u00e9o et syst\u00e8me.
+play.prof.Other|Autre carte graphique\nAucun profil correspondant. Le niveau de d\u00e9tail d\u00e9pend de la m\u00e9moire disponible.
 ui.polarisAuto|Compatibilit\u00e9 Polaris automatique (exp\u00e9rimentale).
 ui.profLowNote|D\u00e9tails r\u00e9duits sous 10 Go de VRAM ou 15 Go de RAM et sur certains GPU mobiles.
 ui.smallCard|M\u00e9moire vid\u00e9o limit\u00e9e. Series S peut r\u00e9duire la consommation.
@@ -96,6 +108,7 @@ page.Changelog.sub|Am\u00e9liorations du launcher personnalis\u00e9 par rapport 
 lbl.Console|Profil de console
 lbl.Resolution|R\u00e9solution
 lbl.Upscaler|Upscaler
+lbl.NativeFsrExact|FSR 4 Exact natif (RX 6000/7000)
 lbl.FsrVersion|Version FSR
 lbl.UpscaleQuality|Qualit\u00e9 d'upscaling
 lbl.Ultrawide|Ultra-large
@@ -152,8 +165,10 @@ help.Console|Le profil utilise Series X. Essayez Series S si la m\u00e9moire vid
 help.Resolution|Le mode classique suit l\u2019\u00e9cran. Le mode actualis\u00e9 adapte la r\u00e9solution \u00e0 l\u2019\u00e9cran et \u00e0 la m\u00e9moire, jusqu\u2019\u00e0 1440p. Jeu utilise la r\u00e9solution du jeu. Auto conserve la derni\u00e8re limite de hauteur standard.
 lbl.CameraFov|Champ de vision
 help.CameraFov|Red\u00e9marrez pour ajuster avec F10. 1.0 r\u00e9tablit la valeur initiale.
-help.Upscaler|Le profil utilise FSR. Vous pouvez choisir XeSS, la mise \u00e0 l\u2019\u00e9chelle du jeu ou la d\u00e9sactiver. La g\u00e9n\u00e9ration d\u2019images n\u00e9cessite FSR ou XeSS.
+help.Upscaler|Le profil utilise FSR. Vous pouvez choisir XeSS, la mise \u00e0 l\u2019\u00e9chelle du jeu ou la d\u00e9sactiver. La g\u00e9n\u00e9ration d\u2019images n\u00e9cessite FSR ou XeSS. Lite demande un mod\xe8le plus petit via OptiScaler. Perte de d\xe9tails possible. V\xe9rifiez avec la touche D\xe9but. Les autres modes proxy sont prioritaires.
+opt.FSR 4.1.2 Lite (Experimental)|FSR 4.1.2 Lite (Exp\xe9rimental)
 help.UpscaleQuality|\u00c9chelle de la r\u00e9solution interne avant l'upscaling FSR ou XeSS :\n- Native (1.0x) : r\u00e9solution de sortie compl\u00e8te (anti-aliasing seul \u2014 l'image la plus nette, co\u00fbt GPU maximal)\n- Ultra Quality (0.77x / \u00e9chelle 1.3x) : clart\u00e9 quasi native avec un l\u00e9ger gain de FPS\n- Quality (0.67x / \u00e9chelle 1.5x) : 2/3 par axe (1440p -> 960p, 4K -> 1440p) \u2014 le meilleur compromis\n- Balanced (0.58x / \u00e9chelle 1.72x) : bon compromis pour les sc\u00e8nes exigeantes\n- Performance (0.50x / \u00e9chelle 2.0x) : la moiti\u00e9 de la r\u00e9solution par axe (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / \u00e9chelle 3.0x) : un tiers par axe \u2014 FPS maximaux, image la plus douce\nAvec FSR ou XeSS, le profil adapte l\u2019\u00e9chelle au GPU et \u00e0 l\u2019\u00e9cran.
+help.NativeFsrExact|Cyboman Exact (bin/fsr-exact/rx6000, rx7000). Auto utilise le paquet compatible install\u00e9 s\u00e9par\u00e9ment. Activ\u00e9 signale aussi son absence. D\u00e9sactiv\u00e9 utilise la version originale. AMD-NR et OptiScaler sont prioritaires. Si des fichiers manquent ou diff\u00e8rent, la version originale est utilis\u00e9e.
 help.FsrVersion|Auto demande FSR 4.1 pour la mise \u00e0 l\u2019\u00e9chelle. La version disponible d\u00e9pend du pilote. Hors RX 9000, la g\u00e9n\u00e9ration d\u2019images FSR 2x utilise la version 3.1.
 help.FrameRate|Le profil classique limite \u00e0 60 images par seconde. Le profil actualis\u00e9 limite \u00e0 40 avec moins de 12 processeurs logiques et \u00e0 60 sinon.
 help.FrameGen|Images suppl\u00e9mentaires g\u00e9n\u00e9r\u00e9es entre celles du jeu : mouvement plus fluide, pas de vitesse de jeu ni de r\u00e9activit\u00e9 en plus. \u00c0 utiliser seulement \u00e0 partir d'environ 40 FPS r\u00e9els ; en dessous, l'image bave.\nFSR 2x / XeSS 2x : toute carte. XeSS 3x / 4x : Intel Arc uniquement (les autres obtiennent 2x). XeSS 3x / 4x (OptiScaler) : toute carte via OptiFG -> XeFG avec faible latence XeLL (Home ouvre le menu). ANR 2x / 3x / 4x (OptiScaler) : Apex Neural Rendering FG, t\u00e9l\u00e9charg\u00e9 \u00e0 la demande, toute carte.\nActive FSR si l'upscaler est Game. D\u00e9sactive Anti-Lag 2.

@@ -344,8 +344,19 @@ try {
     [IO.File]::WriteAllText("$dir\yours\backup", 'mine')
     [IO.File]::WriteAllText("$dir\version.txt", 'v1')
     [IO.File]::WriteAllText("$dir\files\mods\prone-firing.asi", 'plugin')
-    Assert-Ui (Set-Addon AddProne $true) 'Fixture deployment failed'
+    Assert-Ui ($Defaults.AddProne -eq 'Off' -and $s.AddProne -eq 'Off') 'Prone Firing must be opt-in'
+    Assert-Ui (Set-Addons $s $false) 'Default mod deployment failed'
+    Assert-Ui (![IO.File]::Exists("$fixture\mods\prone-firing.asi")) 'Default deployed Prone Firing'
+    $s.AddProne = 'On'; Set-Val 'AddProne'
+    Read-Form
+    Save-Settings $s
+    $savedMods = Load-Settings
+    Assert-Ui ($savedMods.AddProne -eq 'On') 'Prone Firing opt-in lost on reload'
+    Assert-Ui (Set-Addons $savedMods $false) 'Fixture deployment failed'
+    Assert-Ui ([IO.File]::Exists("$fixture\mods\prone-firing.asi")) 'Opt-in failed without VISE'
     Update-AddonButton AddProne
+    Assert-Ui ($script:addonButtons.AddProne.Visibility -eq 'Collapsed') 'Bundled mod offers a network update'
+    Assert-Ui ($script:addonButtons.AddEmotes.Visibility -eq 'Visible') 'Optional mod lost its install button'
     $delete = $script:deleteButtons.AddProne
     Assert-Ui ($delete.Visibility -eq 'Visible') 'Missing community Delete button'
     $script:gameOpen = $true
@@ -364,6 +375,7 @@ try {
     Click-ModButton $delete
     Read-Form
     Assert-Ui ($s.AddProne -eq 'Off' -and (Get-Content $Ini) -contains 'AddProne=Off') 'Deleted mod would reinstall'
+    Assert-Ui ($script:addonButtons.AddProne.Visibility -eq 'Visible' -and $script:addonButtons.AddProne.ToolTip -match 'AddProne.zip') 'Deleted mod cannot be installed offline'
     Assert-Ui (!(Get-AddonVersion AddProne) -and ![IO.File]::Exists("$fixture\mods\prone-firing.asi") -and $delete.Visibility -eq 'Collapsed') 'Managed mod still installed'
     Assert-Ui ([IO.File]::Exists("$dir\yours\backup")) 'Lost manual backup'
     function Show-Msg { throw "Unexpected message $args" }

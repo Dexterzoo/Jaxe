@@ -407,9 +407,9 @@ function Get-GpuGeneration([string]$name) {
     switch -Regex ($name) {
         '\bRX\s*(?:4[56789]0|5[56789]0)(?:X|D|M)?\b' { 'Polaris'; break }
         '\bRX\s*5[3567]00(?:M|XT)?\b' { 'RDNA1'; break }
-        'RX\s*9\d{3}' { 'RDNA4'; break }
+        '\bRX\s*9\d{3}(?:M|S|XT|XTX|MXT|GRE)?\b' { 'RDNA4'; break }
         '\bRX\s*7[0-9]{3}(?:M|S|XT|XTX|MXT|GRE)?\b' { 'RDNA3'; break }
-        'RX\s*6\d{3}' { 'RDNA2'; break }
+        '\bRX\s*6\d{3}(?:M|S|XT|XTX|MXT|GRE)?\b' { 'RDNA2'; break }
         'Radeon\s*(8\d{2}0S|8\d0M)' { 'RDNA3.5'; break }
         default { 'Other' }
     }
@@ -494,6 +494,7 @@ function Get-Hardware {
 }
 
 $Defaults = [ordered]@{
+    NativeFsrExact = 'Auto'
     KeroseneChannel = 'Jaxe managed'
     ShaderOptimizer = 'Auto'
     FlickerProtection = 'Auto'; FlickerSaved = ''
@@ -502,11 +503,11 @@ $Defaults = [ordered]@{
     LensEffects = 'Native'; StarburstStrength = '100%'; GhostStrength = '100%'
     LensBloom = 'Native'; LensPrecision = 'Default'; LensExposure = 'Default'
     ShadowDistance = 'Auto'; ShadowCascades = 'Auto'
-    GameDir = ''; ProfileRules = 'Classic'; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
+    GameDir = ''; ProfileRules = 'Classic'; Profile = 'Auto'; GenericProfile = 'Off'; LegacyGpu = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Profile'; Compile = 'Smooth'; ModMenu = 'Off'; Window = 'Borderless'
     D_full_size_glass = 'Profile'; D_full_size_water = 'Profile'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
-    CrashReports = 'Ask'; Anisotropy = 'Game'; HdrPaperWhite = '200'; BackgroundFps = '15'; PauseFps = '60'; LoadingFps = '60'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; CheckUpdatesOnPlay = 'Off'; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Red'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; AddProne = 'On'; AddHustling = 'Off'; AddGarage = 'Off'; AddEmotes = 'Off'; AddContractor = 'Off'; AddProtagonist = 'Off'; AddLeonida = 'Off'; AddPandaMart = 'Off'; AddViceNet = 'Off'; AddAutoUpdate = 'Off'; DepthOfField = 'Off'; SpeckleFilter = 'Profile'; HeatHaze = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
+    CrashReports = 'Ask'; Anisotropy = 'Game'; HdrPaperWhite = '200'; BackgroundFps = '15'; PauseFps = '60'; LoadingFps = '60'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; CheckUpdatesOnPlay = 'Off'; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Red'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; AddProne = 'Off'; AddHustling = 'Off'; AddGarage = 'Off'; AddEmotes = 'Off'; AddContractor = 'Off'; AddProtagonist = 'Off'; AddLeonida = 'Off'; AddPandaMart = 'Off'; AddViceNet = 'Off'; AddAutoUpdate = 'Off'; DepthOfField = 'Off'; SpeckleFilter = 'Profile'; HeatHaze = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
     AmdNrFgMode = 'Off'; AmdNrDynamicMfg = 'Off'; AmdNrMfgTargetFps = 'Auto'; AmdNrFgPacing = 'Auto'
     AmdNrRayRegen = 'Off'; AmdNrRrPreRdna4 = 'Auto'; AmdNrRrPathTraced = 'Auto'; AmdNrRrSkinSmooth = 'Auto'; AmdNrRrStability = 'Auto'
@@ -616,7 +617,8 @@ function Load-Settings {
         }
     }
     if ([string]$s.Console -match 'Ultra') { $s.Console = 'Profile' }
-    if ($s.Profile -eq 'Ultra') { $s.Profile = 'Auto' }
+    # Other used to pin the generic profile. Migrate just the selector, never reset individual choices.
+    if (([string]$s.Profile).Trim() -in 'Ultra','Other') { $s.Profile = 'Auto' }
     $s.ShowUltraPill = 'Off'
     # Earlier migrations replaced saved graphics settings. Defaults already fill
     # missing keys. Keep valid choices even if an old file lacks the step marker.
@@ -691,7 +693,7 @@ function Get-ProfileDisplay($hw, $s, $bounds = [System.Windows.Forms.Screen]::Pr
     $aboveQuality = $bounds.Width -ge 1920 -and $bounds.Width -lt 2880
     $height = [Math]::Min([int]$bounds.Height, [int][Math]::Floor($bounds.Width * 9.0 / 16))
     if ($PolarisAuto) {
-        if ($hw.Gen -eq 'RDNA1') {
+        if ($hw.Gen -ne 'Polaris') {
             $height = [Math]::Min([int]$height, [int]$(if ($hw.VramGB -lt 6) { 720 } elseif ($hw.VramGB -lt 8) { 936 } else { 1080 }))
         }
         $limit = if ($height -ge 1080) { '1080p' } elseif ($height -ge 936) { '936p' } else { '720p' }
@@ -734,7 +736,7 @@ function Get-ProfileDisplay($hw, $s, $bounds = [System.Windows.Forms.Screen]::Pr
 # Save the automatic choices, not a snapshot of the first Windows adapter.
 # Get-Launch resolves them after the GPU check and on later hardware changes.
 function Reset-AutoSettings($s) {
-    foreach ($key in 'ProfileRules','Profile','Console','Resolution','Upscaler','UpscaleQuality','Taa','FsrVersion',
+    foreach ($key in 'ProfileRules','Profile','GenericProfile','LegacyGpu','Console','Resolution','Upscaler','UpscaleQuality','Taa','FsrVersion',
         'FrameRate','FrameGen','AmdNrFgMode','AntiLag','Compile','ShaderOptimizer','CrashFix','CrashData','Window','StreamBudget','SpeckleFilter') {
         $s[$key] = $Defaults[$key]
     }
@@ -901,9 +903,35 @@ function Invoke-Tune($target) {
 }
 
 # Series is the UI selection. The tier and hardware fixes follow the actual GPU.
-$SeriesProfiles = 'RX 9000', 'RX 7000', 'RX 6000', 'Other'
-function Get-Series($hw) { switch ($hw.Gen) { 'RDNA4' { 'RX 9000' } 'RDNA3' { 'RX 7000' } 'RDNA3.5' { 'RX 7000' } 'RDNA2' { 'RX 6000' } 'RDNA1' { 'RX 5000' } 'Polaris' { 'RX 400/500' } default { 'Other' } } }
-function Get-SeriesProfile($hw, $s) { if ($s.Profile -in $SeriesProfiles) { $s.Profile } else { Get-Series $hw } }
+# These manual picks are only used when the adapter cannot be identified.
+$SeriesProfiles = 'RX 9000', 'RX 7000', 'RX 6000'
+function Get-Series($hw) {
+    switch ($hw.Gen) {
+        'RDNA4' { return 'RX 9000' }
+        'RDNA3' { return 'RX 7000' }
+        'RDNA3.5' { return 'RX 7000' }
+        'RDNA2' { return 'RX 6000' }
+        'RDNA1' { return 'RX 5000' }
+        'Polaris' { return 'RX 400/500' }
+    }
+    # Labels only. A model name never establishes a rendering capability.
+    switch -Regex ([string]$hw.Gpu) {
+        '\bGTX\s*9\d{2}(?:Ti|M)?\b' { return 'GTX 9xx' }
+        '\bGTX\s*10\d{2}(?:Ti|M)?\b' { return 'GTX 10xx' }
+        '\bGTX\s*16\d{2}(?:Ti|SUPER)?\b' { return 'GTX 16xx' }
+        '\bRTX\s*([2-5]0)[1-9]\d(?:Ti|SUPER)?\b' { return "RTX $($Matches[1])xx" }
+        '\b(NVIDIA|GeForce)\b' { return 'NVIDIA' }
+        '\bIntel(?:\(R\))?\s+Arc\b' { return 'Intel Arc' }
+        '\b(?:RX\s+)?Vega\s*(56|64)\b' { return 'Vega' }
+        default { return 'Other' }
+    }
+}
+function Get-SeriesProfile($hw, $s) {
+    if ($s.GenericProfile -eq 'On') { return 'Other' }
+    $series = Get-Series $hw
+    if ($series -eq 'Other' -and $s.Profile -in $SeriesProfiles) { return $s.Profile }
+    $series
+}
 function Get-Profile($hw, $s) {
     $laptop = $hw.Gpu -match 'RX\s*\d{4}\s*M\b|Radeon\s*\d{3}M|8\d0M'
     if ($s.ProfileRules -ne 'Classic' -and $hw.Gpu -match 'RX\s*\d{4}\s*S\b|\bLaptop GPU\b') { $laptop = $true }
@@ -1613,7 +1641,8 @@ function Set-LearnedFsrScale($e, $s, $hw, $res, $uq, $rate, $oldEngine, $Root) {
         if ($null -eq $target -and "$cap" -match '^[0-9]{2}$' -and [int]$cap -ge 24 -and [int]$cap -lt 60) {
             $target = $e.JAXE_FSR_TARGET_FPS = "$cap"
         }
-        $profile = @($hw.Gpu,$hw.DriverVersion,$s.Profile,$s.Console,$res,$uq,$rate,$s.FsrVersion,$target) -join '|'
+        $selection = if ($s.GenericProfile -eq 'On') { 'Generic' } else { $s.Profile }
+        $profile = @($hw.Gpu,$hw.DriverVersion,$selection,$s.Console,$res,$uq,$rate,$s.FsrVersion,$target) -join '|'
         $e.JAXE_FSR_LEARN_PROFILE = $profile
         $advice = Join-Path $Root 'fsr-recommendation.txt'
         if ([IO.File]::Exists($advice)) {
@@ -1692,12 +1721,40 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     # Parse overrides before choosing the display so an opt-out applies to both.
     $extra = @{}
     foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1].ToUpperInvariant(); $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
-    $polaris = $hw.Gen -eq 'Polaris' -and $rxAdapter.Gen -eq 'Polaris' -and $rxAdapter.IsAMD -and !$oldEngine
+    $polaris = $rxAdapter.Gen -eq 'Polaris' -and $rxAdapter.IsAMD -and !$oldEngine
     $rdna1 = $rxAdapter.IsAMD -and $rxAdapter.Gen -eq 'RDNA1' -and !$oldEngine
     $rdna1Switch = if ($extra.Contains('JAXE_RDNA1_AUTO')) { $extra.JAXE_RDNA1_AUTO } else { ([string]$env:JAXE_RDNA1_AUTO).Trim() }
-    $rx5000Auto = $rdna1 -and $s.Profile -eq 'Auto' -and $rdna1Switch -notin '0','off','false'
-    $polarisAuto = $polaris -and $s.Profile -eq 'Auto' -and $extra.JAXE_POLARIS_AUTO -cnotin '0','off'
-    $console = if ($s.Console -eq 'Profile') { if ($polarisAuto -or $rx5000Auto) { 'Series S' } else { 'Series X' } }
+    # The fixed benchmark preset supplies its own detail and display settings.
+    $autoSeries = $s.GenericProfile -ne 'On' -and !($s.Contains('_Bench') -and $s.Profile -eq 'High end')
+    $gpuProfile = Get-SeriesProfile $rxAdapter $s
+    $rx5000Auto = $rdna1 -and $autoSeries -and $rdna1Switch -notin '0','off','false'
+    $polarisAuto = $polaris -and $autoSeries -and $extra.JAXE_POLARIS_AUTO -cnotin '0','off'
+    # Only the display defaults use the probed model. The selected D3D12
+    # device decides whether mesh, lighting and transfer fallbacks are safe.
+    $legacyMode = if ($extra.Contains('JAXE_LEGACY_GPU')) { $extra.JAXE_LEGACY_GPU }
+        elseif ($env:JAXE_LEGACY_GPU) { $env:JAXE_LEGACY_GPU.Trim() }
+        else { $s.LegacyGpu }
+    $legacyOff = $legacyMode -in '0','off','false'
+    $legacyTrial = !$oldEngine -and $legacyMode -eq 'experimental'
+    if ($oldEngine) { $extra.Remove('JAXE_LEGACY_GPU') }
+    elseif ($legacyOff) { $e.JAXE_LEGACY_GPU = 'off' }
+    elseif ($legacyTrial) { $e.JAXE_LEGACY_GPU = 'experimental' }
+    $legacyDisplay = !$oldEngine -and $autoSeries -and !$legacyOff -and (
+        (!$rxAdapter.IsAMD -and $rxAdapter.Gpu -match '\bGTX\s*10[5-8]0(?:Ti|M)?\b') -or
+        ($rxAdapter.IsAMD -and $gpuProfile -eq 'Vega'))
+    # Only use the selected adapter's reported capacity. A Classic Windows
+    # fallback can show 4 GB on a much larger card.
+    $nv4 = !$oldEngine -and !$pro -and $autoSeries -and !$legacyOff -and
+        !$rxAdapter.IsAMD -and !$rxAdapter.ClassicVramGB -and $rxAdapter.VramGB -eq 4 -and
+        $rxAdapter.Gpu -match '\b(?:GTX\s*(?:1050|1630|1650)|RTX\s*3050)(?:Ti|SUPER|M)?\b'
+    if ($nv4) {
+        if (!$env:JAXE_COMPACT_HEAPS) { $e.JAXE_COMPACT_HEAPS = '1' }
+        if ($s.D_texture_detail -eq 'Profile') { $game.texture_detail = '2 levels down' }
+        if ($s.D_volumetrics_quality -eq 'Profile') { $game.volumetrics_quality = 'low' }
+        if ($s.D_directional_shadow_quality -eq 'Profile') { $game.directional_shadow_quality = 'low' }
+    }
+    $lighterDisplay = $polarisAuto -or $rx5000Auto -or $legacyDisplay -or $nv4
+    $console = if ($s.Console -eq 'Profile') { if ($lighterDisplay) { 'Series S' } else { 'Series X' } }
         else { Remove-Star $s.Console }
     if ($oldEngine -and $console -eq 'PS5 Pro') { $console = 'Series X' }
     if ($console -eq 'Ultra PC') { $console = 'Series X' }   # Ultra PC runs the game's native Series X mode
@@ -1705,14 +1762,18 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $res = $s.Resolution
     $uq = $s.UpscaleQuality
     if ($res -in 'Profile','Monitor' -or $uq -eq 'Profile' -or $rate -eq 'Profile') {
-        $display = if ($rx5000Auto) { Get-ProfileDisplay $rxAdapter $s -PolarisAuto }
-            else { Get-ProfileDisplay $hw $s -PolarisAuto:$polarisAuto }
+        $display = if ($lighterDisplay) { Get-ProfileDisplay $rxAdapter $s -PolarisAuto }
+            else { Get-ProfileDisplay $hw $s }
         if ($rate -eq 'Profile') { $rate = $display.Cap }
         if ($res -eq 'Profile') { $res = $display.Resolution }
         elseif ($res -eq 'Monitor') { $res = $display.Monitor }
         if ($uq -eq 'Profile') { $uq = $display.Quality }
     }
     $up = & $pick $s.Upscaler 'FSR' 'FSR'
+    $lite = $up -eq 'FSR 4.1.2 Lite (Experimental)'
+    # Keep the saved version for when the player switches back.
+    $fsrVersion = if ($lite) { '4.1 (FSR 4)' } else { $s.FsrVersion }
+    if ($lite) { $up = 'FSR' }
     # 30 game, 60 shown: the game runs at its own 30 (its clock steps in 1/30 s, so above 30 everything runs fast),
     # FSR frame generation shows 60. Needs an upscaler of ours; frame generation set here unless one was picked.
     $fg30 = $rate -eq '30 game, 60 shown'
@@ -1776,12 +1837,12 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     elseif ($fgPick -match '^XeSS (\d)x \(OptiScaler\)$') {
         # jaxe's own XeSS FG (with XeLL) and OptiScaler's XeFG behind it for the count (Set-OptiScaler).
         $e.JAXE_XESS_FG = $Matches[1]; $e.JAXE_XESS_FG_UNCAPPED = 1
-        $opti = [pscustomobject]@{ Mode = 'xefg'; Count = [int]$Matches[1]; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
+        $opti = [pscustomobject]@{ Mode = 'xefg'; Count = [int]$Matches[1]; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($fsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
     }
     elseif (-not $s.Contains('_Bench') -and $fgPick -match '^XeSS ([56])x \(AMD-NR\)$') {
         # AMD-NR XeFG Multi-Frame Generation up to 6x (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.32).
         $e.JAXE_XESS_FG = $Matches[1]; $e.JAXE_XESS_FG_UNCAPPED = 1
-        $amdnr = [pscustomobject]@{ FromFg = $true; FgMode = "XeFG $($Matches[1])x"; Count = [int]$Matches[1]; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
+        $amdnr = [pscustomobject]@{ FromFg = $true; FgMode = "XeFG $($Matches[1])x"; Count = [int]$Matches[1]; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($fsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
     }
     elseif ($fgPick -match '^ANR (\d)x \(OptiScaler\)$') {
         # Apex ANR FG (V.B20): jaxe drives NGX DLSS-G (dlssfg.rs) at 2x/3x/4x; OptiScaler intercepts _nvngx.dll and
@@ -1791,7 +1852,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         $game['frame_generation'] = "${n}x"; $game['frame_generator'] = 'dlss'
         # Reflex stays off: through OptiScaler's fake nvapi its sleep held every frame ~200 ms (5 fps, tested 12-07).
         $e.JAXE_REFLEX = 'off'; $e.JAXE_FG_LABEL = 'ANR'
-        $opti = [pscustomobject]@{ Mode = 'anr'; Count = $n; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
+        $opti = [pscustomobject]@{ Mode = 'anr'; Count = $n; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($fsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
     }
     elseif ($fgPick -match '^XeSS (\d)x$') { $e.JAXE_XESS_FG = $Matches[1] }
     # AMD-NR Suite (Neural Rendering page): 6x XeFG MFG, Mochi / lmxxf /
@@ -1836,19 +1897,19 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
             SkinProtect = [string]$s.AmdNrSkinProtect; SkinIndep = [string]$s.AmdNrSkinIndep; HaloGuard = [string]$s.AmdNrHaloGuard
             Interleave = [string]$s.AmdNrInterleave; ChainedHist = [string]$s.AmdNrChainedHist; FastMode = [string]$s.AmdNrFastMode; DynamicRes = [string]$s.AmdNrDynamicRes
             Fsr4Fast = [string]$s.AmdNrFsr4Fast; Rtgi = [string]$s.AmdNrRtgi; Gi = [string]$s.AmdNrGi; Look = [string]$s.AmdNrLook; NeuralLight = [string]$s.AmdNrNeuralLight; OtterRR = [string]$s.AmdNrOtterRR
-            Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4'); Gen = $hw.Gen
+            Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($fsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4'); Gen = $hw.Gen
         }
     }
     # FSR version picked by hand, on any card (Auto: the newest the driver offers): the upscaler's through the game's
     # settings file (fsr_version, live in F10), frame generation's as a switch.
     # Only a 3.x pick pins frame generation: there is no 4.1 frame generation, so "4.1" pinned nothing and logged a
     # warning; a 4.x pick keeps the newest (FSR 4's on RX 9000; 3.1 is set above for the other cards).
-    if ($s.FsrVersion -match '^(3\.\d)') {
+    if ($fsrVersion -match '^(3\.\d)') {
         if ($e.JAXE_FRAME_GENERATOR -eq 'fsr') { $e.JAXE_FSR_FG_VERSION = $Matches[1] }
     }
     $game['upscaler_mode'] = Get-GameQuality $uq
     # off: the game's own upscaler (Game or Off here); FSR: its version; XeSS: F10 leaves it as started.
-    $game['fsr_version'] = if ($up -in 'Game', 'Off') { 'off' } elseif ($up -eq 'FSR') { Get-GameFsrVersion $(if ($s.FsrVersion -eq 'Auto') { '4.1 (FSR 4)' } else { $s.FsrVersion }) } else { 'default' }
+    $game['fsr_version'] = if ($up -in 'Game', 'Off') { 'off' } elseif ($up -eq 'FSR') { Get-GameFsrVersion $(if ($fsrVersion -eq 'Auto') { '4.1 (FSR 4)' } else { $fsrVersion }) } else { 'default' }
     # Borderless (No Signal fix): for 240Hz+ DSC monitors that go black when the game takes the screen: the window 1px
     # short and no tearing keep Windows composing (a little less smooth; the taskbar can show).
     if ($s.Window -like 'Borderless (*') { $e.JAXE_DISPLAY_MODE = 'borderless'; $e.JAXE_BORDERLESS_SHORT = 1; $e.JAXE_NO_TEARING = 1 }
@@ -2145,15 +2206,21 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     if (!$oldEngine -and !$script:IrradianceLimit -and !$script:Rx6700Test -and
         $rxAdapter.IsAMD -and $rxAdapter.Gpu -match '\bRX\s*([67])[0-9]{3}(?:M|S|XT|XTX|MXT|GRE)?\b') {
         $family = $Matches[1]
-        $series = Get-SeriesProfile $rxAdapter $s
-        if ($family -eq '6' -and $rxAdapter.Gen -eq 'RDNA2' -and $series -eq 'RX 6000') {
+        if ($family -eq '6' -and $rxAdapter.Gen -eq 'RDNA2' -and $gpuProfile -eq 'RX 6000') {
             $renderMarker = 'JAXE_RX6000_RENDER_AUTO'
-        } elseif ($family -eq '7' -and $rxAdapter.Gen -eq 'RDNA3' -and $series -eq 'RX 7000') {
+        } elseif ($family -eq '7' -and $rxAdapter.Gen -eq 'RDNA3' -and $gpuProfile -eq 'RX 7000') {
             $renderMarker = 'JAXE_RX7000_AUTO'
         }
     }
     if ($renderMarker -and $extra[$renderMarker] -notin '0','off') {
         $e[$renderMarker] = '1'
+        # Only request tuning. The current engine validates the Windows adapter
+        # and memory budget for both preparation and Play.
+        if ($renderMarker -eq 'JAXE_RX6000_RENDER_AUTO' -and
+            $extra.JAXE_RX6000_TUNING -notin '0','off' -and $env:JAXE_RX6000_TUNING -notin '0','off') {
+            $e.JAXE_RX6000_TUNING = '1'
+            if ($s.UploadMode -ne 'Off') { $e.JAXE_RX6000_UPLOAD_RANGES = '1' }
+        }
         if ($renderMarker -eq 'JAXE_RX6000_RENDER_AUTO' -and $e.JAXE_RX6000_LIVE_LANES -eq 1) {
             $e.JAXE_RX6000_GATHER_OPT = '1'
         }
@@ -2163,8 +2230,8 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     }
     # Default to the guard only on the current NVIDIA Play path. The engine
     # verifies the actual DXGI adapter even if the launcher probe was stale.
-    $nvidiaMeshAvailable = !$hw.IsAMD -and $hw.Gpu -match 'NVIDIA|GeForce' -and
-        (Get-SeriesProfile $hw $s) -eq 'Other' -and !$oldEngine -and !$script:IrradianceLimit -and
+    $nvidiaMeshAvailable = !$rxAdapter.IsAMD -and $rxAdapter.Gpu -match 'NVIDIA|GeForce' -and
+        !$oldEngine -and !$script:IrradianceLimit -and
         !$s.Contains('_Bench') -and $extra.JAXE_STRICT_SHADERS -ne '1' -and $extra.JAXE_DRIVE_BENCH -ne '1'
     # Apply the default before saved overrides, without pinning a switch to the profile.
     if ($nvidiaMeshAvailable) { $e.JAXE_NVIDIA_MESH_GUARD = '1' }
@@ -2226,7 +2293,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         if (!$e.Contains('JAXE_MESH_BARRIER')) { $e.JAXE_MESH_BARRIER = 'reported' }
         if (!$e.Contains('JAXE_CABLE_BARRIER')) { $e.JAXE_CABLE_BARRIER = 'full8' }
     }
-    Set-LearnedFsrScale $e $s $hw $res $uq $rate $oldEngine $Root
+    Set-LearnedFsrScale $e $s $rxAdapter $res $uq $rate $oldEngine $Root
     if ($e.JAXE_IRRADIANCE_GUARD -eq '1') { $e.JAXE_ASYNC_COMPUTE = 0 }
     # Larger RDNA systems otherwise default to a recording mode that does
     # not submit the title's compute lists. Leave manual worker policy intact.
@@ -2262,7 +2329,10 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         $s.D_texture_detail -eq 'Profile') {
         $game.texture_detail = 'full'
     }
-    if ($rx5000Auto -and $s.StreamBudget -eq 'Auto') {
+    $legacyStream = $legacyTrial -and $rxAdapter.VramGB -gt 0 -and $rxAdapter.VramGB -le 8 -and
+        "$memoryAuto".Trim() -notin '0','off','false' -and
+        $e.JAXE_STREAM_AUTO -notin '0','off','false' -and ($e.Contains('JAXE_STREAM_AUTO') -or $env:JAXE_STREAM_AUTO -notin '0','off','false')
+    if ($rx5000Auto -and !$legacyStream -and $s.StreamBudget -eq 'Auto') {
         $budget = if ($rxAdapter.VramGB -lt 6) { 1200 } elseif ($rxAdapter.VramGB -lt 8) { 1800 } else { 2400 }
     }
     if ($s.StreamBudget -match '^\d+$') { $budget = [int]$s.StreamBudget }
@@ -2272,14 +2342,9 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     # Testing: JAXE_CARD_BUDGET_MB=<MB> in Extra runs the game as if the card's budget were that (an 8 GB card's ~7000).
     if ("$($e.JAXE_CARD_BUDGET_MB)" -match '^\d+$') { $cmd += @('--card-budget', $Matches[0]) }
     $upSum = if ($up -eq 'Game') { "game's FSR" } elseif ($up -eq 'Off') { if ($game['taa'] -eq '0') { 'native (TAA off)' } else { 'native TAA' } } else { "$up $uq" }
-    $gpuProfile = if ($s.Profile -eq 'Auto' -and $rxAdapter.Gen -eq 'RDNA1' -and !$rx5000Auto) { 'Other' }
-        elseif ($s.Profile -eq 'Auto' -and ($rdna1 -or $hw.Gen -eq 'RDNA1')) { Get-Series $rxAdapter }
-        else { Get-SeriesProfile $hw $s }
-    # F1 follows the selected card, including a manual Other. Identify Polaris
-    # on Auto without changing the saved selection or enabling any GPU fixes.
-    $e.JAXE_GPU_PROFILE_SHOWN = if ($s.Profile -eq 'Auto' -and !$rdna1 -and $hw.IsAMD -and
-        $hw.Gpu -match '\bRX\s*[45][5-9]0(?:X|D|M)?\b') { 'Legacy' } else { $gpuProfile }
-    $sum = "$gpuProfile$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
+    if ($autoSeries -and $rxAdapter.Gen -eq 'RDNA1' -and !$rx5000Auto) { $gpuProfile = 'Other' }
+    $e.JAXE_GPU_PROFILE_SHOWN = if ($gpuProfile -eq 'RX 400/500') { 'Legacy' } else { $gpuProfile }
+    $sum = "$gpuProfile$(if ($nv4) { ' / NVIDIA 4 GB' })$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
     if ($oldEngine -and $s.Console -eq 'PS5 Pro') { $sum += ', PS5 Pro requires the newest engine' }
     if ($e.JAXE_RADEON_LIGHTING -eq '1') {
         $sum += ', Radeon lighting'
@@ -2310,6 +2375,15 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
                 default { 'pre,100,0' }
             }
             $sum += ", Native Mochi ($($s.AmdNrQuickPreset))"
+        }
+    }
+    if ($lite -and $e.JAXE_UPSCALER -eq 'fsr') {
+        # Existing frame generation and neural setups take priority.
+        if ($opti -or $amdnr -or $s.Contains('_Bench') -or $e.JAXE_NATIVE_NR) {
+            $sum += ', Lite skipped (other backend or benchmark)'
+        } else {
+            $opti = [pscustomobject]@{ Mode = 'lite'; Upscaler = 'fsr' }
+            $sum += ', Lite requested (check Home)'
         }
     }
     if ($amdnr) {
@@ -2357,7 +2431,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         }
         $sum += ', BENCHMARK RUN'
     }
-    $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; Opti = $opti; AmdNr = $amdnr; Release = $release
+    $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; GpuProfile = $gpuProfile; Nvidia4GB = $nv4; Opti = $opti; AmdNr = $amdnr; Release = $release
         FirstDred = $firstDred; CaptureOnce = $captureOnce; CpuPolicy = $cpuPolicy
         FlickerEngine = $flickerEngine; NvidiaMeshAvailable = $nvidiaMeshAvailable
         LightingAvailable = $lightingAvailable; LightingDefault = $lightingDefault; LightingConflicts = $lightingConflicts }
@@ -2396,7 +2470,7 @@ function Get-GameFsrVersion($v) { if ($LinkedFsr.Contains("$v")) { $LinkedFsr["$
 # (XeSS 3x/4x, OptiScaler, ANR) are 'default', which F10 leaves as the launcher started it.
 function Set-FrameGenKey($l) {
     $xe = "$($l.Env.JAXE_XESS_FG)"
-    $l.Game['frame_gen'] = if ($l.Opti -or $l.AmdNr) { 'default' }
+    $l.Game['frame_gen'] = if (($l.Opti -and $l.Opti.Mode -ne 'lite') -or $l.AmdNr) { 'default' }
         elseif ($xe -eq '2') { 'xess 2x' }
         elseif ($xe) { 'default' }
         elseif ($l.Env.JAXE_FRAME_GENERATOR -eq 'fsr' -and $l.Env.JAXE_FRAME_GENERATION -eq '2x') { 'fsr 3.1 2x' }
@@ -2480,7 +2554,10 @@ function Sync-FromGameNow {
                     $s.Taa -in 'Native TAA (no upscaler)', 'Off')) { continue }
             $picks = [ordered]@{}
             if ($f10 -eq 'off') { $picks['Upscaler'] = 'Game' }
-            elseif ($f10 -eq 'default') { $picks['FsrVersion'] = 'Auto' }
+            elseif ($f10 -eq 'default') {
+                if ($s.Upscaler -eq 'FSR 4.1.2 Lite (Experimental)') { $picks['Upscaler'] = 'FSR' }
+                $picks['FsrVersion'] = 'Auto'
+            }
             elseif ($LinkedFsr.Values -contains $f10) { $picks['Upscaler'] = 'FSR'; $picks['FsrVersion'] = @($LinkedFsr.Keys | Where-Object { $LinkedFsr[$_] -eq $f10 })[0] }
             if ($picks.Upscaler -eq 'FSR' -and $s.Taa -in 'Native TAA (no upscaler)', 'Off') { $picks['Taa'] = 'Default' }
             foreach ($pk in $picks.Keys) {
@@ -2555,6 +2632,8 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot, [
     if (Test-Path -LiteralPath $wroteFile) { foreach ($l in [IO.File]::ReadAllLines($wroteFile)) { if ($l -match '^(\w+)=(.*)$') { $wrote[$Matches[1]] = $Matches[2] } } }
     $taken = $false
     $reflectionChanged = $false
+    # Treat a migrated Other stamp like the corresponding saved setting.
+    if ($wrote.pick_Profile -eq 'Other') { $wrote.pick_Profile = 'Auto' }
     $samePreset = (!$wrote.ContainsKey('pick_Console') -or $wrote.pick_Console -eq $s.Console) -and
                   (!$wrote.ContainsKey('pick_Profile') -or $wrote.pick_Profile -eq $s.Profile)
     $presetValues = @{}
@@ -3718,6 +3797,14 @@ function Set-OptiScaler($opti) {
         }
         return $false
     }
+    if ($opti.Mode -eq 'lite') {
+        $template = Join-Path $src 'OptiScaler.ini'
+        if ((Test-Path -LiteralPath $dll) -and !(Test-Path -LiteralPath $mark)) { return $false }
+        # Older templates cannot request Lite. Fall through to managed cleanup.
+        if (![IO.File]::Exists($template) -or
+            !(Select-String -LiteralPath $template -Pattern '^Fsr4Model=' -Quiet) -or
+            !(Select-String -LiteralPath $template -Pattern '^Fsr4GpuSupport=' -Quiet)) { $opti = $null }
+    }
     if ($opti -and (Test-Path -LiteralPath (Join-Path $src 'OptiScaler.dll'))) {
         Update-OptiFile $dll (Join-Path $src 'OptiScaler.dll')
         $n = [int]$opti.Count - 1
@@ -3739,7 +3826,13 @@ function Set-OptiScaler($opti) {
         if ($opti.Fsr31) { $set['FSR'] = @{ UpscalerIndex = '1' } }
         # Use Home for OptiScaler. VISE defaults to Insert.
         $set['Menu'] = @{ ShortcutKey = '0x24' }
-        if ($opti.Mode -eq 'anr') {
+        if ($opti.Mode -eq 'lite') {
+            # OptiScaler numbers the capability override and model separately.
+            $set['FSR'] = @{ UpscalerIndex = '0'; Fsr4GpuSupport = '4'; Fsr4Model = '3' }
+            $set['Inputs'] = @{ EnableFfxInputs = 'true'; UseFfxInputs = 'true'; EnableDlssInputs = 'false'; EnableXeSSInputs = 'false' }
+            $set['FrameGen'] = @{ Enabled = 'false'; FGInput = 'nofg'; FGOutput = 'nofg' }
+            $set['Plugins'] = @{ LoadAsiPlugins = 'false' }
+        } elseif ($opti.Mode -eq 'anr') {
             $set['FrameGen'] = @{ Enabled = 'true'; FGInput = 'nvngxfg'; FGOutput = 'auto'; FGNvngxReplacement = 'Apex Neural Rendering FG'; DisableHudless = 'false' }
             # EnableDlssInputs hooks _nvngx.dll for jaxe's dlssfg.rs; Ffx/XeSS inputs keep OptiScaler sharpening active.
             $set['Inputs'] = @{ EnableDlssInputs = 'true'; EnableXeSSInputs = 'true'; EnableFsr2Inputs = 'false'; EnableFsr3Inputs = 'false'; EnableFfxInputs = 'true'; UseFfxInputs = 'true' }
@@ -4778,7 +4871,7 @@ function Install-Radio($RadioUrl, $RadioSha, $Bin) {
 # It only overrides this launch: jaxe.ini keeps the player's own settings.
 $BenchPreset = [ordered]@{
     Intro = 'Skip'
-    Profile = 'High end'; Console = 'Series X'; Resolution = '1080p'; Upscaler = 'FSR'; UpscaleQuality = 'Native'; FsrVersion = '4.1 (FSR 4)'; Taa = 'Default'
+    Profile = 'High end'; GenericProfile = 'Off'; Console = 'Series X'; Resolution = '1080p'; Upscaler = 'FSR'; UpscaleQuality = 'Native'; FsrVersion = '4.1 (FSR 4)'; Taa = 'Default'
     FrameRate = '60'; FrameGen = 'Off'; AntiLag = 'Off'; Hdr = 'Off'; Ultrawide = 'Off'; Window = 'Borderless'; RayTracing = 'Profile'
     MemoryManagement = 'Auto'; StreamBudget = 'Auto'; Vignette = 'Off'; DepthOfField = 'Off'; SpeckleFilter = 'Off'; HeatHaze = 'Off'; ModMenu = 'Off'; Kerosene = 'Off'; Multiplayer = 'Off'; Overlay = 'Off'
     D_full_size_glass = 'Profile'; D_full_size_water = 'Profile'
@@ -5247,6 +5340,47 @@ function Confirm-LaunchPreview([string[]]$lines) {
     $dlg.Win.ShowDialog() -eq $true
 }
 
+# Cyboman dll-2026-11-22, full Exact only. Never replace the shared stock runtime.
+$NativeFsrHashes = @{
+    rx6000 = '08dfca86c15bb1d4e8d12740e68df6f054f12434f0d9d254a76387b86a621ea0'
+    rx7000 = 'bc0d8dafcebc44f89b98febcd45442f02231f9a5d68f3265b364a04efb96b067'
+}
+function Resolve-NativeFsrPath($settings, $hardware, $launch) {
+    $stock = "$Bin\fsr"
+    if ($settings.NativeFsrExact -notin 'Auto','On' -or $settings.AmdNrEnabled -eq 'On' -or
+        $launch.AmdNr -or $launch.Opti -or $script:OwnOpti -or
+        $launch.Env.JAXE_UPSCALER -ne 'fsr' -or $launch.Game.fsr_version -ne '4.1' -or
+        (Test-Path -LiteralPath "$Bin\OptiScaler.ini") -or
+        $launch.Env.JAXE_FSR_VERSION -match '^3(\.|$)' -or $launch.Env.JAXE_RECOVERY_SESSION) { return $stock }
+
+    if (!$hardware.IsAMD) { return $stock }
+    if ($hardware.Gen -eq 'RDNA2' -and $hardware.Gpu -match '\bRX\s*6\d{3}') { $family = 'rx6000' }
+    elseif ($hardware.Gen -eq 'RDNA3' -and $hardware.Gpu -match '\bRX\s*7\d{3}') { $family = 'rx7000' }
+    else { return $stock }
+
+    # The loader discovers sibling DLLs, including frame generation. Keep the directory
+    # limited to these three files and require matching companions after Jaxe updates.
+    $folder = "$Bin\fsr-exact\$family"
+    try {
+        # Missing optional packs are normal for Auto. Explicit On also reports an absent pack.
+        if ($settings.NativeFsrExact -eq 'Auto' -and ![IO.Directory]::Exists($folder)) { return $stock }
+        $files = @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop)
+        if ($files.Count -ne 3) { throw 'expected three files' }
+        foreach ($part in 'loader','framegeneration','upscaler') {
+            $name = "amd_fidelityfx_${part}_dx12.dll"
+            $entry = Get-Item -LiteralPath "$folder\$name" -Force -ErrorAction Stop
+            if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw $name }
+            $expected = if ($part -eq 'upscaler') { $NativeFsrHashes[$family] } else { Get-Sha256 "$stock\$name" }
+            if (!$expected -or (Get-Sha256 $entry.FullName) -ne $expected) { throw $name }
+        }
+    } catch {
+        $launch.Summary += ', FSR Exact files missing or mismatched (stock)'
+        return $stock
+    }
+    $launch.Summary += ", native FSR Exact requested ($family)"
+    $folder
+}
+
 function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Replay) {
     # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
     if ($script:bgBusy -or $script:closing -or ($script:tuning -and !$TuneInput)) { return }
@@ -5268,6 +5402,7 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
         $s = $oneRun
         $s.Engine = 'Auto'
         $s.Profile = 'RX 6000'
+        $s.GenericProfile = 'Off'
         $s.ModMenu = 'On'
         $s.StreamBudget = 'Auto'
     }
@@ -5418,7 +5553,7 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
         if ($hw.Gen -ne 'RDNA4') { $l.Env.JAXE_FSR_FG_VERSION = '3.1' }
     }
     $script:OwnOpti = $false; $script:OwnOptiFg = $false
-    [void](Repair-OwnOptiScaler)
+    if ($l.Opti.Mode -ne 'lite') { [void](Repair-OwnOptiScaler) }
     try {
         $requestedRuntime = $l.AmdNr.Runtime
         $optiReady = if ($l.AmdNr) { Set-AmdNr $l.AmdNr $l.Env } else { Set-OptiScaler $l.Opti }
@@ -5442,6 +5577,9 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
             # The player's own OptiScaler does the frame generation: none of ours beside it.
             $l.Env.Remove('JAXE_XESS_FG'); $l.Env.Remove('JAXE_XESS_FG_UNCAPPED'); $l.Env.Remove('JAXE_FRAME_GENERATION'); $l.Env.Remove('JAXE_FRAME_GENERATOR')
             $l.Game['frame_generation'] = 'off'
+        } elseif ($l.Opti.Mode -eq 'lite') {
+            $l.Summary += ', Lite unavailable, using regular FSR'
+            if (!$script:OwnOpti -and !$NoGui) { Show-Toast 'FSR Lite unavailable. Using regular FSR.' 'E946' }
         } elseif ($l.Opti) {
             if ($l.Opti.Mode -eq 'xefg') {
                 if (-not $script:OwnOpti) { Show-Msg "OptiScaler is missing from this install (optiscaler\). XeSS 2x is used instead this time." | Out-Null }
@@ -5488,7 +5626,8 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     $env:JAXE_GAME_DIR = $s.GameDir
     $env:JAXE_LAUNCHER_DIR = $Root
     $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = $DataRoot
-    $env:JAXE_FSR_PATH = "$Bin\fsr"; $env:JAXE_DLSS_PATH = "$Bin\dlss"; $env:JAXE_XESS_PATH = "$Bin\xess"
+    $env:JAXE_FSR_PATH = Resolve-NativeFsrPath $s $hw $l
+    $env:JAXE_DLSS_PATH = "$Bin\dlss"; $env:JAXE_XESS_PATH = "$Bin\xess"
     foreach ($k in $l.Env.Keys) { Set-Item "env:$k" ([string]$l.Env[$k]) }
     New-Item -ItemType Directory -Force "$Root\logs", $DataRoot | Out-Null
     # Two short runs can start in one second. Never truncate a pending
@@ -6584,7 +6723,7 @@ function Reset-GameSettings {
 }
 # Share the Export Settings allowlist. Never copy jaxe.ini (tester key, paths and Advanced switches).
 function Write-LauncherSettings($settings, [string]$path) {
-    $lines = $settings.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -ne 'CrashReports' } |
+    $lines = $settings.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -notin 'CrashReports','GenericProfile','LegacyGpu' } |
         Where-Object { $_.Key -ne 'CrashData' -or $_.Value -ne 'Next game' } |
         ForEach-Object { "$($_.Key)=$($_.Value)" }
     if ($path) { $lines | Set-Content -LiteralPath $path -Encoding UTF8 } else { $lines }
@@ -6596,7 +6735,7 @@ function Import-LauncherSettings($settings, [string]$path) {
         # Only known choices can be shared. Never import arbitrary paths or switches.
         if ($entry -notmatch '^(\w+)=(.*)$') { continue }
         $key = $Matches[1]; $value = $Matches[2]
-        if (!$choices.Contains($key) -or $key -eq 'CrashReports') { continue }
+        if (!$choices.Contains($key) -or $key -in 'CrashReports','GenericProfile','LegacyGpu') { continue }
         $pick = $choices[$key] | Where-Object { $_ -eq $value -or (Remove-Star $_) -eq (Remove-Star $value) } | Select-Object -First 1
         if ($null -ne $pick) { $accepted[$key] = $pick }
     }
@@ -7194,7 +7333,7 @@ function Get-CrashContext($Session) {
         $context.Gpu = Protect-ReportText $Matches[3]
         $context.VramGB = [int]$Matches[4]
     }
-    if ($lines[1] -match '^(RX [5679]000|RX 400/500|Other)(?: \(lighter\))? +\|') { $context.Profile = $Matches[1] }
+    if ($lines[1] -match '^(RX [5679]000|RX 400/500|GTX (?:9|10|16)xx|RTX [2-5]0xx|NVIDIA|Vega|Intel Arc|Other)(?: \(lighter\))? +\|') { $context.Profile = $Matches[1] }
     if ($lines[3] -match '^engine=.+ sha256=([a-f0-9]{64}) rxStamp=') { $context.Engine = $Matches[1].ToLowerInvariant() }
     if ($lines[4] -cmatch '^release=([0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{1,6}|unknown) mode=(play|benchmark|tune|script) startedUtc=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$') {
         $context.Version = $Matches[1]
@@ -8010,8 +8149,9 @@ $help = @{
     Console        = "Profile uses Series X. PS5 Pro uses the game's ray-traced shadows and needs the newest engine and more video memory. Try Series S if memory runs short. Restart the game to apply changes."
     CameraFov      = "Gameplay field of view. Select 1.0 to restore the original scale. Restart to enable live F10 changes. Default uses your ultrawide options when active. Tight scopes and separate cinematic cameras keep their own view."
     Resolution     = "Classic follows the monitor. Updated fits the display and memory budget, up to 1440p. Monitor allows up to 4K, capped at 1440p below 10 GB VRAM. Game uses the game's own output size. Auto keeps the last standard height limit on wide monitors."
-    Upscaler       = "Profile uses FSR. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR or XeSS."
+    Upscaler       = "Profile uses FSR. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR or XeSS. Lite requests a smaller model via OptiScaler. Detail may suffer. Check Home after launch. Other proxy modes take priority."
     UpscaleQuality = "Internal render resolution scale before FSR or XeSS upscaling:`n- Native (1.0x): Full output resolution (anti-aliasing only $([char]0x2014) sharpest image, highest GPU cost)`n- Ultra Quality (0.77x / 1.3x scale): Near-native clarity with a modest FPS boost`n- Quality (0.67x / 1.5x scale): 2/3 per axis (1440p -> 960p, 4K -> 1440p) $([char]0x2014) best balance`n- Balanced (0.58x / 1.72x scale): Good middle ground for demanding scenes`n- Performance (0.50x / 2.0x scale): Half resolution per axis (1080p -> 540p, 4K -> 1080p)`n- Ultra Performance (0.33x / 3.0x scale): One-third per axis $([char]0x2014) maximum FPS, softest image`nWith FSR or XeSS, Profile chooses the scale based on your GPU and display."
+    NativeFsrExact = "Auto uses a separately installed Cyboman Exact upscaler in bin\fsr-exact\rx6000 or rx7000 for FSR 4. AMD-NR and OptiScaler take priority. On also reports a missing pack in the launch summary. Off uses stock. Restart the game."
     FsrVersion     = "Auto requests FSR 4.1 for upscaling. The available version depends on the driver. FSR 2x frame generation uses 3.1 outside the RX 9000 series. Choosing 3.1 also requests that version on RX 9000."
     Taa            = "The game's built-in temporal anti-aliasing (TAA).`nDefault: the game's own setting (recommended with FSR or XeSS).`nNative TAA (no upscaler): renders at full output resolution using the game's TAA with FSR and XeSS off (unless frame generation is on).`nOn (TAA 1) / On (TAA 2): forces TAA mode 1 or 2 while keeping your chosen upscaler.`nOff: turns TAA off at native resolution (turns FSR/XeSS off while frame generation is off, since FSR/XeSS needs jittered frames)."
     FrameRate      = "Classic caps the game at 60 FPS. Updated caps it at 40 FPS below 12 logical processors and 60 FPS otherwise. The 30/60 mode uses frame generation to show extra frames."
@@ -8040,16 +8180,16 @@ $help = @{
     ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). Insert opens it. Your own Luau mods go in bin\scripts (Tools > Open VISE Scripts Folder). Offline single player only.`nOff: not loaded at all."
     Kerosene       = "The Jaxe menu opens with F12 by default. Requires Mods. You can navigate with a controller after opening it. Upstream shortcuts can differ."
     KeroseneChannel = "Choose who supplies updates. Jaxe managed keeps the version bundled with Jaxe. Latest upstream checks for updates on Play every six hours when enabled. Use Tools to force an update or restore Jaxe managed."
-    AddProne       = "Lie down, crawl and shoot while lying down (Prone Firing by StuartVoid, from Zyder's and worldsmithh's work, GPL-3.0). F3, or hold A and press the left stick. Works without VISE. On by default and preinstalled. Off while Multiplayer is on. Third-party."
+    AddProne       = "Lie down, crawl and shoot while lying down (Prone Firing by StuartVoid, from Zyder's and worldsmithh's work, GPL-3.0). F3, or hold A and press the left stick. Works without VISE. Off by default. Install uses preinstalled\AddProne.zip from the complete Jaxe release. No online updates. Off while Multiplayer is on. Third-party."
     AddHustling    = "A street dealing career run from a phone app (Vice Hustling by sylvester, CC BY-NC 4.0). Needs Mod menu (VISE 0.5.0 or newer) and its Luau plugin. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (1 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
     AddGarage      = "Four parking lots to buy for your cars, marinas for your boats and pictures in the delivery app (ViceGarage suite, MIT). NEEDS Mod menu (VISE) ON. WARNING: if the game saves without this mod, the cars and boats you keep in its lots and marinas are gone for good. Move them out before you turn it off, or turn on Multiplayer. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (4 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
     AddEmotes      = "An emote wheel with over 150 dances and group emotes (VI Emotes by skicarver522, MIT). NEEDS Mod menu (VISE) ON. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (594 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
     AddContractor  = "Hit contracts, disguises and stealth from a phone app (The Contractor by ZazaTsar, GPL-3.0, beta). NEEDS Mod menu (VISE) ON. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (4 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
     AddProtagonist = "Play as a side character in place of either lead; F5 opens its menu (Protagonist Swap by Sweet-Victory, GPL-3.0). Works without VISE: Mods (mods folder), on by default, loads it. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (798 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
-    AddLeonida     = "A stock and crypto market on the phone (Leonida Exchange by Geovannisz, MIT). Its save repair helper is not installed. NEEDS Mod menu (VISE) ON. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (43 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
+    AddLeonida     = "A stock and crypto market on the phone (Leonida Exchange by Geovannisz, https://github.com/Geovannisz/leonida-exchange). Community License 1.0 from v1.3.4. Earlier versions use MIT. Its save repair helper is not installed. NEEDS Mod menu (VISE) ON. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (43 MB). Third-party: report problems to its author. Story mode only."
     AddPandaMart   = "Buy houses, vehicles, pets, guards and furniture from a phone shop (PandaMart by Leering). Version 8 needs Mod menu (VISE 0.9.8 or newer). Older releases use the mods folder. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (291 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
     AddViceNet     = "Talk to people in the city and they answer (ViceNet by trevaun23, MIT). Needs an AI provider key or a local AI model, set up at http://localhost:8080 while the game runs. With an online provider, what you say and type is sent to that provider. NEEDS Mod menu (VISE) ON. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (14 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
-    AddAutoUpdate  = "On: Play checks GitHub at most every 6 hours for newer releases of the community mods you have turned on, and installs them. Off: they change only when you press Update."
+    AddAutoUpdate  = "On: Play checks GitHub at most every 6 hours for newer releases of the optional community mods you have turned on, and installs them. Prone Firing stays on the bundled version. Off: they change only when you press Update."
     Ultrawide      = "Renders at an ultrawide size with the right field of view and HUD (VI-Ultrawide's patches, built into jaxe: nothing to download).`nAuto uses this monitor's aspect ratio and caps its height at the selected resolution (only if wider than 16:9). Off: 16:9 with black bars at the sides. Heavier than 16:9: pair with FSR or XeSS.`nCan break the pause map; turn Off if something looks wrong."
     D_texture_detail = "Texture sharpness. Lower settings save video memory."
     D_texture_streaming_quality = "How fast and how much the game streams textures in. Higher needs more video memory and disk speed."
@@ -8108,6 +8248,8 @@ $help = @{
     LensExposure = "Tests fixes for flashes when lighting changes. Stabilize transitions adds GPU synchronization and can cost performance. Upscaler auto exposure asks FSR or DLSS to meter the scene. Default follows the game."
     D_lens_flare_intensity = "Scales lens flares and light halos in 5% steps. 100% keeps the selected preset. At 0% the lamps and their beams stay lit. Adjust live in F10 > Picture on build 1.0.2.1."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Profile: the profile's own. Also live in the game (F10 > Picture)."
+    LegacyGpu      = "Auto adds experimental GTX 10 and Vega 56/64 support. Experimental also tries memory and upload tuning, GTX 16 lighting and Polaris shader changes. Off restores the previous behavior. Restart after changing."
+    GenericProfile = "Use the generic GPU profile on this PC. Switch it off to restore your previous selection. Hardware safety checks still apply."
     Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here. Typing a JAXE_ name suggests switches; the Switches button lists them all."
     AmdNrEnabled      = "Loads AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.32) alongside the game for XeSS frame generation from 2x up to 6x, Mochi / lmxxf / Daniel NeuralHub neural rendering, FSR 4 Fast, RTGI, GI and AMD Look.`nOffline single-player only. Disabled automatically during benchmarks. Requires downloading the AMD-NR Suite once."
     AmdNrProxy        = "Which proxy DLL name AMD-NR uses in bin\. winmm.dll is the safest default (avoids ReShade dxgi.dll and VISE xinput1_4.dll conflicts). Switch only if another mod already uses that slot."
@@ -9329,10 +9471,8 @@ function New-RebarButton {
 }
 
 function Set-RebarStatus($result, $system = (Get-RebarSystem), [string]$Failure = 'The GPU check did not return a result.') {
-    # RX 5000 must follow the actual renderer even when Classic saw a different GPU.
-    $wasRx5000 = $script:updatedHardware.Gen -eq 'RDNA1'
-    if ($result -and $script:ready -and !$script:Rx6700Test -and (Update-ProfileAdapter $script:updatedHardware $result) -and
-        ($s.ProfileRules -eq 'Updated' -or $wasRx5000 -or $script:updatedHardware.Gen -eq 'RDNA1' -or $script:classicHardware.Gen -eq 'RDNA1')) {
+    # Refresh the profile card even when Classic keeps its original display and detail choices.
+    if ($result -and $script:ready -and !$script:Rx6700Test -and (Update-ProfileAdapter $script:updatedHardware $result)) {
         Update-ProfCardTexts
         Update-NeuralChoices
         Show-Tier -FromEdit
@@ -9691,6 +9831,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_SOUND_THREADS', '1', 'The title''s sound threads in Windows'' class for sound threads (Pro Audio): the mixer, what paces it and the XMA decoder. At normal priority the sound breaks up (130-190 holes of 10 ms in 10 s in the reference build, 6-22 in this class). 0 turns it off.')
         ,@('JAXE_XMA_PRIORITY', '1', 'The XMA decoder thread''s priority: -2 to 2. Not given: the sound class and a time-critical priority.')
         ,@('JAXE_OPT_FENCE_WAIT', '1', 'The title''s fence wait reads the fence''s value straight from the memory the card sees: a fence already reached costs one load instead of a kernel wait. 0 turns the detour off (use it if the game misbehaves).')
+        ,@('JAXE_RX6000_TUNING', '0', 'RX 6000: restore the previous shader, upload and memory choices. Keeps crash protection.')
         ,@('JAXE_UNIFORM_LOADS', '1', 'Shader translation: a compute program''s read at a wave-uniform place goes through the first lane, so the AMD compiler keeps it in scalar registers (one program: 198 -> 192 VGPRs, 7 -> 8 waves). 0 turns it off.')
         ,@('JAXE_COHERENT_VIEWS', '1', 'Shader translation: on AMD, the UAVs of a compute program that hands data between its threads across its group barriers are made globally coherent (fixes torn reads, e.g. deformed NPC mouths). 0 turns it off.')
         ,@('JAXE_NO_LIVE_QUADS', 'auto', 'Shader translation: the pixel programs whose killed lanes leave at the kill instead of going on with their quad (breaks foliage edges). Unset: on an AMD card under Windows, for the programs JAXE_KILLS_GO_ON does not take (none by default). 0 keeps the console''s form everywhere.')
@@ -10318,7 +10459,7 @@ function Invoke-RowChanged([string]$key) {
     $s[$key] = Get-Val $boxes[$key]
     # Keep manual choices consistent with Get-Launch. Only an explicit edit
     # resolves a conflict, so opening a saved profile leaves it untouched.
-    if ($s.Taa -in 'Native TAA (no upscaler)', 'Off' -and $s.Upscaler -in 'FSR', 'XeSS') {
+    if ($s.Taa -in 'Native TAA (no upscaler)', 'Off' -and $s.Upscaler -in 'FSR', 'XeSS', 'FSR 4.1.2 Lite (Experimental)') {
         if ($key -eq 'Upscaler') { $s.Taa = 'Default'; Set-Val 'Taa' }
         elseif ($key -eq 'Taa' -and $s.FrameGen -eq 'Off') { $s.Upscaler = 'Off'; Set-Val 'Upscaler' }
     }
@@ -10617,7 +10758,6 @@ $profHead = New-Grid @('Auto', '*'); $profHead.Margin = '0,0,0,0'
 $lblProfile = New-Eyebrow 'Profile'; Reg-T $lblProfile 'play.profile' $null '' 'Text' { param($v) $v.ToUpper() }
 [void]$profHead.Children.Add($lblProfile)
 $resetHint = New-Tb '' 12 'MutedBrush' -Wrap; $resetHint.Margin = '14,0,0,0'; $resetHint.HorizontalAlignment = 'Right'
-Reg-T $resetHint 'ui.profileReset' 'Picking a card resets profile settings. GPU fixes follow your hardware.'
 [void]$profHead.Children.Add((Set-Cell $resetHint 1))
 [void]$pPlBody.Children.Add($profHead)
 $profCards = @(
@@ -10625,7 +10765,8 @@ $profCards = @(
     @{ K = 'RX 7000'; T = "RX 7000`nAuto Tune can compare FSR 4 and 3.1 on RX 7000." }
     @{ K = 'RX 6000'; T = "RX 6000`nFSR Quality and compatible shaders on RX 6000." }
     @{ K = 'RX 5000'; T = "RX 5000`nSeries S, mesh emulation and FSR for RDNA 1." }
-    @{ K = 'Other'; T = "Other graphics card`nNVIDIA, Intel and other GPUs. Detail follows available memory." }
+    @{ K = 'Auto'; T = "Auto`nDetail follows available video and system memory." }
+    @{ K = 'Other'; T = "Other graphics card`nNo matching GPU profile. Detail follows available memory." }
 )
 # Picking a profile card runs its name through the accent colours, like the sidebar tabs.
 function Start-CardNameFx($tx) {
@@ -10643,12 +10784,12 @@ $script:uiProfCards = @()
 foreach ($pr in $profCards) {
     $rb = New-Object Windows.Controls.RadioButton; $rb.Style = Sty 'PCard'; $rb.GroupName = 'jaxeProfile'; $rb.Tag = $pr.K; $rb.Margin = '6'
     $cs = New-Stack
-    $top = New-Stack 'Horizontal'; $top.Margin = '0,0,30,0'
-    $nm = New-Tb '' 16 'TextBrush' 'SemiBold'; $nm.FontFamily = Sty 'Display'
+    $top = New-Stack; $top.Margin = '0,0,30,0'
+    $nm = New-Tb '' 16 'TextBrush' 'SemiBold' -Wrap; $nm.FontFamily = Sty 'Display'
     [void]$top.Children.Add($nm)
-    $yc = New-Chip (TL 'ui.yourCard' 'YOUR CARD') 'AccentSoftBrush' 'AccentBrush'
-    $yc.Margin = '10,1,0,0'; $yc.VerticalAlignment = 'Center'
-    Reg-T $yc.Label 'ui.yourCard' 'YOUR CARD' '' 'Text' { param($v) $v.ToUpper() }
+    $yc = New-Chip '' 'GoodSoftBrush' 'GoodBrush'
+    $yc.Margin = '0,5,0,0'; $yc.HorizontalAlignment = 'Left'
+    Reg-T $yc.Label 'ui.gpuDetected' 'Detected'
     [void]$top.Children.Add($yc)
     $rb | Add-Member -NotePropertyName HardwareBadge -NotePropertyValue $yc
     # Three lines at most; the rest is in the tooltip.
@@ -10664,9 +10805,18 @@ foreach ($pr in $profCards) {
     $rb | Add-Member -NotePropertyName DescTb -NotePropertyValue $ds
     $rb.Add_Checked({
         if ($script:uiSetting -or -not $script:ready) { return }
+        # A stale Checked event must not reset choices after a GPU probe hides the card.
+        if (!$this.IsEnabled -or $this.Visibility -ne 'Visible') { Show-Tier -FromEdit; return }
+        if ($this.HardwareBadge.Visibility -eq 'Visible') {
+            # Returning from the advanced fallback must also keep per-setting choices.
+            $s.GenericProfile = 'Off'; Set-Val GenericProfile
+            Show-Tier -FromEdit
+            return
+        }
         Start-CardNameFx $this.NameTb
+        $s.Profile = if ($this.Tag -in $SeriesProfiles) { $this.Tag } else { 'Auto' }
+        $s.GenericProfile = 'Off'; Set-Val GenericProfile
         # Picking a profile puts every per-setting choice back to 'Profile', so the profile's own values apply.
-        $s.Profile = if ($this.Tag -eq 'RX 5000' -or ($this.Tag -eq 'Other' -and $hw.Gen -eq 'Polaris')) { 'Auto' } else { $this.Tag }
         foreach ($k in @($choices.Keys)) { if (@($choices[$k]) -contains 'Profile') { $s[$k] = 'Profile'; Set-Val $k } }
         Show-Tier
         Show-Toast ((TL 'ui.profPicked' 'Profile: {0}') -f $this.NameTb.Text)
@@ -10674,33 +10824,46 @@ foreach ($pr in $profCards) {
     [void]$uiProfGrid.Children.Add($rb)
     $script:uiProfCards += $rb
 }
-function Update-ProfileHardware([switch]$RxDisabled) {
-    $hwT2.Text = if ($hw.Gpu) { $hw.Gpu } else { TL 'ui.gpuUnknown' 'Graphics card unknown' }
-    $genChip.Label.Text = [string]$hw.Gen
-    $vramChip.Label.Text = if ($hw.VramGB -and !$hw.ClassicVramGB) { "$($hw.VramGB) GB VRAM" } else { TL 'ui.vramUnknown' 'VRAM unknown' }
-    $series = Get-Series $hw
+function Update-ProfileHardware {
+    $adapter = if ([object]::ReferenceEquals($hw, $script:classicHardware)) { $script:updatedHardware } else { $hw }
+    $series = Get-Series $adapter
+    $hwT2.Text = if ($adapter.Gpu) { $adapter.Gpu } else { TL 'ui.gpuUnknown' 'Graphics card unknown' }
+    # Keep compact family IDs in diagnostics. Show the real model on the card.
+    $family = if ($series -match '^((?:GTX|RTX) \d+)xx$') {
+        $prefix = if ($Matches[1] -eq 'GTX 9') { 'GTX 900' } else { $Matches[1] }
+        (TL 'ui.gpuSeries' '{0} Series') -f $prefix
+    } else { $series }
+    $genChip.Label.Text = if ($adapter.Gen -eq 'Other') { $family } else { [string]$adapter.Gen }
+    $vramChip.Label.Text = if ($adapter.VramGB -and !$adapter.ClassicVramGB) { "$($adapter.VramGB) GB VRAM" } else { TL 'ui.vramUnknown' 'VRAM unknown' }
+    $known = $series -ne 'Other'
+    $useAutoCard = $known -and $series -notin $SeriesProfiles -and $series -ne 'RX 5000'
+    $script:detectedSeries = $family
+    $uiProfGrid.Columns = if ($series -in $SeriesProfiles) { 3 } else { 4 }
     foreach ($card in $script:uiProfCards) {
-        if ($card.Tag -eq 'RX 5000') {
-            $card.Visibility = if ($series -eq 'RX 5000' -and !$RxDisabled) { 'Visible' } else { 'Collapsed' }
+        $match = if ($card.Tag -eq 'Auto') { $useAutoCard } else { $card.Tag -eq $series }
+        if ($card.Tag -notin $SeriesProfiles) {
+            $card.Visibility = if ($match) { 'Visible' } else { 'Collapsed' }
         }
-        if ($card.Tag -eq 'Other') {
-            $card.Visibility = if ($series -eq 'RX 5000' -and !$RxDisabled -and $s.Profile -ne 'Other') { 'Collapsed' } else { 'Visible' }
+        $card.IsEnabled = !$known -or $match
+        $card.HardwareBadge.Visibility = if ($match -and $known) { 'Visible' } else { 'Collapsed' }
+        Res $card 'BorderBrush' $(if ($known -and $match) { 'GoodBrush' } else { 'AccentBrush' })
+        Res $card 'Background' $(if ($known -and $match) { 'GoodSoftBrush' } else { 'AccentFaintBrush' })
+        if ($match -and $known) {
+            $model = $adapter.Gpu -replace '^(?:NVIDIA\s+)?GeForce\s+|^AMD\s+Radeon\s+', ''
+            $card.NameTb.Text = if ($model -and $model -ne 'Graphics') { $model } else { $family }
+            if ($series -eq 'RX 400/500') {
+                $card.DescTb.Text = TL 'ui.polarisAuto' 'Polaris. Automatic legacy compatibility (experimental).'
+            }
         }
-        $legacy = $card.Tag -eq 'Other' -and $series -eq 'RX 400/500'
-        $card.HardwareBadge.Visibility = if (($legacy -or $card.Tag -eq $series) -and $hw.Gpu) { 'Visible' } else { 'Collapsed' }
     }
 }
 function Update-ProfCardTexts {
-    Update-ProfileHardware
     foreach ($rb in $script:uiProfCards) {
         $parts = ([string]$rb.TextHolder.Text) -split "`n", 2
         $rb.NameTb.Text = ($parts[0] -split [string][char]0x2014)[0].Trim()
         $rb.DescTb.Text = $(if ($parts.Count -gt 1) { $parts[1] } else { '' })
-        if ($rb.Tag -eq 'Other' -and $hw.Gen -eq 'Polaris') {
-            $rb.NameTb.Text = 'RX 400/500'
-            $rb.DescTb.Text = TL 'ui.polarisAuto' 'Polaris. Automatic legacy compatibility (experimental).'
-        }
     }
+    Update-ProfileHardware
 }
 Update-ProfCardTexts
 [void]$pPlBody.Children.Add($uiProfGrid)
@@ -10727,6 +10890,10 @@ $smallCardBtn.Add_Click({
 $profNote.Child = $pnS
 [void]$pPlBody.Children.Add($profNote)
 $script:uiProfNote = $profNote
+$legacySection = New-UiSection $pPl 'GPU compatibility'
+$legacySection.Head.Visibility = 'Collapsed'
+$legacySection.Wrap.Margin = '0,8,0,0'
+Add-Choice $legacySection 'Older graphics cards' 'LegacyGpu' @('Auto', 'Experimental', 'Off') -Combo
 
 # Below the profiles, two columns: quick setup (detect, tune, page file) and the saved setups.
 $uiPlayLower = New-Grid @('1.15*', '24', '*') @('Auto', 'Auto'); $uiPlayLower.Margin = '0,20,0,0'
@@ -11146,7 +11313,7 @@ function Update-SlotButtons {
 function Save-ProfileSlot($num) {
     Read-Form
     $set = [ordered]@{}
-    foreach ($k in ($choices.Keys | Where-Object { $_ -ne 'Theme' -and $_ -ne 'Language' -and $_ -ne 'AutoHideHelp' } | Sort-Object)) { $set[$k] = [string]$s[$k] }
+    foreach ($k in ($choices.Keys | Where-Object { $_ -notin 'Theme','Language','AutoHideHelp','GenericProfile','LegacyGpu' } | Sort-Object)) { $set[$k] = [string]$s[$k] }
     if ($set.CrashData -eq 'Next game') { $set.Remove('CrashData') }
     $extra = Get-UserSwitches $xt.Text
     try {
@@ -11176,7 +11343,7 @@ function Restore-ProfileSlot($num) {
         }
         foreach ($prop in $slot.Settings.PSObject.Properties) {
             $k = $prop.Name; $v = [string]$prop.Value
-            if ($k -eq 'Theme' -or $k -eq 'Language' -or $k -eq 'AutoHideHelp' -or -not $choices.Contains($k)) { continue }
+            if ($k -in 'Theme','Language','AutoHideHelp','GenericProfile','LegacyGpu' -or -not $choices.Contains($k)) { continue }
             $ok = ($choices[$k] -contains $v) -or (@($choices[$k] | Where-Object { (Remove-Star $_) -eq (Remove-Star $v) }).Count -gt 0) -or ($k -eq 'StreamBudget' -and $v -match '^\d+(\s*MB)?$')
             if ($ok) { $s[$k] = $v; Set-Val $k }
         }
@@ -11200,8 +11367,9 @@ Add-Choice $sec 'HDR paper white (nits)' 'HdrPaperWhite' @('100', '150', '200', 
 Add-Choice $sec 'Texture filtering' 'Anisotropy' @('Game', '4x', '8x', '16x', '16x (all textures)')
 Add-Choice $sec 'V-Sync' 'VSync' @('Off', 'On')
 $sec = New-UiSection $pGr 'Upscaling'
-Add-Choice $sec 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'XeSS', 'Off')
+Add-Choice $sec 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'FSR 4.1.2 Lite (Experimental)', 'XeSS', 'Off') -Combo
 Add-Choice $sec 'FSR version' 'FsrVersion' @('Auto', '4.1 (FSR 4)', '3.1 (FSR 3)')
+Add-Choice $sec 'Native FSR 4 Exact (RX 6000/7000)' 'NativeFsrExact' @('Auto', 'Off', 'On')
 Add-Choice $sec 'Upscale quality' 'UpscaleQuality' @('Profile', 'Native', 'Ultra Quality', 'Quality', 'Balanced', 'Performance', 'Ultra Performance')
 Add-Choice $sec 'TAA anti-aliasing' 'Taa' @('Default', 'Native TAA (no upscaler)', 'On (TAA 1)', 'On (TAA 2)', 'Off')
 $sec = New-UiSection $pGr 'Frame rate'
@@ -11667,6 +11835,8 @@ Add-Choice $sec 'Shader wave width' 'WaveWidth' @('Auto', '32', '64')
 $sec = New-UiSection $pSy 'Diagnostics'
 Add-Choice $sec 'Crash data' 'CrashData' @('Off', 'Next game', 'On')
 Add-Choice $sec 'Debug mode' 'DebugMode' @('Off', 'On')
+# Local advanced fallback. Never share this override with another adapter via settings or slots.
+Add-Choice $sec 'Generic GPU profile (advanced)' 'GenericProfile' @('Off', 'On')
 if ($ReportUrl) { Add-Choice $sec 'Crash reports' 'CrashReports' @('Ask', 'Always', 'Never') }
 # Advanced switches: free text (KEY=value;KEY=value), with the Switches reference one click away.
 $exRec = New-UiRow $sec 'Advanced switches' 'Extra'
@@ -11963,7 +12133,7 @@ function Get-PortableSlots($inputSlots) {
         if (!$item.Settings) { continue }
         $values = [ordered]@{}
         foreach ($p in $item.Settings.PSObject.Properties) {
-            if ($choices.Contains($p.Name) -and $p.Name -notin 'CrashReports','CrashData' -and [string]$p.Value -in $choices[$p.Name]) {
+            if ($choices.Contains($p.Name) -and $p.Name -notin 'CrashReports','CrashData','GenericProfile','LegacyGpu' -and [string]$p.Value -in $choices[$p.Name]) {
                 $values[$p.Name] = [string]$p.Value
             }
         }
@@ -12678,7 +12848,7 @@ $script:fixRows = @()
 function Update-FixRows {
     # Use the same resolved switches as Play. Only saved choices can be reset.
     $script:fixExtra = $s.Extra
-    $script:fixGpu = $hw.Gpu
+    $script:fixGpu = $script:updatedHardware.Gpu
     $script:fixProfile = $s.Profile
     $script:fixEngine = $s.Engine
     $fxLaunch = Get-Launch $hw $s
@@ -12896,6 +13066,7 @@ function Stop-GlobalSearch($restore) {
         $pg.Panel.Visibility = 'Collapsed'
         $pg.Head.Visibility = $(if ($pg.PSObject.Properties['NoHead']) { 'Collapsed' } else { 'Visible' }); $pg.SearchHead.Visibility = 'Collapsed'
         foreach ($sec in $pg.Sections) {
+            if ($pg.Key -eq 'Play') { continue }
             $sec.Wrap.Visibility = 'Visible'
             foreach ($r in $sec.Items) { if ($r.Border) { $r.Border.Visibility = 'Visible' } }
             Update-RowLines $sec
@@ -12966,6 +13137,7 @@ function Update-GlobalSearch($query) {
     foreach ($pg in $script:uiPages) {
         $pgHits = 0
         $pg.Head.Visibility = 'Collapsed'
+        if ($pg.Key -eq 'Play') { $pg.Panel.Visibility = 'Collapsed'; continue }
         foreach ($sec in $pg.Sections) {
             $secHits = 0
             foreach ($r in $sec.Items) {
@@ -13378,7 +13550,7 @@ function Show-Tier([switch]$FromEdit) {
         if ($script:barChip.Tag -and $script:barSnapshot) { Update-RebarDisplay }
     }
     if ($script:editTimer.IsEnabled) { $script:editTimer.Stop() }
-    if ($script:fixExtra -ne $s.Extra -or $script:fixGpu -ne $hw.Gpu -or
+    if ($script:fixExtra -ne $s.Extra -or $script:fixGpu -ne $script:updatedHardware.Gpu -or
         $script:fixProfile -ne $s.Profile -or $script:fixEngine -ne $s.Engine) { Update-FixRows }
     $uiCheckOnPlay.IsChecked = ($s.CheckUpdatesOnPlay -eq 'On')
     Sync-AutoHideHelp
@@ -13393,6 +13565,9 @@ function Show-Tier([switch]$FromEdit) {
     $smallCardBtn.Visibility = if ($small -and ($s.Console -ne 'Series S' -or $s.FrameGen -ne 'Off' -or
         $s.AmdNrFgMode -ne 'Off' -or $s.FrameRate -eq '30 game, 60 shown')) { 'Visible' } else { 'Collapsed' }
     $script:uiProfNote.Visibility = $(if ($low) { 'Visible' } else { 'Collapsed' })
+    foreach ($fsrKey in 'FsrVersion','NativeFsrExact') {
+        if ($boxes[$fsrKey]) { $boxes[$fsrKey].IsEnabled = $s.Upscaler -ne 'FSR 4.1.2 Lite (Experimental)' }
+    }
     if ($boxes['UpscaleQuality']) { $boxes['UpscaleQuality'].IsEnabled = $s.Upscaler -notin 'Off','Game' }
     $selectedEngine = Select-PlayEngine $hw $s
     Update-ShaderOptimizerView $selectedEngine
@@ -13406,16 +13581,40 @@ function Show-Tier([switch]$FromEdit) {
         Update-FlickerCard $preview
         $preview.Summary
     } catch { '' }
-    $prof = Get-SeriesProfile $hw $s
-    if ($hw.Gen -eq 'RDNA1') {
-        # The card, dock and F1 must follow the same resolved auto setting.
-        $rxDisabled = $s.Profile -eq 'Auto' -and $preview.Env.JAXE_GPU_PROFILE_SHOWN -eq 'Other'
-        if ($rxDisabled) { $prof = 'Other' }
-        Update-ProfileHardware -RxDisabled:$rxDisabled
+    $prof = if ($preview) { $preview.GpuProfile } else { Get-SeriesProfile $script:updatedHardware $s }
+    $legacyHw = $script:updatedHardware
+    $legacyVisible = $s.LegacyGpu -ne 'Auto' -or
+        $legacyHw.Gpu -match '\bGTX\s*(10[5-8]0|16[356]0)(?:Ti|M|SUPER)?\b|\bVega\s*(56|64)\b' -or
+        $legacyHw.Gen -in 'Polaris','RDNA1' -or
+        ($legacyHw.VramGB -gt 0 -and $legacyHw.VramGB -le 8 -and
+            ($legacyHw.Gen -in 'RDNA2','RDNA3' -or $legacyHw.Gpu -match '\bRTX\s*(2060|3050)(?:Ti|SUPER)?\b'))
+    $legacySection.Wrap.Visibility = if ($legacyVisible) { 'Visible' } else { 'Collapsed' }
+    if ($script:detectedSeries -eq 'Other') {
+        $resetHint.Text = TL 'ui.profileReset' 'Picking a card resets profile settings. GPU fixes follow your hardware.'
+        Res $resetHint 'Foreground' 'MutedBrush'
+    } elseif ($prof -eq 'Other') {
+        $resetHint.Text = TL 'ui.genericActive' 'Generic GPU profile active. Check System settings and advanced switches.'
+        Res $resetHint 'Foreground' 'WarnBrush'
+    } else {
+        $resetHint.Text = (TL 'ui.gpuIdentified' 'Detected {0}. Using {1}.') -f $hwT2.Text,$script:detectedSeries
+        Res $resetHint 'Foreground' 'GoodBrush'
     }
-    if ($prof -eq 'RX 400/500') { $prof = 'Other' }
+    foreach ($card in $script:uiProfCards) {
+        if ($card.Tag -ne 'Auto') { continue }
+        if ($preview.Nvidia4GB) {
+            $card.DescTb.Text = "$($preview.GpuProfile) / NVIDIA 4 GB"
+        } elseif ($card.DescTb.Text -like '*/ NVIDIA 4 GB') {
+            $card.DescTb.Text = (([string]$card.TextHolder.Text) -split "`n", 2)[1]
+        }
+    }
+    if ($prof -notin $SeriesProfiles -and $prof -notin 'RX 5000','Other') { $prof = 'Auto' }
     $prev = $script:uiSetting; $script:uiSetting = $true
-    try { foreach ($rb in $script:uiProfCards) { $on = ([string]$rb.Tag -eq [string]$prof); if ($rb.IsChecked -ne $on) { $rb.IsChecked = $on } } } finally { $script:uiSetting = $prev }
+    try {
+        foreach ($rb in $script:uiProfCards) {
+            $on = $rb.Visibility -eq 'Visible' -and $rb.Tag -eq $prof
+            if ($rb.IsChecked -ne $on) { $rb.IsChecked = $on }
+        }
+    } finally { $script:uiSetting = $prev }
     Set-StatusLine
 
     # Settings changed from their default: an accent dot by the name; counts on the sidebar tabs.
@@ -14077,6 +14276,9 @@ Update-SlotButtons
 try { Update-GameRunning } catch { }
 $script:gameTimer.Start()
 Clear-Desc
+# Play has no lazy settings navigation. Keep startup free of control creation
+# until WPF loads the card, including a late adapter change.
+$legacySection.Wrap.Add_Loaded({ Initialize-SettingsPage $pPl })
 Select-Page 0
 Show-Tier
 Sync-UiScale

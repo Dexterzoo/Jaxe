@@ -29,11 +29,21 @@ try {
     foreach ($lang in $LangShow.Keys) {
         Initialize-LauncherLanguage $lang
         $s.Language = $lang
+        if ($lang -ne 'English') {
+            Assert-Ui ($script:i18n[$lang]['opt.FSR 4.1.2 Lite (Experimental)']) "Missing Lite translation in $lang"
+        }
         foreach ($key in 'nr.native','nr.nativePreset','page.Neural.sub','help.AmdNrQuickNr') {
             Assert-Ui ($script:i18n[$lang][$key] -and (T $key) -eq $script:i18n[$lang][$key]) "Missing $key in $lang"
         }
     }
     $s.Language = 'English'
+    Select-Page $pGr.Index
+    $lite = [array]::IndexOf($choices.Upscaler, 'FSR 4.1.2 Lite (Experimental)')
+    Assert-Ui ($lite -ge 0) 'Missing Lite option'
+    $boxes.Upscaler.SelectedIndex = $lite
+    Assert-Ui ($s.Upscaler -eq $choices.Upscaler[$lite] -and !$boxes.FsrVersion.IsEnabled -and $boxes.UpscaleQuality.IsEnabled) 'Lite controls'
+    $boxes.Upscaler.SelectedIndex = [array]::IndexOf($choices.Upscaler, 'Off')
+    Assert-Ui ($boxes.FsrVersion.IsEnabled -and $s.Upscaler -eq 'Off') 'Leave Lite'
     $script:nrAutoPrompted = $false
     Select-Page $pNr.Index
     Assert-Ui ($boxes.AmdNrQuickNr.Items.Count -eq 3 -and $nrStatusCard.Visibility -eq 'Collapsed') 'Off only shows the backend'

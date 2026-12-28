@@ -132,7 +132,8 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
         return a.as_ref();
     }
     let override_mb = std::env::var("JAXE_TEX_BLOCK_MB").ok();
-    let (block, segregated) = select_block_size(override_mb.as_deref(), crate::heaps::compact_heaps());
+    let (block, segregated) = select_block_size(override_mb.as_deref(),
+        crate::heaps::compact_heaps() || crate::cardmem::radeon::tuning().small_textures);
     ALLOCATOR
         .get_or_init(|| {
             // SAFETY: plain queries and object creation; the allocator
