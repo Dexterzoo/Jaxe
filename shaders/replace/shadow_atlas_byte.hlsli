@@ -48,3 +48,19 @@ uint packed_byte(uint b)
         q = b == 1u ? 0u : b >= 247u ? 63u : q;
     return (k << 6u) | q;
 }
+
+// Each Wave32 tracer has one writer per tile. The other lanes contribute
+// zero. Reduce each tile independently so a skipped writer leaves a zero
+// (no atlas write), even when another tile in this wave has a valid slot.
+// Keep the wave operation outside the lane-dependent selection.
+uint shadow_atlas_slot(uint published, uint tile, uint tileCount)
+{
+    uint slot = 0u;
+    [unroll]
+    for (uint t = 0u; t < tileCount; ++t)
+    {
+        uint entry = WaveActiveBitOr(tile == t ? published : 0u);
+        slot = tile == t ? entry : slot;
+    }
+    return slot;
+}

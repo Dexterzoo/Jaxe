@@ -412,3 +412,26 @@ that uses `shadow_atlas_byte.hlsli`, including the two Radeon lighting variants.
 A missing or mismatched stamp prevents a mixed atlas from loading. Restore the
 complete folder or build `jaxe` again. RX 6000 package 3 keeps its original
 seven programs and packed atlas if the standard set fails validation.
+
+Half, FullAdaptive, Quarter and Eighth each fit in one Wave32. Each tile has
+one potential writer. `shadow_atlas_slot` reduces the published slot per tile
+across the active lanes. A missing writer contributes zero, so an adjacent
+tile cannot supply a slot by mistake. Full spans two waves and still needs
+its group synchronization. See [#886](https://github.com/JaxeMaster/Jaxe/issues/886)
+and the [Vodka investigation](https://git.gtahub.st/github/git.vodka.build--skuza--vodka/src/tag/v0.9.1/crates/larp-shader/tests/shadow_atlas.rs#L228-L274).
+
+Run the wiring check with `cargo test -p jaxe-shader --test shadow_atlas_slot`.
+To test the shared helpers on a Wave32 adapter, run these commands from the
+repository root in a Visual Studio developer PowerShell with DXC on PATH.
+
+```powershell
+New-Item -ItemType Directory -Force target | Out-Null
+dxc -nologo -HV 2021 -T cs_6_6 -E main -O3 -Qstrip_reflect tools/test_shadow_atlas.hlsl -Fo target/atlas.dxil
+dxc -nologo -HV 2021 -T cs_6_6 -E main -O3 -Qstrip_reflect tools/test_shadow_tile.hlsl -Fo target/tile.dxil
+cl /nologo /std:c++17 /EHsc /O2 /Fotarget/atlas.obj /Fetarget/atlas.exe tools/test_shadow_atlas.cpp d3d12.lib dxgi.lib
+Push-Location target
+try { .\atlas.exe } finally { Pop-Location }
+```
+
+Expect 384 single-wave results and eight Full results. This checks slot
+selection and tile statistics in isolation. Inspect moving shadows separately.
