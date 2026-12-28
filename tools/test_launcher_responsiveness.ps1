@@ -207,7 +207,7 @@ try {
     Assert-Ui ($border.Background.Opacity -eq 0) 'Reduced motion hover exit'
     $script:uiNoAnim = $motion
     $boxes.Taa.SelectedIndex = 1
-    $boxes.Upscaler.SelectedIndex = 2
+    $boxes.Upscaler.SelectedIndex = [array]::IndexOf($choices.Upscaler, 'FSR')
     Read-Form
     Save-Settings $s
     $reloaded = Load-Settings
@@ -218,11 +218,11 @@ try {
     $boxes.Taa.SelectedIndex = 4
     Read-Form
     Assert-Ui ($s.Upscaler -eq 'Off' -and (Get-Launch $hw $s).Game.taa -eq '0') 'TAA Off selected last wins'
-    $boxes.Upscaler.SelectedIndex = 3
+    $boxes.Upscaler.SelectedIndex = [array]::IndexOf($choices.Upscaler, 'XeSS')
     Read-Form
     Assert-Ui ($s.Taa -eq 'Default' -and (Get-Launch $hw $s).Env.JAXE_UPSCALER -eq 'xess') 'Manual XeSS replaces TAA Off'
     $boxes.Taa.SelectedIndex = 3
-    $boxes.Upscaler.SelectedIndex = 2
+    $boxes.Upscaler.SelectedIndex = [array]::IndexOf($choices.Upscaler, 'FSR')
     Read-Form
     Assert-Ui ($s.Taa -eq 'On (TAA 2)' -and (Get-Launch $hw $s).Game.taa -eq '2') 'Manual FSR preserves compatible TAA'
     $boxes.Taa.SelectedIndex = 0

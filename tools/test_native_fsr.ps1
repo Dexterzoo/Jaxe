@@ -11,7 +11,7 @@ foreach ($node in $ast.EndBlock.Statements) {
             'Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey','Set-StreamPolicy',
             'Set-LensEffects','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-ThemeHex','Remove-Star',
             'Get-UserSwitches','Load-Settings','Save-Settings','Get-RamNotice','Get-Hardware','Get-GpuGeneration',
-            'ConvertFrom-GpuProbe','Update-ProfileAdapter','Sync-FromGameNow','Initialize-ProfileHardware','Resolve-NativeFsrPath','Get-Sha256','Set-OptiScaler','Update-OptiFile','Test-OwnOptiFg') {
+            'ConvertFrom-GpuProbe','Update-ProfileAdapter','Sync-FromGameNow','Initialize-ProfileHardware','Resolve-NativeFsrPath','Get-Sha256','Set-OptiScaler','Update-OptiFile','Test-OwnOptiFg','Test-DittoSrProvider') {
             . ([scriptblock]::Create($node.Extent.Text.Replace('[System.Windows.Forms.Screen]::PrimaryScreen.Bounds', '$script:screen')))
         }
         if ($node.Name -eq 'Start-Game') {
@@ -21,7 +21,7 @@ foreach ($node in $ast.EndBlock.Statements) {
             }, $false)
         }
     }
-    if ($node.Extent.Text -match '^\$(Defaults|NativeFsrHashes|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles) = ') {
+    if ($node.Extent.Text -match '^\$(Defaults|NativeFsrHashes|DittoSrHash|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles) = ') {
         . ([scriptblock]::Create($node.Extent.Text.Replace('[System.Windows.Forms.Screen]::PrimaryScreen.Bounds', '$script:screen')))
     }
 }
@@ -76,11 +76,13 @@ try {
     Assert-Route $stock 'unknown DLL'
     $NativeFsrHashes['rx7000'] = Get-Sha256 $dll
     Assert-Route $fast 'Auto with matching RX 7000 runtime'
+    if ($l.Env.JAXE_UPSCALER_VARIANT -ne 'exact' -or $l.Env.JAXE_UPSCALER_MODULE -ne $dll) { throw 'Exact overlay identity missing' }
     $s.NativeFsrExact = 'Off'
     Save-Settings $s
     $s = Load-Settings
     $l = Get-Launch $hw $s -ForGame
     Assert-Route $stock 'saved opt-out survives restart'
+    if ($l.Env.JAXE_UPSCALER_VARIANT) { throw 'Exact label survived opt-out' }
     $s.NativeFsrExact = 'Auto'
     Save-Settings $s
     $s = Load-Settings
@@ -180,6 +182,71 @@ try {
     }
     $s.Upscaler = 'FSR'
     'FSR Lite selection, configuration, F10 and switch back passed'
+    $s.Upscaler = 'DittoSR (Experimental)'
+    $s.FsrVersion = '4.1 (FSR 4)'
+    $s.UpscaleQuality = 'Quality'
+    Save-Settings $s
+    $s = Load-Settings
+    $l = Get-Launch $hw $s -ForGame
+    if ($l.Opti.Mode -ne 'dittosr' -or $l.Env.JAXE_UPSCALER -ne 'fsr' -or $l.Game.fsr_version -ne '3.1' -or
+        $l.Game.frame_gen -ne 'off' -or $l.Game.upscaler_mode -ne 'quality') { throw 'DittoSR needs FSR inputs and the selected quality' }
+    Assert-Route $stock 'DittoSR bypasses Exact'
+    $folder = "$Bin\OptiScaler\custom\DittoSR\ffx"
+    $provider = "$folder\amd_fidelityfx_dx12.dll"
+    if (Set-OptiScaler $l.Opti) { throw 'Missing DittoSR accepted' }
+    [void][IO.Directory]::CreateDirectory($folder)
+    [IO.File]::WriteAllText($provider, 'inert provider')
+    if ($DittoSrHash -notmatch '^[a-f0-9]{64}$' -or (Set-OptiScaler $l.Opti) -or (Test-Path "$Bin\winmm.dll")) { throw 'DittoSR hash check failed' }
+    $DittoSrHash = Get-Sha256 $provider
+    [IO.File]::WriteAllText("$Root\optiscaler\OptiScaler.ini", "[Upscalers]`nDx12Upscaler=auto")
+    if (Set-OptiScaler $l.Opti) { throw 'Accepted incomplete OptiScaler inputs' }
+    Copy-Item -LiteralPath "$PSScriptRoot\..\release\optiscaler\OptiScaler.ini" -Destination "$Root\optiscaler" -Force
+    $sibling = "$folder\amd_fidelityfx_upscaler_dx12.dll"
+    [IO.File]::WriteAllText($sibling, 'would take priority')
+    if (Set-OptiScaler $l.Opti) { throw 'Accepted an ambiguous provider' }
+    [IO.File]::Delete($sibling)
+    [IO.File]::WriteAllText("$Bin\OptiScaler.ini", 'manual')
+    if ((Set-OptiScaler $l.Opti) -or [IO.File]::ReadAllText("$Bin\OptiScaler.ini") -ne 'manual') { throw 'Manual OptiScaler replaced' }
+    [IO.File]::Delete("$Bin\OptiScaler.ini")
+    [IO.File]::WriteAllText("$Bin\winmm.dll", 'manual')
+    if ((Set-OptiScaler $l.Opti) -or [IO.File]::ReadAllText("$Bin\winmm.dll") -ne 'manual') { throw 'DittoSR replaced a manual proxy' }
+    [IO.File]::Delete("$Bin\winmm.dll")
+    $script:OwnOpti = $false
+    if (!(Set-OptiScaler $l.Opti)) { throw 'DittoSR setup failed' }
+    $lines = Get-Content "$Bin\OptiScaler.ini"
+    foreach ($line in 'Dx12Upscaler=DittoSR','OptiDllPath=OptiScaler','UseFfxInputs=true','EnableFfxInputs=true','FGInput=nofg','FGOutput=nofg','LoadAsiPlugins=false','Fsr4Model=auto') {
+        if ($lines -cnotcontains $line) { throw "Missing $line for DittoSR" }
+    }
+    $generated = [IO.File]::ReadAllBytes("$Bin\OptiScaler.ini")
+    [IO.File]::WriteAllText("$Bin\OptiScaler.ini", 'edited')
+    if ((Set-OptiScaler $l.Opti) -or [IO.File]::ReadAllText("$Bin\OptiScaler.ini") -ne 'edited') { throw 'DittoSR replaced an edited configuration' }
+    [IO.File]::WriteAllBytes("$Bin\OptiScaler.ini", $generated)
+    $script:OwnOpti = $false
+    if (!(Set-OptiScaler $l.Opti)) { throw 'DittoSR repeat launch failed' }
+    [IO.File]::WriteAllText($provider, 'changed')
+    if ((Set-OptiScaler $l.Opti) -or (Test-Path "$Bin\OptiScaler.ini") -or (Test-Path "$Bin\winmm.dll")) { throw 'Stale provider survived fallback' }
+    $s.FrameGen = 'FSR 2x'
+    $l = Get-Launch $hw $s -ForGame
+    if ($l.Game.frame_gen -ne 'fsr 3.1 2x' -or $l.Opti.Mode -ne 'dittosr') { throw 'DittoSR displaced native FG' }
+    $s.FrameGen = 'XeSS 3x (OptiScaler)'
+    if ((Get-Launch $hw $s).Opti.Mode -ne 'xefg') { throw 'DittoSR displaced OptiScaler FG' }
+    $s.FrameGen = 'Off'
+    foreach ($key in 'Multiplayer','AmdNrEnabled','AmdNrQuickNr','_Bench') {
+        $s[$key] = if ($key -eq 'AmdNrQuickNr') { 'Native Mochi' } elseif ($key -eq '_Bench') { '1' } else { 'On' }
+        $l = Get-Launch $hw $s
+        if ($l.Opti -or $l.Summary -notmatch 'DittoSR skipped') { throw "DittoSR conflict with $key" }
+        if ($key -eq '_Bench') { $s.Remove($key) } else { $s[$key] = 'Off' }
+    }
+    foreach ($version in '3.1','default','4.1','off') {
+        $s.Upscaler = 'DittoSR (Experimental)'
+        $s.FsrVersion = '4.1 (FSR 4)'
+        [IO.File]::WriteAllLines("$Root\$TitleId\launcher-wrote.ini", [string[]]@('fsr_version=3.1',"pick_Upscaler=$($s.Upscaler)","pick_FsrVersion=$($s.FsrVersion)"))
+        [IO.File]::WriteAllText("$Root\$TitleId\settings.ini", "fsr_version=$version")
+        [void](Sync-FromGameNow)
+        if (($version -eq '3.1') -ne ((Get-Launch $hw $s).Opti.Mode -eq 'dittosr')) { throw "F10 $version did not sync DittoSR" }
+    }
+    'DittoSR routing, provider checks, fallback, conflicts and F10 passed'
+    $s.Upscaler = 'FSR'
     $s.FsrVersion = '4.1 (FSR 4)'
     $l = Get-Launch $hw $s -ForGame
     Assert-Route $fast 'explicit 4.1'

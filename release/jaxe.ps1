@@ -1771,9 +1771,10 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     }
     $up = & $pick $s.Upscaler 'FSR' 'FSR'
     $lite = $up -eq 'FSR 4.1.2 Lite (Experimental)'
+    $ditto = $up -eq 'DittoSR (Experimental)'
     # Keep the saved version for when the player switches back.
     $fsrVersion = if ($lite) { '4.1 (FSR 4)' } else { $s.FsrVersion }
-    if ($lite) { $up = 'FSR' }
+    if ($lite -or $ditto) { $up = 'FSR' }
     # 30 game, 60 shown: the game runs at its own 30 (its clock steps in 1/30 s, so above 30 everything runs fast),
     # FSR frame generation shows 60. Needs an upscaler of ours; frame generation set here unless one was picked.
     $fg30 = $rate -eq '30 game, 60 shown'
@@ -2293,7 +2294,8 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         if (!$e.Contains('JAXE_MESH_BARRIER')) { $e.JAXE_MESH_BARRIER = 'reported' }
         if (!$e.Contains('JAXE_CABLE_BARRIER')) { $e.JAXE_CABLE_BARRIER = 'full8' }
     }
-    Set-LearnedFsrScale $e $s $rxAdapter $res $uq $rate $oldEngine $Root
+    # A recommendation measured with stock FSR does not describe the custom provider.
+    if (!$ditto) { Set-LearnedFsrScale $e $s $rxAdapter $res $uq $rate $oldEngine $Root }
     if ($e.JAXE_IRRADIANCE_GUARD -eq '1') { $e.JAXE_ASYNC_COMPUTE = 0 }
     # Larger RDNA systems otherwise default to a recording mode that does
     # not submit the title's compute lists. Leave manual worker policy intact.
@@ -2377,7 +2379,18 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
             $sum += ", Native Mochi ($($s.AmdNrQuickPreset))"
         }
     }
-    if ($lite -and $e.JAXE_UPSCALER -eq 'fsr') {
+    if ($ditto) {
+        # Only the upscaler needs the 3.1 interface. Leave the native frame generator independent.
+        if ($s.Multiplayer -eq 'On' -or $s.Contains('_Bench') -or $e.JAXE_DRIVE_BENCH -eq '1') {
+            $sum += ', DittoSR skipped (offline Play only)'
+        } elseif ($opti -or $amdnr -or $e.JAXE_NATIVE_NR -or $e.JAXE_UPSCALER -ne 'fsr') {
+            $sum += ', DittoSR skipped (other backend)'
+        } else {
+            $game['fsr_version'] = '3.1'
+            $opti = [pscustomobject]@{ Mode = 'dittosr'; Upscaler = 'fsr' }
+            $sum += ', DittoSR requested (check Home)'
+        }
+    } elseif ($lite -and $e.JAXE_UPSCALER -eq 'fsr') {
         # Existing frame generation and neural setups take priority.
         if ($opti -or $amdnr -or $s.Contains('_Bench') -or $e.JAXE_NATIVE_NR) {
             $sum += ', Lite skipped (other backend or benchmark)'
@@ -2470,7 +2483,7 @@ function Get-GameFsrVersion($v) { if ($LinkedFsr.Contains("$v")) { $LinkedFsr["$
 # (XeSS 3x/4x, OptiScaler, ANR) are 'default', which F10 leaves as the launcher started it.
 function Set-FrameGenKey($l) {
     $xe = "$($l.Env.JAXE_XESS_FG)"
-    $l.Game['frame_gen'] = if (($l.Opti -and $l.Opti.Mode -ne 'lite') -or $l.AmdNr) { 'default' }
+    $l.Game['frame_gen'] = if (($l.Opti -and $l.Opti.Mode -notin 'lite','dittosr') -or $l.AmdNr) { 'default' }
         elseif ($xe -eq '2') { 'xess 2x' }
         elseif ($xe) { 'default' }
         elseif ($l.Env.JAXE_FRAME_GENERATOR -eq 'fsr' -and $l.Env.JAXE_FRAME_GENERATION -eq '2x') { 'fsr 3.1 2x' }
@@ -2555,7 +2568,7 @@ function Sync-FromGameNow {
             $picks = [ordered]@{}
             if ($f10 -eq 'off') { $picks['Upscaler'] = 'Game' }
             elseif ($f10 -eq 'default') {
-                if ($s.Upscaler -eq 'FSR 4.1.2 Lite (Experimental)') { $picks['Upscaler'] = 'FSR' }
+                if ($s.Upscaler -in 'FSR 4.1.2 Lite (Experimental)','DittoSR (Experimental)') { $picks['Upscaler'] = 'FSR' }
                 $picks['FsrVersion'] = 'Auto'
             }
             elseif ($LinkedFsr.Values -contains $f10) { $picks['Upscaler'] = 'FSR'; $picks['FsrVersion'] = @($LinkedFsr.Keys | Where-Object { $LinkedFsr[$_] -eq $f10 })[0] }
@@ -3783,6 +3796,34 @@ function Test-OwnOptiFg($ini) {
     if ("$($v['FGInput'])" -in '', 'auto', 'nofg') { return $false }
     "$($v['FGOutput'])" -ne 'nofg'
 }
+# Vancete/DittoSR v0.7.1, DittoSR.zip, build/amd_fidelityfx_dx12.dll. Installed separately.
+$DittoSrHash = '9D422A80EAC355E638AD35A0D8FD499B590D1BF05D6190ED8FFCFDFE415489A2'
+function Test-DittoSrProvider($template) {
+    try {
+        # A partial or older OptiScaler template must not silently select another upscaler.
+        $keys = @{}
+        $section = ''
+        foreach ($line in [IO.File]::ReadAllLines($template)) {
+            if ($line -match '^\[(\w+)\]') { $section = $Matches[1] }
+            elseif ($line -match '^(\w+)=') { $keys["$section.$($Matches[1])"] = $true }
+        }
+        foreach ($key in 'Upscalers.Dx12Upscaler','Libraries.OptiDllPath','Inputs.EnableFfxInputs','Inputs.UseFfxInputs',
+                'FrameGen.Enabled','FrameGen.FGInput','FrameGen.FGOutput','Plugins.LoadAsiPlugins') {
+            if (!$keys[$key]) { return $false }
+        }
+        $folder = $Bin
+        foreach ($part in 'OptiScaler','custom','DittoSR','ffx') {
+            $folder = Join-Path $folder $part
+            $dir = Get-Item -LiteralPath $folder -Force -ErrorAction Stop
+            if (!$dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+        }
+        # OptiScaler prefers the SDK 2 filename, then takes the first DLL in this folder.
+        $files = @(Get-ChildItem -LiteralPath $folder -Filter '*.dll' -Force -ErrorAction Stop)
+        if ($files.Count -ne 1 -or $files[0].Name -ne 'amd_fidelityfx_dx12.dll' -or $files[0].PSIsContainer -or
+            ($files[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+        return $DittoSrHash -and (Get-Sha256 $files[0].FullName) -eq $DittoSrHash
+    } catch { return $false }
+}
 function Set-OptiScaler($opti) {
     $src = Join-Path $Root 'optiscaler'
     $dll = Join-Path $Bin 'winmm.dll'
@@ -3797,7 +3838,24 @@ function Set-OptiScaler($opti) {
         }
         return $false
     }
-    if ($opti.Mode -eq 'lite') {
+    if ($opti.Mode -eq 'dittosr') {
+        # Do not replace a manual proxy or edited configuration. Only retire a known managed slot.
+        if (Test-Path -LiteralPath $mark) {
+            $stamp = [string](Get-Content -LiteralPath $mark -TotalCount 1)
+            if ($stamp -notmatch '^([a-f0-9]{64})(?:\|(winmm|dxgi|d3d12|winhttp|version)\.dll)?$' -or
+                (Get-Sha256 $ini) -ne $Matches[1]) {
+                $script:OwnOpti = $true
+                $script:OwnOptiFg = Test-OwnOptiFg $ini
+                return $false
+            }
+            if ($Matches[2] -and $Matches[2] -ne 'winmm') { [void](Set-OptiScaler $null) }
+        }
+        if ((Test-Path -LiteralPath $dll) -and !(Test-Path -LiteralPath $mark)) {
+            $script:OwnOpti = $true
+            return $false
+        }
+        if (!(Test-DittoSrProvider (Join-Path $src 'OptiScaler.ini'))) { $opti = $null }
+    } elseif ($opti.Mode -eq 'lite') {
         $template = Join-Path $src 'OptiScaler.ini'
         if ((Test-Path -LiteralPath $dll) -and !(Test-Path -LiteralPath $mark)) { return $false }
         # Older templates cannot request Lite. Fall through to managed cleanup.
@@ -3826,9 +3884,14 @@ function Set-OptiScaler($opti) {
         if ($opti.Fsr31) { $set['FSR'] = @{ UpscalerIndex = '1' } }
         # Use Home for OptiScaler. VISE defaults to Insert.
         $set['Menu'] = @{ ShortcutKey = '0x24' }
-        if ($opti.Mode -eq 'lite') {
-            # OptiScaler numbers the capability override and model separately.
-            $set['FSR'] = @{ UpscalerIndex = '0'; Fsr4GpuSupport = '4'; Fsr4Model = '3' }
+        if ($opti.Mode -in 'lite','dittosr') {
+            if ($opti.Mode -eq 'dittosr') {
+                $set['Upscalers']['Dx12Upscaler'] = 'DittoSR'
+                $set['Libraries']['OptiDllPath'] = 'OptiScaler'
+            } else {
+                # OptiScaler numbers the capability override and model separately.
+                $set['FSR'] = @{ UpscalerIndex = '0'; Fsr4GpuSupport = '4'; Fsr4Model = '3' }
+            }
             $set['Inputs'] = @{ EnableFfxInputs = 'true'; UseFfxInputs = 'true'; EnableDlssInputs = 'false'; EnableXeSSInputs = 'false' }
             $set['FrameGen'] = @{ Enabled = 'false'; FGInput = 'nofg'; FGOutput = 'nofg' }
             $set['Plugins'] = @{ LoadAsiPlugins = 'false' }
@@ -4781,6 +4844,18 @@ function Set-AmdNr($nr, $envMap) {
     if ($nr.Rtgi -and $nr.Rtgi -ne 'Off') { $nrParts += 'RTGI' }
     if ($nr.Gi -and $nr.Gi -ne 'Off') { $nrParts += 'GI' }
     if ($nr.Look -and $nr.Look -ne 'Off') { $nrParts += 'LOOK' }
+    if ($null -ne $envMap) {
+        if ($fastVal -ne 'off' -and $nr.Upscaler -eq 'fsr' -and !$nr.Fsr31 -and
+            $out -contains "Fsr4FastShaders = $fastVal") {
+            $envMap.JAXE_UPSCALER_VARIANT = "nr-$fastVal"
+            $envMap.JAXE_UPSCALER_MODULE = $proxyPath
+        }
+        if (($nr.FgMode -like 'XeFG *' -and $out -contains 'FGOutput = xefg') -or
+            ($nr.FgMode -eq 'FSR-FG 2x' -and $out -contains 'FGOutput = fsrfg')) {
+            $envMap.JAXE_FG_ROUTE = if ($nr.FgMode -like 'XeFG *') { 'xefg-nr' } else { 'fsr-nr' }
+            $envMap.JAXE_FG_MODULE = $proxyPath
+        }
+    }
     if ($null -ne $envMap -and $nrParts) {
         $envMap.JAXE_NR_SHOWN = $nrParts -join ' + '
         $envMap.JAXE_NR_PROXY = $proxyPath
@@ -5377,6 +5452,8 @@ function Resolve-NativeFsrPath($settings, $hardware, $launch) {
         $launch.Summary += ', FSR Exact files missing or mismatched (stock)'
         return $stock
     }
+    $launch.Env.JAXE_UPSCALER_VARIANT = 'exact'
+    $launch.Env.JAXE_UPSCALER_MODULE = "$folder\amd_fidelityfx_upscaler_dx12.dll"
     $launch.Summary += ", native FSR Exact requested ($family)"
     $folder
 }
@@ -5553,7 +5630,7 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
         if ($hw.Gen -ne 'RDNA4') { $l.Env.JAXE_FSR_FG_VERSION = '3.1' }
     }
     $script:OwnOpti = $false; $script:OwnOptiFg = $false
-    if ($l.Opti.Mode -ne 'lite') { [void](Repair-OwnOptiScaler) }
+    if ($l.Opti.Mode -notin 'lite','dittosr') { [void](Repair-OwnOptiScaler) }
     try {
         $requestedRuntime = $l.AmdNr.Runtime
         $optiReady = if ($l.AmdNr) { Set-AmdNr $l.AmdNr $l.Env } else { Set-OptiScaler $l.Opti }
@@ -5573,7 +5650,13 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
             $l.AmdNr = $null
         }
     } elseif (-not $optiReady) {
-        if ($l.Opti -and $script:OwnOpti -and $script:OwnOptiFg) {
+        if ($l.Opti.Mode -eq 'dittosr') {
+            $fallback = if ($script:OwnOpti) { 'manual OptiScaler' } else { 'using regular FSR 3.1' }
+            $l.Summary = $l.Summary.Replace('DittoSR requested (check Home)', "DittoSR unavailable ($fallback)")
+            if (!$NoGui) { Show-Toast (TL 'msg.dittoUnavailable' 'DittoSR unavailable. Check the 0.7.1 DLL and any manual OptiScaler setup.') 'E946' }
+            $l.Opti = $null
+        }
+        if ($script:OwnOpti -and $script:OwnOptiFg) {
             # The player's own OptiScaler does the frame generation: none of ours beside it.
             $l.Env.Remove('JAXE_XESS_FG'); $l.Env.Remove('JAXE_XESS_FG_UNCAPPED'); $l.Env.Remove('JAXE_FRAME_GENERATION'); $l.Env.Remove('JAXE_FRAME_GENERATOR')
             $l.Game['frame_generation'] = 'off'
@@ -5592,6 +5675,31 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
             }
         }
     }
+    # Describe the managed provider only after setup and all fallbacks. The panel
+    # checks the module and the live generator separately from the launch request.
+    if ($optiReady -and $l.Opti) {
+        switch ($l.Opti.Mode) {
+            'dittosr' {
+                $l.Env.JAXE_UPSCALER_VARIANT = 'dittosr'
+                $l.Env.JAXE_UPSCALER_MODULE = "$Bin\OptiScaler\custom\DittoSR\ffx\amd_fidelityfx_dx12.dll"
+            }
+            'lite' {
+                $l.Env.JAXE_UPSCALER_VARIANT = 'lite'
+                $l.Env.JAXE_UPSCALER_MODULE = "$Bin\winmm.dll"
+            }
+            'xefg' {
+                $l.Env.JAXE_FG_ROUTE = 'xefg-opti'
+                $l.Env.JAXE_FG_MODULE = "$Bin\winmm.dll"
+            }
+            'anr' {
+                $l.Env.JAXE_FG_ROUTE = 'anr'
+                $l.Env.JAXE_FG_MODULE = "$Bin\OptiScaler\custom\Apex Neural Rendering FG\dlssg\nvngx_dlssg.dll"
+            }
+        }
+    } elseif ($script:OwnOptiFg) {
+        $l.Env.JAXE_FG_ROUTE = 'manual'
+    }
+    if ($l.Env.JAXE_FG_LABEL -eq 'ANR' -and $l.Env.JAXE_FG_ROUTE -ne 'anr') { $l.Env.Remove('JAXE_FG_LABEL') }
     if ($l.Env.JAXE_NATIVE_NR) {
         $setup = 'Skip'
         try {
@@ -8150,6 +8258,7 @@ $help = @{
     CameraFov      = "Gameplay field of view. Select 1.0 to restore the original scale. Restart to enable live F10 changes. Default uses your ultrawide options when active. Tight scopes and separate cinematic cameras keep their own view."
     Resolution     = "Classic follows the monitor. Updated fits the display and memory budget, up to 1440p. Monitor allows up to 4K, capped at 1440p below 10 GB VRAM. Game uses the game's own output size. Auto keeps the last standard height limit on wide monitors."
     Upscaler       = "Profile uses FSR. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR or XeSS. Lite requests a smaller model via OptiScaler. Detail may suffer. Check Home after launch. Other proxy modes take priority."
+    DittoSR        = 'DittoSR needs the separate 0.7.1 DLL and offline play.'
     UpscaleQuality = "Internal render resolution scale before FSR or XeSS upscaling:`n- Native (1.0x): Full output resolution (anti-aliasing only $([char]0x2014) sharpest image, highest GPU cost)`n- Ultra Quality (0.77x / 1.3x scale): Near-native clarity with a modest FPS boost`n- Quality (0.67x / 1.5x scale): 2/3 per axis (1440p -> 960p, 4K -> 1440p) $([char]0x2014) best balance`n- Balanced (0.58x / 1.72x scale): Good middle ground for demanding scenes`n- Performance (0.50x / 2.0x scale): Half resolution per axis (1080p -> 540p, 4K -> 1080p)`n- Ultra Performance (0.33x / 3.0x scale): One-third per axis $([char]0x2014) maximum FPS, softest image`nWith FSR or XeSS, Profile chooses the scale based on your GPU and display."
     NativeFsrExact = "Auto uses a separately installed Cyboman Exact upscaler in bin\fsr-exact\rx6000 or rx7000 for FSR 4. AMD-NR and OptiScaler take priority. On also reports a missing pack in the launch summary. Off uses stock. Restart the game."
     FsrVersion     = "Auto requests FSR 4.1 for upscaling. The available version depends on the driver. FSR 2x frame generation uses 3.1 outside the RX 9000 series. Choosing 3.1 also requests that version on RX 9000."
@@ -10310,6 +10419,7 @@ function Update-ShaderOptimizerView($engine) {
         else { Get-HelpHint 'ShaderOptimizer' }
 }
 function Get-HelpHint([string]$key) {
+    if ($key -eq 'Upscaler' -and $s.Upscaler -eq 'DittoSR (Experimental)') { return $help.DittoSR }
     $h = [string]$help[$key]
     if (-not $h) { return '' }
     $ln = ($h -split "`n")[0].Trim()
@@ -10459,7 +10569,7 @@ function Invoke-RowChanged([string]$key) {
     $s[$key] = Get-Val $boxes[$key]
     # Keep manual choices consistent with Get-Launch. Only an explicit edit
     # resolves a conflict, so opening a saved profile leaves it untouched.
-    if ($s.Taa -in 'Native TAA (no upscaler)', 'Off' -and $s.Upscaler -in 'FSR', 'XeSS', 'FSR 4.1.2 Lite (Experimental)') {
+    if ($s.Taa -in 'Native TAA (no upscaler)', 'Off' -and $s.Upscaler -in 'FSR', 'XeSS', 'FSR 4.1.2 Lite (Experimental)', 'DittoSR (Experimental)') {
         if ($key -eq 'Upscaler') { $s.Taa = 'Default'; Set-Val 'Taa' }
         elseif ($key -eq 'Taa' -and $s.FrameGen -eq 'Off') { $s.Upscaler = 'Off'; Set-Val 'Upscaler' }
     }
@@ -11367,7 +11477,7 @@ Add-Choice $sec 'HDR paper white (nits)' 'HdrPaperWhite' @('100', '150', '200', 
 Add-Choice $sec 'Texture filtering' 'Anisotropy' @('Game', '4x', '8x', '16x', '16x (all textures)')
 Add-Choice $sec 'V-Sync' 'VSync' @('Off', 'On')
 $sec = New-UiSection $pGr 'Upscaling'
-Add-Choice $sec 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'FSR 4.1.2 Lite (Experimental)', 'XeSS', 'Off') -Combo
+Add-Choice $sec 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'FSR 4.1.2 Lite (Experimental)', 'DittoSR (Experimental)', 'XeSS', 'Off') -Combo
 Add-Choice $sec 'FSR version' 'FsrVersion' @('Auto', '4.1 (FSR 4)', '3.1 (FSR 3)')
 Add-Choice $sec 'Native FSR 4 Exact (RX 6000/7000)' 'NativeFsrExact' @('Auto', 'Off', 'On')
 Add-Choice $sec 'Upscale quality' 'UpscaleQuality' @('Profile', 'Native', 'Ultra Quality', 'Quality', 'Balanced', 'Performance', 'Ultra Performance')
@@ -13144,6 +13254,7 @@ function Update-GlobalSearch($query) {
                 if (!$r.SearchText) {
                     $r.SearchText = ("$($labels[$r.Key]) $($help[$r.Key]) $(T ('sec.' + $sec.Title))").ToLower()
                     if ($r.Key -eq 'LensEffects') { $r.SearchText += ' starburst streaks ghosts bloom flare glare precision exposure' }
+                    if ($r.Key -eq 'Upscaler') { $r.SearchText += ' dittosr' }
                     if ($r.Key -eq 'AmdNrQuickNr') { $r.SearchText += ' dlss 5 dlss5 mochi amd-nr' }
                 }
                 $hit = if ($pg.Key -eq 'Neural') { Test-NeuralRow $r.Key }
@@ -13263,6 +13374,9 @@ function Set-Desc($key) {
     $sep = New-Object Windows.Controls.Border; $sep.Height = 1; $sep.Margin = '0,20,0,18'; Res $sep 'Background' 'LineBrush'
     [void]$b.Children.Add($sep)
     $txt = [string]$help[$key]
+    if ($key -eq 'Upscaler' -and $s.Upscaler -eq 'DittoSR (Experimental)') {
+        $txt = "$($help.DittoSR)`nbin\OptiScaler\custom\DittoSR\ffx\amd_fidelityfx_dx12.dll`n$txt"
+    }
     foreach ($para in ($txt -split "`n")) {
         if (-not $para.Trim()) { continue }
         $p = New-Tb $para.Trim() 13.5 'MutedBrush' -Wrap; $p.LineHeight = 21; $p.Margin = '0,0,0,10'
@@ -13566,9 +13680,10 @@ function Show-Tier([switch]$FromEdit) {
         $s.AmdNrFgMode -ne 'Off' -or $s.FrameRate -eq '30 game, 60 shown')) { 'Visible' } else { 'Collapsed' }
     $script:uiProfNote.Visibility = $(if ($low) { 'Visible' } else { 'Collapsed' })
     foreach ($fsrKey in 'FsrVersion','NativeFsrExact') {
-        if ($boxes[$fsrKey]) { $boxes[$fsrKey].IsEnabled = $s.Upscaler -ne 'FSR 4.1.2 Lite (Experimental)' }
+        if ($boxes[$fsrKey]) { $boxes[$fsrKey].IsEnabled = $s.Upscaler -notin 'FSR 4.1.2 Lite (Experimental)','DittoSR (Experimental)' }
     }
     if ($boxes['UpscaleQuality']) { $boxes['UpscaleQuality'].IsEnabled = $s.Upscaler -notin 'Off','Game' }
+    if ($boxes['Upscaler']) { $script:uiRows.Upscaler.Hint.Text = Get-HelpHint 'Upscaler' }
     $selectedEngine = Select-PlayEngine $hw $s
     Update-ShaderOptimizerView $selectedEngine
     if ($boxes['D_global_illumination_quality']) { Set-Val 'D_global_illumination_quality' }
