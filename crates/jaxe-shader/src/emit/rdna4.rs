@@ -12,10 +12,16 @@ pub const PREBUILD: u32 = 64;
 pub const PLACE: u32 = 128;
 pub const DXC: u32 = 256;
 const ALL: u32 = TILES | DISPATCH | PROBE | LIMIT | MESH | MIPS | PREBUILD | PLACE | DXC;
+// Internal adapter marker. A zero trial mask can also mean an explicit opt-out.
+const NATIVE: u32 = 1 << 31;
 static ACTIVE: AtomicU32 = AtomicU32::new(0);
 
+fn native(vendor: u32, device: u32, wine: bool) -> bool {
+    !wine && vendor == 0x1002 && matches!(device, 0x7550 | 0x7590)
+}
+
 fn select(vendor: u32, device: u32, wine: bool, value: &str) -> u32 {
-    if wine || vendor != 0x1002 || !matches!(device, 0x7550 | 0x7590) {
+    if !native(vendor, device, wine) {
         return 0;
     }
     // The launcher leaves the override unset for the normal profile.
@@ -44,8 +50,16 @@ fn select(vendor: u32, device: u32, wine: bool, value: &str) -> u32 {
 pub fn configure(vendor: u32, device: u32, wine: bool) -> u32 {
     let value = std::env::var("JAXE_RDNA4").unwrap_or_default();
     let flags = select(vendor, device, wine, &value.to_ascii_lowercase());
-    ACTIVE.store(flags, Ordering::Release);
+    let adapter = if native(vendor, device, wine) { NATIVE } else { 0 };
+    ACTIVE.store(adapter | flags, Ordering::Release);
     flags
+}
+
+/// Other adapters keep the shared allocator's normal demand-zero policy.
+#[inline]
+pub fn allow_mip_demand_zero() -> bool {
+    let state = ACTIVE.load(Ordering::Acquire);
+    state & NATIVE == 0 || state & MIPS != 0
 }
 
 #[inline]

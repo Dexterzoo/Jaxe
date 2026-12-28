@@ -646,6 +646,14 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
         blake3::hash(pts.as_bytes())
     };
     log.say(&format!("viewport check required route_blake3={route_hash}"));
+    #[cfg(feature = "diagnostics")]
+    if jaxe_gpu::mip_trace::requested() {
+        if plan.dir.is_none() {
+            return Err("STOP: mip trace requires a drive folder".into());
+        }
+        jaxe_gpu::mip_trace::arm()
+            .map_err(|e| format!("STOP: mip tracer allocation failed {e}"))?;
+    }
     let (shared, reporter) =
         match fly_start(&route, fly_plan, start, plan.dir.clone(), log.dir.clone()) {
             Ok(started) => {
@@ -710,6 +718,12 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
         fly_stop(&shared);
     }
     let report = reporter.join();
+    #[cfg(feature = "diagnostics")]
+    let trace_result = plan
+        .dir
+        .as_deref()
+        .map(jaxe_gpu::mip_trace::finish)
+        .transpose();
     if let Some(guard) = police {
         log.say(&format!(
             "drive police cleanup ended {}",
@@ -720,6 +734,8 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
         guard.release()?;
     }
     report.map_err(|_| "STOP: drive reporter failed")?;
+    #[cfg(feature = "diagnostics")]
+    trace_result.map_err(|e| format!("STOP: mip trace write failed {e}"))?;
     log.say(&format!(
         "fly ended: {}",
         shared.report(None).lines().next().unwrap_or("")
@@ -1814,6 +1830,10 @@ fn fly_start(
         }
         let now = Instant::now();
         let ticks = s.frames.fetch_add(1, Ordering::Relaxed) + 1;
+        #[cfg(feature = "diagnostics")]
+        if ticks == 1 {
+            jaxe_gpu::mip_trace::start(now);
+        }
         let start = *first.get_or_insert(now);
         let elapsed = last.map_or(Duration::ZERO, |l| now.duration_since(l));
         if let Some(l) = last {

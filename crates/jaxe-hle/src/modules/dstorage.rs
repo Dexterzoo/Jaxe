@@ -2167,13 +2167,30 @@ fn into_destination(
     let _zone = jaxe_tracy::zone!("dstorage: into the destination");
     match into {
         Some(Destination::Title) => {}
-        Some(Destination::Buffer(_)) => {
-            // SAFETY: the buffer holds the request's `destination_size`
-            // bytes, at least `len`, and the request's hold keeps them until
-            // it has run.
+        Some(Destination::Buffer(hold)) => {
+            #[cfg(feature = "diagnostics")]
+            let _timing = jaxe_gpu::mip_trace::span(
+                jaxe_gpu::mip_trace::Kind::Storage,
+                u64::from(request.destination_size),
+            );
+            // landed() credits the whole held range, even for short sources,
+            // cache hits and decodes. Fresh allocations already have zero tails.
+            let size = request.destination_size as usize;
+            if len > size {
+                return Err(E_INVALIDARG);
+            }
+            // SAFETY: enqueue registered this entire range and the hold keeps
+            // it live. Concurrent requests own disjoint destinations.
             let out =
-                unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
-            return fill(out).map(drop);
+                unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), size) };
+            let written = fill(&mut out[..len])?;
+            if written > len {
+                return Err(E_INVALIDARG);
+            }
+            if hold.reused() {
+                out[written..].fill(0);
+            }
+            return Ok(());
         }
         // (None: a page destination, which `execute` fails before.)
         Some(Destination::Refused) | None => return Err(E_INVALIDARG),
@@ -2321,6 +2338,171 @@ mod queue_tests {
             read_exact_with(&mut bytes, 0, |_, _| Ok(0), || panic!()),
             Err(END_OF_FILE)
         );
+    }
+
+    #[test]
+    fn a_reused_mip_zeros_short_storage_destinations_and_keeps_adjacent_parts() {
+        use jaxe_gpu::mips;
+        const SIZE: usize = 256 << 10;
+        if std::env::var_os("JAXE_TEST_SHORT_MIP").is_none() {
+            for (pool, demand) in [
+                ("default", "default"),
+                ("0", "0"),
+                ("0", "1"),
+                ("1", "0"),
+                ("1", "1"),
+                ("off", "off"),
+            ] {
+                let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+                cmd.args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env("JAXE_TEST_SHORT_MIP", "1");
+                if pool == "default" {
+                    cmd.env_remove("JAXE_MIP_READ_POOL")
+                        .env_remove("JAXE_MIP_DEMAND_ZERO");
+                } else {
+                    cmd.env("JAXE_MIP_READ_POOL", pool)
+                        .env("JAXE_MIP_DEMAND_ZERO", demand);
+                }
+                let child = cmd.output().unwrap();
+                let output = String::from_utf8_lossy(&child.stdout);
+                assert!(
+                    child.status.success() && output.contains("1 passed"),
+                    "pool={pool} demand={demand} {output} {}",
+                    String::from_utf8_lossy(&child.stderr)
+                );
+            }
+            return;
+        }
+        let open = |size| {
+            let handle = mips::hand_out(&mips::Range {
+                kind: mips::Kind::Whole,
+                texinfo: 0,
+                class: 0,
+                desc: [0; 14],
+                first: 0,
+                size,
+                cpu_read: true,
+                shifted: false,
+                content: None,
+            });
+            let at = mips::read_into(handle, 0, size);
+            mips::issued(handle);
+            (handle, at)
+        };
+        let (old, ptr) = open(SIZE as u64);
+        let previous = mips::destination(ptr as usize, SIZE);
+        let delayed = mips::destination(ptr as usize, SIZE);
+        // SAFETY: this test is the sole writer until landing the request.
+        unsafe { ptr.write_bytes(0xa5, SIZE) };
+        mips::landed(previous, true);
+        mips::release(old);
+        // Even after the map retires the read, an outstanding request can
+        // keep its storage alive. A second allocation must be disjoint.
+        let (other, second) = open(SIZE as u64);
+        assert_ne!(ptr, second);
+        let cancelled = mips::destination(second as usize, SIZE);
+        std::thread::spawn(move || drop(delayed)).join().unwrap();
+        let (handle, at) = open((SIZE - 16) as u64);
+        mips::landed(cancelled, false);
+        assert!(!mips::reads_pending(other));
+        mips::release(other);
+        let part = (SIZE - 16) / 2;
+        let a = mips::destination(at as usize, part);
+        let b = mips::destination(at as usize + part, part);
+        let Destination::Buffer(hold) = &a else {
+            panic!("missing transient buffer")
+        };
+        let pooled = !matches!(
+            std::env::var("JAXE_MIP_READ_POOL").as_deref(),
+            Ok("0" | "off")
+        );
+        assert_eq!(hold.reused(), pooled);
+        if pooled {
+            assert_eq!(at, ptr);
+        }
+        let src = [7u8; 17];
+        let mut r = Request {
+            options: MEMORY_SOURCE,
+            destination: at.cast(),
+            _page_offset: 0,
+            destination_size: part as u32,
+            source: src.as_ptr().cast(),
+            offset: 0,
+            source_size: src.len() as u32,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        assert!(execute(&r, Some(&a)).is_ok());
+        r.destination = at.wrapping_add(part).cast();
+        // A stored or decoded result can also be shorter than its output slice.
+        into_destination(&r, Some(&b), part, |out| {
+            out[..3].fill(42);
+            Ok(3)
+        })
+        .unwrap();
+        // SAFETY: both synchronous writes ended, both holds are live.
+        let bytes = unsafe { std::slice::from_raw_parts(at, 2 * part) };
+        assert_eq!(&bytes[..17], &src);
+        assert!(bytes[17..part].iter().all(|&b| b == 0));
+        assert_eq!(&bytes[part..part + 3], &[42; 3]);
+        assert!(bytes[part + 3..].iter().all(|&b| b == 0));
+        mips::landed(b, true);
+        assert!(mips::reads_pending(handle));
+        mips::landed(a, true);
+        assert!(!mips::reads_pending(handle));
+        mips::release(handle);
+    }
+
+    #[test]
+    fn a_failed_mip_fill_returns_the_error_and_retires_the_read() {
+        use jaxe_gpu::mips;
+        let handle = mips::hand_out(&mips::Range {
+            kind: mips::Kind::Whole,
+            texinfo: 0,
+            class: 0,
+            desc: [0; 14],
+            first: 0,
+            size: 32,
+            cpu_read: true,
+            shifted: false,
+            content: None,
+        });
+        let at = mips::read_into(handle, 0, 32);
+        mips::issued(handle);
+        let hold = mips::destination(at as usize, 32);
+        let r = Request {
+            options: MEMORY_SOURCE,
+            destination: at.cast(),
+            _page_offset: 0,
+            destination_size: 32,
+            source: std::ptr::null(),
+            offset: 0,
+            source_size: 0,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        let result = into_destination(&r, Some(&hold), 32, |out| {
+            out[..5].fill(42);
+            Err(E_INVALIDARG)
+        });
+        assert_eq!(result, Err(E_INVALIDARG));
+        assert_eq!(
+            into_destination(&r, Some(&hold), 32, |_| Ok(33)),
+            Err(E_INVALIDARG)
+        );
+        mips::landed(hold, result.is_ok());
+        assert!(!mips::reads_pending(handle));
+        assert!(matches!(
+            mips::destination(at as usize, 32),
+            Destination::Title
+        ));
+        mips::release(handle);
     }
 
     #[test]

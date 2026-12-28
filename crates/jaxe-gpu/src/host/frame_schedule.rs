@@ -136,9 +136,14 @@ impl Schedule {
                     .spawn(move || {
                         while let Ok(job) = rx.recv() {
                             let at = Instant::now();
+                            #[cfg(feature = "diagnostics")]
+                            let timing = crate::mip_trace::span(crate::mip_trace::Kind::Present, 0);
                             // SAFETY: caller waits for this result before it next touches the chain.
                             let hr = unsafe { job.chain.Present(0, job.flags) };
-                            let _ = job.done.send((hr, at, Instant::now()));
+                            let finished = Instant::now();
+                            #[cfg(feature = "diagnostics")]
+                            drop(timing);
+                            let _ = job.done.send((hr, at, finished));
                         }
                     })
                     .ok()?;

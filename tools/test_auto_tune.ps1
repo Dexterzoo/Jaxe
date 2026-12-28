@@ -636,6 +636,62 @@ try {
     $launch = Get-Launch $hw $s
     if ($launch.Env.JAXE_UPSCALER -ne 'fsr' -or $launch.Game.fsr_version -ne '3.1' -or $launch.Game.taa -ne 'default') { throw 'F10 FSR did not restore upscaling' }
     'PASS launcher and F10 upscaler changes respect the latest edit'
+    # Use the real Play and proxy paths with inert files. Start-Process still captures the child settings.
+    & {
+        foreach ($fn in $ast.EndBlock.Statements) {
+            if ($fn -is [Management.Automation.Language.FunctionDefinitionAst] -and
+                $fn.Name -in 'Set-OptiScaler','Test-DittoSrProvider','Update-OptiFile','Test-OwnOptiFg') {
+                . ([scriptblock]::Create($fn.Extent.Text))
+            }
+        }
+        $NoGui = $true
+        function Update-PlayPackages {}
+        function Get-Xess { $true }
+        function Get-Anr { $true }
+        $s.Upscaler = 'DittoSR (Experimental)'
+        $s.FsrVersion = '4.1 (FSR 4)'
+        $s.UpscaleQuality = 'Balanced'
+        [void][IO.Directory]::CreateDirectory("$Root\optiscaler")
+        Copy-Item -LiteralPath "$PSScriptRoot\..\release\optiscaler\OptiScaler.ini" -Destination "$Root\optiscaler"
+        [IO.File]::WriteAllText("$Root\optiscaler\OptiScaler.dll", 'inert proxy')
+        [void](Start-Game $s $hw)
+        if (!($runs[-1] -match 'DittoSR unavailable') -or 'game: frame_gen = off' -notin $runs[-1] -or
+            'game: fsr_version = 3.1' -notin $runs[-1] -or (Test-Path -LiteralPath "$Bin\winmm.dll")) { throw 'Missing DittoSR did not fall back to FSR alone' }
+        if ($env:JAXE_UPSCALER_VARIANT) { throw 'Missing DLL kept a provider label' }
+        $folder = "$Bin\OptiScaler\custom\DittoSR\ffx"
+        [void][IO.Directory]::CreateDirectory($folder)
+        $provider = "$folder\amd_fidelityfx_dx12.dll"
+        [IO.File]::WriteAllText($provider, 'inert provider')
+        $DittoSrHash = Get-Sha256 $provider
+        [void](Start-Game $s $hw)
+        if ('JAXE_UPSCALER=fsr' -notin $runs[-1] -or 'game: upscaler_mode = balanced' -notin $runs[-1] -or
+            'Dx12Upscaler=DittoSR' -cnotin [IO.File]::ReadAllLines("$Bin\OptiScaler.ini") -or
+            [IO.File]::ReadAllText("$Bin\winmm.dll") -ne 'inert proxy') { throw 'Play did not configure DittoSR' }
+        if ($env:JAXE_UPSCALER_VARIANT -ne 'dittosr' -or $env:JAXE_UPSCALER_MODULE -ne $provider) { throw 'Play lost the DittoSR overlay identity' }
+        $s.Upscaler = 'FSR 4.1.2 Lite (Experimental)'
+        [void](Start-Game $s $hw)
+        if ($env:JAXE_UPSCALER_VARIANT -ne 'lite' -or $env:JAXE_UPSCALER_MODULE -ne "$Bin\winmm.dll") { throw 'Play lost Lite' }
+        $s.Upscaler = 'FSR'
+        [void](Start-Game $s $hw)
+        if ($env:JAXE_UPSCALER_VARIANT -or $env:JAXE_UPSCALER_MODULE) { throw 'Stale upscaler on return to stock' }
+        if ('game: fsr_version = 4.1' -notin $runs[-1] -or (Test-Path -LiteralPath "$Bin\winmm.dll") -or
+            (Test-Path -LiteralPath "$Bin\OptiScaler.ini") -or !(Test-Path -LiteralPath $provider)) { throw 'Play did not restore saved FSR' }
+        foreach ($fg in 'XeSS 3x (OptiScaler)','ANR 2x (OptiScaler)','XeSS 2x','FSR 2x','Off') {
+            $s.FrameGen = $fg
+            [void](Start-Game $s $hw)
+            if ($fg -like 'ANR*') {
+                if ($env:JAXE_FG_ROUTE -ne 'anr' -or $env:JAXE_FG_MODULE -notlike '*\dlssg\nvngx_dlssg.dll') { throw 'ANR provider lost' }
+            } elseif ($fg -like '*OptiScaler*') {
+                if ($env:JAXE_FG_ROUTE -ne 'xefg-opti' -or $env:JAXE_FG_MODULE -ne "$Bin\winmm.dll") { throw 'XeFG proxy lost' }
+            } elseif ($env:JAXE_FG_ROUTE -or $env:JAXE_FG_MODULE -or $env:JAXE_FG_LABEL) { throw "Stale FG label for $fg" }
+        }
+        function Get-Anr { $false }
+        $s.FrameGen = 'ANR 2x (OptiScaler)'
+        [void](Start-Game $s $hw)
+        if ($env:JAXE_FRAME_GENERATOR -ne 'fsr' -or $env:JAXE_FG_ROUTE -or $env:JAXE_FG_LABEL) { throw 'ANR label survived fallback to FSR' }
+        $s.FrameGen = 'Off'
+        'PASS Play fallback, DittoSR, Lite, stock FSR and independent frame generation routes'
+    }
     # Put a close request on the UI thread after Tune starts its child.
     & {
         $control = [Windows.Forms.Control]::new()

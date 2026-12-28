@@ -70,6 +70,8 @@ extern "system" fn fence_wait_detour(
     desc: *const FenceDesc,
     mode: u32,
 ) {
+    #[cfg(feature = "diagnostics")]
+    let _timing = jaxe_gpu::mip_trace::span(jaxe_gpu::mip_trace::Kind::Fence, 0);
     let fallback = || {
         FALLBACKS.fetch_add(1, Ordering::Relaxed);
         type Original = extern "system" fn(*const c_void, u64, *const FenceDesc, u32);
