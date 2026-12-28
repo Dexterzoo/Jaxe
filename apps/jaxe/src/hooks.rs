@@ -1393,6 +1393,154 @@ extern "system" fn readback_dest(item: *mut u8) -> u64 {
     }
 }
 
+/// How often the title was sent on past its stop ([`stream_stop`]).
+static STREAM_STOPS: AtomicU64 = AtomicU64::new(0);
+
+/// The title's update thread, at its own stop over streaming that stands still.
+extern "system" fn stream_stop_passed() {
+    let count = STREAM_STOPS.fetch_add(1, Ordering::Relaxed) + 1;
+    if count.is_power_of_two() {
+        tracing::warn!(
+            count,
+            "streamed memory: the title waits for streaming that stands still; its own stop is passed and it goes on waiting"
+        );
+    }
+}
+
+/// Has the title go on waiting where it would stop itself over streaming
+/// that stands still (`jaxe_game::hooks::StreamPager::stop`). The stop is an
+/// `int3` for the console's debugger: with one attached the title goes on
+/// behind it, where its function returns and looks again the next frame.
+/// Without one it ends the game, also after a single long frame in which
+/// nothing could come in. Call before the title runs.
+///
+/// The stop's place and what lies behind it: larp #1399 (2c2f3ef3,
+/// gamingwithhomie, GPL-3.0-or-later).
+fn stream_stop(base: usize, stop: usize) -> bool {
+    // cmp al, 1; ja say; test bl, 1; je out
+    let mut stub = vec![0x3C, 0x01, 0x77, 0x05, 0xF6, 0xC3, 0x01, 0x74, 0x14];
+    // say: sub rsp, 28h; mov rax, stream_stop_passed
+    stub.extend([0x48, 0x83, 0xEC, 0x28, 0x48, 0xB8]);
+    stub.extend((stream_stop_passed as *const () as usize).to_le_bytes());
+    // call rax; add rsp, 28h; out: ret
+    stub.extend([0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x28, 0xC3]);
+    // Behind the stub's call, the jump the title has behind its int3.
+    let tail = [0xEB, 0x99];
+    // SAFETY: the table is for this exact image; the code is compared first,
+    // nothing behind it needs a register the stub changes, and no title code
+    // runs yet.
+    match unsafe {
+        jaxe_loader::call_stub_with_tail(base + stop, &jaxe_game::hooks::STREAM_STOP, &stub, &tail)
+    } {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(
+                "hook: the title keeps its own stop over streaming that stands still: {e}"
+            );
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod stream_stop_tests {
+    use super::{STREAM_STOPS, stream_stop};
+    use jaxe_game::hooks::STREAM_STOP;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use windows_sys::Win32::Foundation::EXCEPTION_BREAKPOINT;
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        AddVectoredExceptionHandler, EXCEPTION_POINTERS, RemoveVectoredExceptionHandler,
+    };
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree,
+    };
+
+    /// The `int3` of the stand-in image, and how often it was run.
+    static STOP: AtomicUsize = AtomicUsize::new(0);
+    static BREAKS: AtomicUsize = AtomicUsize::new(0);
+
+    /// The console's debugger: goes on behind the title's `int3`.
+    unsafe extern "system" fn debugger(info: *mut EXCEPTION_POINTERS) -> i32 {
+        // SAFETY: the exception being dispatched on this thread.
+        let (record, context) = unsafe { (&*(*info).ExceptionRecord, &mut *(*info).ContextRecord) };
+        if record.ExceptionCode != EXCEPTION_BREAKPOINT
+            || record.ExceptionAddress as usize != STOP.load(Ordering::Relaxed)
+        {
+            return 0;
+        }
+        BREAKS.fetch_add(1, Ordering::Relaxed);
+        context.Rip = record.ExceptionAddress as u64 + 1;
+        -1
+    }
+
+    /// The title's check run at its offset with each value of the pause it
+    /// tests: before the hook its stop is an exception, after it none is
+    /// raised, the function returns and each pass is counted.
+    #[test]
+    fn the_title_goes_on_waiting_where_it_would_stop_itself() {
+        let hash = jaxe_game::KNOWN_BUILDS[0].blake3;
+        let stop = jaxe_game::hooks::hooks(hash)
+            .and_then(|h| h.stream_pager)
+            .unwrap()
+            .stop;
+        // Where the title's jumps out of the check go: add rsp, 20h; pop rbx; ret
+        let out = 0x227_9D41;
+        // push rbx; sub rsp, 20h; mov eax, ecx; mov ebx, edx
+        let mut check = vec![0x53, 0x48, 0x83, 0xEC, 0x20, 0x89, 0xC8, 0x89, 0xD3];
+        let entry = stop - check.len();
+        check.extend(STREAM_STOP);
+        // SAFETY: memory and code of the test's own.
+        unsafe {
+            let page = VirtualAlloc(
+                std::ptr::null(),
+                0x1000,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_EXECUTE_READWRITE,
+            );
+            assert!(!page.is_null());
+            let base = (page as usize).wrapping_sub(0x227_9000);
+            let place = |at: usize, code: &[u8]| {
+                std::ptr::copy_nonoverlapping(
+                    code.as_ptr(),
+                    base.wrapping_add(at) as *mut u8,
+                    code.len(),
+                )
+            };
+            place(out, &[0x48, 0x83, 0xC4, 0x20, 0x5B, 0xC3]);
+            place(entry, &check);
+            STOP.store(base.wrapping_add(stop) + 9, Ordering::Relaxed);
+            let handler = AddVectoredExceptionHandler(1, Some(debugger));
+            assert!(!handler.is_null());
+            let look: extern "system" fn(u32, u32) = std::mem::transmute(base.wrapping_add(entry));
+            // The pause byte in al, bit 0 of the other flag in bl.
+            let run = || {
+                [(0, 0), (1, 0), (0, 1), (2, 0), (3, 1)].map(|(al, bl)| {
+                    let before = (
+                        BREAKS.load(Ordering::Relaxed),
+                        STREAM_STOPS.load(Ordering::Relaxed),
+                    );
+                    look(al, bl);
+                    (
+                        BREAKS.load(Ordering::Relaxed) - before.0,
+                        STREAM_STOPS.load(Ordering::Relaxed) - before.1,
+                    )
+                })
+            };
+            let title = run();
+            // Other code at the place is left alone.
+            place(stop + 1, &[0x02]);
+            assert!(!stream_stop(base, stop));
+            place(stop + 1, &[0x01]);
+            assert!(stream_stop(base, stop));
+            let ours = run();
+            RemoveVectoredExceptionHandler(handler);
+            VirtualFree(page, 0, MEM_RELEASE);
+            assert_eq!(title, [(0, 0), (0, 0), (1, 0), (1, 0), (1, 0)]);
+            assert_eq!(ours, [(0, 0), (0, 0), (0, 1), (0, 1), (0, 1)]);
+        }
+    }
+}
+
 /// Replaces the streaming pager's entry points in the image at `base` with
 /// the layer's allocator (`jaxe_gpu::pager`). All or none: every entry
 /// is compared before the first is written. The layer serves streamed
@@ -1480,6 +1628,7 @@ pub fn stream_pager(blake3_hex: &str, base: usize, budget: Option<u64>) -> Resul
             ),
         }
     }
+    stream_stop(base, p.stop);
     Ok(())
 }
 
