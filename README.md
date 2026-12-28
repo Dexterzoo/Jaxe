@@ -298,8 +298,9 @@ Close the game and compiler. **Tools → Repair Pipelines** checks the lengths a
 - **Tools → Open VISE Scripts Folder** opens `bin\scripts\` for Luau scripts. **Get Custom Radio** adds a station for your own music and requires VISE.
 - **Mods → Mods (mods folder)** loads `.dll` and `.asi` files from `mods\` at startup. Only install mods you trust.
 - **Tools → Mod Order** lists DLLs and ASIs loaded directly by Jaxe. Check the ones to enable, move them with the arrows and enter prerequisite filenames separated by commas. The launcher writes `mods/order.ini`. For example, `map.asi=on,base.dll` requires `base.dll` to load first. Missing, disabled, failed and circular dependencies block their dependents. ViceHook still manages its own plugins.
-- **Community mods** on the **Mods** page are off by default, except [Prone Firing](https://github.com/StuartVoid/prone-firing) (<kbd>F3</kbd>). It comes preinstalled and works without VISE. The others have an **Install** button. Turn one on and Jaxe downloads it from its author's GitHub release and checks the file. Each has its own **Update** button. **Update community mods by themselves** checks at Play. All of them stay out while **Multiplayer** is on.
-- If Windows reports a security block while fetching a community mod, Jaxe pauses automatic downloads for that mod. Check the affected file in your antivirus history and leave protection on. Once the alert has been resolved, a successful manual **Install** or **Update** clears the pause.
+- **Prone Firing** (<kbd>F3</kbd>) is the only community catalog mod enabled by default. It works without VISE. **Install** uses the bundled archive offline. If it’s missing, restore `preinstalled\AddProne.zip` from the complete [Windows release ZIP](https://github.com/JaxeMaster/Jaxe/releases/latest).
+- **Optional community mods** start off. Choose **Install** or turn one on to download it from the author’s GitHub release. Jaxe checks the file against the release checksum. Use **Update** for individual mods. **Update community mods by themselves** is off by default. When enabled, Play checks eligible mods at most once every six hours. Multiplayer and benchmarks leave all catalog mods out.
+  - If Windows reports a security block while fetching a community mod, Jaxe pauses automatic downloads for that mod. Check the affected file in your antivirus history and leave protection on. Once the alert has been resolved, a successful manual **Install** or **Update** clears the pause.
   - Need **Mod menu** (VISE) on: [VI Emotes](https://github.com/skicarver522/VI-Emotes), [The Contractor](https://github.com/ZazaTsar/the-contractor), [Leonida Exchange](https://github.com/Geovannisz/leonida-exchange), [ViceNet](https://github.com/trevaun23/ViceNET), [Vice Hustling](https://github.com/Sylvester404/VICEHUSTLING), [ViceGarage](https://github.com/vicegarage/vicegarage). **If the game saves without ViceGarage, cars and boats kept in its lots are gone for good.** Jaxe asks before it starts without it.
   - [Protagonist Swap](https://github.com/Sweet-Victory/protagonist-swap-mod) and older [PandaMart](https://github.com/Leering/PandaMart) releases load from the mods folder. **PandaMart v8** uses **Mod menu** with VISE 0.9.8 or newer. Back up saves before upgrading. Move any manually installed phonemod DLL or ASI out of the mods folders first. The launcher copies existing INI settings to the plugin folder only when missing. Leave the saves in place.
   - **Vice Hustling** needs VISE 0.5.0 or newer and its Luau plugin. If a RydeMe trip crashes, keep a backup and compare a stock destination and driving to the same building. Include the mod version, destination and **Save Logs** in [#652](https://github.com/JaxeMaster/Jaxe/issues/652).
@@ -646,7 +647,7 @@ Open the source checkout in Codex and say `process prs`. The [PR review skill](.
 
 ## Credits and licensing
 
-[SavageCore's Quicksave](https://github.com/SavageCore/larp-quicksave/tree/206a8778272f4009e3b634ab2e6b232111833f04) and the Jaxe adaptation use GPL-3.0-or-later. Packages with the mod include its license, source and build instructions under `licenses/quicksave`.
+[SavageCore's Quicksave](https://github.com/SavageCore/larp-quicksave/tree/060db202b3c075bfaa29736169e29849717a7f9a) and the Jaxe adaptation use GPL-3.0-or-later. Packages with the mod include its license, source and build instructions under `licenses/quicksave`.
 
 Jaxe is a modified version of GPL-3.0 code distributed under the [GNU GPL v3.0 or later](LICENSE). Third-party components retain their own licences, including Intel XeSS, AMD FidelityFX, OptiScaler and the mod menus.
 
@@ -657,15 +658,17 @@ Jaxe is a modified version of GPL-3.0 code distributed under the [GNU GPL v3.0 o
 
 ### Community mods
 
-These mods belong to their authors, and Jaxe does not change them. Prone Firing comes with Jaxe, with its license and source link in `preinstalled`. The launcher downloads the others from their authors' own GitHub releases when you install them. Please report a problem in a mod to its author.
+Prone Firing v1.0.1 ships with its license and attribution in `preinstalled\AddProne.zip`. Its original source link is offline. The links below document the earlier projects. Jaxe installs the other eight mods from their authors’ releases.
+
+**Leonida Exchange** changed licenses after v1.3.3. If you already have the current release, choose **Update** once to restore missing notices. While the mod is active, look in `bin\LeonidaExchange\licenses`.
 
 | Mod | Author | License |
 | --- | --- | --- |
-| [Prone Firing](https://github.com/StuartVoid/prone-firing) | StuartVoid, from the prone work by [Zyder](https://github.com/Zyder99/worldsmith-prone-firing) and worldsmith by [worldsmithh](https://github.com/worldsmithh/WorldSmithTrainerVI) | GPL-3.0-or-later |
+| Prone Firing v1.0.1 | StuartVoid, from the prone work by [Zyder](https://github.com/65tiankehan/worldsmith-prone-firing/tree/68bdaecee1666aa8b6d91435519730c8a2c15c7f) and worldsmith by [worldsmithh](https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI/commit/ef4f3ca9a1dccbc6b03efbc39118f0f6408de1dc) | GPL-3.0-or-later |
 | [VI Emotes](https://github.com/skicarver522/VI-Emotes) | skicarver522 | MIT |
 | [The Contractor by ZazaTsar](https://github.com/ZazaTsar/the-contractor) | ZazaTsar | GPL-3.0 with additional terms |
-| [Protagonist Swap](https://github.com/Sweet-Victory/protagonist-swap-mod) | Sweet-Victory | GPL-3.0 |
-| [Leonida Exchange](https://github.com/Geovannisz/leonida-exchange) | Geovannisz | MIT |
+| [Protagonist Swap](https://github.com/Sweet-Victory/protagonist-swap-mod) | Sweet-Victory | GPL-3.0-or-later (code) |
+| [Leonida Exchange](https://github.com/Geovannisz/leonida-exchange) | Geovannisz | [Community License 1.0](https://github.com/Geovannisz/leonida-exchange/blob/v1.4.1/LICENSE) from v1.3.4 · MIT through v1.3.3 |
 | [PandaMart](https://github.com/Leering/PandaMart) | Leering and contributors | See its [notices](https://github.com/Leering/PandaMart/blob/HEAD/PandaMartDLL/NOTICE.txt) |
 | [ViceNet](https://github.com/trevaun23/ViceNET) | trevaun23 | MIT |
 | [Vice Hustling](https://github.com/Sylvester404/VICEHUSTLING) | sylvester | CC BY-NC 4.0 |
