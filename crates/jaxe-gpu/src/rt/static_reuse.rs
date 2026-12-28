@@ -266,6 +266,7 @@ pub(super) fn retire(s: Structure) -> Option<Structure> {
     }
     let Some(&key) = built.recipe.sources.first() else { return Some(s) };
     let slab = lease.slab;
+    let positions = pool::Positions { at: range.at, len: range.len };
     let trace = gates::enabled().then(|| history::fingerprints(&built.recipe));
     let mut old = Removed::new();
     let Ok(mut guard) = RETIRED.try_lock() else {
@@ -273,17 +274,17 @@ pub(super) fn retire(s: Structure) -> Option<Structure> {
         return Some(s);
     };
     let cache = guard.get_or_insert_with(Pool::new);
-    let evicted = cache.insert(key, slab, s, limit, &mut old);
+    let evicted = cache.insert(key, slab, positions, s, limit, &mut old);
     PINNED.store(cache.slabs() as u64, Ordering::Relaxed);
     drop(guard);
     if let Some(keys) = trace {
-        history::remember(keys);
+        history::remember(keys, slab, limit, positions);
         if evicted != 0 {
             gates::note(&gates::BLAS_SLAB_SWITCH);
             gates::BLAS_SLAB_EVICTED.fetch_add(evicted as u64, Ordering::Relaxed);
         }
         if old.len() > evicted {
-            gates::note(&gates::BLAS_CAPACITY);
+            gates::BLAS_CAPACITY.fetch_add((old.len() - evicted) as u64, Ordering::Relaxed);
         }
     }
     SAVED.fetch_add(1, Ordering::Relaxed);
@@ -324,10 +325,10 @@ fn recover(m: &mut BTreeMap<u64, Structure>, dest: u64, next: &Recipe) -> bool {
         PINNED.store(cache.slabs() as u64, Ordering::Relaxed);
     }
     drop(guard);
+    if gates::enabled() {
+        history::lookup(next, record.is_some(), matched_recipe, matched_sources);
+    }
     let Some(record) = record else {
-        if gates::enabled() && !matched_sources && !matched_recipe {
-            history::miss(history::fingerprints(next));
-        }
         gates::note(if matched_recipe {
             &gates::BLAS_HELD
         } else if matched_sources {
@@ -624,23 +625,40 @@ fn packed_blas_needs_a_proven_index_slot_and_completed_build() {
 #[test]
 #[ignore = "isolated D3D12 ray tracing device with default frame settings"]
 fn completed_blas_is_reused_until_a_piece_is_replaced_or_written() {
-    check_completed_blas(false, false);
+    check_completed_blas(ReleaseCase::Ordinary);
 }
 
 #[test]
 #[ignore = "isolated D3D12 ray tracing device with default frame settings"]
 fn pager_release_skips_blas_whose_source_was_freed_first() {
-    check_completed_blas(true, false);
+    check_completed_blas(ReleaseCase::FreeInput);
 }
 
 #[test]
 #[ignore = "isolated D3D12 ray tracing device with default frame settings"]
 fn interleaved_slabs_recover_only_the_matching_geometry() {
-    check_completed_blas(false, true);
+    check_completed_blas(ReleaseCase::Interleave);
+}
+
+#[test]
+#[ignore = "isolated D3D12 ray tracing device with default frame settings"]
+fn small_position_ranges_survive_a_burst_of_other_builds() {
+    check_completed_blas(ReleaseCase::Burst);
 }
 
 #[cfg(test)]
-fn check_completed_blas(release_input: bool, interleave: bool) {
+enum ReleaseCase {
+    Ordinary,
+    FreeInput,
+    Interleave,
+    Burst,
+}
+
+#[cfg(test)]
+fn check_completed_blas(case: ReleaseCase) {
+    let release_input = matches!(case, ReleaseCase::FreeInput);
+    let interleave = matches!(case, ReleaseCase::Interleave);
+    let burst = matches!(case, ReleaseCase::Burst);
     let host = host().unwrap();
     let ready = READY.get_or_init(make_ready).as_ref().unwrap();
     let (vertices, data) = host
@@ -715,6 +733,29 @@ fn check_completed_blas(release_input: bool, interleave: bool) {
         crate::cardmem::set_room(Some(2 << 30));
         released(dest as usize, 1);
     }
+    if burst {
+        // Same immutable input, different flags. All jobs are prepared before
+        // execution, so each has a distinct lease and position range.
+        let jobs = (1..=80).map(|i| {
+            let (hit, mut other) = make(true);
+            assert!(!hit && other.retained.is_some());
+            other.dest = dest + i * 256;
+            size_job(&ready, &mut other);
+            other
+        }).collect();
+        let list = host.new_list().unwrap();
+        list.note_gpu_work();
+        record_jobs(&ready, &list, jobs, true);
+        list.close();
+        host.execute(&[&list]);
+        drop(list);
+        unsafe { ready.device.GetDeviceRemovedReason() }.unwrap();
+        crate::cardmem::set_room(Some(2 << 30));
+        released(dest as usize + 1, 80 * 256);
+        if recover_enabled() {
+            assert_eq!(recovery_counts(), (81, 0));
+        }
+    }
     // A reference from an earlier top-level structure blocks recovery.
     assert!(!attempt().0);
     // The compaction worker can still upgrade its weak source lease.
@@ -763,7 +804,7 @@ fn check_completed_blas(release_input: bool, interleave: bool) {
         super::append_build_profile(&mut line);
         assert!(line.contains(" rt_src_piece_written=1 "), "{line}");
         assert!(line.contains(" rt_late_reject=0 "), "{line}");
-        let builds = if interleave { 2 } else { 1 };
+        let builds = if burst { 81 } else if interleave { 2 } else { 1 };
         assert!(line.contains(&format!(" rt_blas_rehydrate={builds} ")), "{line}");
         assert!(line.contains(" rt_blas_refit=0 "), "{line}");
         assert_eq!(REJECTED.iter().map(|n| n.load(Ordering::Relaxed)).sum::<u64>(), 1);

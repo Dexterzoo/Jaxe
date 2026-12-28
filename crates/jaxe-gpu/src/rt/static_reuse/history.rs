@@ -1,14 +1,14 @@
-//! Diagnostic fingerprints only. No addresses, bytes or identities leave
-//! the process. A history match never grants permission to skip a build.
-use super::{Mutex, OnceLock, Recipe, gates};
-use std::collections::HashSet;
+//! A history match never grants permission to skip a build. Optional bench
+//! replay uses window-local ordinals, never fingerprints or GPU addresses.
+use super::{Mutex, OnceLock, Recipe, gates, pool::Positions};
+use std::collections::{HashSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 const WINDOW: usize = 16_384;
 #[derive(Default)]
 struct History {
     inputs: HashSet<u64>,
-    recipes: HashSet<u64>,
+    recipes: HashMap<u64, (usize, usize)>, // first and most recent admission
     admissions: usize,
 }
 
@@ -23,8 +23,11 @@ pub(super) fn fingerprints(recipe: &Recipe) -> (u64, u64) {
     (fingerprint(&recipe.sources), fingerprint(recipe))
 }
 
-pub(super) fn remember((inputs, recipe): (u64, u64)) {
-    let Ok(mut h) = HISTORY.get_or_init(Default::default).try_lock() else { return };
+pub(super) fn remember((inputs, recipe): (u64, u64), slab: u64, limit: usize, positions: Positions) {
+    let Ok(mut h) = HISTORY.get_or_init(Default::default).try_lock() else {
+        gates::note(&gates::BLAS_HISTORY_BUSY);
+        return;
+    };
     if h.admissions == WINDOW {
         h.inputs.clear();
         h.recipes.clear();
@@ -33,16 +36,63 @@ pub(super) fn remember((inputs, recipe): (u64, u64)) {
     }
     h.admissions += 1;
     h.inputs.insert(inputs);
-    h.recipes.insert(recipe);
+    let seq = h.admissions;
+    let row = h.recipes.entry(recipe).or_insert((seq, seq));
+    row.1 = seq;
+    let tag = row.0;
+    drop(h);
+    #[cfg(feature = "bench")]
+    tracing::debug!(target: "jaxe_blas_replay", seq, tag, slab, limit,
+        len = positions.len, first = positions.at / super::POOL_CHUNK,
+        last = (positions.at + positions.len - 1) / super::POOL_CHUNK, "admit");
+    #[cfg(not(feature = "bench"))]
+    let _ = (tag, slab, limit, positions);
 }
 
-pub(super) fn miss((inputs, recipe): (u64, u64)) {
+fn distance(age: usize) -> &'static std::sync::atomic::AtomicU64 {
+    match age {
+        0..64 => &gates::BLAS_MISS_LT64,
+        64..128 => &gates::BLAS_MISS_LT128,
+        128..512 => &gates::BLAS_MISS_LT512,
+        _ => &gates::BLAS_MISS_OLDER,
+    }
+}
+
+pub(super) fn lookup(next: &Recipe, restored: bool, held: bool, other: bool) {
+    let missing = !restored && !held && !other;
+    if !missing && !(cfg!(feature = "bench")
+        && tracing::enabled!(target: "jaxe_blas_replay", tracing::Level::DEBUG))
+    {
+        return;
+    }
     let Some(history) = HISTORY.get() else { return };
-    let Ok(h) = history.try_lock() else { return };
-    if h.inputs.contains(&inputs) {
+    let (inputs, recipe) = fingerprints(next);
+    let Ok(h) = history.try_lock() else {
+        gates::note(&gates::BLAS_HISTORY_BUSY);
+        return;
+    };
+    let seen = h.recipes.get(&recipe).copied();
+    if missing && h.inputs.contains(&inputs) {
         gates::note(&gates::BLAS_SEEN_INPUTS);
-        if h.recipes.contains(&recipe) {
+        if let Some((_, last)) = seen {
             gates::note(&gates::BLAS_SEEN_RECIPE);
+            gates::note(distance(h.admissions - last));
         }
+    }
+    #[cfg(feature = "bench")]
+    if let Some((tag, _)) = seen {
+        let seq = h.admissions;
+        drop(h);
+        tracing::debug!(target: "jaxe_blas_replay", seq, tag, restored, held, other, "lookup");
+    }
+}
+
+#[test]
+fn age_counts_intervening_admissions_at_each_boundary() {
+    for (n, expected) in [(0, &gates::BLAS_MISS_LT64), (63, &gates::BLAS_MISS_LT64),
+        (64, &gates::BLAS_MISS_LT128), (127, &gates::BLAS_MISS_LT128),
+        (128, &gates::BLAS_MISS_LT512), (511, &gates::BLAS_MISS_LT512),
+        (512, &gates::BLAS_MISS_OLDER)] {
+        assert!(std::ptr::eq(distance(n), expected));
     }
 }
