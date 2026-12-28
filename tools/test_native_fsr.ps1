@@ -76,11 +76,13 @@ try {
     Assert-Route $stock 'unknown DLL'
     $NativeFsrHashes['rx7000'] = Get-Sha256 $dll
     Assert-Route $fast 'Auto with matching RX 7000 runtime'
+    if ($l.Env.JAXE_UPSCALER_VARIANT -ne 'exact' -or $l.Env.JAXE_UPSCALER_MODULE -ne $dll) { throw 'Exact overlay identity missing' }
     $s.NativeFsrExact = 'Off'
     Save-Settings $s
     $s = Load-Settings
     $l = Get-Launch $hw $s -ForGame
     Assert-Route $stock 'saved opt-out survives restart'
+    if ($l.Env.JAXE_UPSCALER_VARIANT) { throw 'Exact label survived opt-out' }
     $s.NativeFsrExact = 'Auto'
     Save-Settings $s
     $s = Load-Settings

@@ -356,6 +356,8 @@ The strip shows readings such as `60 FPS  16.7 ms  CPU  32%  GPU  97%`. **CPU** 
 | --- | --- |
 | **FPS and frame time** | `45 (90) FPS` means the game renders 45 frames per second and displays 90 with frame generation. Compare the first number when tuning the game. |
 | **Profile and GPU profile** | The full panel shows the console and the launcher’s GPU profile on separate rows. Auto labels RX 400/500 cards **Legacy**. **Other** also covers launches without a profile. GPU fixes still depend on the actual device. |
+| **Upscaler** | Look for the provider on the full panel. `DITTOSR 0.7.1 LOADED` means Jaxe found its DLL in the process. `FSR 4 EXACT` identifies the native Exact pack with a 4.x context. Lite **REQUESTED** and AMD-NR **SET** identify configured models. Use Home to check changes made inside OptiScaler. |
+| **Frame gen** | Read the generator and multiplier separately from the upscaler. XeSS lists its reported multiplier and adds **OPTISCALER** or **AMD-NR** for a loaded managed proxy. **WAITING** means no generated frame count yet. A manual OptiScaler setup can report **UNKNOWN**. |
 | **Graph and lows** | Spikes in frame time and falling 1% or 0.1% lows can reveal pauses even when average FPS is high. |
 | **CPU and GPU** | Check the busiest CPU threads, clock speeds and GPU load. CPU clock is an estimate. GPU busy time per game frame comes from queue activity and excludes generated frames. |
 | **Likely CPU or GPU limit** | This estimate uses GPU queue activity and the busiest Jaxe thread. The panel omits it near the base frame cap, with VSync on, or when readings are missing or inconclusive. A busy worker alone cannot prove what limits FPS. |

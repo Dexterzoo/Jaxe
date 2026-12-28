@@ -4844,6 +4844,18 @@ function Set-AmdNr($nr, $envMap) {
     if ($nr.Rtgi -and $nr.Rtgi -ne 'Off') { $nrParts += 'RTGI' }
     if ($nr.Gi -and $nr.Gi -ne 'Off') { $nrParts += 'GI' }
     if ($nr.Look -and $nr.Look -ne 'Off') { $nrParts += 'LOOK' }
+    if ($null -ne $envMap) {
+        if ($fastVal -ne 'off' -and $nr.Upscaler -eq 'fsr' -and !$nr.Fsr31 -and
+            $out -contains "Fsr4FastShaders = $fastVal") {
+            $envMap.JAXE_UPSCALER_VARIANT = "nr-$fastVal"
+            $envMap.JAXE_UPSCALER_MODULE = $proxyPath
+        }
+        if (($nr.FgMode -like 'XeFG *' -and $out -contains 'FGOutput = xefg') -or
+            ($nr.FgMode -eq 'FSR-FG 2x' -and $out -contains 'FGOutput = fsrfg')) {
+            $envMap.JAXE_FG_ROUTE = if ($nr.FgMode -like 'XeFG *') { 'xefg-nr' } else { 'fsr-nr' }
+            $envMap.JAXE_FG_MODULE = $proxyPath
+        }
+    }
     if ($null -ne $envMap -and $nrParts) {
         $envMap.JAXE_NR_SHOWN = $nrParts -join ' + '
         $envMap.JAXE_NR_PROXY = $proxyPath
@@ -5440,6 +5452,8 @@ function Resolve-NativeFsrPath($settings, $hardware, $launch) {
         $launch.Summary += ', FSR Exact files missing or mismatched (stock)'
         return $stock
     }
+    $launch.Env.JAXE_UPSCALER_VARIANT = 'exact'
+    $launch.Env.JAXE_UPSCALER_MODULE = "$folder\amd_fidelityfx_upscaler_dx12.dll"
     $launch.Summary += ", native FSR Exact requested ($family)"
     $folder
 }
@@ -5661,6 +5675,31 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
             }
         }
     }
+    # Describe the managed provider only after setup and all fallbacks. The panel
+    # checks the module and the live generator separately from the launch request.
+    if ($optiReady -and $l.Opti) {
+        switch ($l.Opti.Mode) {
+            'dittosr' {
+                $l.Env.JAXE_UPSCALER_VARIANT = 'dittosr'
+                $l.Env.JAXE_UPSCALER_MODULE = "$Bin\OptiScaler\custom\DittoSR\ffx\amd_fidelityfx_dx12.dll"
+            }
+            'lite' {
+                $l.Env.JAXE_UPSCALER_VARIANT = 'lite'
+                $l.Env.JAXE_UPSCALER_MODULE = "$Bin\winmm.dll"
+            }
+            'xefg' {
+                $l.Env.JAXE_FG_ROUTE = 'xefg-opti'
+                $l.Env.JAXE_FG_MODULE = "$Bin\winmm.dll"
+            }
+            'anr' {
+                $l.Env.JAXE_FG_ROUTE = 'anr'
+                $l.Env.JAXE_FG_MODULE = "$Bin\OptiScaler\custom\Apex Neural Rendering FG\dlssg\nvngx_dlssg.dll"
+            }
+        }
+    } elseif ($script:OwnOptiFg) {
+        $l.Env.JAXE_FG_ROUTE = 'manual'
+    }
+    if ($l.Env.JAXE_FG_LABEL -eq 'ANR' -and $l.Env.JAXE_FG_ROUTE -ne 'anr') { $l.Env.Remove('JAXE_FG_LABEL') }
     if ($l.Env.JAXE_NATIVE_NR) {
         $setup = 'Skip'
         try {
