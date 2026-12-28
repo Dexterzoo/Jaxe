@@ -45,13 +45,15 @@
 //! later, behind the mapping in the graphics queue's order or by the compute queue's wait for
 //! the sends.
 //!
-//! Geometry updates use graphics queue order when Host::geometry_on_graphics is true.
-//! Otherwise the independent upload queue waits for new mappings, and the graphics
-//! queue waits for preceding uploads before changing mappings.
-//!
-//! A queued copy can outlive its piece. A write to an unmapped chunk is discarded.
-//! Such a buffer is reserved only from tier 2, where "writes to NULL mappings are discarded"
-//! and reads of them give zeros (a read rounded up past a piece's end may reach a chunk with no memory).
+//! On RDNA4 with a separate copy queue, geometry mappings and piece writes share
+//! that queue. A write to a live chunk can race an unmap of a different chunk of
+//! the same resource (#739). Before unmaps the copy queue waits for the graphics
+//! and compute readers. Later consumers wait on the ordinary copy fence.
+//! Other devices retain graphics mappings and the mapping fence for uploads.
+//! A queued copy can outlive its piece. Writes to an unmapped chunk are
+//! discarded. Such buffers are reserved only from
+//! tier 2, where "writes to NULL mappings are discarded" and reads of them give zeros (a read
+//! rounded up past a piece's end may reach a chunk with no memory).
 //!
 //! Lock order: [`SPARSE`] is taken under any of `crate::rt`'s locks (a span dropped with a
 //! structure's record, a range of the positions' pool, what a top level holds or what a heap
@@ -570,7 +572,12 @@ pub(crate) fn send(host: &crate::host::Host) {
     if look {
         LOOK_AT.store(now + LOOK_US, Ordering::Relaxed);
     }
-    let (mut maps, mut unmaps) = (Vec::new(), Vec::new());
+    // Separate the two queues while collecting operations. Never move an RT
+    // resource to copy just because geometry changed in the same submission.
+    let mut maps = [Vec::new(), Vec::new()];
+    let mut unmaps = [Vec::new(), Vec::new()];
+    let on_copy = host.geometry_on_copy();
+    let lane = |class| usize::from(on_copy && class == Class::Geometry);
     // Whether a chunk of the pieces' buffers is among those mapped (module comment).
     let mut geometry = false;
     // Whether any mapping or unmapping is of the pieces' buffers, which the copy queue writes.
@@ -599,7 +606,7 @@ pub(crate) fn send(host: &crate::host::Host) {
             geometry |= e.class == Class::Geometry;
             geometry_any |= e.class == Class::Geometry;
             let tiles = (e.chunk / TILE) as u32;
-            maps.push(Op {
+            maps[lane(e.class)].push(Op {
                 resource: e.resource.clone(),
                 tile: c * tiles,
                 tiles,
@@ -621,7 +628,7 @@ pub(crate) fn send(host: &crate::host::Host) {
                         continue;
                     };
                     geometry_any |= e.class == Class::Geometry;
-                    unmaps.push(Op {
+                    unmaps[lane(e.class)].push(Op {
                         resource: e.resource.clone(),
                         tile: c * tiles,
                         tiles,
@@ -641,7 +648,7 @@ pub(crate) fn send(host: &crate::host::Host) {
             geometry_any |= e.class == Class::Geometry;
             let (tiles, class) = ((e.chunk / TILE) as u32, e.class as usize);
             for (c, k) in e.chunks {
-                unmaps.push(Op {
+                unmaps[lane(e.class)].push(Op {
                     resource: e.resource.clone(),
                     tile: c * tiles,
                     tiles,
@@ -661,19 +668,19 @@ pub(crate) fn send(host: &crate::host::Host) {
             Ordering::Release,
         );
     }
-    // The copy queue writes other chunks of the pieces' buffers while the graphics queue maps
+    let [mut maps, mut piece_maps] = maps;
+    let [mut unmaps, mut piece_unmaps] = unmaps;
+    // With split queues the copy queue writes other chunks of the pieces' buffers while the graphics queue maps
     // or unmaps theirs. D3D12's debug layer calls a mapping of a resource while another queue
     // has writes to it in the air a race (message 1047; issue 698 saw 41 of them before a
     // page fault on an RX 9070 XT): the graphics queue goes behind the copies sent so far
     // first. The copy queue only waits for mappings signalled before this, so neither waits
     // for the other. `JAXE_TILES_AFTER_COPIES=0` leaves it out.
-    if !unmaps.is_empty() || !maps.is_empty() {
+    let pieces = !piece_maps.is_empty() || !piece_unmaps.is_empty();
+    if pieces || !unmaps.is_empty() || !maps.is_empty() {
         SENDS.fetch_add(1, Ordering::Relaxed);
     }
-    // When mapping and writing the resource on one timeline the native
-    // queue order already protects both directions. Avoid cross-queue waits.
-    let separate = geometry_any && !host.geometry_on_graphics();
-    if separate && (!unmaps.is_empty() || !maps.is_empty()) && tiles_after_copies() {
+    if !on_copy && geometry_any && (!unmaps.is_empty() || !maps.is_empty()) && tiles_after_copies() {
         host.tiles_behind_copies();
     }
     if !unmaps.is_empty() {
@@ -682,7 +689,12 @@ pub(crate) fn send(host: &crate::host::Host) {
     if !maps.is_empty() {
         host.tiles_send(false, |queue| update(queue, &mut maps));
     }
-    if geometry && separate {
+    if pieces {
+        host.geometry_copy_tiles(!piece_unmaps.is_empty(), |queue| {
+            update(queue, &mut piece_unmaps);
+            update(queue, &mut piece_maps);
+        });
+    } else if geometry && !on_copy {
         host.geometry_tiles_sent();
     }
     // The buffers before their pieces: no buffer left maps a piece given back.

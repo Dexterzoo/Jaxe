@@ -5,16 +5,22 @@ use super::*;
 #[test]
 #[ignore = "isolated RDNA4 device with JAXE_D3D12_DEBUG=1 and separate copy queue"]
 fn idle_unmap_orders_later_upload_to_live_geometry() {
-    exercise_idle_geometry(1, 1);
+    exercise_idle_geometry(1, 1, true);
 }
 
 #[test]
 #[ignore = "isolated RDNA4 device with the debug layer and folded uploads"]
 fn geometry_batches_survive_repeated_idle_unmaps() {
-    exercise_idle_geometry(4, 32);
+    exercise_idle_geometry(4, 32, true);
 }
 
-fn exercise_idle_geometry(rounds: usize, batch: u64) {
+#[test]
+#[ignore = "isolated RDNA4 device with the debug layer and separate copy queue"]
+fn ample_room_keeps_geometry_mapped_without_extra_signals() {
+    exercise_idle_geometry(1, 32, false);
+}
+
+fn exercise_idle_geometry(rounds: usize, batch: u64, pressure: bool) {
     use crate::queues::{COMPUTE, GRAPHICS};
     use crate::sparse::{self, Class, Sparse};
     use std::time::{Duration, Instant};
@@ -64,6 +70,8 @@ fn exercise_idle_geometry(rounds: usize, batch: u64) {
     };
     let batches = COPY_STATS[0].load(Ordering::Relaxed);
     let _scope = LayerSendScope::new(rounds > 1 && coalesce_layer());
+    let initial = gpu.tiles_sent.load(Ordering::Relaxed);
+    let mut signals = Vec::new();
     for round in 0..rounds {
         let phase = 4 * round;
         send(phase);
@@ -73,15 +81,19 @@ fn exercise_idle_geometry(rounds: usize, batch: u64) {
         let _ = sparse::counts(Class::Geometry);
         drop(restored);
         std::thread::sleep(Duration::from_millis(2100));
-        crate::cardmem::set_room(Some(0));
+        crate::cardmem::set_room(Some(if pressure { 0 } else { 4 << 30 }));
         send(phase + 1);
         #[cfg(not(feature = "diagnostics"))]
-        assert_eq!(sparse::totals(Class::Geometry).0[5], changes + 1);
+        assert_eq!(
+            sparse::totals(Class::Geometry).0[5],
+            changes + u64::from(pressure)
+        );
         #[cfg(feature = "diagnostics")]
-        assert_eq!(sparse::counts(Class::Geometry).unmaps, 1);
+        assert_eq!(sparse::counts(Class::Geometry).unmaps, u64::from(pressure));
         send(phase + 2);
         restored = geo.span(0, TILE).unwrap();
         send(phase + 3);
+        signals.push(gpu.tiles_sent.load(Ordering::Relaxed));
     }
     assert_eq!(
         COPY_STATS[0].load(Ordering::Relaxed) - batches,
@@ -129,6 +141,50 @@ fn exercise_idle_geometry(rounds: usize, batch: u64) {
     let error = gpu.log_messages();
     assert_eq!(gpu.first_validation_error.lock().unwrap().clone(), None);
     assert_eq!(error, None);
-    assert_eq!(copy_before, copy_after, "geometry crossed queues");
+    assert!(
+        copy_after > copy_before,
+        "geometry stopped using the copy queue"
+    );
+    assert_eq!(initial, 0, "mapping new pages should not wait for graphics");
+    for (i, value) in signals.into_iter().enumerate() {
+        assert_eq!(value, if pressure { i as u64 + 1 } else { 0 });
+    }
+    let expected_signals = if pressure { rounds as u64 } else { 0 };
+    assert_eq!(gpu.tiles_sent.load(Ordering::Relaxed), expected_signals);
+    assert_eq!(gpu.tiles_waited.load(Ordering::Relaxed), expected_signals);
     drop((live, restored));
+}
+
+/// The second sparse send in submit() may have no piece upload to carry
+/// the copy fence. Both consumers must still observe the mapping.
+#[test]
+#[ignore = "isolated RDNA4 debug device with JAXE_COPY_ON_GRAPHICS=1"]
+fn geometry_mapping_without_upload_orders_both_consumers() {
+    use crate::queues::{COMPUTE, GRAPHICS};
+    use crate::sparse::{self, Class, Sparse};
+    let gpu = host().unwrap();
+    assert!(gpu.is_rdna4() && gpu.messages.is_some() && !gpu.direct_uploads);
+    assert!(gpu.uploads_on_graphics());
+    let _guard = gpu.submitted.lock().unwrap();
+    let geo = Sparse::new(65536, 65536, D3D12_RESOURCE_STATE_COMMON, Class::Geometry).unwrap();
+    let _live = geo.span(0, 65536).unwrap();
+    let before = gpu.copy_sent.load(Ordering::Acquire);
+    sparse::send(gpu);
+    gpu.behind_copies(COMPUTE);
+    gpu.behind_copies(GRAPHICS);
+    let sent = gpu.copy_sent.load(Ordering::Acquire);
+    assert_eq!(sent, before + 1);
+    let waited = gpu.copy_waited.lock().unwrap();
+    assert_eq!(waited[GRAPHICS], sent);
+    assert_eq!(waited[COMPUTE], sent);
+    drop(waited);
+    // SAFETY: wait for the queue to finish using the test buffer before drop.
+    unsafe {
+        gpu.copy_fence
+            .SetEventOnCompletion(sent, HANDLE::default())
+            .unwrap();
+        gpu.device.GetDeviceRemovedReason().unwrap();
+    }
+    assert_eq!(gpu.log_messages(), None);
+    assert_eq!(gpu.first_validation_error.lock().unwrap().clone(), None);
 }
