@@ -1320,6 +1320,11 @@ pub struct Hooks {
     /// a kernel wait (`apps/jaxe` `hooks.rs` `fence_wait`).
     pub fence_wait: Option<FenceWait>,
     pub constant_alignments: &'static [usize],
+    /// The title keeps 40 events its batches of jobs wait on, the free ones as
+    /// the set bits of a u64. Where its one function that takes an event makes
+    /// the mask that clears the bit: `mov edx, -2; rol edx, cl; movsxd rdx, edx`
+    /// (`apps/jaxe` `hooks.rs` `wait_events`).
+    pub wait_event_mask: Option<usize>,
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -1341,6 +1346,7 @@ const HOOKS: &[Hooks] = &[Hooks {
     constant_alignments: &[
         0x4D9_F530, 0x4EE_CCD0, 0x3_78DD, 0x4_C11D, 0x248_D6ED, 0x248_D79D,
     ],
+    wait_event_mask: Some(0x55D_43AC),
     pieces: Some(Pieces {
         create: Function {
             rva: 0x006_DC20,
