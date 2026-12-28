@@ -66,6 +66,14 @@ play.tuneStopped|Le r\u00e9glage automatique s\u2019est arr\u00eat\u00e9 faute d
 play.tuneNote|L'optimisation lance un benchmark : le jeu red\u00e9marre plusieurs fois tout seul (jusqu'\u00e0 25 min).
 help.SpeckleFilter|Profil filtre les ombres sur les RX 5000 et d\u00e9sactive le filtre sur les autres cartes. Activ\u00e9 filtre aussi les zones en mouvement.
 play.prof.RX 5000|RX 5000\nSeries S, \u00e9mulation de maillage et FSR pour RDNA 1.
+ui.gpuSeries|S\u00e9rie {0}
+ui.gpuDetected|D\u00e9tect\u00e9e
+ui.gpuIdentified|{0} d\u00e9tect\u00e9e. Profil {1} actif.
+ui.genericActive|Profil g\u00e9n\u00e9rique actif. V\u00e9rifiez le syst\u00e8me et les options avanc\u00e9es.
+lbl.GenericProfile|Profil GPU g\u00e9n\u00e9rique (avanc\u00e9)
+help.GenericProfile|Utilise le profil g\u00e9n\u00e9rique sur ce PC. D\u00e9sactivez-le pour r\u00e9tablir le choix pr\u00e9c\u00e9dent. Les protections mat\u00e9rielles restent actives.
+play.prof.Auto|Auto\nLe niveau de d\u00e9tail d\u00e9pend de la m\u00e9moire vid\u00e9o et syst\u00e8me.
+play.prof.Other|Autre carte graphique\nAucun profil correspondant. Le niveau de d\u00e9tail d\u00e9pend de la m\u00e9moire disponible.
 ui.polarisAuto|Compatibilit\u00e9 Polaris automatique (exp\u00e9rimentale).
 ui.profLowNote|D\u00e9tails r\u00e9duits sous 10 Go de VRAM ou 15 Go de RAM et sur certains GPU mobiles.
 ui.smallCard|M\u00e9moire vid\u00e9o limit\u00e9e. Series S peut r\u00e9duire la consommation.

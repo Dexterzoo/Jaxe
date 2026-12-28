@@ -1634,10 +1634,26 @@ mod sampler {
                     rows.push(line("PROFILE", console, VALUE));
                 }
                 let profile = std::env::var("JAXE_GPU_PROFILE_SHOWN").unwrap_or_default();
-                let profile = ["RX 9000", "RX 7000", "RX 6000", "RX 5000", "Legacy"]
-                    .into_iter()
-                    .find(|name| name.eq_ignore_ascii_case(profile.trim()))
-                    .unwrap_or("Other");
+                let profile = [
+                    "RX 9000",
+                    "RX 7000",
+                    "RX 6000",
+                    "RX 5000",
+                    "Legacy",
+                    "Vega",
+                    "GTX 9xx",
+                    "GTX 10xx",
+                    "GTX 16xx",
+                    "RTX 20xx",
+                    "RTX 30xx",
+                    "RTX 40xx",
+                    "RTX 50xx",
+                    "NVIDIA",
+                    "Intel Arc",
+                ]
+                .into_iter()
+                .find(|name| name.eq_ignore_ascii_case(profile.trim()))
+                .unwrap_or("Other");
                 rows.push(line(jaxe_core::i18n::text("perf.gpu_profile"), profile, VALUE));
                 rows.push(line("RT", rt_line.0, rt_line.1));
                 let nr_shown = std::env::var("JAXE_NR_SHOWN").unwrap_or_default();

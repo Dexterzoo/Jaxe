@@ -35,7 +35,7 @@ If an older update or desktop shortcut still opens `jaxe Launcher.exe`, start `j
 
 | [![Play showing the game folder picker and detected hardware](docs/launcher.png)](docs/launcher.png) | [![Graphics showing console profiles, camera FOV and HDR](docs/graphics.png)](docs/graphics.png) | [![Tools showing save profiles, imports and backups](docs/tools.png)](docs/tools.png) |
 | :--- | :--- | :--- |
-| **01　Play** · Start with **Your card**. Save up to five setups to compare later. | **02　Graphics** · Pick a console preset, widen the camera or dial in HDR. | **03　Tools** · Copy your progress into a new profile before a big decision. |
+| **01　Play** · Look for the green **Detected** card. Save up to five setups to compare later. | **02　Graphics** · Pick a console preset, widen the camera or dial in HDR. | **03　Tools** · Copy your progress into a new profile before a big decision. |
 
 *Windows launcher · [v2026.12.27.2](https://github.com/JaxeMaster/Jaxe/releases/tag/v2026.12.27.2) · RX 9070 XT · Select a render to see it full size. The guide follows main, so newer options may appear here first.*
 
@@ -129,7 +129,7 @@ Use **Tools → Export Bindings** to create a portable `.ini` file. With the gam
 
 | Page | What you can change |
 | --- | --- |
-| **Play** | Select a hardware profile, compare runs and save up to five setups. |
+| **Play** | Check the detected GPU profile, compare runs and save up to five setups. |
 | **Graphics** | Choose a Series X, Series S or PS5 Pro profile. Set resolution, camera FOV, ultrawide output, HDR, V-Sync, frame caps, upscaling, native TAA and memory options. |
 | **Detail** | Adjust traffic, crowds, draw distance, textures, ray-traced shadows, weather and [lens effects](docs/lighting/lens-effects.md). |
 | **Frame generation** | FSR 2×, XeSS 2×–4×, ANR via OptiScaler and AMD-NR up to 6×, depending on hardware. Adjust pacing, target FPS and AMD Anti-Lag 2. |
@@ -166,7 +166,9 @@ Where supported, open **Detail → Lighting and shadows**. Set **Shadow distance
 
 **Graphics → Automatic profiles** starts on **Classic**. Existing setups keep their saved choice. Choose **Updated** to try hardware-based resolution, detail and frame cap rules. You can switch back at any time. Both modes keep manual settings.
 
-Saved setups and exported settings remember this choice. Older saved setups and complete exports load with **Classic**. Picking a card under **Play** resets settings that offer **Profile**. Hardware fixes still follow the detected GPU. Keep a copy under **Play → Saved setups** or use **Tools → Export Settings** and **Import Settings**.
+Saved setups and exported settings remember this choice. Older saved setups and complete exports load with **Classic**. Under **Play**, a green **Detected** card shows the GPU profile. Jaxe disables unrelated cards and hides **Other** when it recognizes your GPU. Old **Other** selections return to Auto without resetting individual settings. If detection fails, manual cards remain available and picking one resets settings that offer **Profile**.
+
+For troubleshooting, **System → Diagnostics → Generic GPU profile (advanced)** temporarily bypasses the detected profile. Hardware safety checks still apply. The switch stays on this PC across restarts and is excluded from saved slots and exports. Switch it off to resume detection. Keep a copy under **Play → Saved setups** or use **Tools → Export Settings** and **Import Settings**.
 
 - **Tools → Preview Launch** shows the resolved command, game hash, save profile, settings and engine switches. Review which advanced values were applied or overridden. Setup, including package checks, happens before this preview. Cancel to leave the game settings file unchanged and skip launch. For an estimate before device and package checks, run `.\jaxe.ps1 -NoGui -PreviewLaunch`.
 - **Tools → Resume Previous Launch** previews the last regular Play choices for one run with a separate in-game settings file. It keeps your current choices and checks the game, engine, GPU, cache, save profile and advanced overrides. If those changed, use Play again. This restores settings only. Your progress comes from the active save.
@@ -202,7 +204,7 @@ On Ryzen PCs with 8–16 logical processors, the current engine starts with CPU 
 - With **Series S** and **Upscaler → Game**, choose **1080p** to use the game's built-in FSR4. At other explicit resolutions Jaxe keeps the selected output size and uses the game's temporal upscaler. Jaxe's own FSR and XeSS options remain available.
 - For **PS5 Pro**, choose **Graphics → Console profile → PS5 Pro** and restart, or use `--console ps5-pro` with `jaxe run`. Jaxe loads the game's built-in Pro graphics preset, including ray-traced sun, local and distant light shadows, while keeping the Series X hardware model. The change is in memory only. The older RX 6000 executable falls back to Series X and keeps your choice for the newest engine.
 - Leave **Detail** choices on **Profile** to use the Pro settings. Explicit overrides still apply. The lighter tier keeps its texture and hair memory limits. Resolution, upscaling and frame generation stay independent. Start at 1080p or 1440p because native 4K can run out of graphics memory. To switch back, choose **Profile** and restart.
-- On **NVIDIA** with **Auto** or **Other graphics card**, Play enables **Fixes → Low memory during shader setup (NVIDIA)** automatically on the current Windows engine. Below 512 MiB of remaining Windows commit, Jaxe delays optional mesh pipeline builds until first use. If you see stutter or pop-in, choose **Turn off** and restart the game. **Reset** restores automatic behavior. Requested draws, offline precompilation and strict benchmarks keep their usual behavior. If you see mesh pipeline errors (`0x8007000E`), close memory-heavy apps before restarting.
+- On **NVIDIA**, Play enables **Fixes → Low memory during shader setup (NVIDIA)** automatically on the current Windows engine. Below 512 MiB of remaining Windows commit, Jaxe delays optional mesh pipeline builds until first use. If you see stutter or pop-in, choose **Turn off** and restart the game. **Reset** restores automatic behavior. Requested draws, offline precompilation and strict benchmarks keep their usual behavior. If you see mesh pipeline errors (`0x8007000E`), close memory-heavy apps before restarting.
 - On **RX 5000**, Auto selects the experimental [RDNA 1 profile](docs/amd/rdna1.md) with Series S, FSR Performance and a streaming budget based on video memory. The current engine checks the selected adapter before enabling mesh emulation.
 - On **RX 6000**, leave **Engine**, **Streaming memory** and **AMD crash fix** on **Auto** for the current engine, crash guards and texture edge protection and matching replacement shaders when available. **Detect best settings for this PC → Detect now** restores Auto and clears the listed shader overrides on confirmation. **RX 6000 build** selects the older engine.
 - Where supported, go to **Detail → Lighting and shadows**. Set **Reflections** to **Ultra** for full-resolution car paint. Enable **Full-size glass reflections** and **Full-size water reflections** independently if desired. Both default to off. Restart after changing these settings. The launcher and F10 show **High** global illumination while Ultra controls it. To change it, leave Ultra and restart. Your saved GI choice returns automatically. Full size follows the internal render resolution. Glass can still lose reflected shadows. Full-size reflections may lower FPS.
