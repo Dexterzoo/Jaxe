@@ -152,7 +152,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_DLSS_LOG` | [dlss.rs](../crates/jaxe-gpu/src/dlss.rs) |
 | `JAXE_DLSS_PATH` | [dlss.rs](../crates/jaxe-gpu/src/dlss.rs), [dlssfg.rs](../crates/jaxe-gpu/src/dlssfg.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DLSS_PRESET` | [dlss.rs](../crates/jaxe-gpu/src/dlss.rs) |
-| `JAXE_DOF` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_DOF` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs), [menu.rs](../crates/jaxe-hle/src/settings/menu.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DOF_COMPOSITE` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs) |
 | `JAXE_DOF_DUMP` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs) |
 | `JAXE_DOF_TEST` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs) |
@@ -161,7 +161,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_DRIVE_BENCH` | [frame_lab.rs](../crates/jaxe-gpu/src/frame_lab.rs), [host.rs](../crates/jaxe-gpu/src/host.rs), [frame_schedule.rs](../crates/jaxe-gpu/src/host/frame_schedule.rs), [nodof.rs](../crates/jaxe-gpu/src/nodof.rs), [created.rs](../crates/jaxe-gpu/src/pipeline/created.rs), [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [startup_tests.rs](../crates/jaxe-gpu/src/pipeline/make/startup_tests.rs), [alias_tests.rs](../crates/jaxe-gpu/src/resource/alias_tests.rs), [rt.rs](../crates/jaxe-gpu/src/rt.rs), [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs), [titlecalls.rs](../crates/jaxe-hle/src/benchfly/titlecalls.rs), [waits.rs](../crates/jaxe-hle/src/modules/waits.rs), [activity.rs](../crates/jaxe-hle/src/settings/activity.rs), [menu.rs](../crates/jaxe-hle/src/settings/menu.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DRIVE_BOOT` | [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs) |
 | `JAXE_DRIVE_CAMERA` | [nodof.rs](../crates/jaxe-gpu/src/nodof.rs), [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_DRIVE_DIR` | [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_DRIVE_DIR` | [perflog.rs](../crates/jaxe-gpu/src/perflog.rs), [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DRIVE_DONE` | [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DRIVE_GOD` | [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs) |
 | `JAXE_DRIVE_LAPS` | [benchfly.rs](../crates/jaxe-hle/src/benchfly.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -305,7 +305,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_INPUT_BACKEND` | [gameinput.rs](../crates/jaxe-hle/src/modules/gameinput.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_INPUT_LIVE` | [script.rs](../crates/jaxe-hle/src/modules/gameinput/script.rs) |
 | `JAXE_INPUT_SCRIPT` | [script.rs](../crates/jaxe-hle/src/modules/gameinput/script.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_INSPECT_WIRE` | [frame_work.rs](../crates/jaxe-gpu/src/frame_work.rs) |
+| `JAXE_INSPECT_WIRE` | [frame_work.rs](../crates/jaxe-gpu/src/frame_work.rs), [menu.rs](../crates/jaxe-hle/src/settings/menu.rs) |
 | `JAXE_IRRADIANCE_GUARD` | [build.rs](../apps/jaxe/build.rs), [subrender.rs](../apps/jaxe/src/subrender.rs), [gpu_cost.rs](../crates/jaxe-gpu/src/gpu_cost.rs), [guard.rs](../crates/jaxe-gpu/src/lighting_probe/guard.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_IRRADIANCE_LIMIT_TRACE` | [budget.rs](../crates/jaxe-gpu/src/lighting_probe/budget.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_JOIN_EDGES` | [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
@@ -715,7 +715,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_VIEW_MODE_TEST` | [firstperson.rs](../crates/jaxe-hle/src/firstperson.rs) |
 | `JAXE_VIEW_RESIDENCY` | [mips.rs](../crates/jaxe-gpu/src/mips.rs) |
 | `JAXE_VIEW_UNSEEN_FRAMES` | [mips.rs](../crates/jaxe-gpu/src/mips.rs) |
-| `JAXE_VIGNETTE` | [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs), [screenfx.rs](../crates/jaxe-hle/src/screenfx.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_VIGNETTE` | [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs), [screenfx.rs](../crates/jaxe-hle/src/screenfx.rs), [menu.rs](../crates/jaxe-hle/src/settings/menu.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_VK` | [rebar.rs](../crates/jaxe-gpu/src/rebar.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_VK_ERROR` | [rebar.rs](../crates/jaxe-gpu/src/rebar.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_VOICE_LOG` | [apu.rs](../crates/jaxe-hle/src/modules/apu.rs) |
