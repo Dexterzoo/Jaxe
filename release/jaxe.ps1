@@ -2505,8 +2505,11 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     # Run benchmark: the unattended drive bench (menus by Enter, one detached camera lap) and the
     # per-second perf log; bench-watch.ps1 closes the game at the end and scores the lap.
     if ($s.Contains('_Bench')) {
-        $script:benchDir = Join-Path $Root ('logs\bench-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-        New-Item -ItemType Directory -Force $script:benchDir | Out-Null
+        # perflog.rs and bench-watch.ps1 share this unique suffix. Two launches
+        # within a second must not share markers, CPU trials or performance rows.
+        $run = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N')
+        $benchDir = Join-Path $Root "logs\bench-$run"
+        New-Item -ItemType Directory -Path $benchDir -ErrorAction Stop | Out-Null
         # Apply after Extra. A scored lap must never load the player's DLLs.
         if ($s._Bench -eq '1') { $e.JAXE_NO_MODS = '1' }
         # Match the detached engine path, independent of Play's lens and Extra settings.
@@ -2521,11 +2524,11 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         }
         # bench\card-times present: the card's time by program, printed with the frame lines (profiling runs; costs ~5 fps).
         if (Test-Path -LiteralPath (Join-Path $Root 'bench\card-times')) { $e.JAXE_CARD_TIMES = 1 }
-        $e.JAXE_DRIVE_DIR = $script:benchDir; $e.JAXE_DRIVE_DONE = Join-Path $script:benchDir 'done.txt'
+        $e.JAXE_DRIVE_DIR = $benchDir; $e.JAXE_DRIVE_DONE = Join-Path $benchDir 'done.txt'
         # Always isolate the drive. Start-Game verifies a fresh copy before either child starts.
         $e.JAXE_DATA_DIR = Join-Path $Root ('bench-data\' + [guid]::NewGuid().ToString('N'))
         if ($cpuTrial -and $s._Bench -eq '1') {
-            $cpuTrial | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $script:benchDir 'cpu-trial.json') -Encoding UTF8
+            $cpuTrial | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $benchDir 'cpu-trial.json') -Encoding UTF8
         }
         $sum += ', BENCHMARK RUN'
     }
@@ -5117,11 +5120,13 @@ function Start-Benchmark($s, $hw) {
     # Start-Game clears JAXE_* before Get-Launch. Mark custom runs here.
     if ($env:JAXE_BENCH_SET) { $b._Bench = 'custom' }
     foreach ($kv in "$env:JAXE_BENCH_SET" -split ';') { if ($kv -match '^\s*(\w+)=(.*)$' -and $b.Contains($Matches[1])) { $b[$Matches[1]] = $Matches[2].Trim() } }
-    $script:benchDir = $null
     $r = Start-Game $b $hw
-    if ($r -and $script:benchDir) {
+    if ($r -and $r.JaxeBenchDir) {
+        # Read the creation time from the original child handle, never from a PID lookup.
+        $ticks = try { $r.StartTime.ToUniversalTime().Ticks } catch { 0 }
         Start-Process powershell -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-            "`"$(Join-Path $Root 'bench-watch.ps1')`"", '-Dir', "`"$script:benchDir`"")
+            "`"$(Join-Path $Root 'bench-watch.ps1')`"", '-Dir', "`"$($r.JaxeBenchDir)`"",
+            '-GameId', $r.Id, '-GameStartTicks', $ticks, '-GamePath', "`"$($r.JaxeBenchExe)`"")
     }
     $r
 }
@@ -5905,6 +5910,10 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     # Windows PowerShell 5.1 can lose ExitCode if the handle is first requested after exit.
     try { [void]$gameProcess.Handle } catch { Write-Verbose $_ }
     $gameProcess | Add-Member -NotePropertyName JaxeRunLog -NotePropertyValue "$log.err"
+    if ($s.Contains('_Bench')) {
+        $gameProcess | Add-Member -NotePropertyName JaxeBenchDir -NotePropertyValue $l.Env.JAXE_DRIVE_DIR
+        $gameProcess | Add-Member -NotePropertyName JaxeBenchExe -NotePropertyValue $Exe
+    }
     if ($plan) { $gameProcess | Add-Member -NotePropertyName JaxeRecovery -NotePropertyValue $plan }
     if ($record) { Write-PlayHistory "$log.err" 'started' $l }
     if ($record -and $script:IdentityHome -and !$Replay -and !$plan.Retry -and !$NoGui -and

@@ -15,7 +15,7 @@ $bench = [ordered]@{}
 foreach ($k in $Defaults.Keys) { $bench[$k] = $Defaults[$k] }
 $bench._Bench = '1'
 
-function Invoke-TestLap([bool]$Balanced, [int]$Fps, [int]$Low, [string]$Ending = 'finished') {
+function Invoke-TestLap([bool]$Balanced, [int]$Fps, [int]$Low, [string]$Ending = 'finished', [string]$Identity) {
     $launch = Get-Launch $hw $bench
     if ($launch.Env.Contains('JAXE_CPU_BALANCED') -ne $Balanced) { throw 'Wrong worker profile during lap' }
     $dir = $launch.Env.JAXE_DRIVE_DIR
@@ -46,14 +46,50 @@ function Invoke-TestLap([bool]$Balanced, [int]$Fps, [int]$Low, [string]$Ending =
         $active = if ($Ending -eq 'focus' -and $second -eq 109) { 0 } elseif ($Ending -eq 'unknown') { '' } else { 1 }
         "$($second * 1000),$value,24,$cpu,10,5,$active"
     }
+    $run = (Split-Path -Leaf $dir) -replace '^bench-', ''
     @('unix_ms,fps,present_p99_ms,process_cpu_pct,preparing_ms,gpu_wait_ms,window_foreground') + $rows |
-        Set-Content -LiteralPath (Join-Path $logs.FullName 'perf-test.csv')
-    # Never enumerate or stop the user's game, even if a different session is running.
-    function Get-Process { return }
-    function Stop-Process { }
+        Set-Content -LiteralPath (Join-Path $logs.FullName "perf-$run.csv")
+    # Never enumerate or stop the user's game. Include a second launcher session
+    # and newer CSV with identical timestamps so "latest log" would silently win.
+    $params = @{}
+    $calls = [Collections.Generic.List[int]]::new()
+    function Get-Process([int]$Id) {
+        $calls.Add($Id)
+        if ($Identity -ne 'gone' -and $Id -eq $child.Id) { $child }
+    }
+    function Stop-Process { throw 'Unexpected process enumeration' }
     function Start-Sleep { }
-    & $watch -Dir $dir -Root $Root -Quiet
-    if ($Ending -in 'legacy', 'oldlens', 'finished') {
+    if ($Identity) {
+        $exe = Join-Path $Root 'bin\jaxe.exe'
+        $child = [pscustomobject]@{
+            Id = 151; Handle = 1; Path = $exe; StartTime = (Get-Date); HasExited = $false; Stopped = $false
+        }
+        $child | Add-Member ScriptMethod Kill { $this.Stopped = $true }
+        $child | Add-Member ScriptMethod Dispose {}
+        $params = @{ GameId = $child.Id; GameStartTicks = $child.StartTime.ToUniversalTime().Ticks; GamePath = $exe }
+        switch ($Identity) {
+            'reused' { $child.StartTime = $child.StartTime.AddTicks(1) }
+            'different' { $child.Path = Join-Path $Root 'another-install\bin\jaxe.exe' }
+            'exited' { $child.HasExited = $true }
+            'missing-log' { Remove-Item -LiteralPath (Join-Path $logs.FullName "perf-$run.csv") }
+        }
+        $other = Join-Path $logs.FullName 'perf-other.csv'
+        @('unix_ms,fps,present_p99_ms,process_cpu_pct,preparing_ms,gpu_wait_ms,window_foreground') +
+            @(foreach ($s in 100..125) { "$($s * 1000),98.5,23,80,10,5,1" }) | Set-Content -LiteralPath $other
+        [IO.File]::SetLastWriteTimeUtc($other, [DateTime]::UtcNow.AddMinutes(1))
+    }
+    & $watch -Dir $dir -Root $Root -Quiet @params
+    if ($Identity) {
+        $result = Get-Content -LiteralPath (Join-Path $dir 'result.txt') -Raw
+        if ($calls.Count -ne 1 -or $calls[0] -ne 151 -or
+            $child.Stopped -ne ($Identity -in 'valid','missing-log')) { throw "Wrong child handling ($Identity)" }
+        if ($Identity -eq 'valid') {
+            if ($result -notmatch 'avg 48[.,]5 fps' -or !$result.Contains("perf-$run.csv")) { throw "Wrong CSV in $result" }
+        } elseif ($result -notmatch 'Unscored drive' -or $result -match 'avg [0-9]' -or (Test-Path -LiteralPath $state)) {
+            throw "Ambiguous run scored or saved ($Identity)"
+        }
+    } elseif ($calls.Count) { throw 'Offline scoring touched a process' }
+    if (!$Identity -and $Ending -in 'legacy', 'oldlens', 'finished') {
         $result = Get-Content -LiteralPath (Join-Path $dir 'result.txt') -Raw
         $expected = switch ($Ending) { 'legacy' { '21%' } 'oldlens' { 'N/A' } default { '80%' } }
         if (!$result.Contains("process CPU $expected")) { throw "Expected CPU $expected in $result" }
@@ -71,6 +107,11 @@ function Invoke-TestLap([bool]$Balanced, [int]$Fps, [int]$Low, [string]$Ending =
 }
 
 try {
+    foreach ($case in 'reused','different','gone','exited','missing-log','valid') {
+        Invoke-TestLap $true 49 39 -Identity $case
+    }
+    if (!(Test-Path -LiteralPath $state)) { throw 'The verified run did not save its CPU comparison' }
+    Remove-Item -LiteralPath $state
     $bench.DepthOfField = 'On'
     $bench.Extra = 'JAXE_DOF=on'
     if ((Get-Launch $hw $bench).Env.JAXE_DOF -ne 'off') { throw 'Detached benchmark inherited gameplay focus blur' }
