@@ -3160,6 +3160,175 @@ pub fn first_person(blake3_hex: &str, base: usize) {
     }
 }
 
+/// How often a set of names had no room ([`name_sets`]).
+static NAME_SETS_FULL: AtomicU64 = AtomicU64::new(0);
+/// Where the title's image is, for the log line's place in it.
+static NAME_SETS_BASE: AtomicUsize = AtomicUsize::new(0);
+
+/// What the title's insert tells its caller: the set's first group, its end,
+/// the name's place and whether the name is new there.
+#[repr(C)]
+#[derive(Debug, PartialEq)]
+struct NamePlace {
+    groups: usize,
+    end: u32,
+    at: u32,
+    new: bool,
+}
+
+/// The title's insert, at its own stop over a full set: tells the caller,
+/// whose code is at `caller`, what it tells of a name the set has already, so
+/// that it writes none and goes on to its next.
+extern "system" fn name_set_full(
+    place: &mut NamePlace,
+    groups: u32,
+    first: usize,
+    caller: usize,
+) -> &mut NamePlace {
+    let count = NAME_SETS_FULL.fetch_add(1, Ordering::Relaxed) + 1;
+    if count.is_power_of_two() {
+        let caller = caller.wrapping_sub(NAME_SETS_BASE.load(Ordering::Relaxed));
+        tracing::warn!(
+            count,
+            "a set of names of the title's is full: the name is left out, where the title would \
+             stop itself (for title+{caller:#x})"
+        );
+    }
+    *place = NamePlace {
+        groups: first,
+        end: groups * 16,
+        at: groups * 16,
+        new: false,
+    };
+    place
+}
+
+/// `int3; mov ebx, [rcx]; imul edx, ebx, 570h; mov rdi, rbx`: the title's stop
+/// over a full set, and the start of a growth that has no room to go to.
+const NAME_SET_STOP: [u8; 12] = [
+    0xCC, 0x8B, 0x19, 0x69, 0xD3, 0x70, 0x05, 0x00, 0x00, 0x48, 0x89, 0xDF,
+];
+
+/// Has the title leave a name out where it would stop itself over a full set
+/// (`jaxe_game::hooks::Hooks::name_set_stop`), in the image at `base`.
+///
+/// These sets are fixed, two groups of 16 places in their owner or on the
+/// stack, and take 27 names. The one function that puts names in them stops
+/// at the 28th with an `int3` for the console's debugger, which ends the game.
+/// Going on behind it is no way out: there the set grows over what lies after
+/// it. All five callers go on to their next name if this one is not new.
+///
+/// Call before the title runs.
+pub fn name_sets(blake3_hex: &str, base: usize) -> bool {
+    let Some(stop) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.name_set_stop) else {
+        tracing::debug!("hook: none for this build (sets of names)");
+        return false;
+    };
+    NAME_SETS_BASE.store(base, Ordering::Relaxed);
+    // rcx = rax, the place to fill in (rdx is the count of groups); r8 = r9, the
+    // first group; r9 = the caller, behind this return and eight registers.
+    let mut stub = vec![
+        0x48, 0x89, 0xC1, 0x4D, 0x89, 0xC8, 0x4C, 0x8B, 0x4C, 0x24, 0x48,
+    ];
+    // sub rsp, 20h; mov rax, name_set_full
+    stub.extend([0x48, 0x83, 0xEC, 0x20, 0x48, 0xB8]);
+    stub.extend((name_set_full as *const () as usize).to_le_bytes());
+    // call rax; add rsp, 20h; ret
+    stub.extend([0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x20, 0xC3]);
+    // Behind the stub's call: on to the function's end, 15Dh after this jump.
+    let tail = [0xE9, 0x5D, 0x01, 0x00, 0x00];
+    // SAFETY: the table is for this exact image; the code is compared first,
+    // what follows it is reached by the stop alone, the function's end needs
+    // rax and the stack as they are, and no title code runs yet.
+    match unsafe { jaxe_loader::call_stub_with_tail(base + stop, &NAME_SET_STOP, &stub, &tail) } {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("hook: the title keeps its own stop over a full set of names: {e}");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod name_set_tests {
+    use super::{NAME_SET_STOP, NamePlace, name_sets};
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, VirtualAlloc,
+        VirtualFree,
+    };
+
+    /// From the function's own first pushes to its own end, with the stop
+    /// between: the caller learns that its name is not new, and gets its
+    /// registers back.
+    #[test]
+    fn a_name_too_many_is_left_out() {
+        const START: usize = 0x2B2_2560;
+        const STOP: usize = 0x2B2_258F;
+        const END: usize = 0x2B2_26F6;
+        // push r15, r14, r13, r12, rsi, rdi, rbp, rbx; rax = rdx; r9 = rcx + 10h;
+        // edx = [rcx]; ebx = esi = edi = ebp = 0; jmp STOP
+        let start = [
+            0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x89,
+            0xD0, 0x4C, 0x8D, 0x49, 0x10, 0x8B, 0x11, 0x31, 0xDB, 0x31, 0xF6, 0x31, 0xFF, 0x31,
+            0xED, 0xEB, 0x10,
+        ];
+        assert_eq!(START + start.len() + 0x10, STOP);
+        // pop rbx, rbp, rdi, rsi, r12, r13, r14, r15; ret
+        let end = [
+            0x5B, 0x5D, 0x5F, 0x5E, 0x41, 0x5C, 0x41, 0x5D, 0x41, 0x5E, 0x41, 0x5F, 0xC3,
+        ];
+        let hash = jaxe_game::KNOWN_BUILDS[0].blake3;
+        // SAFETY: address space of the test's own with the code above in it.
+        unsafe {
+            let base = VirtualAlloc(std::ptr::null(), 0x2B2_3000, MEM_RESERVE, PAGE_NOACCESS);
+            assert!(!base.is_null());
+            let base = base as usize;
+            let page = VirtualAlloc(
+                (base + 0x2B2_2000) as *const _,
+                0x1000,
+                MEM_COMMIT,
+                PAGE_EXECUTE_READWRITE,
+            );
+            assert!(!page.is_null());
+            for (at, code) in [
+                (START, &start[..]),
+                (STOP, &NAME_SET_STOP[..]),
+                (END, &end[..]),
+            ] {
+                std::ptr::copy_nonoverlapping(code.as_ptr(), (base + at) as *mut u8, code.len());
+            }
+            let stop = || std::slice::from_raw_parts((base + STOP) as *const u8, 12);
+
+            assert!(!name_sets("another build", base));
+            assert_eq!(stop(), NAME_SET_STOP, "left as it was");
+            assert!(name_sets(hash, base));
+            let insert: extern "system" fn(*const u32, *mut NamePlace) -> usize =
+                std::mem::transmute(base + START);
+            let set = [2u32, 27];
+            let mut place = NamePlace {
+                groups: 1,
+                end: 1,
+                at: 1,
+                new: true,
+            };
+            assert_eq!(
+                insert(set.as_ptr(), &raw mut place),
+                &raw const place as usize
+            );
+            let left_out = NamePlace {
+                groups: set.as_ptr() as usize + 0x10,
+                end: 32,
+                at: 32,
+                new: false,
+            };
+            assert_eq!(place, left_out);
+            assert_eq!(set, [2, 27], "the set is as it was");
+            assert!(!name_sets(hash, base), "the code is ours by now");
+            VirtualFree(base as *mut _, 0, MEM_RELEASE);
+        }
+    }
+}
+
 /// `JAXE_TURN_LIMIT=0` removes the title's per-frame camera turn clamp (ported
 /// from SAS 1.4.2, GPL-3.0-or-later). Off by default since 2026.12.10: with it
 /// removed players saw the world smear while driving and turning (tail lights
