@@ -745,6 +745,35 @@ fn copied_masks_without_layout_changes_record_on_device() {
     unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
 }
 
+/// The runtime ended this process with 0xC0000005 where the title makes its
+/// context on a removed device.
+#[test]
+#[ignore = "run alone, needs JAXE_FSR_PATH and removes this process's D3D12 device"]
+fn a_removed_device_is_not_given_to_the_runtime() {
+    use windows::Win32::Graphics::Direct3D12::ID3D12Device5;
+    use windows::core::Interface;
+    prepare().unwrap();
+    let make = |width| {
+        let desc = CreateUpscale {
+            header: Header::new(ffx::CREATE_UPSCALE),
+            flags: ffx::AUTO_EXPOSURE,
+            max_render: [width, 360],
+            max_upscale: [1280, 720],
+            message: None,
+        };
+        create((&raw const desc).cast())
+    };
+    let (live, code) = make(640);
+    assert_eq!((live.runtime.is_some(), code), (true, ffx::OK));
+    let device = &crate::host::host().unwrap().device;
+    // SAFETY: this process's own device; nothing of the test runs on it.
+    unsafe { device.cast::<ID3D12Device5>().unwrap().RemoveDevice() };
+    // (Another size: the first context's runtime is not taken back for it.)
+    let (refused, code) = make(320);
+    assert_eq!((refused.runtime.is_some(), code), (false, ffx::ERROR));
+    assert!(ffx::api().is_none(), "no other call is made either");
+}
+
 fn missing_required<T>(host: &[Option<T>; 7]) -> impl Iterator<Item = usize> + '_ {
     REQUIRED
         .into_iter()

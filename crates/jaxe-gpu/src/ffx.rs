@@ -327,9 +327,19 @@ pub struct Api {
 
 static API: OnceLock<Api> = OnceLock::new();
 
-/// The runtime, once [`prepare`] loaded it.
+/// The runtime, once [`prepare`] loaded it. `None` too once the host device
+/// was removed: the runtime goes on there, makes its objects, gets none and
+/// calls them, which ends the run before the removal is reported.
 pub fn api() -> Option<&'static Api> {
-    API.get()
+    let api = API.get()?;
+    let Some(reason) = crate::descriptor::host::device_removed() else {
+        return Some(api);
+    };
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::error!(%reason, "FidelityFX: the host device was removed; the runtime is not called any more")
+    });
+    None
 }
 
 /// A [`BackendDx12`] for the host device; `None` before the device is made.
