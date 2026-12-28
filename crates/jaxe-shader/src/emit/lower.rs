@@ -3917,13 +3917,14 @@ impl<'a> Lower<'a> {
         let (mut mesh_counts, mut alloc_region) = (None, HashSet::new());
         let mut mesh_emu = None;
         if let StageIo::Ms(ms) = &x.native.io {
-            if !super::emulate_mesh() && mesh_wave32() && !x.native.wave64 {
+            let as_compute = super::by_hash::mesh_as_compute(&x.native.code);
+            if !as_compute && mesh_wave32() && !x.native.wave64 {
                 s.wave_size = Some(32);
             }
             s.prims = x.prims.clone();
             // RET-B emits its own compute producer. It needs the original mesh
             // interface until mesh_prologue installs the relay, even on RDNA1.
-            if super::emulate_mesh() && !relay_b {
+            if as_compute && !relay_b {
                 // The group in whole console waves: the emulated compute
                 // program's threads are the host wave size's multiple.
                 let wave = if x.native.wave64 { 64 } else { 32 };
@@ -16856,10 +16857,27 @@ impl<'a> Lower<'a> {
             if !(self.s.pixel && (e.done || before_done())) {
                 return Err("a conditional export");
             }
-            let t = self.s.m.bool(true);
-            let kill = self.s.m.bin(c, Bin::Xor, g, t);
-            self.s
-                .op(c, "discard", Attr::NoUnwind, self.s.t.void, 82, &[kill]);
+            if super::WAXMAN.get() == Some(super::Waxman::Depth) {
+                // All color exports share the same live mask. Write depth once.
+                if e.done {
+                    let pos = self.s.inputs.iter().position(|el| el.kind == 3 && el.cols >= 3)
+                        .ok_or("missing pixel position")?;
+                    let Val::I32(bits) = self.load_input(pos, 2) else {
+                        return Err("unsupported pixel position");
+                    };
+                    let depth = self.as_float(bits);
+                    let zero = self.s.m.f32(0);
+                    let value = self.s.m.select(c, g, depth, zero);
+                    let id = self.s.outputs.iter().position(|el| el.kind == 17)
+                        .ok_or("missing cutout depth")?;
+                    let args = [self.s.m.i32(id as u32), self.s.m.i32(0), self.s.m.i8(0), value];
+                    self.s.op(c, "storeOutput.f32", Attr::NoUnwind, self.s.t.void, 5, &args);
+                }
+            } else {
+                let t = self.s.m.bool(true);
+                let kill = self.s.m.bin(c, Bin::Xor, g, t);
+                self.s.op(c, "discard", Attr::NoUnwind, self.s.t.void, 82, &[kill]);
+            }
         }
         if mesh && e.target == Target::Primitive {
             if self.mesh_emu.is_some() {

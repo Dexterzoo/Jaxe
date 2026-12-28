@@ -6,6 +6,7 @@
 //! the immediate samplers, and directly indexed heaps.
 
 pub(crate) mod ret_b;
+pub(crate) mod waxman;
 
 #[cfg(test)]
 mod fog_tests;
@@ -896,6 +897,16 @@ impl HostPipeline {
         g: Option<&GraphicsState>,
         quad: bool,
     ) -> Option<HostPipeline> {
+        if let Some(trial) = waxman::requested()
+            && let Some(state) = g
+            && let Some(pipeline) = waxman::build(shaders, state, quad, trial)
+        {
+            return Some(pipeline);
+        }
+        Self::ordinary(shaders, g, quad)
+    }
+
+    fn ordinary(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool) -> Option<HostPipeline> {
         let dynamic =
             g.is_some_and(|g| g.host_raster(true).1.is_some()) && host()?.dynamic_depth_bias;
         let made = Self::build(shaders, g, quad, dynamic);
@@ -1341,6 +1352,9 @@ impl HostPipeline {
                 }
             };
             crate::host::name(&gfx_pso, || format!("mesh-emu-gfx {shaders:?}"));
+            if !jaxe_shader::emit::emulate_mesh() {
+                tracing::info!(?shaders, "JAXE_MESH_COMPUTE: this mesh program runs as compute");
+            }
             let read_only = !quad && std::iter::once(&cs_stage).chain(&gfx_bound).all(|s| {
                 let t = s.translated();
                 !t.replaced && !t.stores && !t.stores_images && !t.stores_by_address
@@ -1768,6 +1782,10 @@ impl HostPipeline {
                 slots: 0,
                 inputs: Vec::new(),
                 rects: false,
+                // Expose the exact blob-key descriptor to pipeline replay tests.
+                #[cfg(test)]
+                state,
+                #[cfg(not(test))]
                 state: String::new(),
                 coarse_geometry: false,
                 samples: g.samples.Count.max(1),
@@ -2391,6 +2409,64 @@ fn rx5000_legacy_barriers_keep_low_memory_serial_mesh() {
     crate::mesh_emu::set_rdna1(4096, true);
     assert_eq!(crate::mesh_emu::pairs::mode(), crate::mesh_emu::pairs::Mode::Off);
     check_compat_pipelines();
+}
+
+#[test]
+#[ignore = "isolated AMD D3D12 process with default or auto and JAXE_TEST_SHADER_CACHE"]
+fn auto_mesh_replays_with_simulated_rdna3_and_native_controls() {
+    crate::shader_replace::open().unwrap();
+    host().unwrap();
+    assert!(matches!(std::env::var("JAXE_RDNA3_WAXMAN").as_deref(), Err(_) | Ok("auto")));
+    assert!(std::env::var_os("JAXE_MESH_COMPUTE").is_none());
+    jaxe_shader::emit::set_host_rdna3(0x744c, "AMD Radeon RX 7900 XT");
+    check_reported_mesh();
+}
+
+#[test]
+#[ignore = "isolated process, RDNA3, JAXE_MESH_COMPUTE=reported and JAXE_TEST_SHADER_CACHE"]
+fn reported_mesh_builds_as_compute_beside_native_mesh_pipelines() {
+    crate::shader_replace::open().unwrap();
+    host().unwrap();
+    check_reported_mesh();
+}
+
+#[cfg(test)]
+fn check_reported_mesh() {
+    assert!(jaxe_shader::emit::mesh_compute_enabled());
+    assert!(!jaxe_shader::emit::emulate_mesh());
+    let data = std::fs::read(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap()).unwrap();
+    let mut records = data.strip_prefix(b"VICPSHD1").unwrap();
+    let mut samples = HashMap::new();
+    while let Some((size, rest)) = records.split_first_chunk::<4>() {
+        let (input, tail) = rest.split_at(u32::from_le_bytes(*size) as usize);
+        records = tail;
+        samples.insert(blake3::hash(input).to_hex()[..16].to_owned(), input);
+    }
+    let mut state = GraphicsState::default();
+    state.depth_format = DXGI_FORMAT_D32_FLOAT;
+    state.targets.NumRenderTargets = 1;
+    state.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    state.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    let build = |mesh: &str, pixel: &str| {
+        let stages = [super::shader("mesh", samples[mesh]), super::shader("pixel", samples[pixel])];
+        HostPipeline::new(&stages, Some(&state), false)
+            .unwrap_or_else(|| panic!("refused {mesh} / {pixel}"))
+    };
+    let made = build("4e12d1e7c112dfc2", "a5650efaef2741c6");
+    let emu = made.mesh_emu.as_ref().expect("the reported mesh as compute");
+    assert!(emu.cs_base_param.is_some() && !emu.indexed && !emu.pair_safe);
+    for (mesh, pixel) in [
+        ("38ad582f523fd7cf", "d42a2d8a9d2c954a"),
+        ("b09233175cb86373", "7fcfaebb1382fdc9"),
+    ] {
+        assert!(build(mesh, pixel).mesh_emu.is_none(), "{mesh}");
+    }
+    // Every group of the largest dispatch is drawn, in as many passes as it takes.
+    let scratch = crate::mesh_emu::Scratch::get().expect("mesh scratch");
+    let cap = scratch.draw_capacity(emu.info.group_bytes(), false);
+    let passes = scratch.passes(cap);
+    eprintln!("bytes a group {} groups a pass {cap} passes {passes}", emu.info.group_bytes());
+    assert!((cap & !3) * passes >= 65_535);
 }
 
 #[cfg(test)]

@@ -169,12 +169,18 @@ const ALL_FADES: &[(u64, Code)] = &[
     ),
 ];
 
+// By DexterZoo: the `wide` mode and its 69 more programs with the same
+// five-instruction fade, first used in VAPOR 18.0.21 B (24 December 2026).
+// Opt-in: a lead for hangs that remain with `all`.
+const WIDE_FADES: &[(u64, Code)] = include!("by_hash/lod_fades.rs");
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum LodFix {
     Off,
     Legacy,
     Rdna3,
     All,
+    Wide,
 }
 
 impl LodFix {
@@ -183,6 +189,7 @@ impl LodFix {
             "1" => Self::Legacy,
             "auto" | "rdna3" => Self::Rdna3,
             "all" => Self::All,
+            "wide" => Self::Wide,
             _ => Self::Off,
         }
     }
@@ -190,18 +197,20 @@ impl LodFix {
     fn for_host(self, amd_windows: bool, rdna3: bool) -> Self {
         match self {
             Self::Legacy if amd_windows => self,
-            Self::Rdna3 | Self::All if amd_windows && rdna3 => self,
+            Self::Rdna3 | Self::All | Self::Wide if amd_windows && rdna3 => self,
             _ => Self::Off,
         }
     }
 
-    fn fades(self) -> &'static [(u64, Code)] {
-        match self {
-            Self::Off => &[],
-            Self::Legacy => LOD_FADES,
-            Self::Rdna3 => RDNA3_FADES,
-            Self::All => ALL_FADES,
-        }
+    fn fades(self) -> impl Iterator<Item = &'static (u64, Code)> {
+        let (fades, wide): (&'static [_], &'static [_]) = match self {
+            Self::Off => (&[], &[]),
+            Self::Legacy => (LOD_FADES, &[]),
+            Self::Rdna3 => (RDNA3_FADES, &[]),
+            Self::All => (ALL_FADES, &[]),
+            Self::Wide => (ALL_FADES, WIDE_FADES),
+        };
+        fades.iter().chain(wide)
     }
 }
 
@@ -225,10 +234,10 @@ fn lod_fix() -> LodFix {
 
 /// The RDNA3 modes keep the cable fade and change only its raster state.
 pub fn rdna3_lod_trial() -> bool {
-    matches!(lod_fix(), LodFix::Rdna3 | LodFix::All)
+    matches!(lod_fix(), LodFix::Rdna3 | LodFix::All | LodFix::Wide)
 }
 
-fn lod_fades() -> &'static [(u64, Code)] {
+fn lod_fades() -> impl Iterator<Item = &'static (u64, Code)> {
     lod_fix().fades()
 }
 
@@ -243,6 +252,7 @@ fn lod_trials_require_amd_windows_and_the_selected_rdna3_adapter() {
         (" 1 ", Legacy, 3),
         ("rdna3", Rdna3, 4),
         ("all", All, 13),
+        (" wide ", Wide, 82),
     ] {
         assert_eq!(LodFix::parse(value), mode);
         assert_eq!(mode.for_host(false, true), Off);
@@ -250,7 +260,7 @@ fn lod_trials_require_amd_windows_and_the_selected_rdna3_adapter() {
             mode.for_host(true, false),
             if mode == Legacy { Legacy } else { Off }
         );
-        assert_eq!(mode.for_host(true, true).fades().len(), count);
+        assert_eq!(mode.for_host(true, true).fades().count(), count);
     }
 }
 
@@ -259,24 +269,109 @@ fn lod_fix_keys_only_exact_programs_on_the_selected_host() {
     let selected = |len, fnv| feed_code(&mut Feed(blake3::Hasher::new()), len, fnv);
     for amd in [false, true] {
         let prior = super::lower::TEST_HOST_AMD.replace(Some(amd));
-        for &(id, ref code) in LOD_FADES.iter().chain(ALL_FADES) {
-            let expected = lod_fades().iter().any(|(hash, _)| *hash == id);
+        for &(id, ref code) in LOD_FADES.iter().chain(ALL_FADES).chain(WIDE_FADES) {
+            let expected = lod_fades().any(|(hash, _)| *hash == id);
             assert!(!expected || (amd && !super::on_wine()));
             assert_eq!(amd_lod_fix(id), expected);
             assert_eq!(selected(code.len, code.fnv), expected);
             assert!(!selected(code.len + 4, code.fnv));
             assert!(!selected(code.len, code.fnv ^ 1));
         }
-        // Same mesh, alpha-clipped material.
-        assert!(!amd_lod_fix(0x8a53_5182_2b1a_4929));
-        assert!(!selected(5056, 0xb889_2794_add4_ae85));
+        // Same mesh, alpha-clipped material: only `wide` takes its fade.
+        let wide = lod_fix() == LodFix::Wide;
+        assert_eq!(amd_lod_fix(0x8a53_5182_2b1a_4929), wide);
+        assert_eq!(selected(5056, 0xb889_2794_add4_ae85), wide);
         super::lower::TEST_HOST_AMD.set(prior);
+    }
+}
+
+#[test]
+fn wide_lod_fades_extend_all_without_repeating_a_program_or_the_cable_fade() {
+    use std::collections::HashSet;
+    let all: Vec<_> = LodFix::All.fades().map(|(id, _)| *id).collect();
+    let wide: Vec<_> = LodFix::Wide.fades().map(|(id, _)| *id).collect();
+    assert_eq!(wide[..all.len()], all);
+    assert_eq!(wide.iter().collect::<HashSet<_>>().len(), wide.len());
+    let codes: HashSet<_> = LodFix::Wide
+        .fades()
+        .map(|(_, c)| (c.len, c.fnv))
+        .collect();
+    assert_eq!(codes.len(), wide.len());
+    assert!(!wide.contains(&0xd42a_2d8a_9d2c_954a));
+    for (id, code) in LodFix::Wide.fades() {
+        assert_eq!(code.to - code.from, 5 * 4, "{id:016x}");
+        assert!(code.from % 4 == 0 && code.to <= code.len, "{id:016x}");
     }
 }
 
 /// Report the same selection on a translation cache hit as on a miss.
 pub fn amd_lod_fix(hash: u64) -> bool {
-    lod_fades().iter().any(|&(id, _)| id == hash)
+    lod_fades().any(|&(id, _)| id == hash)
+}
+
+/// Mesh programs that `JAXE_MESH_COMPUTE=reported` runs as compute, each its hash, code length and
+/// FNV-1a. An RX 7900 XT stops in the first at Waxman Island (#158) with its arguments checked and
+/// its draws ordered; leaving it out avoided the stop. As compute, the draw keeps its geometry and
+/// never uses the card's mesh stage. By DexterZoo.
+const MESH_COMPUTE: &[(u64, usize, u64)] = &[(0x4e12_d1e7_c112_dfc2, 4544, 0xdfd7_22b1_a244_a339)];
+
+// The combined selector owns the trial when set. Never apply depth rejection
+// to the same draw as the reported-program compute workaround.
+fn mesh_compute_asked(waxman: Option<&str>, legacy: Option<&str>) -> bool {
+    match waxman.map(str::trim) {
+        None | Some("") => match legacy.map(str::trim) {
+            None | Some("") => true,
+            Some(value) => value.eq_ignore_ascii_case("reported"),
+        },
+        Some("auto") => !matches!(legacy.map(str::trim), Some("0")),
+        _ => false,
+    }
+}
+
+/// Default to the reported program on eligible adapters. The pair-only trial uses the same lowering
+/// through a pipeline-local translation and leaves shared native entries alone.
+pub fn mesh_compute_enabled() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| mesh_compute_asked(
+        std::env::var("JAXE_RDNA3_WAXMAN").ok().as_deref(),
+        std::env::var("JAXE_MESH_COMPUTE").ok().as_deref(),
+    )) && cfg!(windows)
+        && super::live_quads_host()
+        && RDNA3.load(std::sync::atomic::Ordering::Relaxed)
+        && !super::emulate_mesh()
+}
+
+fn mesh_compute_program(len: usize, fnv: u64) -> bool {
+    MESH_COMPUTE.iter().any(|&(_, l, f)| (l, f) == (len, fnv))
+}
+
+/// Whether the mesh program with this code is translated as compute.
+pub(super) fn mesh_as_compute(code: &[u8]) -> bool {
+    super::emulate_mesh()
+        || super::WAXMAN.get() == Some(super::Waxman::Compute)
+        || mesh_compute_enabled() && mesh_compute_program(code.len(), code_key(code))
+}
+
+#[test]
+fn mesh_compute_defaults_to_only_the_reported_program_and_respects_opt_out() {
+    assert!(mesh_compute_asked(None, None));
+    assert!(mesh_compute_asked(Some(" "), Some("")));
+    for value in [Some("0"), Some("1"), Some("all")] {
+        assert!(!mesh_compute_asked(None, value), "{value:?}");
+    }
+    assert!(mesh_compute_asked(None, Some(" Reported ")));
+    assert!(mesh_compute_asked(Some("auto"), None));
+    assert!(!mesh_compute_asked(Some("auto"), Some("0")));
+    for mode in ["depth", "compute", "0", "unknown"] {
+        assert!(!mesh_compute_asked(Some(mode), Some("reported")));
+    }
+    let (_, len, fnv) = MESH_COMPUTE[0];
+    assert!(mesh_compute_program(len, fnv));
+    assert!(!mesh_compute_program(len + 4, fnv));
+    assert!(!mesh_compute_program(len, fnv ^ 1));
+    // The cable and crop field meshes keep the mesh stage.
+    assert!(!mesh_compute_program(2880, 0x1ad5_558d_f03f_1eee));
+    assert!(!mesh_compute_program(3584, 0xb406_eab6_5537_7f60));
 }
 
 fn reflection_enabled() -> bool {
@@ -308,7 +403,7 @@ fn reflection_rule_enabled(len: usize, fnv: u64) -> bool {
 
 fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     CODE.iter()
-        .chain(lod_fades().iter().map(|(_, code)| code))
+        .chain(lod_fades().map(|(_, code)| code))
         .chain(if fog_enabled() { FOG_CODE } else { &[] })
         .chain(fog_fix::history(len, fnv))
         .chain(if reflection_rule_enabled(len, fnv) {
@@ -370,6 +465,16 @@ fn feed_code(f: &mut Feed, len: usize, fnv: u64) -> bool {
     if let Some(bytes) = lds_rule(len, fnv) {
         f.u64(10);
         f.u32(bytes);
+        any = true;
+    }
+    // Its two makers are not among the native translator's keyed sources as they are now
+    // ([`crate::key_sources`]): this program alone keys their text.
+    if mesh_compute_program(len, fnv) && mesh_compute_enabled() {
+        f.u64(22);
+        for text in [include_str!("lower.rs"), include_str!("mesh_emu.rs")] {
+            f.usize(text.len());
+            f.0.update(text.as_bytes());
+        }
         any = true;
     }
     any
