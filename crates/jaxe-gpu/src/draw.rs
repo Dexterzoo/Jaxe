@@ -10006,7 +10006,7 @@ impl State {
             // it is executed (its barrier to execute-indirect after the
             // write, passed through, or its wait for the writer's value: a
             // barrier at the start of the host list after it, `crate::list`
-            // `cut`). Split work, opted-in RT and guarded mesh draws use scratch.
+            // `cut`). Split work, guarded RT and guarded mesh draws use scratch.
             use jaxe_shader::emit::rdna4;
             let mut mesh_check = None;
             let mut rt_checked = false;

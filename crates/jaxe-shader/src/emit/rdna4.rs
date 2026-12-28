@@ -18,6 +18,10 @@ fn select(vendor: u32, device: u32, wine: bool, value: &str) -> u32 {
     if wine || vendor != 0x1002 || !matches!(device, 0x7550 | 0x7590) {
         return 0;
     }
+    // The launcher leaves the override unset for the normal profile.
+    if value.trim().is_empty() || value.trim() == "auto" {
+        return ALL;
+    }
     let mut flags = 0;
     for name in value.split(',').map(str::trim) {
         flags |= match name {
@@ -61,18 +65,20 @@ pub fn placement(hash: u64) -> bool {
 }
 
 #[test]
-fn only_native_navi_44_and_48_honor_explicit_trials() {
+fn native_navi_44_and_48_default_to_all_and_allow_individual_overrides() {
     for gpu in [0x7550, 0x7590] {
-        assert_eq!(select(0x1002, gpu, false, "all"), ALL);
+        for value in ["", " ", "auto", "all", "1"] {
+            assert_eq!(select(0x1002, gpu, false, value), ALL);
+            assert_eq!(select(0x1002, gpu, true, value), 0);
+            assert_eq!(select(0x10de, gpu, false, value), 0);
+            assert_eq!(select(0x1002, 0x744c, false, value), 0);
+        }
         assert_eq!(select(0x1002, gpu, false, "tiles, mips"), TILES | MIPS);
         assert_eq!(select(0x1002, gpu, false, "place,x"), 0);
-        assert_eq!(select(0x1002, gpu, true, "all"), 0);
-        assert_eq!(select(0x10de, gpu, false, "all"), 0);
-        for value in ["", "0", "off"] {
+        for value in ["0", "off", "all,off", "tiles,"] {
             assert_eq!(select(0x1002, gpu, false, value), 0);
         }
     }
-    assert_eq!(select(0x1002, 0x744c, false, "1"), 0);
     assert_eq!(select(0x1002, 0x755f, false, "1"), 0);
     assert!(placement(0x9c15f00bc28065f6));
     assert!(!placement(0xc7feccae4e01e454));

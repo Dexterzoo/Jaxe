@@ -159,11 +159,23 @@ impl Sdk {
 }
 
 #[test]
-#[ignore = "isolated native RDNA4 with JAXE_RDNA4=all, Windows SDK and JAXE_TEST_SHADER_CACHE"]
+#[ignore = "isolated native RDNA4 with default settings, Windows SDK and JAXE_TEST_SHADER_CACHE"]
 fn rdna4_real_translations_validate_and_create_pipelines() {
     use jaxe_shader::emit::{self, host::Host};
     crate::host::host().unwrap();
-    assert!(rdna4::enabled(rdna4::PLACE) && rdna4::enabled(rdna4::LIMIT));
+    for flag in [
+        rdna4::TILES,
+        rdna4::DISPATCH,
+        rdna4::PROBE,
+        rdna4::LIMIT,
+        rdna4::MESH,
+        rdna4::MIPS,
+        rdna4::PREBUILD,
+        rdna4::PLACE,
+        rdna4::DXC,
+    ] {
+        assert!(rdna4::enabled(flag), "missing default trial {flag}");
+    }
     let device = Host::new().unwrap();
     let mut validator = Validator::load(Validator::default_path().as_deref()).unwrap();
     let file = std::fs::read(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap()).unwrap();

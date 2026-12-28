@@ -4,9 +4,9 @@ If neither ordinary nor packed indices exist, the geometry hook now emits an uni
 
 ## Trying the changes
 
-In Advanced variables set `JAXE_RDNA4=all` and restart. Wait for shader preparation to finish. Remove the entry or set `JAXE_RDNA4=0` and restart to return to the original rendering policy. Keep the matching shader pack with the executable. No cache deletion is needed.
+**All nine trials are on by default on supported native RDNA 4 cards.** No launcher override is needed. Keep the matching shader pack with the executable and let shader preparation finish. To disable the trials, set `JAXE_RDNA4=0` in Advanced variables and restart. Remove that entry and restart to restore all nine. No cache deletion is needed.
 
-**All trials default to off.** Only native AMD D3D12 devices with PCI device ID 7550 or 7590 (hexadecimal) honor the setting. The actual adapter controls eligibility. An unknown option disables the whole list. Pick one name or combine names with commas, for example `JAXE_RDNA4=tiles,mips`. A value of `1` also selects all trials.
+Only native AMD D3D12 devices with PCI device ID 7550 or 7590 (hexadecimal) honor the setting. The actual adapter controls eligibility. An unknown option disables the whole list. Pick one name or combine names with commas, for example `JAXE_RDNA4=tiles,mips`. An empty value, `auto`, `1` and `all` select all trials.
 
 | Option | Scope | What to watch for |
 |---|---|---|
@@ -22,7 +22,7 @@ In Advanced variables set `JAXE_RDNA4=all` and restart. Wait for shader preparat
 
 The probe and binning variants must match the installed base shader digest and bindings. An older pack falls back to its existing policy, including the original binning guard. The separate Radeon lighting option and existing probe optimizer retain their own settings. Changes to translator sources can cause a one-time cache refresh. Trial-specific translation keys include the resolved shader rules and, for DXC, a fingerprint of the tools and pass implementation.
 
-## Verification before promotion
+## Verification before merging
 
 Run the offline unit suites, then the isolated device tests in separate processes with the matching shader pack and validator. Check both lighting packs and the prior automatic binning guard. Confirm the selected paths in the logs. Validate the compiled shaders with `python -B tools/test_ray_query_guards.py target/shader-replace`.
 
