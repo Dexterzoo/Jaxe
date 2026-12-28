@@ -425,12 +425,26 @@ fn volume_variants_match_only_the_bundled_shader_and_bindings() {
     }
 }
 
-fn guarded_binning(base: &File) -> Option<File> {
+const PROBE_TRACE: &str = "f22a76fcb967ee59";
+
+fn guard_folder(hash: &str, binning: bool, finite: bool, limit: bool) -> Option<&'static str> {
+    match (hash, binning, finite, limit) {
+        (RAY_BINNING, true, _, true) => Some("ray-binning-limit"),
+        (RAY_BINNING, true, _, false) => Some(RAY_BINNING_DIR),
+        (RAY_BINNING, false, _, true) => Some("ray-limit"),
+        (PROBE_TRACE, _, true, true) => Some("probe-finite-limit"),
+        (PROBE_TRACE, _, true, false) => Some("probe-finite"),
+        (PROBE_TRACE, _, false, true) => Some("probe-limit"),
+        _ => None,
+    }
+}
+
+fn ray_variant(base: &File, folder: &str) -> Option<File> {
     let key = blake3::hash(&base.bytes).to_hex();
     let path = base
         .path
         .parent()?
-        .join(RAY_BINNING_DIR)
+        .join(folder)
         .join(&key[..16])
         .join(base.path.file_name()?);
     let (_, mut guard) = load(&path).ok()?;
@@ -463,17 +477,65 @@ fn ray_binning_variant_keeps_all_views_and_requires_matching_base_and_bindings()
     let dir = PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_PACK").unwrap()).join("shader-replace");
     let (mut files, _) = read(&dir).unwrap();
     let mut base = files.remove(&(RAY_BINNING.to_owned(), "compute")).unwrap();
-    let guard = guarded_binning(&base).unwrap();
+    let guard = ray_variant(&base, RAY_BINNING_DIR).unwrap();
     assert_eq!(guard.views.len(), 3);
     assert_eq!(guard.views, base.views);
     assert_eq!(guard.heap, base.heap);
     assert_eq!(guard.bindings, base.bindings);
     assert_ne!(guard.bytes, base.bytes);
     base.bytes[20] ^= 1;
-    assert!(guarded_binning(&base).is_none());
+    assert!(ray_variant(&base, RAY_BINNING_DIR).is_none());
     base.bytes[20] ^= 1;
     base.bindings.clear();
-    assert!(guarded_binning(&base).is_none());
+    assert!(ray_variant(&base, RAY_BINNING_DIR).is_none());
+}
+
+#[test]
+#[ignore = "requires JAXE_TEST_SHADER_PACK pointing to target"]
+fn rdna4_rt_variants_match_each_pack_and_preserve_views() {
+    let dir = PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_PACK").unwrap()).join("shader-replace");
+    let (mut files, _) = read(&dir).unwrap();
+    for hash in [RAY_BINNING, PROBE_TRACE] {
+        let mut base = files.remove(&(hash.to_owned(), "compute")).unwrap();
+        for (guard, cap) in [(true, false), (false, true), (true, true)] {
+            let folder = guard_folder(hash, guard, guard, cap).unwrap();
+            let guard = ray_variant(&base, folder).unwrap_or_else(|| panic!("{folder}"));
+            assert_eq!(guard.views, base.views);
+            assert_eq!(guard.bindings, base.bindings);
+            base.bytes[20] ^= 1;
+            assert!(ray_variant(&base, folder).is_none());
+            base.bytes[20] ^= 1;
+        }
+        assert!(guard_folder(hash, false, false, false).is_none());
+    }
+}
+
+#[test]
+#[ignore = "native RDNA4, all trials, JAXE_TEST_SHADER_CACHE, JAXE_SHADER_REPLACE and matching JAXE_DXIL"]
+fn rdna4_guarded_replacements_reach_compute_pipelines() {
+    use jaxe_shader::emit::{self, host::Host, validator::Validator};
+    crate::host::host().unwrap();
+    let device = Host::new().unwrap();
+    let mut validator = Validator::load(Validator::default_path().as_deref()).unwrap();
+    open().unwrap();
+    let file = std::fs::read(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap()).unwrap();
+    let mut records = file.strip_prefix(b"VICPSHD1").unwrap();
+    let mut wanted = vec![(RAY_BINNING, "ray-binning-limit"), (PROBE_TRACE, "probe-finite-limit")];
+    while let Some((size, rest)) = records.split_first_chunk::<4>() {
+        let (input, next) = rest.split_at(u32::from_le_bytes(*size) as usize);
+        records = next;
+        let digest = blake3::hash(input).to_hex();
+        let Some(index) = wanted.iter().position(|&(id, _)| id == &digest[..16]) else {
+            continue;
+        };
+        let (hash, folder) = wanted.remove(index);
+        let mut host = emit::translate(input).unwrap();
+        let path = apply(hash, "compute", &mut host).unwrap_or_else(|| panic!("{hash}"));
+        assert!(path.iter().any(|name| name == folder), "{path:?}");
+        validator.validate(&mut host.dxil).unwrap();
+        device.compute_pipeline(&host).unwrap();
+    }
+    assert!(wanted.is_empty(), "missing {wanted:?}");
 }
 
 mod updates;
@@ -1920,18 +1982,27 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         tracing::debug!(hash, "incompatible shader work layout or adapter, keeping translation");
         return None;
     }
-    let file = if hash == RAY_BINNING && stage == "compute" && !file.ray_miss && GUARD_BINNING.load(Relaxed) {
-        static GUARDED: OnceLock<Option<File>> = OnceLock::new();
-        GUARDED
-            .get_or_init(|| {
-                let guard = guarded_binning(file);
-                if guard.is_none() {
-                    tracing::warn!(hash, "no compatible ray binning guard, keeping original replacement");
-                }
-                guard
-            })
-            .as_ref()
-            .unwrap_or(file)
+    use jaxe_shader::emit::rdna4;
+    let binning = GUARD_BINNING.load(Relaxed);
+    let file = if stage == "compute" && !file.ray_miss
+        && matches!(hash, RAY_BINNING | PROBE_TRACE)
+        && let Some(folder) = guard_folder(hash, binning, rdna4::enabled(rdna4::PROBE), rdna4::enabled(rdna4::LIMIT))
+    {
+        static BIN: OnceLock<Option<File>> = OnceLock::new();
+        static PROBE: OnceLock<Option<File>> = OnceLock::new();
+        let slot = if hash == RAY_BINNING { &BIN } else { &PROBE };
+        slot.get_or_init(|| {
+            if let Some(variant) = ray_variant(file, folder) {
+                tracing::info!(hash, folder, "selected guarded RT replacement");
+                return Some(variant);
+            }
+            tracing::warn!(hash, folder, "no compatible RT variant, keeping previous policy");
+            // An older pack may only carry the original automatic guard.
+            if hash == RAY_BINNING && binning && folder != RAY_BINNING_DIR {
+                return ray_variant(file, RAY_BINNING_DIR);
+            }
+            None
+        }).as_ref().unwrap_or(file)
     } else {
         file
     };

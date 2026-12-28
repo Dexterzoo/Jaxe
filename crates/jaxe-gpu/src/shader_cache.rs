@@ -23,6 +23,7 @@ use jaxe_shader::resource::RootIndexedView;
 use jaxe_shader::{HwStage, RootType};
 
 mod packed;
+mod dxc;
 pub use packed::pack_shaders;
 
 /// Enable snapshot reads and first-run writes for play and offline preparation.
@@ -259,8 +260,18 @@ fn build(identity: Identity) -> &'static [u8; 32] {
 /// The translation of a console shader container, from the cache when
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
-    let translate = |c: &[u8]| jaxe_shader::emit::translate(c).map_err(|e| e.to_string());
-    translation(container, "shader.dxil", translate)
+    let sdk = dxc::selected(container);
+    let translate = |c: &[u8]| {
+        let mut shader = jaxe_shader::emit::translate(c).map_err(|e| e.to_string())?;
+        if let Some(sdk) = sdk && shader.stage == HwStage::Cs {
+            match sdk.optimize(&shader.dxil) {
+                Ok(bytes) => shader.dxil = bytes,
+                Err(reason) => tracing::warn!(%reason, "RDNA4 DXC skipped, using original translation"),
+            }
+        }
+        Ok(shader)
+    };
+    translation(container, "shader.dxil", sdk, translate)
 }
 
 /// The quad mask variant of a pixel program's translation
@@ -269,12 +280,13 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
 pub(crate) fn host_shader_quad_masked(container: &[u8]) -> Result<HostShader, String> {
     let translate =
         |c: &[u8]| jaxe_shader::emit::translate_quad_masked(c).map_err(|e| e.to_string());
-    translation(container, "shader-quad-mask.dxil", translate)
+    translation(container, "shader-quad-mask.dxil", None, translate)
 }
 
 fn translation(
     container: &[u8],
     id: &'static str,
+    sdk: Option<&dxc::Sdk>,
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
     match CACHE.get() {
@@ -284,7 +296,7 @@ fn translation(
             build(Identity::Current),
             jaxe_shader::emit::host_uses_wave32(),
             jaxe_shader::emit::differs_by_diagnostics(container),
-            &jaxe_shader::emit::rules_for(container),
+            &dxc::rules(jaxe_shader::emit::rules_for(container), sdk),
             container,
             translate,
         ),

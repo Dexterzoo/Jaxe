@@ -9,6 +9,8 @@ Windows uses both buffer reuse and demand-zero allocation by default. These affe
 | 1 | 0 | Reuse existing storage when possible, heap on misses |
 | 1 or unset | 1 or unset | Default. Reuse first, then demand-zero on large misses, then heap |
 
+On [native RDNA 4](amd/rdna4-rendering.md), setting `JAXE_RDNA4=0` or selecting a list without `mips` also disables demand-zero allocation. Buffer reuse still follows `JAXE_MIP_READ_POOL`.
+
 A failed Windows reservation falls back to the ordinary heap. Windows accounts for committed memory immediately. The first access can move page-fault cost to storage workers. The session-end log reports actual reuse, successful demand-zero allocations and heap allocations when either feature is enabled.
 
 ## Reuse and pressure

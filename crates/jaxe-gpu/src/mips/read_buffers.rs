@@ -228,7 +228,10 @@ impl Memory {
             .filter(|_| (MIN..=MAX).contains(&len))
             .and_then(|lock| lock.try_lock().ok()?.take(len));
         let reused = spare.is_some();
-        let block = spare.unwrap_or_else(|| Block::new(len, opts.demand_zero));
+        let block = spare.unwrap_or_else(|| {
+            let demand_zero = opts.demand_zero && jaxe_shader::emit::rdna4::allow_mip_demand_zero();
+            Block::new(len, demand_zero)
+        });
         if opts.pool.is_some() || opts.demand_zero {
             let counter = if reused {
                 &REUSES
@@ -307,6 +310,24 @@ mod tests {
             let bytes = unsafe { std::slice::from_raw_parts_mut(block.at, len) };
             assert!(bytes.iter().all(|&b| b == 0));
             bytes[len - 1] = 9;
+        }
+    }
+
+    #[test]
+    fn large_mip_reads_are_zeroed_and_live_through_the_last_hold() {
+        let len = LARGE + 1;
+        let read = Arc::new(Memory {
+            block: Some(Block::new(len, true)),
+            len,
+            reused: false,
+        });
+        let held = read.clone();
+        drop(read);
+        // SAFETY: the last hold owns the allocation and no worker is using it.
+        unsafe {
+            assert!(held.bytes().iter().all(|&b| b == 0));
+            held.at().add(len - 1).write(17);
+            assert_eq!(held.bytes()[len - 1], 17);
         }
     }
 

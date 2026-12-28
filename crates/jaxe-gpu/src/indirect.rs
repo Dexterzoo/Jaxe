@@ -668,6 +668,42 @@ pub(crate) enum MeshCheck {
     Budgeted,
 }
 
+/// Only unsplit ray-tracing work. A split dispatch already passes through
+/// the clamp and needs all of its parts, including groups above 65535.
+pub(crate) fn guard_rt(hash: &str, reads_structures: bool) -> bool {
+    reads_structures || matches!(hash, "6d7fe7745ab9c6d8" | "f22a76fcb967ee59")
+}
+
+pub(crate) fn bound_rt(
+    list: &HostList,
+    src: (&ID3D12Resource, u64),
+    stride: u32,
+    records: u32,
+    count: Option<(&ID3D12Resource, u64)>,
+) -> Option<(ID3D12Resource, u64)> {
+    const DISPATCH: u32 = 2;
+    let layout = (DISPATCH, stride, records);
+    let bytes = validate_layout(layout, src.1, count.map(|(_, at)| at))?;
+    let shader = clamp()?;
+    let budget = list.budget()?;
+    let (buffer, at) = list.indirect_slot(bytes)?;
+    if !clamp_into_at(list, shader, (&buffer, at), budget, src, count, layout, 0) {
+        return None;
+    }
+    Some((buffer, at))
+}
+
+#[test]
+fn guarded_reflections_and_probes_leave_unrelated_work_alone() {
+    assert!(guard_rt("6d7fe7745ab9c6d8", false));
+    assert!(guard_rt("f22a76fcb967ee59", false));
+    assert!(guard_rt("other", true));
+    assert!(!guard_rt("other", false));
+    assert_eq!(validate_layout((2, 20, 3), 4, Some(8)), Some(60));
+    assert_eq!(validate_layout((2, 8, 1), 0, None), None);
+    assert_eq!(validate_layout((2, 12, 1), 0, Some(1)), None);
+}
+
 /// Clamp the records ExecuteIndirect can read into fresh list scratch.
 pub(crate) fn bound_mesh(
     list: &HostList,

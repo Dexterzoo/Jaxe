@@ -386,6 +386,30 @@ fn lighting_variants(src: &Path, root: &Path) {
     for hash in ["f22a76fcb967ee59", "f607780aa8e502d0"] {
         build(&compiler, "", hash, "", &["precise="]);
     }
+    // Pair each optional guard with the actual DXIL of its own pack.
+    // Preserve the base's precision policy and explicit binning opt-out.
+    for (folder, flags) in [
+        ("ray-limit", &["RDNA4_RAY_LIMIT=1"][..]),
+        ("ray-binning-limit", &["RDNA4_RAY_LIMIT=1", "JAXE_RAY_BINNING_GUARD=1"][..]),
+    ] {
+        compile_variant(&compiler, "", binning, &root.join(folder).join(&key[..16]), flags);
+    }
+    let probe = "f22a76fcb967ee59";
+    for (pack, relaxed) in [(root, false), (out.as_path(), true)] {
+        let base = std::fs::read(pack.join(format!("{probe}.compute.dxil"))).expect("probe DXIL");
+        let digest = blake3::hash(&base).to_hex();
+        for (folder, finite, limit) in [
+            ("probe-finite", true, false),
+            ("probe-limit", false, true),
+            ("probe-finite-limit", true, true),
+        ] {
+            let mut flags = Vec::new();
+            if relaxed { flags.push("precise="); }
+            if finite { flags.push("RDNA4_PROBE_FINITE=1"); }
+            if limit { flags.push("RDNA4_RAY_LIMIT=1"); }
+            compile_variant(&compiler, "", probe, &pack.join(folder).join(&digest[..16]), &flags);
+        }
+    }
     // compile() adds JAXE_FIXED_PARITY for finalgather-static.
     for hash in ["2dc364df5d3278b8", "940c2635dc1312f4"] {
         build(

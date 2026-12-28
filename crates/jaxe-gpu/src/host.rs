@@ -3276,6 +3276,10 @@ fn create() -> windows::core::Result<Host> {
         jaxe_shader::emit::set_host_rdna2(rdna2);
         let desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
         let (vendor, device_id) = desc.as_ref().map_or((0, 0), |d| (d.VendorId, d.DeviceId));
+        let trials = jaxe_shader::emit::rdna4::configure(vendor, device_id, on_wine());
+        if trials != 0 {
+            tracing::info!(device_id, trials, "JAXE_RDNA4: enabled rendering trials");
+        }
         crate::rt::adapter(vendor, device_id);
         crate::shader_replace::set_ray_binning_adapter(vendor, device_id);
         let bytes = desc.as_ref().map_or(0, |d| d.DedicatedVideoMemory as u64);
@@ -23004,4 +23008,66 @@ fn unsupported_immediate_writes_use_the_mapped_budget() {
     assert!(h.log_messages().unwrap().contains("validation test"));
     assert_eq!(h.log_messages(), None);
     assert!(h.first_validation_error.lock().unwrap().as_ref().unwrap().contains("validation test"));
+}
+
+#[test]
+#[ignore = "isolated native RDNA4, staged uploads and JAXE_RDNA4=tiles"]
+fn rdna4_idle_geometry_unmap_orders_the_next_copy() {
+    use crate::sparse::{Class, Sparse};
+    use jaxe_shader::emit::rdna4;
+    let gpu = host().unwrap();
+    use crate::queues::GRAPHICS;
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    eprintln!("Geometry test on {}", gpu.adapter_name());
+    assert!(gpu.messages.is_some(), "requires JAXE_D3D12_DEBUG=1");
+    assert!(rdna4::enabled(rdna4::TILES) && !gpu.uploads_on_graphics() && !gpu.direct_uploads);
+    let (src, ptr) = gpu.upload_buffer(Pool::Upload, 65536).unwrap();
+    let back = gpu.read_back_buffer(Pool::ReadBack, 65536).unwrap();
+    // SAFETY: mapped for the allocation, before any GPU use.
+    unsafe {
+        ptr.write_bytes(0x5a, 65536);
+        src.Unmap(0, None);
+    }
+    let mut timeline = gpu.submitted.lock().unwrap();
+    let geo = Sparse::new(131072, 65536, D3D12_RESOURCE_STATE_COMMON, Class::Geometry).unwrap();
+    let retired = geo.span(0, 65536).unwrap();
+    let _live = geo.span(65536, 65536).unwrap();
+    crate::sparse::send(gpu);
+    gpu.copies_behind_tiles();
+    let before = gpu.tiles_sent.load(Ordering::Acquire);
+    assert!(before > 0);
+    drop(retired);
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+    crate::cardmem::set_room(Some(8 << 30));
+    crate::sparse::send(gpu);
+    assert_eq!(gpu.tiles_sent.load(Ordering::Acquire), before);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    crate::cardmem::set_room(Some(0));
+    crate::sparse::send(gpu);
+    gpu.copies_behind_tiles();
+    let after = gpu.tiles_sent.load(Ordering::Acquire);
+    assert_eq!(after, before + 1);
+    assert_eq!(gpu.tiles_waited.load(Ordering::Acquire), after);
+    gpu.copy_send_same(1, CopyClass::Pieces, geo.resource(), &[(&src, 0, 65536, 65536)]);
+    gpu.behind_copies(GRAPHICS);
+    let (lease, list) = gpu.small_list_of(crate::queues::allocator_kind(GRAPHICS)).unwrap();
+    // SAFETY: the live second tile and both buffers outlive the final fence.
+    unsafe {
+        list.CopyBufferRegion(&back, 0, geo.resource(), 65536, 65536);
+        list.Close().unwrap();
+        lease.closed();
+        gpu.send_lists(&mut timeline, GRAPHICS, &[Some(list.cast().unwrap())]).unwrap();
+        let event = CreateEventW(None, false, false, None).unwrap();
+        gpu.fences[GRAPHICS].SetEventOnCompletion(timeline[GRAPHICS], event).unwrap();
+        assert_eq!(WaitForSingleObject(event, 10000), WAIT_OBJECT_0);
+        CloseHandle(event).unwrap();
+        gpu.device.GetDeviceRemovedReason().unwrap();
+        let mut mapped = std::ptr::null_mut();
+        back.Map(0, None, Some(&mut mapped)).unwrap();
+        let ok = std::slice::from_raw_parts(mapped.cast::<u8>(), 65536).iter().all(|&b| b == 0x5a);
+        back.Unmap(0, None);
+        assert!(ok);
+    }
+    assert_eq!(gpu.log_messages(), None);
+    assert_eq!(*gpu.first_validation_error.lock().unwrap(), None);
 }
