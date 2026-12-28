@@ -176,7 +176,7 @@ ui.close|Schlie\u00dfen
 ctl.title|Steuerung - Tastatur, Maus und Hotkeys
 ctl.open|bindings.ini \u00f6ffnen
 help.UiScale|Skaliert die gesamte Launcher-Oberfl\u00e4che (Schriften, Zeilenh\u00f6hen, Seitenleiste, Karten und Buttons) f\u00fcr 1080p-, 1440p- oder 4K-Displays. Auto skaliert gleichm\u00e4\u00dfig mit der Fensterbreite.
-help.Console|Das Profil verwendet Series X. Probiere bei knappem Grafikspeicher Series S aus. PS5 Pro nutzt Raytracing-Schatten und braucht die neueste Engine und mehr Grafikspeicher. Starte das Spiel neu.
+help.Console|Das Profil verwendet Series X. Probiere bei knappem Grafikspeicher Series S aus. PS5 Pro nutzt Raytracing-Schatten und braucht die neueste Engine und mehr Grafikspeicher. Starte das Spiel neu. Wenn du PS5 Pro ausw\u00e4hlst, erh\u00f6ht sich auf kompatiblen Desktop-PCs automatisch auch der Detailgrad.
 help.Resolution|Das klassische Profil folgt dem Monitor. Das aktualisierte Profil passt die Aufl\u00f6sung an Bildschirm und Speicher an, bis 1440p. Spiel verwendet die Aufl\u00f6sung des Spiels. Auto beh\u00e4lt die letzte Standardh\u00f6he als Grenze bei.
 lbl.CameraFov|Sichtfeld
 help.CameraFov|Nach Neustart mit F10 anpassen. 1.0 stellt die urspr\u00fcngliche Skalierung wieder her.

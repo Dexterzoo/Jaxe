@@ -2288,6 +2288,31 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         $e.JAXE_DSTORAGE_AUTO_WORKERS = $e.JAXE_DSTORAGE_WORKERS
     }
     foreach ($k in $extra.Keys) { $e[$k] = $extra[$k] }
+    # Only an explicit PS5 Pro choice gets enhanced detail by default.
+    # Keep Profile on its usual console and honor a saved Advanced opt-out.
+    $proDetail = if ($e.Contains('JAXE_PRO_DETAIL')) { $e.JAXE_PRO_DETAIL } else { $env:JAXE_PRO_DETAIL }
+    if ($pro -or $null -ne $proDetail) {
+        $rt = if ($e.Contains('JAXE_RT')) { $e.JAXE_RT } else { $env:JAXE_RT }
+        # Check the detected adapter even under Classic rules. The engine
+        # still checks RT support and the actual preset.
+        $family = Get-Series $rxAdapter
+        $eligible = $pro -and ($null -eq $proDetail -or $proDetail -eq '1') -and !$low -and !$script:IrradianceLimit -and
+            $s.GenericProfile -ne 'On' -and !$s.Contains('_Bench') -and "$rt".Trim() -notin 'off','0','false' -and
+            ($family -in 'RX 6000','RX 7000','RX 9000','Intel Arc' -or $family -like 'RTX *') -and
+            $rxAdapter.Gpu -and !$rxAdapter.ClassicVramGB -and $rxAdapter.VramGB -ge 16 -and $rxAdapter.RamGB -ge 23 -and
+            $rxAdapter.Gpu -notmatch '\bLaptop\b|\bRX\s*\d{4}\s*[MS]\b' -and (Get-Profile $rxAdapter $s) -eq 'High end'
+        # Also mask an inherited request on a fallback launch.
+        $e.JAXE_PRO_DETAIL = if ($eligible) { '1' } else { '0' }
+        if ($eligible) {
+            if ($s.D_volumetrics_quality -eq 'Profile') { $game.volumetrics_quality = 'high' }
+            if ($s.D_texture_streaming_quality -eq 'Profile') { $game.texture_streaming_quality = 'high' }
+            # Full-size car paint forces GI High. Never override a manual GI choice.
+            if ($s.D_reflection_quality -eq 'Profile' -and (Remove-Star $s.D_global_illumination_quality) -in 'Profile','high') {
+                $game.reflection_quality = 'ultra'
+                Set-ReflectionSettings $game $s $false
+            }
+        }
+    }
     # Keep manual guard modes, diagnostic launches and individual opt-outs.
     if ($meshProfile -and $e.JAXE_GUARD_MESH_INDIRECT -ceq 'reported') {
         if (!$e.Contains('JAXE_MESH_GUARD_LITE')) { $e.JAXE_MESH_GUARD_LITE = '1' }
@@ -2728,6 +2753,12 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot, [
     }
     # F10 may have changed both reflection quality and GI. Resolve the pair
     # before writing either derived value, regardless of key order.
+    if ($pro -and $s.D_reflection_quality -eq 'Profile' -and $game.reflection_quality -eq 'ultra' -and
+        $game.global_illumination_quality -in 'low','medium') {
+        # A GI edit alone must also release automatic full-size reflections.
+        $game.reflection_quality = 'default'
+        $reflectionChanged = $true
+    }
     if ($reflectionChanged -and $game.Contains('full_size_reflections')) {
         Set-ReflectionSettings $game $s (!$pro -and (Get-Profile $hw $s) -eq 'Low end')
     }
@@ -8254,7 +8285,7 @@ function TL($key, $en) {
 # ---- help texts (shown in the help panel while the mouse is over a setting) ----
 $help = @{
     ProfileRules   = "Classic keeps the previous automatic settings. Updated uses the GPU selected by the engine and adjusts detail, output, render scale and frame cap. Manual picks stay in place. Switch back at any time."
-    Console        = "Profile uses Series X. PS5 Pro uses the game's ray-traced shadows and needs the newest engine and more video memory. Try Series S if memory runs short. Restart the game to apply changes."
+    Console        = "Profile uses Series X. PS5 Pro uses ray-traced shadows and needs the newest engine and more video memory. Selecting PS5 Pro also increases detail automatically on compatible desktops. Try Series S if memory runs short. Restart the game to apply changes."
     CameraFov      = "Gameplay field of view. Select 1.0 to restore the original scale. Restart to enable live F10 changes. Default uses your ultrawide options when active. Tight scopes and separate cinematic cameras keep their own view."
     Resolution     = "Classic follows the monitor. Updated fits the display and memory budget, up to 1440p. Monitor allows up to 4K, capped at 1440p below 10 GB VRAM. Game uses the game's own output size. Auto keeps the last standard height limit on wide monitors."
     Upscaler       = "Profile uses FSR. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR or XeSS. Lite requests a smaller model via OptiScaler. Detail may suffer. Check Home after launch. Other proxy modes take priority."

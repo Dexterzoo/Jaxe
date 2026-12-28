@@ -3207,6 +3207,56 @@ fn settings_fixture(name: &str, pro_detail: bool, test: impl FnOnce(&std::path::
 }
 
 #[test]
+fn pro_detail_uses_the_actual_preset_and_keeps_f10_choices() {
+    use jaxe_game::settings::{BLOCK_SIZE, PRESET_AT, PS5_PRO_PRESET};
+    for enabled in [false, true] {
+        settings_fixture(
+            "hooks::pro_detail_uses_the_actual_preset_and_keeps_f10_choices",
+            enabled,
+            |file| {
+                for preset in [0, PS5_PRO_PRESET] {
+                    for manual in [false, true] {
+                        let text = if manual {
+                            "[untested]\nped_max_texture_quality = medium\nvrs_enabled = on\n"
+                        } else {
+                            "[untested]\n"
+                        };
+                        std::fs::write(file, text).unwrap();
+                        jaxe_hle::settings::load(file.to_owned());
+                        let mut block = [0u8; BLOCK_SIZE];
+                        block[PRESET_AT..PRESET_AT + 4].copy_from_slice(&preset.to_le_bytes());
+                        block[0x619] = 1;
+                        let trial = enabled && preset == PS5_PRO_PRESET;
+                        let mut expected = block;
+                        if trial {
+                            expected[0x57c] = 3;
+                            expected[0x580] = 3;
+                            expected[0x610] = 2;
+                            expected[0x619] = 0;
+                        }
+                        if manual {
+                            expected[0x57c] = 1;
+                            expected[0x619] = 1;
+                        }
+                        for _ in 0..2 {
+                            // SAFETY: this test owns a complete settings block.
+                            unsafe { jaxe_hle::settings::applying(block.as_mut_ptr()) };
+                            for (offset, (&got, want)) in block.iter().zip(expected).enumerate() {
+                                assert_eq!(
+                                    got, want,
+                                    "offset {offset:#x}, trial={trial}, manual={manual}"
+                                );
+                            }
+                        }
+                        assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+                    }
+                }
+            },
+        );
+    }
+}
+
+#[test]
 fn world_init_restores_only_the_applied_object_distance() {
     settings_fixture(
         "hooks::world_init_restores_only_the_applied_object_distance",

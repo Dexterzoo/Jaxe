@@ -14,6 +14,32 @@ The profiler measures work. Leave it off when timing the other experiments. The 
 
 The existing `JAXE_COMPACT_INDEXED` setting stays on by default with recorded lists. Direct indexed draws occupy 40 bytes, or 56 bytes with `JAXE_COMPACT_INDEXED=0`. Keep this choice fixed between runs. The warm state tool includes the optional recent history file when isolating or restoring pipeline state.
 
+## PS5 Pro detail defaults
+
+Select **Graphics → Console profile → PS5 Pro** and restart. Enhanced detail
+turns on automatically for eligible desktops. Leaving the console on **Profile**
+keeps the normal automatic selection. Series X and Series S keep their own
+settings. To keep PS5 Pro with its standard detail, enter `JAXE_PRO_DETAIL=0`
+in Advanced variables and restart. Remove the entry to restore automatic detail.
+
+The launcher checks for at least 16 GB dedicated video memory and 24 GB installed
+RAM (23 GB reported) on recognized RX 6000, 7000 and 9000, GeForce RTX and Intel Arc
+desktops. It skips enhanced detail on unknown adapters, with RT off, in generic
+or benchmark mode and with the fallback engine. Setting `JAXE_PRO_DETAIL=1`
+still requires a compatible desktop and an explicit PS5 Pro selection.
+
+Enhanced detail combines High volumetrics and texture streaming with Ultra car
+paint reflections and High GI. It also sets the people and prop texture limits
+to Ultra, the weapon limit to High and variable rate shading to Off.
+Explicit choices take priority. Selecting Low or Medium GI prevents automatic
+Ultra reflections. An explicit Ultra pick still requires High GI. Glass and
+water retain their separate controls. This uses Jaxe's existing filters.
+
+Compare the same wet road, moving lights and busy streets after a restart.
+Check frame times, memory pressure, texture arrival and motion artifacts.
+The [Vodka quality preset](https://git.gtahub.st/github/git.vodka.build--skuza--vodka/src/tag/v0.9.1/CHANGELOG.md)
+motivated this comparison. Its costs and image quality in Jaxe are unverified.
+
 ## Offline route analysis
 
 Run `python -B tools/flyby_legs.py CAPTURE legs.csv` with Python 3.11 or later. Use a completed one-lap, constant-speed, detached six-waypoint route. The capture directory must contain `tp-log.txt`, `foreground.csv` with `unix,active` samples, `logs/engine.log` and exactly one `logs/perf-*.csv` with per-frame `present_us` intervals. The output path must be new.

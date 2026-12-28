@@ -161,7 +161,7 @@ lbl.Ultimate|Edici\u00f3n Ultimate
 lbl.Mods|Mods (carpeta mods)
 lbl.CrashData|Datos de fallos
 lbl.Extra|Variables avanzadas
-help.Console|La opci\u00f3n Perfil usa Series X. Prueba Series S si falta memoria de v\u00eddeo. PS5 Pro usa sombras con trazado de rayos y requiere el motor m\u00e1s reciente y m\u00e1s memoria de v\u00eddeo. Reinicia el juego.
+help.Console|La opci\u00f3n Perfil usa Series X. Prueba Series S si falta memoria de v\u00eddeo. PS5 Pro usa sombras con trazado de rayos y requiere el motor m\u00e1s reciente y m\u00e1s memoria de v\u00eddeo. Reinicia el juego. Al elegir PS5 Pro, tambi\u00e9n aumenta autom\u00e1ticamente el nivel de detalle en los equipos de sobremesa compatibles.
 help.Resolution|El modo cl\u00e1sico sigue el monitor. El actualizado limita la resoluci\u00f3n a 1440p seg\u00fan la pantalla y la memoria. Juego usa la resoluci\u00f3n del juego. Auto conserva el \u00faltimo l\u00edmite de altura est\u00e1ndar.
 lbl.CameraFov|Campo de visi\u00f3n
 help.CameraFov|Reinicia para ajustar en F10. 1.0 restaura la escala original.

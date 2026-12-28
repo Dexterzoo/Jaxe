@@ -160,7 +160,7 @@ ui.close|Kapat
 ctl.title|Kontroller - klavye, fare ve k\u0131sayollar
 ctl.open|bindings.ini'yi a\u00e7
 help.UiScale|T\u00fcm ba\u015flat\u0131c\u0131 aray\u00fcz\u00fcn\u00fc (yaz\u0131 tipleri, sat\u0131r y\u00fckseklikleri, kenar \u00e7ubu\u011fu, kartlar ve d\u00fc\u011fmeler) 1080p, 1440p veya 4K ekranlara g\u00f6re \u00f6l\u00e7ekler. Auto, pencere geni\u015fli\u011fiyle birlikte d\u00fczg\u00fcnce \u00f6l\u00e7eklenir.
-help.Console|Profil, Series X kullan\u0131r. Ekran kart\u0131 belle\u011fi yetersizse Series S deneyin. PS5 Pro \u0131\u015f\u0131n izlemeli g\u00f6lgeler kullan\u0131r. En yeni motor ve daha fazla ekran kart\u0131 belle\u011fi gerekir. Oyunu yeniden ba\u015flat\u0131n.
+help.Console|Profil, Series X kullan\u0131r. Ekran kart\u0131 belle\u011fi yetersizse Series S deneyin. PS5 Pro \u0131\u015f\u0131n izlemeli g\u00f6lgeler kullan\u0131r. En yeni motor ve daha fazla ekran kart\u0131 belle\u011fi gerekir. Oyunu yeniden ba\u015flat\u0131n. Uyumlu masa\u00fcst\u00fc bilgisayarlarda PS5 Pro se\u00e7ildi\u011finde ayr\u0131nt\u0131 d\u00fczeyi de otomatik olarak artar.
 help.Resolution|Klasik profil monit\u00f6re uyar. G\u00fcncel profil ekran ve belle\u011fe g\u00f6re \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc en fazla 1440p olacak \u015fekilde ayarlar. Oyun se\u00e7ene\u011fi oyunun kendi \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fcn\u00fc kullan\u0131r. Otomatik mod son standart y\u00fckseklik s\u0131n\u0131r\u0131n\u0131 korur.
 lbl.CameraFov|G\u00f6r\u00fc\u015f alan\u0131
 help.CameraFov|F10 ile ayarlamak i\u00e7in yeniden ba\u015flat\u0131n. 1.0 \u00f6zg\u00fcn \u00f6l\u00e7e\u011fi geri y\u00fckler.

@@ -780,6 +780,19 @@ fn reflection_gi(opts: &mut [Opt], active: bool) {
     }
 }
 
+// These fields have no launcher Detail control. Use the enhanced Pro defaults
+// only for this session so F10 choices win and other profiles stay unchanged.
+fn pro_detail_default(def: &Setting) -> Option<f64> {
+    let pick = match def.key {
+        "ped_max_texture_quality" | "ped_prop_max_texture_quality" => "ultra",
+        "weapon_max_texture_quality" => "high",
+        "vrs_enabled" => "off",
+        _ => return None,
+    };
+    let index = parse(def, pick).flatten()?;
+    Some(def.choices[index].value)
+}
+
 pub fn load(path: PathBuf) {
     activity::start(&path);
     let text = match std::fs::read_to_string(&path) {
@@ -1176,8 +1189,12 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
 /// `block` must be the title's settings block, [`BLOCK_SIZE`] bytes,
 /// writable, and not read by another thread meanwhile.
 pub unsafe fn applying(block: *mut u8) {
+    use jaxe_game::settings::{PRESET_AT, PS5_PRO_PRESET};
     let mut guard = state();
     let Some(s) = guard.as_mut() else { return };
+    // SAFETY: check the actual preset in the caller's block, including on reapply.
+    let pro = unsafe { read(block, PRESET_AT, Kind::U32) } == f64::from(PS5_PRO_PRESET);
+    let pro_detail = pro && std::env::var("JAXE_PRO_DETAIL").as_deref() == Ok("1");
     let first = !s.applied;
     if first {
         reflection_gi(&mut s.opts, crate::reflections::active());
@@ -1190,11 +1207,12 @@ pub unsafe fn applying(block: *mut u8) {
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
-        match o.written() {
+        let fallback = pro_detail.then(|| pro_detail_default(o.def)).flatten();
+        match o.written().or(fallback) {
             None => o.title = Some(was),
             Some(v) => {
                 if first {
-                    o.title = Some(was);
+                    o.title = Some(fallback.unwrap_or(was));
                 }
                 // SAFETY: as above, and writable (the caller).
                 unsafe { put(block, o.def.target, v) };
@@ -1218,10 +1236,7 @@ pub unsafe fn applying(block: *mut u8) {
         }
     }
     if first {
-        // Check the block the title actually supplied, independently of the CLI.
-        use jaxe_game::settings::{PRESET_AT, PS5_PRO_PRESET};
-        // SAFETY: the preset field lies within the caller's settings block.
-        if unsafe { read(block, PRESET_AT, Kind::U32) } == f64::from(PS5_PRO_PRESET) {
+        if pro {
             let mut values = Vec::new();
             for o in &s.opts {
                 if matches!(

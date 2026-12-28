@@ -161,7 +161,7 @@ lbl.Ultimate|\u00c9dition Ultimate
 lbl.Mods|Mods (dossier mods)
 lbl.CrashData|Donn\u00e9es de plantage
 lbl.Extra|Variables avanc\u00e9es
-help.Console|Le profil utilise Series X. Essayez Series S si la m\u00e9moire vid\u00e9o manque. PS5 Pro active les ombres par lancer de rayons et demande le dernier moteur et plus de m\u00e9moire vid\u00e9o. Relancez le jeu.
+help.Console|Le profil utilise Series X. Essayez Series S si la m\u00e9moire vid\u00e9o manque. PS5 Pro active les ombres par lancer de rayons et demande le dernier moteur et plus de m\u00e9moire vid\u00e9o. Relancez le jeu. S\u00e9lectionner PS5 Pro augmente aussi automatiquement le niveau de d\u00e9tail sur les PC de bureau compatibles.
 help.Resolution|Le mode classique suit l\u2019\u00e9cran. Le mode actualis\u00e9 adapte la r\u00e9solution \u00e0 l\u2019\u00e9cran et \u00e0 la m\u00e9moire, jusqu\u2019\u00e0 1440p. Jeu utilise la r\u00e9solution du jeu. Auto conserve la derni\u00e8re limite de hauteur standard.
 lbl.CameraFov|Champ de vision
 help.CameraFov|Red\u00e9marrez pour ajuster avec F10. 1.0 r\u00e9tablit la valeur initiale.
