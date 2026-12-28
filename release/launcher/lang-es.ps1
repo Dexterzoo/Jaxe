@@ -166,7 +166,10 @@ help.Resolution|El modo cl\u00e1sico sigue el monitor. El actualizado limita la 
 lbl.CameraFov|Campo de visi\u00f3n
 help.CameraFov|Reinicia para ajustar en F10. 1.0 restaura la escala original.
 help.Upscaler|Perfil usa FSR. Tambi\u00e9n puedes usar XeSS, el escalado del juego o desactivar el escalado. La generaci\u00f3n de fotogramas requiere FSR o XeSS. Lite solicita un modelo m\xe1s peque\xf1o mediante OptiScaler. Puede perder detalle. Compru\xe9balo con Inicio. Otros modos de proxy tienen prioridad.
+help.DittoSR|DittoSR requiere la DLL 0.7.1 por separado y jugar sin conexi\u00f3n.
 opt.FSR 4.1.2 Lite (Experimental)|FSR 4.1.2 Lite (Experimental)
+opt.DittoSR (Experimental)|DittoSR (Experimental)
+msg.dittoUnavailable|DittoSR no est\u00e1 disponible. Comprueba la DLL 0.7.1 y la instalaci\u00f3n manual de OptiScaler.
 help.UpscaleQuality|Escala de resoluci\u00f3n interna antes del escalado FSR o XeSS:\n- Native (1.0x): resoluci\u00f3n de salida completa (solo antialiasing \u2014 la imagen m\u00e1s n\u00edtida, mayor coste de GPU)\n- Ultra Quality (0.77x / escala 1.3x): claridad casi nativa con una ligera mejora de fps\n- Quality (0.67x / escala 1.5x): 2/3 por eje (1440p -> 960p, 4K -> 1440p) \u2014 el mejor equilibrio\n- Balanced (0.58x / escala 1.72x): buen punto medio para escenas exigentes\n- Performance (0.50x / escala 2.0x): mitad de resoluci\u00f3n por eje (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / escala 3.0x): un tercio por eje \u2014 m\u00e1ximos fps, imagen m\u00e1s suave\nCon FSR o XeSS, Perfil ajusta la escala seg\u00fan la GPU y la pantalla.
 help.NativeFsrExact|Cyboman Exact (bin/fsr-exact/rx6000, rx7000). Auto usa el paquete compatible instalado por separado. Activado tambi\u00e9n avisa si falta. Desactivado usa la versi\u00f3n original. AMD-NR y OptiScaler tienen prioridad. Si faltan archivos o no coinciden, se usa la versi\u00f3n original.
 help.FsrVersion|Auto solicita FSR 4.1 para el escalado. La versi\u00f3n disponible depende del controlador. Fuera de la serie RX 9000, FSR 2x genera fotogramas con la versi\u00f3n 3.1.

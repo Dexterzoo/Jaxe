@@ -636,6 +636,39 @@ try {
     $launch = Get-Launch $hw $s
     if ($launch.Env.JAXE_UPSCALER -ne 'fsr' -or $launch.Game.fsr_version -ne '3.1' -or $launch.Game.taa -ne 'default') { throw 'F10 FSR did not restore upscaling' }
     'PASS launcher and F10 upscaler changes respect the latest edit'
+    # Use the real Play and proxy paths with inert files. Start-Process still captures the child settings.
+    & {
+        foreach ($fn in $ast.EndBlock.Statements) {
+            if ($fn -is [Management.Automation.Language.FunctionDefinitionAst] -and
+                $fn.Name -in 'Set-OptiScaler','Test-DittoSrProvider','Update-OptiFile','Test-OwnOptiFg') {
+                . ([scriptblock]::Create($fn.Extent.Text))
+            }
+        }
+        $NoGui = $true
+        $s.Upscaler = 'DittoSR (Experimental)'
+        $s.FsrVersion = '4.1 (FSR 4)'
+        $s.UpscaleQuality = 'Balanced'
+        [void][IO.Directory]::CreateDirectory("$Root\optiscaler")
+        Copy-Item -LiteralPath "$PSScriptRoot\..\release\optiscaler\OptiScaler.ini" -Destination "$Root\optiscaler"
+        [IO.File]::WriteAllText("$Root\optiscaler\OptiScaler.dll", 'inert proxy')
+        [void](Start-Game $s $hw)
+        if (!($runs[-1] -match 'DittoSR unavailable') -or 'game: frame_gen = off' -notin $runs[-1] -or
+            'game: fsr_version = 3.1' -notin $runs[-1] -or (Test-Path -LiteralPath "$Bin\winmm.dll")) { throw 'Missing DittoSR did not fall back to FSR alone' }
+        $folder = "$Bin\OptiScaler\custom\DittoSR\ffx"
+        [void][IO.Directory]::CreateDirectory($folder)
+        $provider = "$folder\amd_fidelityfx_dx12.dll"
+        [IO.File]::WriteAllText($provider, 'inert provider')
+        $DittoSrHash = Get-Sha256 $provider
+        [void](Start-Game $s $hw)
+        if ('JAXE_UPSCALER=fsr' -notin $runs[-1] -or 'game: upscaler_mode = balanced' -notin $runs[-1] -or
+            'Dx12Upscaler=DittoSR' -cnotin [IO.File]::ReadAllLines("$Bin\OptiScaler.ini") -or
+            [IO.File]::ReadAllText("$Bin\winmm.dll") -ne 'inert proxy') { throw 'Play did not configure DittoSR' }
+        $s.Upscaler = 'FSR'
+        [void](Start-Game $s $hw)
+        if ('game: fsr_version = 4.1' -notin $runs[-1] -or (Test-Path -LiteralPath "$Bin\winmm.dll") -or
+            (Test-Path -LiteralPath "$Bin\OptiScaler.ini") -or !(Test-Path -LiteralPath $provider)) { throw 'Play did not restore saved FSR' }
+        'PASS Play fallback, DittoSR and return to stock FSR'
+    }
     # Put a close request on the UI thread after Tune starts its child.
     & {
         $control = [Windows.Forms.Control]::new()
