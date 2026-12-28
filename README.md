@@ -1,57 +1,27 @@
-<h1 align="center">Jaxe</h1>
+# ![Jaxe — Xbox Series compatibility layer](docs/jaxe.svg)
 
 <p align="center">
-  Xbox Series compatibility layer for <strong>Windows x64</strong><br>
-  Tuned for AMD Radeon RX 6000, RX 7000 and RX 9000 graphics cards
-</p>
-
-<p align="center">
-  <strong><a href="https://github.com/JaxeMaster/Jaxe/releases/latest">Download for Windows</a></strong> ·
-  <a href="https://github.com/JaxeMaster/Jaxe/tree/linux/linux#readme">Jaxe for Linux</a> ·
+  <strong><a href="https://github.com/JaxeMaster/Jaxe/releases/latest">↓ Download for Windows x64</a></strong> ·
+  <a href="https://github.com/JaxeMaster/Jaxe/tree/linux/linux#readme">Linux / Vulkan</a> ·
   <a href="https://github.com/JaxeMaster/Jaxe/releases">Release notes</a> ·
-  <a href="https://github.com/JaxeMaster/Jaxe/issues">Issue tracker</a>
+  <a href="https://github.com/JaxeMaster/Jaxe/issues">Issues</a>
 </p>
 
-<p align="center">
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#controls">Controls</a> ·
-  <a href="#launcher-settings">Settings</a> ·
-  <a href="#neural-rendering">Neural</a> ·
-  <a href="#benchmark-a-favorite-spot">Benchmarks</a> ·
-  <a href="#shaders">Shaders</a> ·
-  <a href="#mods-and-multiplayer">Mods</a> ·
-  <a href="#performance-and-stutters">Performance</a> ·
-  <a href="#saves-and-backups">Saves</a> ·
-  <a href="#updates">Updates</a> ·
-  <a href="#troubleshooting">Help</a>
-</p>
-
-> [!NOTE]
-> **On Linux?** Jaxe has a native Linux build that draws with Vulkan and needs no Wine or Proton. Its guide and source are on the [`linux` branch](https://github.com/JaxeMaster/Jaxe/tree/linux/linux). In [Releases](https://github.com/JaxeMaster/Jaxe/releases?q=linux&expanded=true), open the newest entry marked **(Linux)** and download `jaxe-linux-*.tar.xz` under **Assets**. The ZIP under **Latest** is for Windows.
-
-Jaxe detects your hardware and recommends a starting profile. Tune the picture from the couch, take a second playthrough in a different direction, or turn the busiest street in your game into a repeatable benchmark.
-
-## What you can do with Jaxe
-
-| Try this | Where to start |
-| --- | --- |
-| **Tune the game for your PC** | Start with a Series X, Series S or PS5 Pro graphics preset. Adjust [field of view, ultrawide output, HDR and ray-traced shadows](#launcher-settings). |
-| **Choose how frames are rendered** | Use FSR or XeSS upscaling, combine frame generation with frame warp or try [neural rendering](#neural-rendering) on supported hardware. |
-| **Switch from driving to screenshots** | Name up to three [picture presets](#in-game-settings), load one with your controller and press **Ctrl+Shift+2** for a full-resolution PNG. |
-| **Benchmark a road you know** | [Bookmark a scene](#benchmark-a-favorite-spot) and send the next automated run through that area. Keep a local history of routes, results, playtime and unlocks. |
-| **Start another playthrough** | [Create an empty save profile or copy your progress](#saves-and-backups) before a big decision. Each profile has its own backups. |
-| **Bring your setup to another PC** | [Transfer your presets, HUD layout, controls and mod order](#move-to-another-pc). Export story progress separately. |
-| **Play with mods or friends** | Set [mod load order and dependencies](#mods-and-multiplayer), add a custom radio station or join a FasterMP server. |
-| **Track down a hitch** | Arrange the [performance overlay](#performance-and-stutters), watch VRAM and streaming history, and mark the moment a hitch happens for the log. |
+**Jaxe runs compatible Xbox Series games on PC.** The Windows launcher detects your hardware and suggests a starting profile, with tuning for Radeon RX 6000, 7000 and 9000 cards. You supply the game.
 
 ## Quick start
-
-Jaxe includes the launcher and engine. **You’ll need your own copy of a compatible game.**
 
 1. Open the [latest release](https://github.com/JaxeMaster/Jaxe/releases/latest). Under **Assets**, download the `jaxe-v*.zip` package. Skip the **Source code** archives.
 2. Extract the entire ZIP into a new, writable folder. Keep `bin\` beside `jaxe.ps1` and run **`jaxe Launcher.cmd`**.
 3. Use **Choose game folder** to select the folder with `MicrosoftGame.Config` and the game’s `.exe`.
 4. Start with the profile marked **Your card**. Check **Launch with** at the bottom, then press **Play**.
+
+Allow extra time on first launch and after driver updates. [Compiling shaders in advance](#shaders) is optional.
+
+**On Linux?** Follow the [native Vulkan guide](https://github.com/JaxeMaster/Jaxe/tree/linux/linux#readme). Choose the newest **(Linux)** entry in [Linux releases](https://github.com/JaxeMaster/Jaxe/releases?q=linux&expanded=true) and download `jaxe-linux-*.tar.xz`. You can run it without Wine or Proton.
+
+<details>
+<summary>Verify the Windows download or troubleshoot a blocked shortcut</summary>
 
 To check your download, open **Virus scan** in the release notes and compare the SHA-256
 in the VirusTotal report with `Get-FileHash .\jaxe-v*.zip` in PowerShell. Use the row for
@@ -59,14 +29,30 @@ the ZIP you downloaded. The dated image summarizes that scan. The live results c
 
 If an older update or desktop shortcut still opens `jaxe Launcher.exe`, start `jaxe Launcher.cmd` from a fresh release folder. Keep blocked files quarantined. For a [launcher report](https://github.com/JaxeMaster/Jaxe/issues/536), include the version, exact detection name and affected filename without personal paths. If Windows blocked an optional mod, include its name and version too.
 
-Allow extra time on first launch and after driver updates. [Compiling shaders in advance](#shaders) is optional.
+</details>
 
-![Jaxe Play page showing the game folder picker, detected GPU, recommended profile, quick setup and saved setups](docs/launcher.png)
+## A lap around Jaxe
 
-*First launch on sample hardware. **This PC → ReBAR → Details** shows the GPU Jaxe selected and whether it supports direct uploads.*
+| [![Play showing the game folder picker and detected hardware](docs/launcher.png)](docs/launcher.png) | [![Graphics showing console profiles, camera FOV and HDR](docs/graphics.png)](docs/graphics.png) | [![Tools showing save profiles, imports and backups](docs/tools.png)](docs/tools.png) |
+| :--- | :--- | :--- |
+| **01　Play** · Start with **Your card**. Save up to five setups to compare later. | **02　Graphics** · Pick a console preset, widen the camera or dial in HDR. | **03　Tools** · Copy your progress into a new profile before a big decision. |
 
-> [!NOTE]
-> This guide follows the [development version](https://github.com/JaxeMaster/Jaxe). Check the version in the sidebar and the [release notes](https://github.com/JaxeMaster/Jaxe/releases) if a feature is missing.
+*Windows launcher · [v2026.12.27.2](https://github.com/JaxeMaster/Jaxe/releases/tag/v2026.12.27.2) · RX 9070 XT · Select a render to see it full size. The guide follows main, so newer options may appear here first.*
+
+**Take the scenic route.** Press <kbd>F10</kbd> and set up **Picture**. Save two looks under **Controls → Graphics profiles**. Name them *Drive* and *Photo*. Press **LB + RB + View** to open Quick and load a look, then press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> to save a full-resolution PNG.
+
+**Find the corner that costs you frames.** Press <kbd>Ctrl</kbd> + <kbd>F1</kbd> when you feel a hitch. Then [bookmark that intersection](#benchmark-a-favorite-spot) for your next benchmark.
+
+**Make the next run yours.** Add a [custom radio station](#mods-and-multiplayer), set your mod order or join a FasterMP server. Moving PCs? [Export your setup and story progress separately](#move-to-another-pc).
+
+## Guide
+
+| Play | Tune | Maintain |
+| --- | --- | --- |
+| [Controls & shortcuts](#controls) | [Launcher settings](#launcher-settings) | [Saves & backups](#saves-and-backups) |
+| [Mods & multiplayer](#mods-and-multiplayer) | [Neural rendering](#neural-rendering) | [Updates](#updates) |
+| [Benchmarks](#benchmark-a-favorite-spot) | [Shaders](#shaders) | [Troubleshooting](#troubleshooting) |
+| [Report a bug](#report-a-bug) | [Performance overlay & stutters](#performance-and-stutters) | [Build from source](#building-from-source) |
 
 ## Controls
 
@@ -76,14 +62,19 @@ Press **F10** on the keyboard or press **View + Menu** on a controller. Use **Ta
 
 **LB + RB + View** opens **Quick** directly. Load a saved picture preset, [bookmark a scene](#benchmark-a-favorite-spot) or check your session and lifetime playtime. Quick also shows the achievement IDs the game has reported locally. These records stay on this PC.
 
-- **Label a save slot.** On the supported game build, highlight a manual save in **Load** and press **F2**. This works by default. Check the slot ID and title, then type up to 16 letters, numbers, spaces or underscores. **Enter** saves the label, **Esc** cancels, and saving an empty label clears it. Reopen Load to see the name alongside the mission title. Labels follow the slot across overwrites. Jaxe keeps them in `slot-labels.ini` beside `settings.ini`. To turn off native labels, set `JAXE_NATIVE_SAVE_LABELS=0` and restart. You can still use **F10 → Controls → Save slot labels**, press **Enter**, select a slot with the arrows and press **F2**.
-- **Adjust the field of view.** In **Picture → Camera field of view**, drag the bar or press **Enter** and use the arrows. **Enter** saves and **Esc** cancels. The range is 0.80× to 2.00× in 0.05× steps. For live preview on supported builds, start the game with an explicit scale such as 1.00×. **Delete** outside edit mode restores the ultrawide default.
+<details>
+<summary>Save labels, camera controls, picture presets and HUD layout</summary>
+
+- **Label a save slot.** When native labels are available, highlight a manual save in **Load** and press **F2**. This works by default. Check the slot ID and title, then type up to 16 letters, numbers, spaces or underscores. **Enter** saves the label, **Esc** cancels, and saving an empty label clears it. Reopen Load to see the name alongside the mission title. Labels follow the slot across overwrites. Jaxe keeps them in `slot-labels.ini` beside `settings.ini`. To turn off native labels, set `JAXE_NATIVE_SAVE_LABELS=0` and restart. You can still use **F10 → Controls → Save slot labels**, press **Enter**, select a slot with the arrows and press **F2**.
+- **Adjust the field of view.** In **Picture → Camera field of view**, drag the bar or press **Enter** and use the arrows. **Enter** saves and **Esc** cancels. The range is 0.80× to 2.00× in 0.05× steps. For live preview where supported, start the game with an explicit scale such as 1.00×. **Delete** outside edit mode restores the ultrawide default.
 - **Quit from the pause menu.** Choose **Quit to Desktop** in place of Store. Release the selection button, then press **Enter** or **A** to quit, or **Esc** or **B** to stay. Set `JAXE_STORE_QUIT=0` to keep Store.
 - **Save a look.** Set up the **Picture** page, then open **Controls → Graphics profiles** and save to one of three slots. Highlight a saved slot, press **F2** to name it and **Enter** to confirm. Try a preset for driving and another for screenshots. Saving over a slot keeps its name.
 - **Arrange the overlay.** Under **HUD**, select a readout. Use **Ctrl+arrows** to move it in 5% steps, **Ctrl+plus/minus** to resize it from 50% to 200% and **Ctrl+Home** to dock it. The full and compact panels remember the layout in `hud.ini`. The strip and FPS-only modes have fixed layouts.
 - **Find a setting.** Press **Ctrl+F**, type a word or setting key and press **F3** for the next match. **Enter** ends the search on that row. **Ctrl+Backspace** asks to reset the current page. **Esc** cancels. Searches and preset names accept up to 16 Latin letters, digits, spaces or underscores.
 - **Undo one change.** On **Picture** and **Untested**, press **Delete** to return the highlighted setting to its default. The card beside the list explains the setting, when it applies and its default.
 - **Prefer solid panels?** The menu and the F1 panels are frosted glass over the game. Set `JAXE_OVERLAY_GLASS=0` to draw them solid.
+
+</details>
 
 ### Keyboard shortcuts
 
@@ -159,13 +150,17 @@ To name a saved setup, double-click its label under **Play → Saved setups** or
 
 ### Display and lighting
 
+- **Match the desktop.** Choose **System → Theme → Windows** to follow your Windows light or dark setting. In-game overlays stay dark.
+- **Leave room for variable refresh.** On supported displays Jaxe targets 3 FPS below the refresh rate, so a 144 Hz display gets a 141 FPS ceiling. V-Sync, frame generation and drive benchmarks bypass it. To disable it, set `JAXE_VRR_HZ=0` in **System → Diagnostics → Advanced switches** and restart.
+- **Try contact lighting.** Starting with ray tracing off selects Medium contact lighting. Set `JAXE_NO_RT_LIGHTING` to `low`, `high` or `0` for the previous lighting and restart.
+
 Under **System → Window**, **Fullscreen** and **Borderless** both cover the monitor without changing its display mode. Choose **Windowed** for a framed window. Press **Alt+Enter** to switch back and forth.
 
 **Graphics → Resolution** sets the game's output size. The game can still supply a 4K interface layer. Jaxe normally limits the combined picture to the monitor size and scales it to the window. A 4K buffer in a log alone doesn't tell you the resolution of the 3D scene.
 
-Under **Graphics → Frame rate**, set separate caps for gameplay, pause menus, loading screens and background play. Pause and loading each default to **60 FPS**. Choose **Off** to follow the gameplay cap. Loading covers preload and the wait for the local player on supported builds. A stricter background limit still applies.
+Under **Graphics → Frame rate**, set separate caps for gameplay, pause menus, loading screens and background play. Pause and loading each default to **60 FPS**. Choose **Off** to follow the gameplay cap. Loading covers preload and the wait for the local player where supported. A stricter background limit still applies.
 
-On game build **1.0.2.1**, open **Detail → Lighting and shadows**. Set **Shadow distance** to **Low** to shorten distant shadows, or limit **Sun cascades** to **1**, **2** or **3**. Each setting defaults to **Auto**, which keeps the game’s value. Restart to apply changes.
+Where supported, open **Detail → Lighting and shadows**. Set **Shadow distance** to **Low** to shorten distant shadows, or limit **Sun cascades** to **1**, **2** or **3**. Each setting defaults to **Auto**, which keeps the game’s value. Restart to apply changes.
 
 ### Launch profiles and recovery
 
@@ -210,8 +205,8 @@ On Ryzen PCs with 8–16 logical processors, the current engine starts with CPU 
 - On **NVIDIA** with **Auto** or **Other graphics card**, Play enables **Fixes → Low memory during shader setup (NVIDIA)** automatically on the current Windows engine. Below 512 MiB of remaining Windows commit, Jaxe delays optional mesh pipeline builds until first use. If you see stutter or pop-in, choose **Turn off** and restart the game. **Reset** restores automatic behavior. Requested draws, offline precompilation and strict benchmarks keep their usual behavior. If you see mesh pipeline errors (`0x8007000E`), close memory-heavy apps before restarting.
 - On **RX 5000**, Auto selects the experimental [RDNA 1 profile](docs/amd/rdna1.md) with Series S, FSR Performance and a streaming budget based on video memory. The current engine checks the selected adapter before enabling mesh emulation.
 - On **RX 6000**, leave **Engine**, **Streaming memory** and **AMD crash fix** on **Auto** for the current engine, crash guards and texture edge protection and matching replacement shaders when available. **Detect best settings for this PC → Detect now** restores Auto and clears the listed shader overrides on confirmation. **RX 6000 build** selects the older engine.
-- On game build **1.0.2.1**, go to **Detail → Lighting and shadows**. Set **Reflections** to **Ultra** for full-resolution car paint. Enable **Full-size glass reflections** and **Full-size water reflections** independently if desired. Both default to off. Restart after changing these settings. The launcher and F10 show **High** global illumination while Ultra controls it. To change it, leave Ultra and restart. Your saved GI choice returns automatically. Full size follows the internal render resolution. Glass can still lose reflected shadows. Full-size reflections may lower FPS.
-- On build **1.0.2.1**, **Detail → Effects → Dynamic Weather Fix** checks the season during loading. If a mission or cutscene controls the sky, Jaxe waits at least 15 seconds after it ends. For a late season correction, Jaxe asks the game to blend toward its forecast over 45 seconds. Turn the fix off and restart to use the original weather cycle.
+- Where supported, go to **Detail → Lighting and shadows**. Set **Reflections** to **Ultra** for full-resolution car paint. Enable **Full-size glass reflections** and **Full-size water reflections** independently if desired. Both default to off. Restart after changing these settings. The launcher and F10 show **High** global illumination while Ultra controls it. To change it, leave Ultra and restart. Your saved GI choice returns automatically. Full size follows the internal render resolution. Glass can still lose reflected shadows. Full-size reflections may lower FPS.
+- Where supported, **Detail → Effects → Dynamic Weather Fix** checks the season during loading. If a mission or cutscene controls the sky, Jaxe waits at least 15 seconds after it ends. For a late season correction, Jaxe asks the game to blend toward its forecast over 45 seconds. Turn the fix off and restart to use the original weather cycle.
 - **Detail → Effects → Rain Fix** handles free-roam rain separately. It adjusts rainfall to the current weather blend and clears conflicting sunny skies on wet weather types. Use **F10 → Picture → Rain Fix override** to change it while playing. **Default** follows the launcher.
 - Under **F10 → Untested → Volumetric raymarch quality**, choose **Low**, **Medium**, **High** or **Ultra** to adjust sampling for fog, haze and clouds. Choose **title** (for example, **title (medium)**) to restore the game's default. Lighting quality and full resolution stay independent.
 - Use **Detail → Camera and picture → Sharpening** or **F10 → Picture → Upscaler sharpening**. F10 changes carry over to the next launch unless you change the launcher slider. F10's default turns sharpening off. **Profile** restores your launcher's profile value. This control applies to FSR and DLSS. XeSS and the game's own upscaler ignore it.
@@ -238,6 +233,8 @@ If the game slows down at the same intersection every time, send the benchmark t
 4. Check `logs\bench-<timestamp>\result.txt` or reopen **Quick** in the game. A star marks a custom route. History keeps the last 32 runs that finished without a death.
 
 With no location selected, the benchmark runs the standard lap. Both routes use the newest engine, the launcher’s benchmark preset (Series X, 1080p, frame generation off) and a fresh copy of the bundled **SARC0015** save. Your Play settings and story saves stay separate. A bookmark stores coordinates. Traffic, missions and lighting can differ between runs.
+
+Keep the game in focus. A drive benchmark stays unscored if Jaxe loses focus or cannot verify it.
 
 For a useful comparison, keep the same route, driver, worker count and cache conditions. Check [frame times and lows](#performance-and-stutters) alongside average FPS. The [scene guide](docs/scene-diagnostics.md) explains what Jaxe records.
 
@@ -295,7 +292,7 @@ Close the game and compiler. **Tools → Repair Pipelines** checks the lengths a
 
 - **[VISE](https://github.com/letilav0/VISE)** is off by default. Turn it on in **Mods → Mod menu**; it then downloads on demand, for single-player. New profiles and the exact old launcher default move to <kbd>Insert</kbd>. Jaxe keeps customized profiles. Check **Mods → Mod menu** for your key.
 - If another mod uses `bin\xinput1_4.dll` or `bin\vise_core.dll`, Jaxe keeps the unrecognized file and skips VISE. Turn **Mod menu** off to keep using the other loader. To switch to VISE, close the game, move the conflicting file outside `bin` and press **Play** again. Only one loader can use a given filename.
-- **[Story Quicksave](tools/quicksave/README.md)** requires a package with the mod, game version 1.0.2.1, **Mods** on and **Multiplayer** off. Free up both <kbd>F5</kbd> and <kbd>F6</kbd> in VISE to use it. Set `JAXE_QUICKSAVE=0` in Advanced to disable it.
+- **[Story Quicksave](tools/quicksave/README.md)** requires a package with the mod, a compatible game, **Mods** on and **Multiplayer** off. Free up both <kbd>F5</kbd> and <kbd>F6</kbd> in VISE to use it. Set `JAXE_QUICKSAVE=0` in Advanced to disable it.
 - **F5 uses the game's autosave slot.** A later autosave can replace it. F6 loads the active slot and can discard progress. Wait for the save confirmation and allow 10 seconds between actions. An early press shows the time left in gameplay.
 - Presses during loading, pauses, cutscenes and transitions are discarded. After returning to gameplay or switching back to the game, release both keys for one second and press again.
 - **Tools → Open VISE Scripts Folder** opens `bin\scripts\` for Luau scripts. **Get Custom Radio** adds a station for your own music and requires VISE.
@@ -347,6 +344,9 @@ The strip shows readings such as `60 FPS  16.7 ms  CPU  32%  GPU  97%`. **CPU** 
 3. **[AMD Software: Adrenalin Edition](https://www.amd.com/en/resources/support-articles/faqs/DH3-038.html)** with CPU Temperature tracked under **Performance → Metrics**. Select **Start Logging** (default **Ctrl+Shift+L**). Keep the default log folder (`%LOCALAPPDATA%\AMD\CN`). Jaxe checks for new rows in the latest `Hardware.*.CSV` file. Allow a few samples for the reading to appear. Use the same hotkey to stop logging.
 
 Jaxe never starts or installs a monitor. If none reports a valid CPU temperature, Jaxe leaves it out. A zero in Adrenalin counts as unavailable. A stopped log's last reading expires within 15 seconds of the last observed update.
+
+<details>
+<summary>Streaming, shader preparation and advanced performance settings</summary>
 
 ### Texture streaming and shader preparation
 
@@ -404,6 +404,8 @@ All three run automatically. To disable one, add its switch below in **System �
 
 </details>
 
+</details>
+
 ### Launch recovery
 
 Keep the launcher open during Play. Three distinct log samples with at least 1,500 draws per frame qualify a local graphics snapshot, even if the game crashes later. This is a rendering heuristic. A failed launch with boot records and no qualifying sample can offer those choices once on the next Play. The launcher checks the engine, title, save profile, GPU and Advanced switches. Tune, benchmarks and multiplayer are excluded. Only the startup and trailing log samples are checked. Recovery uses `settings-recovery.ini` for F10 and the same saves. The next normal Play uses your own settings.
@@ -425,6 +427,8 @@ Select the same game on both PCs. Keep a copy of the originals until you’ve ch
 | **Mods and custom files** | Install your [mods](#mods-and-multiplayer) separately. Copy any custom binding files selected with overrides. Game paths, Advanced switches and local history stay on the original PC. |
 
 ### Import and restore saves
+
+**Importing a readable PS5 story save?** Close the game and run `.\bin\jaxe.exe import-ps5-save --list-slots` from the launcher folder in PowerShell. Then run the import again with the ASAV file path in place of `--list-slots`. Use `--profile` for the destination and `--slot` for a free manual slot. Jaxe protects occupied slots.
 
 Jaxe installations under the same Windows account share saves and in-game settings. On first use, Jaxe copies local progress and keeps the originals. If shared saves already exist, choose the source manually.
 
@@ -484,6 +488,9 @@ code. Review it before sharing. Automatic game reports exclude these compiler lo
 
 The **Fixes** page offers targeted changes. The Radeon lighting fix is opt-in and uses extra VRAM. Apply one at a time and use **Reset** to undo it.
 
+<details>
+<summary>Radeon troubleshooting for flicker, hangs and missing sights</summary>
+
 ### Testing Radeon lighting and shadow flicker
 
 On RDNA 2, 3, 3.5 and 4, **Fixes → Flicker protection** defaults to **Auto**. You can try the suggested test immediately. **Play** also shows a hint after repeated severe brightness dips during gameplay. The monitor can miss visible flicker or count changes you cannot see.
@@ -528,6 +535,8 @@ If the dot is missing, choose **Newest**, reset both reticle overrides in **Fixe
 
 To compare the same weapon and sight with the relay off, set `JAXE_ASTRA_RETICLE_RELAY=0` in **System → Diagnostics → Advanced switches** and restart. Use `standard` for the original RX 9000 pair only. Removing the switch or setting it to `auto`, `1` or `extended` restores automatic selection after a restart.
 
+</details>
+
 ### Report a bug
 
 1. [Check existing issues](https://github.com/JaxeMaster/Jaxe/issues) or [choose a bug report or feature request](https://github.com/JaxeMaster/Jaxe/issues/new/choose). For a bug, include your Jaxe version, CPU, RAM, GPU, VRAM, driver and steps to reproduce.
@@ -537,6 +546,9 @@ To compare the same weapon and sight with the relay off, set `JAXE_ASTRA_RETICLE
 If you send a crash report after updating, the report uses the release and profile recorded when you started that run. It includes the engine hash, launch mode and UTC start time when available. Older runs can show an unknown release. The launcher version that sent the report can differ from the version you played.
 
 If your bug has the `needs-logs` label, you can attach the reviewed ZIP to the original report or a follow-up comment on GitHub. The label clears automatically when the workflow recognizes your upload.
+
+<details>
+<summary>Read GPU stall reports and diagnose late textures</summary>
 
 #### Reading a GPU stall report
 
@@ -568,7 +580,12 @@ Missing readings are unknown. Look for `cpu_c=` in **hardware sample** lines eve
 
 The additional diagnostics omit app lists, drive serial numbers and paths. The compact sharing ZIP keeps up to five recognized hardware lines from the start of a long log. Review the rest of the logs before sharing. To disable the additional lines, set `JAXE_HARDWARE_LOG=0` in the launcher's Advanced switches and restart. Remove it to restore logging.
 
+</details>
+
 ## Building from source
+
+<details>
+<summary>Windows build, packaging and verification steps</summary>
 
 On Windows x64, install Rust through rustup, the MSVC C++ build tools and the Windows SDK with the DirectX Shader Compiler (`dxc`). [rust-toolchain.toml](rust-toolchain.toml) pins the Rust toolchain. Run these commands from the repository root.
 
@@ -606,6 +623,8 @@ Include the VirusTotal report link, dated results, SHA-256 and a PNG summary whe
 Leave the repository README and engineering guides out of the playable ZIP. Keep third-party notices, licenses and the required Quicksave source and build instructions.
 
 [CPU and storage](docs/cpu.md) · [RDNA 4 rendering](docs/rdna4-rendering.md) · [Findings from Linux](docs/linux-findings.md) · [Replacement shaders](shaders/replace/README.md) · [GPU captures](tools/gpu-capture.md) · [Launcher executable](tools/launcher-exe/README.md)
+
+</details>
 
 ## Reviewing pull requests
 
