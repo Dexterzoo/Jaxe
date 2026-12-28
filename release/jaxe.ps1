@@ -1742,7 +1742,18 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $legacyDisplay = !$oldEngine -and $autoSeries -and !$legacyOff -and (
         (!$rxAdapter.IsAMD -and $rxAdapter.Gpu -match '\bGTX\s*10[5-8]0(?:Ti|M)?\b') -or
         ($rxAdapter.IsAMD -and $gpuProfile -eq 'Vega'))
-    $lighterDisplay = $polarisAuto -or $rx5000Auto -or $legacyDisplay
+    # Only use the selected adapter's reported capacity. A Classic Windows
+    # fallback can show 4 GB on a much larger card.
+    $nv4 = !$oldEngine -and !$pro -and $autoSeries -and !$legacyOff -and
+        !$rxAdapter.IsAMD -and !$rxAdapter.ClassicVramGB -and $rxAdapter.VramGB -eq 4 -and
+        $rxAdapter.Gpu -match '\b(?:GTX\s*(?:1050|1630|1650)|RTX\s*3050)(?:Ti|SUPER|M)?\b'
+    if ($nv4) {
+        if (!$env:JAXE_COMPACT_HEAPS) { $e.JAXE_COMPACT_HEAPS = '1' }
+        if ($s.D_texture_detail -eq 'Profile') { $game.texture_detail = '2 levels down' }
+        if ($s.D_volumetrics_quality -eq 'Profile') { $game.volumetrics_quality = 'low' }
+        if ($s.D_directional_shadow_quality -eq 'Profile') { $game.directional_shadow_quality = 'low' }
+    }
+    $lighterDisplay = $polarisAuto -or $rx5000Auto -or $legacyDisplay -or $nv4
     $console = if ($s.Console -eq 'Profile') { if ($lighterDisplay) { 'Series S' } else { 'Series X' } }
         else { Remove-Star $s.Console }
     if ($oldEngine -and $console -eq 'PS5 Pro') { $console = 'Series X' }
@@ -2322,7 +2333,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $upSum = if ($up -eq 'Game') { "game's FSR" } elseif ($up -eq 'Off') { if ($game['taa'] -eq '0') { 'native (TAA off)' } else { 'native TAA' } } else { "$up $uq" }
     if ($autoSeries -and $rxAdapter.Gen -eq 'RDNA1' -and !$rx5000Auto) { $gpuProfile = 'Other' }
     $e.JAXE_GPU_PROFILE_SHOWN = if ($gpuProfile -eq 'RX 400/500') { 'Legacy' } else { $gpuProfile }
-    $sum = "$gpuProfile$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
+    $sum = "$gpuProfile$(if ($nv4) { ' / NVIDIA 4 GB' })$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
     if ($oldEngine -and $s.Console -eq 'PS5 Pro') { $sum += ', PS5 Pro requires the newest engine' }
     if ($e.JAXE_RADEON_LIGHTING -eq '1') {
         $sum += ', Radeon lighting'
@@ -2400,7 +2411,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         }
         $sum += ', BENCHMARK RUN'
     }
-    $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; GpuProfile = $gpuProfile; Opti = $opti; AmdNr = $amdnr; Release = $release
+    $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; GpuProfile = $gpuProfile; Nvidia4GB = $nv4; Opti = $opti; AmdNr = $amdnr; Release = $release
         FirstDred = $firstDred; CaptureOnce = $captureOnce; CpuPolicy = $cpuPolicy
         FlickerEngine = $flickerEngine; NvidiaMeshAvailable = $nvidiaMeshAvailable
         LightingAvailable = $lightingAvailable; LightingDefault = $lightingDefault; LightingConflicts = $lightingConflicts }
@@ -13543,6 +13554,14 @@ function Show-Tier([switch]$FromEdit) {
     } else {
         $resetHint.Text = (TL 'ui.gpuIdentified' 'Detected {0}. Using {1}.') -f $hwT2.Text,$script:detectedSeries
         Res $resetHint 'Foreground' 'GoodBrush'
+    }
+    foreach ($card in $script:uiProfCards) {
+        if ($card.Tag -ne 'Auto') { continue }
+        if ($preview.Nvidia4GB) {
+            $card.DescTb.Text = "$($preview.GpuProfile) / NVIDIA 4 GB"
+        } elseif ($card.DescTb.Text -like '*/ NVIDIA 4 GB') {
+            $card.DescTb.Text = (([string]$card.TextHolder.Text) -split "`n", 2)[1]
+        }
     }
     if ($prof -notin $SeriesProfiles -and $prof -notin 'RX 5000','Other') { $prof = 'Auto' }
     $prev = $script:uiSetting; $script:uiSetting = $true

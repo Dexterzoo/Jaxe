@@ -380,10 +380,14 @@ if ($Wpf) {
             throw 'Legacy local slot replaced detected card'
         }
         'PASS local fallback, return to detected card, portable and local slots'
+        Set-RebarStatus @{Gpu='NVIDIA GeForce RTX 3050 Laptop GPU'; Kind='discrete'; DedicatedMB=4096; Pci='10de:25a2'} $system
+        if (!$detected.IsChecked -or $detected.DescTb.Text -notlike '*/ NVIDIA 4 GB' -or
+            $detected.HardwareBadge.Visibility -ne 'Visible') { throw 'Missing NVIDIA 4 GB hardware card' }
+        'PASS detected NVIDIA 4 GB profile card'
         foreach ($model in 'GTX 1060','GTX 1080','GTX 1080 Ti') {
             $adapter = @{Gpu="NVIDIA GeForce $model"; Kind='discrete'; DedicatedMB=8192; Pci='10de:1b80'}
             Set-RebarStatus $adapter $system
-            if ($detected.NameTb.Text -ne $model -or $resetHint.Text -notlike '*GTX 10 Series*' -or
+            if ($detected.DescTb.Text -like '*/ NVIDIA 4 GB' -or $detected.NameTb.Text -ne $model -or $resetHint.Text -notlike '*GTX 10 Series*' -or
                 (Get-Launch $hw $s).GpuProfile -ne 'GTX 10xx' -or !$detected.IsChecked) { throw "Wrong model for $model" }
         }
         'PASS distinct GTX 1060 and 1080 models in one family'
@@ -620,6 +624,34 @@ try {
     Assert-Pick ('1800' -in (Get-Launch $card $pick -ForGame).Cmd) 'advanced streaming opt-out survives experimental selection'
     $pick.Extra = 'JAXE_LEGACY_GPU=off'
     Assert-Pick ('1800' -in (Get-Launch $card $pick -ForGame).Cmd) 'advanced GPU opt-out survives experimental selection'
+    foreach ($model in 'GTX 1050 Ti','GTX 1630','GTX 1650 SUPER','RTX 3050 Laptop GPU','RTX 3050 Ti Laptop GPU') {
+        $card = @{Gpu="NVIDIA GeForce $model"; Gen='Other'; IsAMD=$false; VramGB=4; RamGB=16; Threads=8}
+        foreach ($rules in 'Classic','Updated') {
+            $pick = @{} + $Defaults
+            $pick.ProfileRules = $rules
+            foreach ($play in $true,$false) {
+                $l = Get-Launch $card $pick -ForGame:$play
+                Assert-Pick ($l.Nvidia4GB -and $l.Cmd[1] -eq 'series-s' -and $l.Game.resolution -eq '1280x720' -and
+                    $l.Game.volumetrics_quality -eq 'low' -and $l.Game.directional_shadow_quality -eq 'low' -and
+                    $l.Env.JAXE_UPSCALER -eq 'fsr' -and $l.Game.texture_detail -eq '2 levels down' -and $l.Game.upscaler_mode -eq 'performance' -and
+                    $l.Env.JAXE_COMPACT_HEAPS -eq '1') "NVIDIA 4 GB $model $rules Play=$play"
+            }
+            $pick.Console='Series X'; $pick.Resolution='1080p'; $pick.D_texture_detail='full'
+            $pick.Extra='JAXE_COMPACT_HEAPS=0'
+            $l = Get-Launch $card $pick -ForGame
+            Assert-Pick ($l.Game.texture_detail -eq 'full' -and $l.Game.resolution -eq '1920x1080' -and
+                $l.Cmd[1] -eq 'series-x' -and $l.Env.JAXE_COMPACT_HEAPS -eq '0') "NVIDIA 4 GB $model overrides"
+        }
+        foreach ($mode in 'Off','Generic','Uncertain',0,3,6,8) {
+            $pick = @{} + $Defaults
+            $card.ClassicVramGB = if ($mode -eq 'Uncertain') { 4 } else { $null }
+            $card.VramGB = if ($mode -is [int]) { $mode } else { 4 }
+            if ($mode -eq 'Off') { $pick.LegacyGpu='Off' }
+            if ($mode -eq 'Generic') { $pick.GenericProfile='On' }
+            $l = Get-Launch $card $pick -ForGame
+            Assert-Pick (!$l.Nvidia4GB -and !$l.Env.Contains('JAXE_COMPACT_HEAPS')) "NVIDIA $model excluded $mode"
+        }
+    }
     # Resolve the selected profile through both launch consumers, including
     # saved overrides. These are synthetic inputs, never a renderer probe.
     $script:screen = @{Width=2560;Height=1440}
