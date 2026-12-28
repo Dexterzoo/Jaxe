@@ -3221,6 +3221,15 @@ fn create() -> windows::core::Result<Host> {
             .and_then(|a| a.GetDesc1().ok())
             .is_some_and(|d| d.VendorId == 0x1002);
         jaxe_shader::emit::set_host_amd(is_amd);
+        let sun_tile_pack = is_amd
+            && !matches!(
+                std::env::var("JAXE_SUN_TILE_PACK").as_deref(),
+                Ok("0" | "off" | "false")
+            );
+        jaxe_shader::native::set_sun_tile_pack(sun_tile_pack);
+        if is_amd {
+            tracing::info!(sun_tile_pack, "Radeon sun shadow tile flags (JAXE_SUN_TILE_PACK)");
+        }
         tracing::info!(
             radeon_guard = is_amd,
             "descriptor guard build: deferred freed views and typed heap loads"
