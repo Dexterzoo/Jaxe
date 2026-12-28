@@ -69,6 +69,10 @@ ui.gpuSeries|{0} serisi
 ui.gpuDetected|Alg\u0131land\u0131
 ui.gpuIdentified|{0} alg\u0131land\u0131. {1} profili kullan\u0131l\u0131yor.
 ui.genericActive|Genel GPU profili etkin. Sistem ayarlar\u0131n\u0131 ve geli\u015fmi\u015f anahtarlar\u0131 denetleyin.
+sec.GPU compatibility|GPU uyumlulu\u011fu
+lbl.LegacyGpu|Eski ekran kartlar\u0131
+opt.Experimental|Deneysel
+help.LegacyGpu|Otomatik, GTX 10 ve Vega 56/64 i\u00e7in deneysel deste\u011fi a\u00e7ar. Deneysel mod ayr\u0131ca bellek, aktar\u0131m, GTX 16 ayd\u0131nlatmas\u0131 ve Polaris g\u00f6lgelendirici ayarlar\u0131n\u0131 dener. Kapal\u0131 \u00f6nceki davran\u0131\u015f\u0131 geri getirir. De\u011fi\u015fiklikten sonra yeniden ba\u015flat\u0131n.
 lbl.GenericProfile|Genel GPU profili (geli\u015fmi\u015f)
 help.GenericProfile|Bu bilgisayarda genel profili kullan\u0131r. Kapat\u0131nca \u00f6nceki se\u00e7ime d\u00f6ner. Donan\u0131m korumalar\u0131 etkin kal\u0131r.
 play.prof.Auto|Otomatik\nAyr\u0131nt\u0131 d\u00fczeyi ekran kart\u0131 ve sistem belle\u011fine g\u00f6re belirlenir.

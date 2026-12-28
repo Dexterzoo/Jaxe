@@ -287,6 +287,21 @@ fn rx5000_cached_mesh_retains_layout_and_separates_compatibility_modes() {
     emit::set_rdna1(false, true, true, false);
     assert_eq!(host_shader(input).unwrap().dxil, first.dxil);
     assert_eq!(counts(), (2, 3));
+    // Keep shader input and host width unchanged so the compatibility
+    // bits alone must separate the maps, including the high bit.
+    for (i, (mesh, native_bary, wave64)) in [
+        (true, false, false), (true, true, false), (true, false, true), (false, true, false),
+    ].into_iter().enumerate() {
+        emit::set_legacy_gpu(mesh, native_bary, wave64, false);
+        let cold = host_shader(input).unwrap();
+        assert_eq!(cold.mesh_emu.is_some(), mesh);
+        assert_eq!(counts(), (2 + i as u64, 4 + i as u64));
+        assert_eq!(host_shader(input).unwrap().dxil, cold.dxil);
+        assert_eq!(counts(), (3 + i as u64, 4 + i as u64));
+    }
+    emit::set_rdna1(false, true, true, false);
+    assert_eq!(host_shader(input).unwrap().dxil, first.dxil);
+    assert_eq!(counts(), (7, 7));
     crate::shader_cache::audit_result().unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }

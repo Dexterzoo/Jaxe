@@ -2470,13 +2470,65 @@ fn check_reported_mesh() {
 }
 
 #[cfg(test)]
+fn check_legacy_device(card: crate::legacy_gpu::Card, bary: bool) {
+    crate::shader_replace::open().unwrap();
+    let _h = host().unwrap();
+    assert!(!crate::barriers::legacy::enabled());
+    crate::host::simulate_legacy_gpu(card, bary, false);
+    assert!(jaxe_shader::emit::legacy_gpu() && jaxe_shader::emit::ray_misses());
+    assert_eq!(jaxe_shader::emit::triangle_weights(), !bary);
+    assert_eq!(jaxe_shader::emit::polaris(), card == crate::legacy_gpu::Card::Vega);
+    assert_eq!(crate::mesh_emu::pairs::mode(), crate::mesh_emu::pairs::Mode::Off);
+    check_compat_pipelines();
+}
+
+#[test]
+#[ignore = "isolated D3D12 process, replacement pack and JAXE_TEST_SHADER_CACHE"]
+fn pascal_mesh_and_missing_barycentrics_create_pipelines() {
+    check_legacy_device(crate::legacy_gpu::Card::Pascal, false);
+}
+
+#[test]
+#[ignore = "isolated D3D12 process, replacement pack and JAXE_TEST_SHADER_CACHE"]
+fn pascal_mesh_preserves_native_barycentrics() {
+    check_legacy_device(crate::legacy_gpu::Card::Pascal, true);
+}
+
+#[test]
+#[ignore = "isolated D3D12 process, replacement pack and JAXE_TEST_SHADER_CACHE"]
+fn vega_uses_wave64_compatible_replacements() {
+    check_legacy_device(crate::legacy_gpu::Card::Vega, false);
+}
+
+#[test]
+#[ignore = "isolated D3D12 process with native mesh, replacement pack and JAXE_TEST_SHADER_CACHE"]
+fn turing_gtx_replaces_rays_but_keeps_mesh_native() {
+    check_legacy_device(crate::legacy_gpu::Card::TuringGtx, true);
+}
+
+#[test]
+#[ignore = "isolated D3D12 process, replacement pack and JAXE_TEST_SHADER_CACHE"]
+fn polaris_experimental_keeps_legacy_barriers_with_exact_barycentrics() {
+    crate::shader_replace::open().unwrap();
+    let h = host().unwrap();
+    crate::barriers::legacy::enable(&h.device);
+    crate::host::simulate_legacy_gpu(crate::legacy_gpu::Card::Polaris, false, true);
+    assert!(jaxe_shader::emit::polaris() && jaxe_shader::emit::triangle_weights());
+    assert_eq!(crate::mesh_emu::pairs::mode(), crate::mesh_emu::pairs::Mode::Off);
+    check_compat_pipelines();
+}
+
+#[cfg(test)]
 fn check_compat_pipelines() {
     if !jaxe_shader::emit::rdna1() {
         jaxe_shader::emit::set_host_native_16bit(false);
         jaxe_shader::emit::set_host_rdna(false);
     }
     jaxe_shader::emit::set_host_rdna2(false);
-    crate::mesh_emu::Scratch::get().expect("indirect preparation and signatures");
+    let emulation = jaxe_shader::emit::emulate_mesh();
+    if emulation {
+        crate::mesh_emu::Scratch::get().expect("indirect preparation and signatures");
+    }
     let pairs = [
         ("0a2ea81ca59d6510", "19acd330dacc8f32"),
         ("0a2ea81ca59d6510", "4b3d2c8f7a15e7a1"),
@@ -2550,6 +2602,10 @@ fn check_compat_pipelines() {
         let ps = super::shader("pixel", samples[pixel]);
         let pipeline = HostPipeline::new(&[ms, ps], Some(&state), false)
             .unwrap_or_else(|| panic!("refused {mesh} / {pixel}"));
+        if !emulation {
+            assert!(pipeline.mesh_emu.is_none());
+            continue;
+        }
         let emu = pipeline.mesh_emu.as_ref().unwrap();
         indexed += usize::from(emu.indexed);
         let safe = emu.pair_safe;
@@ -2566,5 +2622,5 @@ fn check_compat_pipelines() {
     }
     eprintln!("indexed pipelines {indexed}");
     assert_eq!(indexed > 0, crate::mesh_emu::fast_mesh());
-    assert_eq!(eligible, 8, "audited shader pairs changed");
+    assert_eq!(eligible, if emulation { 8 } else { 0 }, "audited shader pairs changed");
 }

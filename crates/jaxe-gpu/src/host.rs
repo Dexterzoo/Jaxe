@@ -3064,7 +3064,7 @@ fn create() -> windows::core::Result<Host> {
             }
         }
         // The high-performance adapter with enhanced barriers (#852).
-        let (device, dynamic_depth_bias, legacy, rdna1) = select_host_device()?;
+        let (device, dynamic_depth_bias, legacy, compat) = select_host_device()?;
         // A hardware probe and normal Play must never force the fallback.
         // An explicitly requested drive in a bench build exercises the same
         // initialization as Auto on a device missing enhanced barriers.
@@ -3081,13 +3081,13 @@ fn create() -> windows::core::Result<Host> {
         };
         if legacy {
             crate::barriers::legacy::enable(&device);
-            if rdna1.is_none() {
+            if compat.is_none() {
                 jaxe_shader::emit::set_polaris();
                 tracing::warn!("Polaris experimental legacy D3D12 barriers selected");
             }
         }
-        if let Some(profile) = rdna1 {
-            if !legacy {
+        if let Some(profile) = compat {
+            if !legacy && profile.mesh() {
                 crate::barriers::legacy::probe_raster(&device);
             }
             profile.apply(legacy);
@@ -3247,7 +3247,7 @@ fn create() -> windows::core::Result<Host> {
         // RDNA: an AMD card running waves of both 32 and 64 lanes (GCN runs 64 only). The card's own
         // float instructions give the console's results there (v_max_f32 keeps the order of -0 and
         // +0), so the shaders are translated with them.
-        let rdna = (!legacy || rdna1.is_some())
+        let rdna = (!legacy || compat.is_some_and(|p| p.card == crate::legacy_gpu::Card::Rdna1))
             && is_amd
             && wave_widths_known
             && o1.WaveLaneCountMin == 32
@@ -3262,7 +3262,7 @@ fn create() -> windows::core::Result<Host> {
         }
         // AMD RDNA 2 under Windows, by what its driver lacks: byte offset views
         // (`D3D12_OPTIONS22.CreateByteOffsetViewsSupported`, see `crate::byteviews`).
-        let rdna2 = is_amd && !legacy && rdna1.is_none() && {
+        let rdna2 = is_amd && !legacy && compat.is_none() && {
             let mut options = [0i32; 4];
             device
                 .CheckFeatureSupport(
@@ -3282,6 +3282,13 @@ fn create() -> windows::core::Result<Host> {
         let discrete = discrete_device(&device);
         crate::cardmem::auto::init(bytes, discrete);
         let rx_name = desc.map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
+        if crate::legacy_gpu::mode() == crate::legacy_gpu::Mode::Experimental {
+            let card = compat.map(|p| p.card)
+                .or_else(|| crate::legacy_gpu::card(vendor, &rx_name))
+                .or_else(|| crate::cardmem::radeon::supports_stream_tuning(vendor, device_id, discrete, &rx_name)
+                    .then_some(crate::legacy_gpu::Card::SmallDiscrete));
+            crate::legacy_gpu::init(&device, card, discrete, bytes);
+        }
         crate::cardmem::radeon::init(vendor, device_id, discrete, &rx_name);
         jaxe_shader::emit::set_rx6000_gather_opt(crate::cardmem::radeon::options().gather_opt);
         jaxe_shader::emit::set_host_rdna3(device_id, &rx_name);
@@ -3507,6 +3514,8 @@ fn polaris_smoke_requires_an_explicit_drive_and_respects_opt_out() {
 }
 
 mod rdna1;
+#[cfg(test)]
+pub(crate) use rdna1::simulate as simulate_legacy_gpu;
 
 fn adapter_route(
     vendor: u32,
@@ -3680,7 +3689,7 @@ unsafe fn select_host_device() -> windows::core::Result<(ID3D12Device, bool, boo
                 Ok(dev) => {
                     let result = enhanced_barriers(&dev);
                     let profile = desc.as_ref().and_then(|d| rdna1::probe(&dev, d, &name));
-                    let route = if profile.is_some() {
+                    let route = if profile.is_some_and(rdna1::Profile::mesh) {
                         renderer_route(&result, true)
                     } else {
                         adapter_route(vendor, &name, &result, allow_legacy)
@@ -3744,7 +3753,7 @@ unsafe fn select_host_device() -> windows::core::Result<(ID3D12Device, bool, boo
         let name = String::from_utf16_lossy(&desc.Description);
         let name = name.trim_end_matches(char::from(0));
         profile = rdna1::probe(&device, &desc, name);
-        if renderer_route(&result, profile.is_some() || (allow_legacy && polaris(desc.VendorId, name))) == Route::Fallback
+        if renderer_route(&result, profile.is_some_and(rdna1::Profile::mesh) || (allow_legacy && polaris(desc.VendorId, name))) == Route::Fallback
             && legacy_list_available(&device)
         {
             return Ok((device, false, true, profile));
@@ -10148,7 +10157,7 @@ impl Host {
     }
 
     fn stage_together(&self) -> bool {
-        crate::cardmem::radeon::options().staged_batch
+        (crate::cardmem::radeon::options().staged_batch || crate::legacy_gpu::batch())
             && !self.direct_uploads
             && !self.uploads_on_graphics()
     }

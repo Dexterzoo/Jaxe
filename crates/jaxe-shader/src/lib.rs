@@ -54,7 +54,7 @@ pub fn sources() -> &'static [&'static str] {
     let work = emit::shader_work();
     // The compatibility backend has its own identity, including every
     // translator source without the native backend's compatibility aliases.
-    if emit::emulate_mesh() {
+    if emit::compatibility() != 0 {
         static POLARIS_SOURCES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
         return POLARIS_SOURCES.get_or_init(|| OWN_SOURCES.iter().map(|&(_, text)| text)
             .chain([include_str!("emit/mesh_emu.rs"), include_str!("emit/bary.rs")]).collect());

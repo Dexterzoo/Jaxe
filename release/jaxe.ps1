@@ -503,7 +503,7 @@ $Defaults = [ordered]@{
     LensEffects = 'Native'; StarburstStrength = '100%'; GhostStrength = '100%'
     LensBloom = 'Native'; LensPrecision = 'Default'; LensExposure = 'Default'
     ShadowDistance = 'Auto'; ShadowCascades = 'Auto'
-    GameDir = ''; ProfileRules = 'Classic'; Profile = 'Auto'; GenericProfile = 'Off'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
+    GameDir = ''; ProfileRules = 'Classic'; Profile = 'Auto'; GenericProfile = 'Off'; LegacyGpu = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Profile'; Compile = 'Smooth'; ModMenu = 'Off'; Window = 'Borderless'
     D_full_size_glass = 'Profile'; D_full_size_water = 'Profile'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
@@ -693,7 +693,7 @@ function Get-ProfileDisplay($hw, $s, $bounds = [System.Windows.Forms.Screen]::Pr
     $aboveQuality = $bounds.Width -ge 1920 -and $bounds.Width -lt 2880
     $height = [Math]::Min([int]$bounds.Height, [int][Math]::Floor($bounds.Width * 9.0 / 16))
     if ($PolarisAuto) {
-        if ($hw.Gen -eq 'RDNA1') {
+        if ($hw.Gen -ne 'Polaris') {
             $height = [Math]::Min([int]$height, [int]$(if ($hw.VramGB -lt 6) { 720 } elseif ($hw.VramGB -lt 8) { 936 } else { 1080 }))
         }
         $limit = if ($height -ge 1080) { '1080p' } elseif ($height -ge 936) { '936p' } else { '720p' }
@@ -736,7 +736,7 @@ function Get-ProfileDisplay($hw, $s, $bounds = [System.Windows.Forms.Screen]::Pr
 # Save the automatic choices, not a snapshot of the first Windows adapter.
 # Get-Launch resolves them after the GPU check and on later hardware changes.
 function Reset-AutoSettings($s) {
-    foreach ($key in 'ProfileRules','Profile','GenericProfile','Console','Resolution','Upscaler','UpscaleQuality','Taa','FsrVersion',
+    foreach ($key in 'ProfileRules','Profile','GenericProfile','LegacyGpu','Console','Resolution','Upscaler','UpscaleQuality','Taa','FsrVersion',
         'FrameRate','FrameGen','AmdNrFgMode','AntiLag','Compile','ShaderOptimizer','CrashFix','CrashData','Window','StreamBudget','SpeckleFilter') {
         $s[$key] = $Defaults[$key]
     }
@@ -1729,7 +1729,21 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $gpuProfile = Get-SeriesProfile $rxAdapter $s
     $rx5000Auto = $rdna1 -and $autoSeries -and $rdna1Switch -notin '0','off','false'
     $polarisAuto = $polaris -and $autoSeries -and $extra.JAXE_POLARIS_AUTO -cnotin '0','off'
-    $console = if ($s.Console -eq 'Profile') { if ($polarisAuto -or $rx5000Auto) { 'Series S' } else { 'Series X' } }
+    # Only the display defaults use the probed model. The selected D3D12
+    # device decides whether mesh, lighting and transfer fallbacks are safe.
+    $legacyMode = if ($extra.Contains('JAXE_LEGACY_GPU')) { $extra.JAXE_LEGACY_GPU }
+        elseif ($env:JAXE_LEGACY_GPU) { $env:JAXE_LEGACY_GPU.Trim() }
+        else { $s.LegacyGpu }
+    $legacyOff = $legacyMode -in '0','off','false'
+    $legacyTrial = !$oldEngine -and $legacyMode -eq 'experimental'
+    if ($oldEngine) { $extra.Remove('JAXE_LEGACY_GPU') }
+    elseif ($legacyOff) { $e.JAXE_LEGACY_GPU = 'off' }
+    elseif ($legacyTrial) { $e.JAXE_LEGACY_GPU = 'experimental' }
+    $legacyDisplay = !$oldEngine -and $autoSeries -and !$legacyOff -and (
+        (!$rxAdapter.IsAMD -and $rxAdapter.Gpu -match '\bGTX\s*10[5-8]0(?:Ti|M)?\b') -or
+        ($rxAdapter.IsAMD -and $gpuProfile -eq 'Vega'))
+    $lighterDisplay = $polarisAuto -or $rx5000Auto -or $legacyDisplay
+    $console = if ($s.Console -eq 'Profile') { if ($lighterDisplay) { 'Series S' } else { 'Series X' } }
         else { Remove-Star $s.Console }
     if ($oldEngine -and $console -eq 'PS5 Pro') { $console = 'Series X' }
     if ($console -eq 'Ultra PC') { $console = 'Series X' }   # Ultra PC runs the game's native Series X mode
@@ -1737,7 +1751,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $res = $s.Resolution
     $uq = $s.UpscaleQuality
     if ($res -in 'Profile','Monitor' -or $uq -eq 'Profile' -or $rate -eq 'Profile') {
-        $display = if ($rx5000Auto -or $polarisAuto) { Get-ProfileDisplay $rxAdapter $s -PolarisAuto }
+        $display = if ($lighterDisplay) { Get-ProfileDisplay $rxAdapter $s -PolarisAuto }
             else { Get-ProfileDisplay $hw $s }
         if ($rate -eq 'Profile') { $rate = $display.Cap }
         if ($res -eq 'Profile') { $res = $display.Resolution }
@@ -2293,7 +2307,10 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         $s.D_texture_detail -eq 'Profile') {
         $game.texture_detail = 'full'
     }
-    if ($rx5000Auto -and $s.StreamBudget -eq 'Auto') {
+    $legacyStream = $legacyTrial -and $rxAdapter.VramGB -gt 0 -and $rxAdapter.VramGB -le 8 -and
+        "$memoryAuto".Trim() -notin '0','off','false' -and
+        $e.JAXE_STREAM_AUTO -notin '0','off','false' -and ($e.Contains('JAXE_STREAM_AUTO') -or $env:JAXE_STREAM_AUTO -notin '0','off','false')
+    if ($rx5000Auto -and !$legacyStream -and $s.StreamBudget -eq 'Auto') {
         $budget = if ($rxAdapter.VramGB -lt 6) { 1200 } elseif ($rxAdapter.VramGB -lt 8) { 1800 } else { 2400 }
     }
     if ($s.StreamBudget -match '^\d+$') { $budget = [int]$s.StreamBudget }
@@ -6655,7 +6672,7 @@ function Reset-GameSettings {
 }
 # Share the Export Settings allowlist. Never copy jaxe.ini (tester key, paths and Advanced switches).
 function Write-LauncherSettings($settings, [string]$path) {
-    $lines = $settings.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -notin 'CrashReports','GenericProfile' } |
+    $lines = $settings.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -notin 'CrashReports','GenericProfile','LegacyGpu' } |
         Where-Object { $_.Key -ne 'CrashData' -or $_.Value -ne 'Next game' } |
         ForEach-Object { "$($_.Key)=$($_.Value)" }
     if ($path) { $lines | Set-Content -LiteralPath $path -Encoding UTF8 } else { $lines }
@@ -6667,7 +6684,7 @@ function Import-LauncherSettings($settings, [string]$path) {
         # Only known choices can be shared. Never import arbitrary paths or switches.
         if ($entry -notmatch '^(\w+)=(.*)$') { continue }
         $key = $Matches[1]; $value = $Matches[2]
-        if (!$choices.Contains($key) -or $key -in 'CrashReports','GenericProfile') { continue }
+        if (!$choices.Contains($key) -or $key -in 'CrashReports','GenericProfile','LegacyGpu') { continue }
         $pick = $choices[$key] | Where-Object { $_ -eq $value -or (Remove-Star $_) -eq (Remove-Star $value) } | Select-Object -First 1
         if ($null -ne $pick) { $accepted[$key] = $pick }
     }
@@ -8180,6 +8197,7 @@ $help = @{
     LensExposure = "Tests fixes for flashes when lighting changes. Stabilize transitions adds GPU synchronization and can cost performance. Upscaler auto exposure asks FSR or DLSS to meter the scene. Default follows the game."
     D_lens_flare_intensity = "Scales lens flares and light halos in 5% steps. 100% keeps the selected preset. At 0% the lamps and their beams stay lit. Adjust live in F10 > Picture on build 1.0.2.1."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Profile: the profile's own. Also live in the game (F10 > Picture)."
+    LegacyGpu      = "Auto adds experimental GTX 10 and Vega 56/64 support. Experimental also tries memory and upload tuning, GTX 16 lighting and Polaris shader changes. Off restores the previous behavior. Restart after changing."
     GenericProfile = "Use the generic GPU profile on this PC. Switch it off to restore your previous selection. Hardware safety checks still apply."
     Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here. Typing a JAXE_ name suggests switches; the Switches button lists them all."
     AmdNrEnabled      = "Loads AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.32) alongside the game for XeSS frame generation from 2x up to 6x, Mochi / lmxxf / Daniel NeuralHub neural rendering, FSR 4 Fast, RTGI, GI and AMD Look.`nOffline single-player only. Disabled automatically during benchmarks. Requires downloading the AMD-NR Suite once."
@@ -10820,6 +10838,10 @@ $smallCardBtn.Add_Click({
 $profNote.Child = $pnS
 [void]$pPlBody.Children.Add($profNote)
 $script:uiProfNote = $profNote
+$legacySection = New-UiSection $pPl 'GPU compatibility'
+$legacySection.Head.Visibility = 'Collapsed'
+$legacySection.Wrap.Margin = '0,8,0,0'
+Add-Choice $legacySection 'Older graphics cards' 'LegacyGpu' @('Auto', 'Experimental', 'Off') -Combo
 
 # Below the profiles, two columns: quick setup (detect, tune, page file) and the saved setups.
 $uiPlayLower = New-Grid @('1.15*', '24', '*') @('Auto', 'Auto'); $uiPlayLower.Margin = '0,20,0,0'
@@ -11239,7 +11261,7 @@ function Update-SlotButtons {
 function Save-ProfileSlot($num) {
     Read-Form
     $set = [ordered]@{}
-    foreach ($k in ($choices.Keys | Where-Object { $_ -notin 'Theme','Language','AutoHideHelp','GenericProfile' } | Sort-Object)) { $set[$k] = [string]$s[$k] }
+    foreach ($k in ($choices.Keys | Where-Object { $_ -notin 'Theme','Language','AutoHideHelp','GenericProfile','LegacyGpu' } | Sort-Object)) { $set[$k] = [string]$s[$k] }
     if ($set.CrashData -eq 'Next game') { $set.Remove('CrashData') }
     $extra = Get-UserSwitches $xt.Text
     try {
@@ -11269,7 +11291,7 @@ function Restore-ProfileSlot($num) {
         }
         foreach ($prop in $slot.Settings.PSObject.Properties) {
             $k = $prop.Name; $v = [string]$prop.Value
-            if ($k -in 'Theme','Language','AutoHideHelp','GenericProfile' -or -not $choices.Contains($k)) { continue }
+            if ($k -in 'Theme','Language','AutoHideHelp','GenericProfile','LegacyGpu' -or -not $choices.Contains($k)) { continue }
             $ok = ($choices[$k] -contains $v) -or (@($choices[$k] | Where-Object { (Remove-Star $_) -eq (Remove-Star $v) }).Count -gt 0) -or ($k -eq 'StreamBudget' -and $v -match '^\d+(\s*MB)?$')
             if ($ok) { $s[$k] = $v; Set-Val $k }
         }
@@ -12059,7 +12081,7 @@ function Get-PortableSlots($inputSlots) {
         if (!$item.Settings) { continue }
         $values = [ordered]@{}
         foreach ($p in $item.Settings.PSObject.Properties) {
-            if ($choices.Contains($p.Name) -and $p.Name -notin 'CrashReports','CrashData','GenericProfile' -and [string]$p.Value -in $choices[$p.Name]) {
+            if ($choices.Contains($p.Name) -and $p.Name -notin 'CrashReports','CrashData','GenericProfile','LegacyGpu' -and [string]$p.Value -in $choices[$p.Name]) {
                 $values[$p.Name] = [string]$p.Value
             }
         }
@@ -12992,6 +13014,7 @@ function Stop-GlobalSearch($restore) {
         $pg.Panel.Visibility = 'Collapsed'
         $pg.Head.Visibility = $(if ($pg.PSObject.Properties['NoHead']) { 'Collapsed' } else { 'Visible' }); $pg.SearchHead.Visibility = 'Collapsed'
         foreach ($sec in $pg.Sections) {
+            if ($pg.Key -eq 'Play') { continue }
             $sec.Wrap.Visibility = 'Visible'
             foreach ($r in $sec.Items) { if ($r.Border) { $r.Border.Visibility = 'Visible' } }
             Update-RowLines $sec
@@ -13062,6 +13085,7 @@ function Update-GlobalSearch($query) {
     foreach ($pg in $script:uiPages) {
         $pgHits = 0
         $pg.Head.Visibility = 'Collapsed'
+        if ($pg.Key -eq 'Play') { $pg.Panel.Visibility = 'Collapsed'; continue }
         foreach ($sec in $pg.Sections) {
             $secHits = 0
             foreach ($r in $sec.Items) {
@@ -13503,6 +13527,13 @@ function Show-Tier([switch]$FromEdit) {
         $preview.Summary
     } catch { '' }
     $prof = if ($preview) { $preview.GpuProfile } else { Get-SeriesProfile $script:updatedHardware $s }
+    $legacyHw = $script:updatedHardware
+    $legacyVisible = $s.LegacyGpu -ne 'Auto' -or
+        $legacyHw.Gpu -match '\bGTX\s*(10[5-8]0|16[356]0)(?:Ti|M|SUPER)?\b|\bVega\s*(56|64)\b' -or
+        $legacyHw.Gen -in 'Polaris','RDNA1' -or
+        ($legacyHw.VramGB -gt 0 -and $legacyHw.VramGB -le 8 -and
+            ($legacyHw.Gen -in 'RDNA2','RDNA3' -or $legacyHw.Gpu -match '\bRTX\s*(2060|3050)(?:Ti|SUPER)?\b'))
+    $legacySection.Wrap.Visibility = if ($legacyVisible) { 'Visible' } else { 'Collapsed' }
     if ($script:detectedSeries -eq 'Other') {
         $resetHint.Text = TL 'ui.profileReset' 'Picking a card resets profile settings. GPU fixes follow your hardware.'
         Res $resetHint 'Foreground' 'MutedBrush'
@@ -14182,6 +14213,9 @@ Update-SlotButtons
 try { Update-GameRunning } catch { }
 $script:gameTimer.Start()
 Clear-Desc
+# Play has no lazy settings navigation. Keep startup free of control creation
+# until WPF loads the card, including a late adapter change.
+$legacySection.Wrap.Add_Loaded({ Initialize-SettingsPage $pPl })
 Select-Page 0
 Show-Tier
 Sync-UiScale

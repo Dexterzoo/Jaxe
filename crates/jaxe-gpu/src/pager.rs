@@ -321,13 +321,17 @@ fn lower_budget() {
             auto::floor(native)
         };
         let process = crate::cardmem::figures().map_or(0, |f| f.budget);
-        let cap = small_card_cap(physical, process);
+        let cap = if crate::legacy_gpu::stream() && std::env::var_os("JAXE_STREAM_FLOOR_MB").is_none() {
+            legacy_start_cap(physical, process)
+        } else {
+            small_card_cap(physical, process)
+        };
         if cap < asked {
             tracing::info!(
                 card_mb = physical >> 20,
                 from_mb = asked >> 20,
                 to_mb = cap >> 20,
-                "streamed memory: a card under 10 GB starts the pool at a third of its memory"
+                "streamed memory: applying the small-card starting limit"
             );
             asked = cap;
         }
@@ -401,7 +405,10 @@ fn lower_budget() {
 fn keep_total() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("JAXE_STREAM_KEEP_TOTAL").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+        let on = std::env::var("JAXE_STREAM_KEEP_TOTAL").map_or_else(
+            |_| crate::legacy_gpu::stream() && auto::on(),
+            |v| matches!(v.trim(), "1" | "on" | "true"),
+        );
         if on {
             tracing::info!("streamed memory: the title's total pool budget is kept, categories alone lowered (JAXE_STREAM_KEEP_TOTAL)");
         }
@@ -422,6 +429,29 @@ fn kept_total_without_switch_is_unchanged() {
 
 pub(crate) fn in_stream_pause() -> bool {
     auto::in_pause()
+}
+
+// Begin with the existing RX 5000 pacing of 300 MiB per GiB, still bounded
+// by the current DXGI budget. Leave the automatic controller enabled so
+// sustained spare memory can restore detail. Never shrink small UI categories.
+fn legacy_start_cap(physical: u64, process: u64) -> u64 {
+    let cap = small_card_cap(physical, process);
+    if physical == 0 || physical > 8 << 30 { return cap; }
+    cap.min((physical / 1024 * 300) & !0xffff)
+}
+
+#[test]
+fn legacy_streaming_reserves_mesh_room_and_allows_recovery() {
+    for (gb, mb) in [(4, 1200), (6, 1800), (8, 2400)] {
+        let physical = gb << 30;
+        let floor = legacy_start_cap(physical, physical);
+        assert_eq!(floor, mb << 20);
+        let pool = SmallPool::new(5 << 30, floor, physical);
+        assert!(pool.ceiling > floor && pool.ceiling <= physical / 3);
+        assert_eq!(scaled(64 << 20, floor, 5 << 30), 64 << 20);
+    }
+    assert_eq!(legacy_start_cap(8 << 30, 3 << 30), 1536 << 20);
+    assert_eq!(legacy_start_cap(16 << 30, 0), u64::MAX);
 }
 
 fn is_small_card(physical: u64) -> bool {
@@ -2291,6 +2321,30 @@ mod tests {
         unarm_lend();
         crate::cardmem::set_room(Some(4096 * MIB));
         serial
+    }
+
+    #[test]
+    #[ignore = "isolated D3D12 host with JAXE_TEST_VRAM_GB=6 and no explicit pool overrides"]
+    fn legacy_streaming_recovers_then_releases_world_detail_without_starving_ui() {
+        let own = 3977 * MIB;
+        let _serial = title_of_statics(1800 * MIB, own);
+        T_CATEGORIES[0].store(1029 * MIB, Relaxed);
+        T_CATEGORIES[5].store(16 * MIB, Relaxed);
+        crate::host::host().unwrap();
+        crate::legacy_gpu::simulate_small_card();
+        lower_budget();
+        let start = LOWERED.load(Relaxed);
+        assert!(start <= 1800 * MIB && start >= 1536 * MIB);
+        assert!(keep_total());
+        assert_eq!(T_BUDGET.load(Relaxed), own);
+        for _ in 0..5 { adjust_small_pool(Some(1024 * MIB), 0, 0); }
+        assert_eq!(LOWERED.load(Relaxed), start + SmallPool::STEP);
+        for _ in 0..2 { adjust_small_pool(Some(0), 0, 0); }
+        assert_eq!(LOWERED.load(Relaxed), start);
+        Locked::take().settle();
+        assert_eq!(T_CATEGORIES[0].load(Relaxed), scaled(1029 * MIB, start, own));
+        assert_eq!(T_CATEGORIES[5].load(Relaxed), 16 * MIB);
+        assert_eq!(T_BUDGET.load(Relaxed), own);
     }
 
     // Use the real adapter init and a disposable title. The floor fixes the
