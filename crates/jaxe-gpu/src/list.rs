@@ -1352,6 +1352,8 @@ extern "system" fn list_type(this: This) -> u32 {
     unsafe { (*this.cast::<List>()).kind }
 }
 extern "system" fn close(this: This) -> HRESULT {
+    #[cfg(feature = "diagnostics")]
+    let _timing = crate::mip_trace::span(crate::mip_trace::Kind::CloseList, 0);
     crate::frame_lab::note(crate::frame_lab::Op::Close);
     let _zone = jaxe_tracy::zone!("list: close");
     if let Some(host) = host_list(this) {

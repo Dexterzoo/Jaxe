@@ -430,44 +430,9 @@ struct Buffer {
     check: Option<Box<Check>>,
 }
 
-/// A transient buffer's bytes, freed with the last reference to them: the
-/// map's, and one per storage request that names memory in them, from the
-/// request's enqueue to its end ([`Hold`]).
-struct Memory {
-    at: *mut u8,
-    len: usize,
-}
-
-// SAFETY: plain heap memory, written by the storage workers through their
-// requests' destinations (each request its own bytes) and read by the
-// detiling once every byte has landed.
-unsafe impl Send for Memory {}
-unsafe impl Sync for Memory {}
-
-impl Memory {
-    /// `len` zeroed bytes.
-    fn zeroed(len: usize) -> Arc<Memory> {
-        let at = Box::into_raw(vec![0u8; len].into_boxed_slice()).cast::<u8>();
-        Arc::new(Memory { at, len })
-    }
-
-    /// The bytes, to read.
-    ///
-    /// # Safety
-    /// Every byte has landed: no request writes them but one that brings
-    /// bytes already landed again (said, [`OUTSIDE`]).
-    unsafe fn bytes(&self) -> &[u8] {
-        // SAFETY: `zeroed`'s allocation, live while `self` is; the caller's.
-        unsafe { std::slice::from_raw_parts(self.at, self.len) }
-    }
-}
-
-impl Drop for Memory {
-    fn drop(&mut self) {
-        // SAFETY: the box `zeroed` made, freed only here.
-        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.at, self.len)) });
-    }
-}
+mod read_buffers;
+use read_buffers::Memory;
+pub(crate) use read_buffers::{maintain as maintain_read_buffers, pooling, report_allocations};
 
 /// What a storage request whose destination lies in a transient buffer
 /// holds, from its enqueue ([`destination`]) to its end ([`landed`], or the
@@ -477,6 +442,13 @@ pub struct Hold {
     memory: Arc<Memory>,
     from: usize,
     len: usize,
+}
+
+impl Hold {
+    /// Storage must replace every byte of reused destinations before reporting success.
+    pub fn reused(&self) -> bool {
+        self.memory.reused
+    }
 }
 
 /// A read made only for [`kept_check`]: the found texture and what filled
@@ -937,7 +909,9 @@ pub fn not_read(len: u64) {
 /// The destination of one read of the handle's open change: real memory of
 /// `len` bytes, for the bytes the title's memory held from `offset` (from
 /// the value of the memory field) on. The title's read is issued with this
-/// address; the bytes that land in it are this module's. Never null: for a
+/// address. It is a write-only destination until completion. A reused
+/// block can contain earlier bytes, so each successful storage request
+/// must replace its entire held range, zeroing any short tail. Never null: for a
 /// handle not known, or with no open change, the bytes are dropped when they
 /// have landed (counted, said once).
 pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
@@ -946,9 +920,9 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
     }
     add(READS, 1);
     add(READ_BYTES, len);
-    // The buffer stays private until registration. Storage workers can
-    // finish earlier reads while this allocation is being zeroed.
-    let memory = Memory::zeroed(len as usize);
+    // Keep allocation outside the registry. Storage owns the writes and
+    // completes the whole held range before a successful read can be used.
+    let memory = Memory::for_read(len as usize);
     with_mips(|m| {
         let mut check = None;
         let change = match mip_record(m, handle) {
@@ -1010,7 +984,7 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
                 }
             }
         };
-        let at = memory.at;
+        let at = memory.at();
         m.buffers.insert(
             at as usize,
             Buffer {
@@ -1300,7 +1274,7 @@ pub fn landed(into: Destination, ok: bool) {
         // The hold keeps the memory, so no other buffer starts at its
         // address: the entry there, if any, is the hold's buffer. None: every
         // byte of it had landed before, all this request's among them.
-        let start = hold.memory.at as usize;
+        let start = hold.memory.at() as usize;
         let (from, len) = (hold.from, hold.len);
         let Some(b) = m.buffers.get_mut(&start) else {
             premise(OUTSIDE, || {

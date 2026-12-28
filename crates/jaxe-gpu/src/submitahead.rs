@@ -182,6 +182,12 @@ fn push(work: Work) {
         add(FULL, 1);
         add(FULL_US, began.elapsed().as_micros() as u64);
     }
+    #[cfg(feature = "diagnostics")]
+    let _enqueue = if matches!(&work, Work::Lists(_)) {
+        crate::mip_trace::span(crate::mip_trace::Kind::Enqueue, line.pushed + 1)
+    } else {
+        None
+    };
     line.queue.push_back((work, Instant::now()));
     line.pushed += 1;
     PUSHED.store(line.pushed, SeqCst);
@@ -247,6 +253,8 @@ fn worker() {
     crate::host::frame_thread();
     crate::perf_flags::submit_priority();
     loop {
+        #[cfg(feature = "diagnostics")]
+        let _worker;
         let (work, at) = {
             let mut line = lock();
             while line.queue.is_empty() {
@@ -255,6 +263,15 @@ fn worker() {
             let Some((work, at)) = line.queue.pop_front() else {
                 continue;
             };
+            // The one worker finishes each job before taking the next.
+            #[cfg(feature = "diagnostics")]
+            {
+                _worker = if matches!(&work, Work::Lists(_)) {
+                    crate::mip_trace::span(crate::mip_trace::Kind::Worker, line.done + 1)
+                } else {
+                    None
+                };
+            }
             (work, at)
         };
         let delay = at.elapsed().as_micros() as u64;

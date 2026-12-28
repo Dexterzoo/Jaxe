@@ -10665,6 +10665,8 @@ impl Host {
     /// A known resource list can be empty. None means unrestricted access,
     /// including any draw or dispatch with bindless descriptors.
     fn texture_send(&self, number: u64, readers: Option<&[usize]>) {
+        #[cfg(feature = "diagnostics")]
+        let mut timing = crate::mip_trace::span(crate::mip_trace::Kind::Texture, 0);
         use crate::mips::Op;
         use crate::texevents::Hosted;
         let _zone = jaxe_tracy::zone!("texture_send");
@@ -11227,6 +11229,18 @@ impl Host {
             let t0 = std::time::Instant::now();
             crate::mips::submission();
             crate::mips::take_into(&mut sc.ops);
+            #[cfg(feature = "diagnostics")]
+            if let Some(timing) = &mut timing {
+                timing.regions(
+                    sc.ops
+                        .iter()
+                        .map(|op| match op {
+                            Op::Upload { copies, .. } => copies.len(),
+                            _ => 0,
+                        })
+                        .sum(),
+                );
+            }
             let mut mips_take_us = t0.elapsed().as_micros() as u64;
             // Same graphics queue and submission lifetime. A ready prefix can
             // execute while take() finishes the remaining CPU detiles.
@@ -20283,7 +20297,11 @@ impl Host {
                 }
                 crate::xefg::before_present();
                 let at = std::time::Instant::now();
+                #[cfg(feature = "diagnostics")]
+                let timing = crate::mip_trace::span(crate::mip_trace::Kind::Present, 0);
                 let result = p.swap_chain.Present(present_interval(), present_flags());
+                #[cfg(feature = "diagnostics")]
+                drop(timing);
                 presented(result, true, at);
                 if result.0 == 0 {
                     crate::framewarp::presented(turn, at);

@@ -159,11 +159,161 @@ fn wait_ex_with_spin(
     wait_with_spin(timeout_ms, spin_us, |timeout| wait(timeout, alertable))
 }
 
+#[cfg(feature = "diagnostics")]
+mod handoff {
+    use super::*;
+    use jaxe_gpu::mip_trace::{self, Kind};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use windows_sys::Win32::Foundation::{GetLastError, SetLastError, WAIT_OBJECT_0};
+
+    // Colliding slots can only add extra records. Full opaque labels are
+    // computed by the recorder, and no wait result depends on this table.
+    fn active(handle: HANDLE) -> &'static AtomicU32 {
+        static SLOTS: [AtomicU32; 4096] = [const { AtomicU32::new(0) }; 4096];
+        &SLOTS[(handle as usize >> 2) % SLOTS.len()]
+    }
+
+    pub(super) fn wait(handle: HANDLE, call: impl FnOnce() -> u32) -> u32 {
+        let Some(mut time) = mip_trace::span(Kind::Wait, handle as u64) else {
+            return call();
+        };
+        let slot = active(handle);
+        slot.fetch_add(1, Ordering::AcqRel);
+        let result = call();
+        // SAFETY: save the host result before touching the tracer.
+        let error = unsafe { GetLastError() };
+        slot.fetch_sub(1, Ordering::AcqRel);
+        if result != WAIT_OBJECT_0 {
+            time.other_wait();
+        }
+        drop(time);
+        // SAFETY: restore the calling thread's last error.
+        unsafe { SetLastError(error) };
+        result
+    }
+
+    pub(super) extern "system" fn ReleaseSemaphore(
+        handle: HANDLE,
+        count: i32,
+        prior: *mut i32,
+    ) -> i32 {
+        let observed = active(handle).load(Ordering::Acquire) != 0;
+        let time = if observed {
+            mip_trace::span(Kind::Release, handle as u64)
+        } else {
+            None
+        };
+        // SAFETY: forward the handle, release count and optional output unchanged.
+        let result = unsafe {
+            windows_sys::Win32::System::Threading::ReleaseSemaphore(handle, count, prior)
+        };
+        if let Some(mut time) = time {
+            // SAFETY: both operations refer to this thread's last error.
+            let error = unsafe { GetLastError() };
+            if result == 0 {
+                time.failed_release();
+            }
+            drop(time);
+            unsafe { SetLastError(error) };
+        }
+        result
+    }
+
+    #[test]
+    fn mip_trace_keeps_semaphore_semantics_and_defers_output() {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::CreateSemaphoreW;
+
+        if std::env::var_os("JAXE_TEST_MIP_TRACE").is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env("JAXE_TEST_MIP_TRACE", "1")
+                .env("JAXE_DRIVE_BENCH", "1")
+                .env("JAXE_MIP_TRACE", "1")
+                .env("JAXE_WAIT_SPIN_US", "0")
+                .output()
+                .unwrap();
+            let output = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && output.contains("1 passed"),
+                "{output} {}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            return;
+        }
+        let exports = module().exports;
+        for name in [
+            "WaitForSingleObject",
+            "WaitForSingleObjectEx",
+            "ReleaseSemaphore",
+        ] {
+            assert!(exports.iter().any(|e| e.name == name));
+        }
+        let dir = std::env::temp_dir().join(format!("jaxe-mip-trace-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("mip-trace.csv");
+        mip_trace::arm().unwrap();
+        mip_trace::start(Instant::now());
+        // SAFETY: unnamed private semaphore, owned until the waiter joins.
+        let handle = unsafe { CreateSemaphoreW(std::ptr::null(), 0, 1, std::ptr::null()) };
+        assert!(!handle.is_null());
+        let raw = handle as usize;
+        let waiter = std::thread::spawn(move || WaitForSingleObject(raw as HANDLE, 5000));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while active(handle).load(Ordering::Acquire) == 0 {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        assert_eq!(ReleaseSemaphore(handle, 0, std::ptr::null_mut()), 0);
+        let mut previous = -1;
+        assert_ne!(ReleaseSemaphore(handle, 1, &mut previous), 0);
+        assert_eq!(previous, 0);
+        assert_eq!(waiter.join().unwrap(), WAIT_OBJECT_0);
+        assert_eq!(WaitForSingleObjectEx(handle, 1, 0), WAIT_TIMEOUT);
+        // SAFETY: no pending wait remains.
+        unsafe { CloseHandle(handle) };
+        assert!(!file.exists());
+        mip_trace::finish(&dir).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let field = |name: &str| {
+            let rows: Vec<_> = text
+                .lines()
+                .filter(|l| l.split(',').nth(3) == Some(name))
+                .collect();
+            assert_eq!(rows.len(), 1, "{text}");
+            rows[0].split(',').collect::<Vec<_>>()
+        };
+        let wait = field("Wait");
+        let signal = field("Release");
+        assert_eq!(wait[4], signal[4]);
+        assert_eq!(field("FailedRelease")[4], wait[4]);
+        assert_ne!(wait[2], signal[2]);
+        assert_ne!(wait[4], raw.to_string());
+        let start = signal[0].parse::<u64>().unwrap();
+        assert!(wait[0].parse::<u64>().unwrap() <= start && start <= wait[1].parse().unwrap());
+        assert!(text.ends_with("dropped=0\n"));
+        assert!(mip_trace::finish(&dir).is_err());
+        assert_eq!(text, std::fs::read_to_string(&file).unwrap());
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+}
+
 /// Title `WaitForSingleObject` with opt-in spin polling before blocking.
 extern "system" fn WaitForSingleObject(handle: HANDLE, timeout_ms: u32) -> u32 {
     wait_with_spin(timeout_ms, wait_spin_us(), |timeout| {
         // SAFETY: forwards the title's handle and timeout to the host API.
-        unsafe { host_wait_for_single_object(handle, timeout) }
+        let call = || unsafe { host_wait_for_single_object(handle, timeout) };
+        #[cfg(feature = "diagnostics")]
+        if timeout != 0 {
+            return handoff::wait(handle, call);
+        }
+        call()
     })
 }
 
@@ -175,7 +325,12 @@ extern "system" fn WaitForSingleObjectEx(handle: HANDLE, timeout_ms: u32, alerta
         alertable,
         |timeout, alertable| {
             // SAFETY: forwards the title's handle, timeout, and alertable flag.
-            unsafe { host_wait_for_single_object_ex(handle, timeout, alertable) }
+            let call = || unsafe { host_wait_for_single_object_ex(handle, timeout, alertable) };
+            #[cfg(feature = "diagnostics")]
+            if timeout != 0 {
+                return handoff::wait(handle, call);
+            }
+            call()
         },
     )
 }
@@ -343,9 +498,18 @@ pub(crate) fn module() -> HleModule {
     let mut exports = vec![hle_export!(Sleep)];
     // Export wait hooks only when explicitly enabled so the default path
     // adds zero per-wait overhead.
-    if wait_spin_us() != 0 {
+    #[cfg(feature = "diagnostics")]
+    let trace = crate::benchfly::on() && jaxe_gpu::mip_trace::requested();
+    #[cfg(not(feature = "diagnostics"))]
+    let trace = false;
+    if wait_spin_us() != 0 || trace {
         exports.push(hle_export!(WaitForSingleObject));
         exports.push(hle_export!(WaitForSingleObjectEx));
+    }
+    #[cfg(feature = "diagnostics")]
+    if trace {
+        use handoff::ReleaseSemaphore;
+        exports.push(hle_export!(ReleaseSemaphore));
     }
     HleModule {
         name: "waits",
