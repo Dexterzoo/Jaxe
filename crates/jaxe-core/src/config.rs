@@ -88,6 +88,17 @@ pub fn next_recording_choice() -> Result<()> {
         Some(_) => 0,
         None => 5,
     };
+    save_recording_choice(n)
+}
+
+pub fn reset_recording_choice() -> Result<()> {
+    if recording_choice().is_some() {
+        save_recording_choice(0)?;
+    }
+    Ok(())
+}
+
+fn save_recording_choice(n: usize) -> Result<()> {
     let root = Config::load()?.data_dir;
     std::fs::create_dir_all(&root)?;
     std::fs::write(root.join("recording-workers.txt"), n.to_string())?;

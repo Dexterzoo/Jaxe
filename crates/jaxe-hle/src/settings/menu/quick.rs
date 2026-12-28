@@ -3,7 +3,7 @@ use super::*;
 use super::super::activity;
 use jaxe_core::i18n::text;
 
-fn items(s: &State) -> Vec<(String, String)> {
+pub(super) fn controls(s: &State) -> Vec<(String, String)> {
     let mut list = vec![(text("quick.mark").into(), String::new())];
     for slot in 1..=PROFILE_SLOTS {
         list.push((
@@ -34,9 +34,23 @@ fn items(s: &State) -> Vec<(String, String)> {
             crate::screenfx::Effect::Vignette,
         ))),
     ));
+    list
+}
+
+fn items(s: &State) -> Vec<(String, String)> {
+    let mut list = controls(s);
     list.extend(activity::rows());
     list
 }
+
+pub(super) fn reset() -> Result<(), &'static str> {
+    // Persist the only fallible change first. Never edit profiles or playback history.
+    jaxe_core::config::reset_recording_choice().map_err(|_| text("quick.write_failed"))?;
+    jaxe_gpu::frame_work::reset_inspection();
+    crate::screenfx::reset_vignette();
+    Ok(())
+}
+
 pub(super) fn act(s: &mut State, act: u32) {
     let n = items(s).len();
     let at = s.menu.cursor[TAB_QUICK].min(n - 1);

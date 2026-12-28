@@ -3193,6 +3193,87 @@ mod reflection_tests {
     }
 
     #[test]
+    fn quick_search_selects_without_activating_and_reset_respects_launch_choices() {
+        if std::env::var_os("JAXE_TEST_QUICK_FX").is_none() {
+            let dir = std::env::temp_dir().join(format!("jaxe-quick-reset-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("quick_search_selects_without_activating_and_reset_respects_launch_choices")
+                .env("JAXE_TEST_QUICK_FX", "1")
+                .env("JAXE_DATA_DIR", &dir)
+                .env("JAXE_VIGNETTE", "on")
+                .env("JAXE_DOF", "off")
+                .env("JAXE_INSPECT_WIRE", "1")
+                .env_remove("JAXE_DRIVE_BENCH")
+                .output()
+                .unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+            assert!(
+                result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+            return;
+        }
+        use crate::screenfx::{self, Effect::Vignette};
+        use jaxe_gpu::frame_work;
+        let mut s = reflection_state();
+        let dir = jaxe_core::config::Config::load().unwrap().data_dir;
+        assert!(dir.starts_with(std::env::temp_dir()));
+        assert!(
+            dir.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("jaxe-quick-reset-")
+        );
+        s.path = dir.join("settings.ini");
+        let key = |s: &mut State, keys: &[u8]| {
+            assert!(shortcuts::handle(s, keys));
+            shortcuts::handle(s, &[]);
+        };
+        screenfx::from_env();
+        let picture = on_page(&s, TAB_PICTURE)[0];
+        s.opts[picture].wanted = Some(0);
+        key(&mut s, &[0x11, b'F']);
+        for &c in b"VIGNETTE" {
+            key(&mut s, &[c]);
+        }
+        key(&mut s, &[13]);
+        assert_eq!(s.menu.page, TAB_QUICK);
+        assert_eq!(s.menu.cursor[TAB_QUICK], PROFILE_SLOTS + 5);
+        assert!(!screenfx::is_off(Vignette));
+        for index in [1, 3, 4, 5] {
+            s.menu.cursor[TAB_QUICK] = PROFILE_SLOTS + index;
+            act_on(&mut s, CONFIRM);
+        }
+        key(&mut s, &[0x11, 8]);
+        key(&mut s, &[27]);
+        assert!(screenfx::is_off(Vignette));
+        assert_eq!(frame_work::depth_of_field(), Some(true));
+        assert!(frame_work::wire());
+        assert_eq!(jaxe_core::config::recording_choice(), Some(5));
+        // A failed worker save must not silently apply just the session changes.
+        let workers = dir.join("recording-workers.txt");
+        std::fs::remove_file(&workers).unwrap();
+        std::fs::create_dir(&workers).unwrap();
+        key(&mut s, &[0x11, 8]);
+        key(&mut s, &[13]);
+        assert_eq!(s.menu.note.as_deref(), Some(jaxe_core::i18n::text("quick.write_failed")));
+        assert_eq!(jaxe_core::config::recording_choice(), Some(5));
+        assert!(screenfx::is_off(Vignette));
+        assert!(frame_work::wire());
+        std::fs::remove_dir(&workers).unwrap();
+        key(&mut s, &[0x11, 8]);
+        key(&mut s, &[13]);
+        assert!(!screenfx::is_off(Vignette));
+        assert_eq!(frame_work::depth_of_field(), Some(false));
+        assert!(!frame_work::wire());
+        assert_eq!(jaxe_core::config::recording_choice(), None);
+        assert_eq!(std::fs::read_to_string(workers).unwrap(), "0");
+        assert_eq!(s.opts[picture].wanted, Some(0));
+    }
+
+    #[test]
     fn quick_focus_and_vignette_toggle_independently() {
         if std::env::var_os("JAXE_TEST_QUICK_FX").is_none() {
             let result = std::process::Command::new(std::env::current_exe().unwrap())
