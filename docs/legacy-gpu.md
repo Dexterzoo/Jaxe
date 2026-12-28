@@ -12,6 +12,7 @@ Restart after changing the setting. The choice is saved on this PC and excluded 
 
 ## What to expect
 
+- The green detected card on Play shows **NVIDIA 4 GB** for a reported 4 GB GTX 1050, 1630, 1650 or RTX 3050 family GPU. Auto and Experimental use Series S, 720p, FSR Performance, textures two levels down, low volumetrics and low directional shadows. The launcher enables compact heaps unless overridden. Individual choices still apply. Select **Off** to disable these defaults. This experimental profile has no physical 4 GB gameplay results yet.
 - On GTX 1050, 1060, 1070, 1080 (including Ti models) and Vega 56/64, automatic settings start with Series S and FSR Performance. The requested output is limited by the monitor and video memory. Below 6 GB the target is 720p, at 6–7 GB it is 936p and from 8 GB it is 1080p. Change the individual settings to override these choices.
 - On eligible cards without mesh shaders the renderer runs the mesh work in compute, then reads the generated geometry with a vertex shader. This requires Shader Model 6.6. A fallback to legacy barriers requires a positive report of missing enhanced barriers and a usable command list. A failed feature query never enables the new emulation path.
 - When the device supplies native barycentrics, the renderer uses them. Otherwise it reconstructs triangle weights for interpolation. Vega and experimental Polaris require a confirmed 64-lane-only device. They omit unsupported 32-lane shader requirements and filter incompatible replacement shaders.
