@@ -33,7 +33,12 @@ fn options() -> &'static Options {
     static DEMAND: OnceLock<bool> = OnceLock::new();
     OPTIONS.get_or_init(|| Options {
         pool: crate::perf_flags::env_bool(&POOL, "JAXE_MIP_READ_POOL", "reuse mip read buffers")
-            .then(|| Mutex::new(Pool::new(crate::host::memory_headroom()))),
+            .then(|| {
+                let small = jaxe_core::support::requested("ram")
+                    && std::env::var_os("JAXE_MIP_READ_POOL").is_none()
+                    && limited_ram(crate::host::physical_ram());
+                Mutex::new(Pool::with_policy(crate::host::memory_headroom(), small))
+            }),
         demand_zero: crate::perf_flags::env_bool(
             &DEMAND,
             "JAXE_MIP_DEMAND_ZERO",
@@ -127,6 +132,46 @@ struct Pool {
     bytes: usize,
     limit: usize,
     last_use: Instant,
+    // Only selected low-RAM systems count pressure samples on the maintenance
+    // worker. Active allocations are never taken out of their owners' hands.
+    recovery: Option<Recovery>,
+}
+
+fn limited_ram(total: Option<u64>) -> bool {
+    total.is_some_and(|n| n > 0 && n <= 16 << 30)
+}
+
+#[derive(Default)]
+struct Recovery {
+    low: u8,
+    healthy: u8,
+    paused: bool,
+}
+
+impl Recovery {
+    fn sample(&mut self, free: Option<(u64, u64)>) {
+        let Some((ram, commit)) = free else {
+            self.low = 0;
+            self.healthy = 0;
+            return;
+        };
+        let spare = ram.min(commit);
+        self.low = if spare < 3 << 30 {
+            self.low.saturating_add(1)
+        } else {
+            0
+        };
+        self.healthy = if spare >= 4 << 30 {
+            self.healthy.saturating_add(1)
+        } else {
+            0
+        };
+        if self.low >= 2 {
+            self.paused = true;
+        } else if self.healthy >= 3 {
+            self.paused = false;
+        }
+    }
 }
 
 fn limit(free: Option<(u64, u64)>) -> usize {
@@ -138,8 +183,17 @@ fn limit(free: Option<(u64, u64)>) -> usize {
 }
 
 impl Pool {
+    #[cfg(test)]
     fn new(free: Option<(u64, u64)>) -> Self {
+        Self::with_policy(free, false)
+    }
+
+    fn with_policy(free: Option<(u64, u64)>, small: bool) -> Self {
+        if small {
+            tracing::info!("support pack RAM: adaptive idle mip buffer release");
+        }
         Self {
+            recovery: small.then(Recovery::default),
             bins: BTreeMap::new(),
             bytes: 0,
             limit: limit(free),
@@ -172,6 +226,12 @@ impl Pool {
 
     fn trim(&mut self, free: Option<(u64, u64)>, now: Instant) -> BTreeMap<usize, Vec<Block>> {
         self.limit = limit(free);
+        if let Some(state) = &mut self.recovery {
+            state.sample(free);
+            if state.paused {
+                self.limit = 0;
+            }
+        }
         if self.bytes > self.limit || now.saturating_duration_since(self.last_use) >= IDLE {
             self.bytes = 0;
             self.last_use = now;
@@ -204,9 +264,16 @@ pub(crate) fn maintain() {
     if let Some(lock) = OPTIONS.get().and_then(|o| o.pool.as_ref()) {
         let free = crate::host::memory_headroom();
         if let Ok(mut pool) = lock.try_lock() {
+            let was_paused = pool.recovery.as_ref().is_some_and(|s| s.paused);
+            let before = pool.bytes;
             let retired = pool.trim(free, Instant::now());
+            let paused = pool.recovery.as_ref().is_some_and(|s| s.paused);
+            let released = before - pool.bytes;
             drop(pool);
             drop(retired);
+            if paused != was_paused {
+                tracing::info!(paused, released, "support pack RAM: idle mip retention");
+            }
         }
     }
 }
@@ -352,6 +419,40 @@ mod tests {
         assert!(pool.put(Block::new(MIN, false)).is_ok());
         drop(pool.trim(ROOM, pool.last_use + IDLE));
         assert_eq!(pool.bytes, 0);
+    }
+
+    #[test]
+    fn support_ram_retires_only_idle_blocks_and_waits_for_stable_recovery() {
+        for total in [None, Some(0), Some(32 << 30)] {
+            assert!(!limited_ram(total));
+        }
+        for total in [8, 16] {
+            assert!(limited_ram(Some(total << 30)));
+        }
+        let mut pool = Pool::with_policy(ROOM, true);
+        let now = pool.last_use;
+        assert!(pool.put(Block::new(MIN, false)).is_ok());
+        let held = pool.take(MIN).unwrap();
+        assert!(pool.put(Block::new(MIN, false)).is_ok());
+        let low = Some((8 << 30, 2500 << 20));
+        assert!(pool.trim(low, now).is_empty());
+        assert_eq!(pool.bytes, MIN);
+        assert!(!pool.trim(low, now).is_empty());
+        assert_eq!(pool.bytes, 0);
+        assert_eq!(pool.limit, 0);
+        let held = pool.put(held).unwrap_err();
+        for sample in [ROOM, None, ROOM, ROOM, Some((3 << 30, 8 << 30)), ROOM, ROOM] {
+            drop(pool.trim(sample, now));
+            assert_eq!(pool.limit, 0);
+        }
+        drop(pool.trim(ROOM, now));
+        assert_eq!(pool.limit, LIMIT);
+        assert!(pool.put(held).is_ok());
+        let mut control = Pool::new(ROOM);
+        for _ in 0..4 {
+            drop(control.trim(low, now));
+            assert_eq!(control.limit, LIMIT / 4);
+        }
     }
 
     #[test]

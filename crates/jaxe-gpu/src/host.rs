@@ -1191,7 +1191,7 @@ pub(crate) fn long_ago(moment: u64, ms: u64, frames: u64) -> bool {
     (now >> 32).saturating_sub(moment >> 32) >= frames && tenths * 100 >= ms
 }
 
-fn discrete_device(device: &ID3D12Device) -> bool {
+pub(crate) fn discrete_device(device: &ID3D12Device) -> bool {
     let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
     // SAFETY: node zero, with the corresponding feature structure and its exact size.
     unsafe {
@@ -1233,14 +1233,22 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
     system_memory().map(|(ram, _)| ram)
 }
 
+pub(crate) fn physical_ram() -> Option<u64> {
+    memory_status().map(|m| m.ullTotalPhys)
+}
+
 fn system_memory() -> Option<(u64, u64)> {
+    memory_status().map(|m| (m.ullAvailPhys, m.ullAvailPageFile))
+}
+
+fn memory_status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     // SAFETY: plain data the call fills in.
     let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
     m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
     // SAFETY: a sized structure.
     let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
-    ok.then_some((m.ullAvailPhys, m.ullAvailPageFile))
+    ok.then_some(m)
 }
 
 /// Check system commit on the one-second memory sample only. The process may

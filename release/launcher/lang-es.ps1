@@ -75,6 +75,24 @@ ui.gpuDetected|Detectada
 ui.gpuIdentified|Se detect\u00f3 {0}. Se usa {1}.
 ui.genericActive|Perfil gen\u00e9rico activo. Revisa Sistema y las opciones avanzadas.
 sec.GPU compatibility|Compatibilidad de GPU
+sec.Legacy hardware and low memory|Hardware antiguo y poca memoria
+lbl.SupportPack|Soporte de hardware
+opt.Custom|Personalizado
+lbl.PackStorage|Lecturas tard\u00edas
+lbl.PackTextures|Bloques de textura peque\u00f1os
+lbl.PackRam|Liberar RAM inactiva
+lbl.PackApu|Decodificaci\u00f3n de audio
+lbl.PackDsp|Reverberaci\u00f3n
+help.SupportPack|Auto selecciona opciones seg\u00fan la CPU, la memoria gr\u00e1fica y la RAM. Personalizado permite elegirlas. Desactivado deshabilita el paquete. Reinicia el juego para aplicar los cambios.
+help.PackStorage|Protege las lecturas tard\u00edas si el n\u00famero manual de hilos coincide con Auto en CPU peque\u00f1as. Auto ya lo incluye.
+help.PackTextures|Usa bloques de 16 MiB con grupos compactos en tarjetas dedicadas de 6 a 8 GB. Puede causar pausas.
+help.PackRam|Libera antes los b\u00faferes de textura inactivos si queda poca memoria en equipos con hasta 16 GB de RAM.
+help.PackApu|Usa un hilo de Opus con hasta cuatro n\u00facleos r\u00e1pidos.
+help.PackDsp|Usa un hilo de reverberaci\u00f3n con hasta cuatro n\u00facleos r\u00e1pidos. Tienen prioridad los ajustes manuales.
+pack.autoBadge|Soporte para equipos antiguos autom\u00e1tico
+pack.ramBadge|Poca RAM ({0} GB)
+pack.requested|Soporte de hardware ({0})
+pack.skipped|Omitido por el hardware, el motor o los ajustes.
 lbl.LegacyGpu|Tarjetas gr\u00e1ficas antiguas
 opt.Experimental|Experimental
 help.LegacyGpu|Auto activa la compatibilidad experimental con GTX 10 y Vega 56/64. Experimental tambi\u00e9n prueba ajustes de memoria, transferencias, iluminaci\u00f3n en GTX 16 y shaders en Polaris. Desactivado restaura el comportamiento anterior. Reinicia tras cambiarlo.

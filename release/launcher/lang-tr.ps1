@@ -74,6 +74,23 @@ ui.gpuDetected|Alg\u0131land\u0131
 ui.gpuIdentified|{0} alg\u0131land\u0131. {1} profili kullan\u0131l\u0131yor.
 ui.genericActive|Genel GPU profili etkin. Sistem ayarlar\u0131n\u0131 ve geli\u015fmi\u015f anahtarlar\u0131 denetleyin.
 sec.GPU compatibility|GPU uyumlulu\u011fu
+sec.Legacy hardware and low memory|Eski donan\u0131m ve d\u00fc\u015f\u00fck bellek
+lbl.SupportPack|Donan\u0131m deste\u011fi
+lbl.PackStorage|Geciken okumalar
+lbl.PackTextures|K\u00fc\u00e7\u00fck doku bloklar\u0131
+lbl.PackRam|Bo\u015f RAM kullan\u0131m\u0131
+lbl.PackApu|Ses \u00e7\u00f6zme
+lbl.PackDsp|Yank\u0131
+help.SupportPack|Otomatik mod i\u015flemciye, ekran kart\u0131 belle\u011fine ve RAM miktar\u0131na g\u00f6re se\u00e7im yapar. \u00d6zel modda kendiniz se\u00e7ebilirsiniz. Kapal\u0131 mod paketi devre d\u0131\u015f\u0131 b\u0131rak\u0131r. Oyunu yeniden ba\u015flat\u0131n.
+help.PackStorage|Az \u00e7ekirdekli i\u015flemcilerde elle se\u00e7ilen i\u015f par\u00e7ac\u0131\u011f\u0131 say\u0131s\u0131 otomatik de\u011ferle ayn\u0131ysa geciken okumalar\u0131 korur. Otomatik modda zaten a\u00e7\u0131kt\u0131r.
+help.PackTextures|6\u20138 GB harici kartlarda kompakt havuzlar i\u00e7in 16 MiB bloklar\u0131 kullan\u0131r. Tak\u0131lma olabilir.
+help.PackRam|En fazla 16 GB RAM bulunan bilgisayarlarda bellek azald\u0131\u011f\u0131nda bo\u015f doku arabelleklerini daha erken b\u0131rak\u0131r.
+help.PackApu|En fazla d\u00f6rt h\u0131zl\u0131 \u00e7ekirdekte tek Opus i\u015f par\u00e7ac\u0131\u011f\u0131n\u0131 kullan\u0131r.
+help.PackDsp|En fazla d\u00f6rt h\u0131zl\u0131 \u00e7ekirdekte tek yank\u0131 i\u015f par\u00e7ac\u0131\u011f\u0131n\u0131 kullan\u0131r. Elle yap\u0131lan ayarlar \u00f6nceliklidir.
+pack.autoBadge|Eski donan\u0131m deste\u011fi otomatik se\u00e7ildi
+pack.ramBadge|D\u00fc\u015f\u00fck RAM modu ({0} GB)
+pack.requested|Donan\u0131m deste\u011fi ({0})
+pack.skipped|Donan\u0131m, motor veya ayarlar nedeniyle atland\u0131.
 lbl.LegacyGpu|Eski ekran kartlar\u0131
 opt.Experimental|Deneysel
 help.LegacyGpu|Otomatik, GTX 10 ve Vega 56/64 i\u00e7in deneysel deste\u011fi a\u00e7ar. Deneysel mod ayr\u0131ca bellek, aktar\u0131m, GTX 16 ayd\u0131nlatmas\u0131 ve Polaris g\u00f6lgelendirici ayarlar\u0131n\u0131 dener. Kapal\u0131 \u00f6nceki davran\u0131\u015f\u0131 geri getirir. De\u011fi\u015fiklikten sonra yeniden ba\u015flat\u0131n.

@@ -143,7 +143,7 @@ Use **Tools → Export Bindings** to create a portable `.ini` file. With the gam
 | **Frame warp** | Update camera turns just before display while keeping the HUD still. Enable **With frame generation** to combine the two. |
 | **Controls** | Mix keyboard, mouse and controller input, switch button icons or enable Steam Controller Support. |
 | **Mods** | Configure VISE, Kerosene, the mods folder and [FasterMP](#mods-and-multiplayer). |
-| **System** | Change language, theme, UI scale, window mode, startup screens, F1 startup and position, shader workers and diagnostics. |
+| **System** | Change language, theme, UI scale, window mode, startup screens, F1 startup and position, shader workers, [automatic hardware support](docs/hardware-support.md) and diagnostics. |
 | **Tools** | [Move your setup](#move-to-another-pc), manage saves and shaders, collect logs or switch versions. |
 | **Fixes** | Try [Radeon flicker protection](#testing-radeon-lighting-and-shadow-flicker) for one game before saving a change. |
 | **Changelog** | Read about launcher changes. |

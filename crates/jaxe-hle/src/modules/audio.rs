@@ -1031,6 +1031,34 @@ pub(crate) fn sound_switch(name: &str) -> Option<String> {
         .ok()
 }
 
+/// Only apply the audio trials to a known small process topology. This
+/// runs once when a worker pool starts. Existing switch aliases win.
+pub(super) fn trial_worker(feature: &str, configured: Option<String>) -> Option<String> {
+    if configured.is_some() || !jaxe_core::support::requested(feature) {
+        return configured;
+    }
+    let threads = jaxe_gpu::work::visible_processors();
+    let cores = super::placement::fast_core_count();
+    let eligible = small_audio_pool(threads, cores);
+    tracing::info!(feature, ?threads, ?cores, eligible, "support pack audio");
+    eligible.then(|| "1".into())
+}
+
+fn small_audio_pool(threads: Option<usize>, cores: Option<usize>) -> bool {
+    matches!((threads, cores), (Some(t @ 2..=8), Some(c @ 2..=4)) if c <= t)
+}
+
+#[test]
+fn support_audio_excludes_large_or_unknown_topologies() {
+    assert!(small_audio_pool(Some(8), Some(4)));
+    assert!(small_audio_pool(Some(4), Some(4)));
+    assert!(!small_audio_pool(Some(8), Some(8)));
+    assert!(!small_audio_pool(Some(24), Some(4)));
+    assert!(!small_audio_pool(Some(4), None));
+    assert!(!small_audio_pool(None, Some(4)));
+    assert_eq!(trial_worker("apu", Some("0".into())).as_deref(), Some("0"));
+}
+
 /// Sets up the calling thread, one of our own that does sound work apart
 /// from the title (`what` it does): the console's float mode, and Windows'
 /// class for sound threads at time critical priority ([`sound_threads`]).

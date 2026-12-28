@@ -245,6 +245,7 @@ if ($Wpf) {
             if ($lang -eq 'English') { continue }
             foreach ($key in 'ui.gpuSeries','ui.gpuDetected','ui.gpuIdentified','ui.genericActive','lbl.GenericProfile','help.GenericProfile','play.prof.Auto','play.prof.Other',
                 'ui.profLowNote','ui.smallCard','ui.seriesSNoFg','ui.profileReset','lbl.ProfileRules','help.ProfileRules','opt.Classic','opt.Updated','ui.confirmDetect',
+                'sec.Legacy hardware and low memory','lbl.SupportPack','lbl.PackStorage','lbl.PackTextures','lbl.PackRam','lbl.PackApu','lbl.PackDsp','help.SupportPack','help.PackStorage','help.PackTextures','help.PackRam','help.PackApu','help.PackDsp','pack.requested','pack.skipped','pack.autoBadge','pack.ramBadge','opt.Custom',
                 'lbl.ShaderOptimizer','help.ShaderOptimizer','opt.Original','opt.Combined','probe.newest','probe.override','fix.nvidiaMesh.title','fix.nvidiaMesh.desc','ui.fixAuto','ui.fixDisable') {
                 if (!$script:i18n[$lang][$key]) { throw "Missing $key in $lang" }
             }
@@ -357,6 +358,44 @@ if ($Wpf) {
         'PASS automatic NVIDIA mesh guard, strict runs, opt-out, restart, profiles, adapter changes and reset'
 
         Select-Page $pSy.Index
+        if ((Get-Val $boxes.SupportPack) -ne 'Auto' -or $boxes.PackRam.IsEnabled -or !$boxes.PackRam.IsChecked) { throw 'Automatic RAM indicator' }
+        if ($cpuRamBadge.Visibility -ne 'Visible' -or $cpuRamDetail.Text -ne ((TL 'pack.ramBadge' 'Low RAM mode ({0} GB)') -f 16)) { throw 'RAM-only automatic badge' }
+        $oldGpu = $hwT2.Text
+        $oldProfile = (Get-Launch $hw $s).GpuProfile
+        $cpuFixture = @{Threads=8;CpuLayout=@{Cores=4;Fast=4;Threads=8};RamGB=32;Gpu='AMD Radeon RX 6600';VramGB=8}
+        $pick = @{} + $Defaults
+        $pick.Extra = 'JAXE_DSTORAGE_WORKERS=2;JAXE_APU_WORKERS=1;JAXE_DSP_THREAD=1'
+        $support = (Get-Launch $cpuFixture $pick -ForGame).Env.JAXE_SUPPORT_PACK -split ','
+        Update-CpuRamBadge $cpuFixture $pick.SupportPack $support
+        if ($cpuRamBadge.Visibility -ne 'Visible' -or $cpuRamDetail.Text -ne 'CPU 4C / 8T' -or
+            $cpuRamBadge.ToolTip -ne (T 'lbl.PackStorage')) { throw 'CPU badge included GPU or manual audio' }
+        $cpuFixture.RamGB=8
+        Update-CpuRamBadge $cpuFixture 'Auto' ((Get-Launch $cpuFixture $pick).Env.JAXE_SUPPORT_PACK -split ',')
+        if ($cpuRamDetail.Text -notlike ('CPU 4C / 8T*' + ((TL 'pack.ramBadge' 'Low RAM mode ({0} GB)') -f 8)) -or $cpuRamTitle.Text -ne (TL 'pack.autoBadge' 'Legacy support selected automatically')) { throw 'Combined CPU and RAM badge' }
+        Update-CpuRamBadge $cpuFixture 'Auto' @('textures')
+        if ($cpuRamBadge.Visibility -ne 'Collapsed' -or $cpuRamDetail.Text -or $hwT2.Text -ne $oldGpu -or
+            (Get-Launch $hw $s).GpuProfile -ne $oldProfile) { throw 'Graphics profile and CPU/RAM badge must be independent' }
+        Show-Tier
+        'PASS automatic CPU, RAM and combined badge, GPU-only stays separate'
+        Read-Form
+        if ($s.PackRam -ne 'Off') { throw 'Automatic choice leaked into Custom' }
+        $boxes.SupportPack.SelectedIndex = [array]::IndexOf($choices.SupportPack, 'Custom')
+        if ((Get-Val $boxes.SupportPack) -ne 'Custom' -or $boxes.PackRam.IsChecked) { throw 'New custom settings' }
+        if (!$boxes.PackRam.IsEnabled -or $cpuRamBadge.Visibility -ne 'Collapsed') { throw 'Custom mode retained automatic badge' }
+        $boxes.PackRam.IsChecked = $true
+        Save-Settings $s
+        $after = Load-Settings
+        if ($after.SupportPack -ne 'Custom' -or $after.PackRam -ne 'On') { throw 'Pack did not persist' }
+        Save-ProfileSlot 1
+        if ((Get-ProfileSlots).Slot1.Settings.PackRam -or
+            (Write-LauncherSettings $s '') -match '^(SupportPack|PackRam)=') { throw 'Trials exported' }
+        $boxes.SupportPack.SelectedIndex = [array]::IndexOf($choices.SupportPack, 'Auto')
+        if (!$boxes.PackRam.IsChecked -or $boxes.PackRam.IsEnabled -or $cpuRamBadge.Visibility -ne 'Visible') { throw 'Automatic support after Custom' }
+        $boxes.SupportPack.SelectedIndex = [array]::IndexOf($choices.SupportPack, 'Off')
+        Read-Form
+        if ($boxes.PackRam.IsChecked -or $s.PackRam -ne 'On' -or $cpuRamBadge.Visibility -ne 'Collapsed') { throw 'Off lost saved choices or badge did not clear' }
+        if ($boxes.PackRam.IsEnabled -or (Get-Launch $hw $s).Env.Contains('JAXE_SUPPORT_PACK')) { throw 'Pack rollback' }
+        'PASS support controls, save, rollback and export isolation'
         $boxes.GenericProfile.IsChecked = $true
         Read-Form; Save-Settings $s
         $saved = Load-Settings
@@ -376,13 +415,14 @@ if ($Wpf) {
         $TitleId = 'abc'
         $portable = Join-Path $fixture 'other.json'
         $payload = @{ Version=1; Title=$TitleId; Profile='Other'; Files=@{}
-            Launcher=@('GenericProfile=On','LegacyGpu=Experimental','FrameRate=45'); Slots=@{
-                Slot1=@{ Profile='Other'; Settings=@{ GenericProfile='On'; LegacyGpu='Off'; Resolution='936p' } }
+            Launcher=@('GenericProfile=On','LegacyGpu=Experimental','FrameRate=45','SupportPack=On','PackTextures=On'); Slots=@{
+                Slot1=@{ Profile='Other'; Settings=@{ GenericProfile='On'; LegacyGpu='Off'; Resolution='936p'; SupportPack='On'; PackTextures='On' } }
             }
         }
         Write-ProfileRecord $portable ($payload | ConvertTo-Json -Depth 7)
         [void](Import-PortableProfile $portable $s)
         $saved = Load-Settings
+        if ($saved.SupportPack -ne 'Off' -or $saved.PackTextures -ne 'Off' -or $saved.PackRam -ne 'On') { throw 'Portable profile changed local trials' }
         if ($saved.Profile -ne 'Auto' -or $saved.GenericProfile -ne 'Off' -or $saved.LegacyGpu -ne 'Auto' -or $saved.FrameRate -ne '45' -or
             (Get-Launch $hw $saved).GpuProfile -ne 'GTX 16xx') { throw 'Portable profile replaced detected card' }
         Restore-ProfileSlot 1
@@ -394,6 +434,7 @@ if ($Wpf) {
         if ($s.GenericProfile -ne 'Off' -or $s.LegacyGpu -ne 'Auto' -or !$detected.IsChecked -or $s.Profile -ne 'Auto') {
             throw 'Legacy local slot replaced detected card'
         }
+        if ($s.SupportPack -ne 'Off' -or $s.PackTextures -ne 'Off' -or $s.PackRam -ne 'On') { throw 'Slot changed local trials' }
         'PASS local fallback, return to detected card, portable and local slots'
         Set-RebarStatus @{Gpu='NVIDIA GeForce RTX 3050 Laptop GPU'; Kind='discrete'; DedicatedMB=4096; Pci='10de:25a2'} $system
         if (!$detected.IsChecked -or $detected.DescTb.Text -notlike '*/ NVIDIA 4 GB' -or
@@ -435,7 +476,7 @@ if ($errors) { throw $errors[0] }
 foreach ($node in $ast.EndBlock.Statements) {
     if (($node -is [Management.Automation.Language.FunctionDefinitionAst] -and
         $node.Name -in 'Get-Profile','Get-Series','Get-SeriesProfile','Get-ProfileDisplay','Reset-AutoSettings',
-            'Set-LearnedFsrScale','Get-Launch','Get-LinkedFrameGen','Set-UploadPolicy','Get-GameResolution','Get-GameUltrawide',
+            'Set-LearnedFsrScale','Get-Launch','Get-LinkedFrameGen','Get-HardwareSupport','Get-CpuWorkerPlan','Set-UploadPolicy','Get-GameResolution','Get-GameUltrawide',
             'Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey','Set-StreamPolicy',
             'Set-LensEffects','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-ThemeHex','Remove-Star',
             'Get-UserSwitches','Load-Settings','Save-Settings','Get-RamNotice','Get-Hardware','Get-GpuGeneration',
@@ -460,8 +501,8 @@ function Set-Title { $false }
 function Set-Val {}
 function Show-Tier {}
 function Show-Msg($text,$buttons) { if ($buttons -eq 'YesNo') { return 'Yes' }; $script:message = $text }
-function TL($key,$fallback) { $fallback }
 function Get-CpuLayout {}
+function TL($key,$fallback) { $fallback }
 $choices = @{D_lod_scale=@('Profile','1.5')}
 $boxes = @{}
 $firstEver = $true
@@ -650,6 +691,130 @@ try {
         $reset = Get-Launch $hw $s
         Assert-Pick ($reset.Game.resolution -eq $expected -and $reset.Game.upscaler_mode -eq $quality) "$id profile reset"
     }
+    # Keep launch inference, persistence and explicit choices in the same fixture.
+    $small = @{Gpu='AMD Radeon RX 6600'; Gen='RDNA2'; IsAMD=$true; VramGB=8; RamGB=16; Threads=8; CpuLayout=@{Fast=4;Threads=8;Cores=4;FastThreads=8;Classes=1}}
+    $roomy = @{Gpu='AMD Radeon RX 9070 XT'; Gen='RDNA4'; IsAMD=$true; VramGB=16; RamGB=32; Threads=24; CpuLayout=@{Fast=12;Threads=24;Cores=12;FastThreads=24;Classes=1}}
+    $trial = @{} + $Defaults
+    $trial.Extra = 'JAXE_DSTORAGE_WORKERS=2'
+    $trial.D_texture_detail = '1 level down'
+    Save-Settings $trial
+    $trial = Load-Settings
+    $stock = Get-Launch $roomy $trial -ForGame
+    Assert-Pick (!$stock.Env.Contains('JAXE_SUPPORT_PACK')) 'roomy launch needs no extra support'
+    Assert-Pick ($trial.SupportPack -eq 'Auto' -and (Get-Launch $small $trial -ForGame).Env.JAXE_SUPPORT_PACK -eq 'storage,textures,ram,apu,dsp') 'defaults apply support without setup'
+    $trial.SupportPack='Off'
+    foreach ($key in 'PackStorage','PackTextures','PackRam','PackApu','PackDsp') { $trial[$key]='On' }
+    Assert-Pick (!(Get-Launch $small $trial).Env.Contains('JAXE_SUPPORT_PACK')) 'master off'
+    # -NoGui builds a launch before the translation helpers are available.
+    Remove-Item Function:\TL
+    $trial.SupportPack='On'
+    Save-Settings $trial
+    $trial = Load-Settings
+    Assert-Pick ($trial.SupportPack -eq 'Custom') 'old On retains manual selection'
+    foreach ($play in $true,$false) {
+        $run = Get-Launch $small $trial -ForGame:$play
+        Assert-Pick ($run.Env.JAXE_SUPPORT_PACK -eq 'storage,textures,ram,apu,dsp') 'eligible trials round trip'
+        Assert-Pick ($run.Summary -like '*Hardware support (storage, textures, ram, apu, dsp)*') 'headless trial summary'
+        Assert-Pick ($run.Env.JAXE_DSTORAGE_WORKERS -eq '2' -and !$run.Env.Contains('JAXE_DSTORAGE_AUTO_WORKERS') -and
+            $run.Game.texture_detail -eq '1 level down') 'manual storage count and image preserved'
+    }
+    function TL($key,$fallback) { $fallback }
+    $scene = @{} + $trial
+    $scene.Upscaler='Game'
+    $scene.FrameGen='XeSS 3x (OptiScaler)'
+    $scene.D_lod_scale='0.75'
+    $scene.DrawDistance='50%'
+    $scene.CrowdDensity='25%'
+    $scene.TrafficDensity='25%'
+    $launch = Get-Launch $small $scene -ForGame
+    Assert-Pick ($launch.Game.lod_scale -eq '0.25' -and $launch.Env.JAXE_UPSCALER -eq 'fsr' -and
+        $launch.Game.frame_generation -eq 'off' -and $launch.Env.JAXE_XESS_FG -eq '3' -and
+        !$launch.Env.Contains('JAXE_FRAME_GENERATION')) 'scale floor and single frame generator request'
+    $scene.DrawDistance='75%'
+    $higher = Get-Launch $small $scene -ForGame
+    Assert-Pick ($higher.Game.lod_scale -eq '0.5' -and $higher.Game.texture_detail -eq $launch.Game.texture_detail -and
+        $higher.Env.JAXE_CROWD_DENSITY -eq 25 -and $higher.Env.JAXE_TRAFFIC_DENSITY -eq 25) 'isolate object detail from textures and population'
+    foreach ($percent in 20,15,10) {
+        $scene.Extra="JAXE_CROWD_DENSITY=$percent;JAXE_TRAFFIC_DENSITY=$percent"
+        $fewer = Get-Launch $small $scene -ForGame
+        Assert-Pick ($fewer.Env.JAXE_CROWD_DENSITY -eq $percent -and $fewer.Env.JAXE_TRAFFIC_DENSITY -eq $percent -and
+            $fewer.Game.lod_scale -eq '0.5') "explicit density $percent preserves object detail"
+    }
+    # A saved suite choice can remain visible after native generation is turned off.
+    # Check the resolved plan as well as the two controls.
+    $scene.FrameGen='Off'
+    $scene.AmdNrFgMode='XeFG 3x'
+    $scene.Upscaler='XeSS'
+    $scene.FsrVersion='4.1 (FSR 4)'
+    $scene.FrameRate='30'
+    $scene.AmdNrEnabled='Off'
+    $off = Get-Launch $small $scene -ForGame
+    Assert-Pick ($off.Env.JAXE_UPSCALER -eq 'xess' -and !$off.Env.Contains('JAXE_FRAME_GENERATION') -and
+        !$off.Env.Contains('JAXE_XESS_FG') -and $off.Game.frame_generation -eq 'off') 'dormant AMD-NR choice with suite off'
+    $scene.AmdNrEnabled='On'
+    $on = Get-Launch $small $scene -ForGame
+    Assert-Pick ($on.Env.JAXE_UPSCALER -eq 'xess' -and !$on.Env.Contains('JAXE_FRAME_GENERATION') -and
+        $on.Env.JAXE_XESS_FG -eq '3' -and $on.Game.frame_generation -eq 'off') 'single XeFG request with suite on'
+    $control = Get-Launch $roomy $trial -ForGame
+    foreach ($part in 'Env','Game','Cmd','Summary') {
+        Assert-Pick (($stock.$part | ConvertTo-Json -Compress) -ceq ($control.$part | ConvertTo-Json -Compress)) "roomy system unchanged $part"
+    }
+    $trial.Extra='JAXE_DSTORAGE_WORKERS=3;JAXE_TEX_BLOCK_MB=32;APU_WORKERS=0;DSP_THREAD=0;JAXE_MIP_READ_POOL=0'
+    Assert-Pick (!(Get-Launch $small $trial).Env.Contains('JAXE_SUPPORT_PACK')) 'manual overrides win'
+    $trial.Extra='JAXE_DSTORAGE_WORKERS=2;JAXE_DSTORAGE_PRIORITY=normal;JAXE_DSP_WORKERS=3;JAXE_APU_WORKERS=0'
+    $trial.MemoryManagement='Off'
+    Assert-Pick ((Get-Launch $small $trial).Env.JAXE_SUPPORT_PACK -eq 'ram') 'independent RAM test'
+    $trial.MemoryManagement='Auto'
+    $trial.Extra=''
+    $small.RamGB=32
+    $small.Threads=24
+    $small.CpuLayout=$roomy.CpuLayout
+    Assert-Pick ((Get-Launch $small $trial).Env.JAXE_SUPPORT_PACK -eq 'textures') 'new CPU and small GPU'
+    $small.ClassicVramGB=4
+    Assert-Pick (!(Get-Launch $small $trial).Env.Contains('JAXE_SUPPORT_PACK')) 'uncertain adapter'
+    $small.ClassicVramGB=$null
+    $script:rollback=$true
+    Assert-Pick (!(Get-Launch $small $trial).Env.Contains('JAXE_SUPPORT_PACK')) 'old engine'
+    $script:rollback=$false
+    Reset-AutoSettings $trial
+    Assert-Pick ($trial.SupportPack -eq 'Auto' -and $trial.PackRam -eq 'Off' -and $trial.PackTextures -eq 'Off') 'reset to hardware detection'
+    $trial.SupportPack='Off'
+    $trial.Extra = 'JAXE_DSTORAGE_WORKERS=2;JAXE_SUPPORT_PACK=ram'
+    Assert-Pick (!(Get-Launch $small $trial).Env.Contains('JAXE_SUPPORT_PACK')) 'Advanced cannot import a trial'
+    [IO.File]::WriteAllLines($Ini, [string[]]@('Resolution=936p','ProfileRules=Classic'))
+    $detected = Load-Settings
+    Assert-Pick ($detected.SupportPack -eq 'Auto' -and $detected.Resolution -eq '936p') 'upgrade without pack settings selects Auto'
+    $four = @{} + $roomy
+    $four.Threads = 8
+    $four.CpuLayout = @{Fast=4;Threads=8;Cores=4;FastThreads=8;Classes=1}
+    $six = @{} + $roomy
+    $six.Threads = 12
+    $six.CpuLayout = @{Fast=6;Threads=12;Cores=6;FastThreads=12;Classes=1}
+    $gpuOnly = @{} + $roomy
+    $gpuOnly.VramGB = 6
+    $ramOnly = @{} + $roomy
+    $ramOnly.RamGB = 8
+    $reported = @{} + $four
+    $reported.Gpu='AMD Radeon RX 6600'; $reported.Gen='RDNA2'; $reported.VramGB=8
+    Assert-Pick ((Get-Launch $four $detected -ForGame).Env.JAXE_SUPPORT_PACK -eq 'apu,dsp') 'small CPU with automatic storage already protected'
+    Assert-Pick ((Get-Launch $gpuOnly $detected -ForGame).Env.JAXE_SUPPORT_PACK -eq 'textures') 'six GB GPU leaves modern CPU alone'
+    Assert-Pick ((Get-Launch $ramOnly $detected -ForGame).Env.JAXE_SUPPORT_PACK -eq 'ram') 'eight GB RAM leaves GPU and CPU alone'
+    $detected.Extra='JAXE_DSTORAGE_WORKERS=3'
+    Assert-Pick ((Get-Launch $six $detected -ForGame).Env.JAXE_SUPPORT_PACK -eq 'storage') 'six fast cores preserve matching manual count'
+    $detected.Extra='JAXE_CORES=free;JAXE_DSTORAGE_WORKERS=2;JAXE_APU_WORKERS=1;JAXE_DSP_THREAD=1;JAXE_FEED_DIRECT=0;JAXE_OBJECT_DIRECT=0;JAXE_STREAM_AUTO=1'
+    $reference = Get-Launch $reported $detected -ForGame
+    Assert-Pick ($reference.Env.JAXE_SUPPORT_PACK -eq 'storage,textures' -and $reference.Env.JAXE_APU_WORKERS -eq '1' -and
+        $reference.Env.JAXE_DSP_THREAD -eq '1' -and $reference.Env.JAXE_OBJECT_DIRECT -eq '0' -and
+        $reference.Env.JAXE_FEED_DIRECT -eq '0') 'four core 32 GB RAM 8 GB GPU and explicit overrides'
+    $detected.Extra='JAXE_DSTORAGE_WORKERS=2;JAXE_APU_WORKERS=0;DSP_THREAD=0;JAXE_STREAM_GUARD=0;JAXE_STREAM_COOPERATE=0;JAXE_TEX_BLOCK_MB=32'
+    Assert-Pick (!(Get-Launch $reported $detected -ForGame).Env.Contains('JAXE_SUPPORT_PACK')) 'Auto respects all local opt outs'
+    $detected.Extra=''
+    $detected.SupportPack='Custom'; $detected.PackDsp='On'
+    Assert-Pick ((Get-Launch $reported $detected -ForGame).Env.JAXE_SUPPORT_PACK -eq 'dsp') 'custom subset excludes automatic choices'
+    $detected.SupportPack='Off'
+    Save-Settings $detected
+    $detected=Load-Settings
+    Assert-Pick ($detected.SupportPack -eq 'Off' -and !(Get-Launch $reported $detected -ForGame).Env.Contains('JAXE_SUPPORT_PACK')) 'Off survives restart'
     $card = @{Gpu='AMD Radeon RX 5600 XT'; Gen='RDNA1'; IsAMD=$true; VramGB=6; RamGB=16; Threads=8}
     $pick = @{} + $Defaults
     $pick.LegacyGpu = 'Experimental'
