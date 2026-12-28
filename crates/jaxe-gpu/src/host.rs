@@ -13,6 +13,7 @@ mod feedback_probe;
 mod frame_schedule;
 pub(crate) mod hitches;
 pub(crate) mod mip_tiles;
+mod print_screen;
 pub(crate) mod refill;
 pub(crate) mod stream_copy;
 mod streaming;
@@ -20224,8 +20225,7 @@ impl Host {
             } else {
                 None
             };
-            // Clipboard screenshot (Shift+2): recorded after the overlay copy so
-            // any visible panel (such as the F3 performance overlay) is included.
+            // Both PNG and clipboard captures include visible overlay panels.
             let shot = crate::screenshot::take()
                 .map(|file| {
                     if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
@@ -22166,12 +22166,14 @@ pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lpara
     {
         frame_schedule::display_changed(HWND(hwnd), message == WM_DISPLAYCHANGE);
     }
-    if crate::display_awake::on_window_message(
-        hwnd,
-        message,
-        wparam,
-        SHOWN_IN.load(Ordering::Acquire),
-    ) {
+    let shown = SHOWN_IN.load(Ordering::Acquire);
+    if shown != 0
+        && shown == hwnd as usize
+        && print_screen::on_message(HWND(hwnd), message, wparam, lparam)
+    {
+        return true;
+    }
+    if crate::display_awake::on_window_message(hwnd, message, wparam, shown) {
         return true;
     }
     // The startup display mode (`JAXE_DISPLAY_MODE`): borderless once, on the window's thread.

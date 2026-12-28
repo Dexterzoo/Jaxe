@@ -3,6 +3,60 @@ use crate::queues::GRAPHICS;
 
 mod rt_positions;
 
+#[test]
+#[ignore = "requires an isolated foreground window and Print Screen available"]
+fn print_screen_requests_one_file_only_for_the_focused_game_window() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MOD_NOREPEAT, RegisterHotKey, SetFocus, UnregisterHotKey, VK_SNAPSHOT,
+    };
+    let hwnd = make_window(320, 180).unwrap();
+    SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
+    // SAFETY: this test owns the window and dispatches messages on its thread.
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while GetForegroundWindow() != hwnd && std::time::Instant::now() < until {
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&msg);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(GetForegroundWindow(), hwnd, "test window must have focus");
+        let send = |msg, id, data| {
+            SendMessageW(hwnd, msg, Some(WPARAM(id)), Some(LPARAM(data)));
+        };
+        send(crate::display_awake::WM_APP_DISPLAY_AWAKE, 0, 0);
+        const ID: usize = 0x4a53;
+        const PRINT_SCREEN: isize = 0x2c << 16;
+        send(WM_HOTKEY, ID + 1, PRINT_SCREEN);
+        send(WM_HOTKEY, ID, PRINT_SCREEN | 1); // Alt+Print Screen
+        assert_eq!(crate::screenshot::take(), None);
+        send(WM_HOTKEY, ID, PRINT_SCREEN);
+        assert_eq!(crate::screenshot::take(), Some(true));
+        assert_eq!(crate::screenshot::take(), None);
+        // A competing hotkey can claim the key once we lose focus. Leave it
+        // alone on reactivation and retry on the next focus cycle.
+        let _ = SetFocus(None);
+        let other = || RegisterHotKey(Some(hwnd), 42, MOD_NOREPEAT, VK_SNAPSHOT.0.into());
+        other().unwrap();
+        let _ = SetFocus(Some(hwnd));
+        send(WM_HOTKEY, ID, PRINT_SCREEN);
+        assert_eq!(crate::screenshot::take(), None);
+        let _ = SetFocus(None);
+        UnregisterHotKey(Some(hwnd), 42).unwrap();
+        let _ = SetFocus(Some(hwnd));
+        send(WM_HOTKEY, ID, PRINT_SCREEN);
+        assert_eq!(crate::screenshot::take(), Some(true));
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        send(WM_HOTKEY, ID, PRINT_SCREEN);
+        assert_eq!(crate::screenshot::take(), None);
+        other().unwrap();
+        UnregisterHotKey(Some(hwnd), 42).unwrap();
+        DestroyWindow(hwnd).unwrap();
+    }
+}
+
 /// Run in its own process. An isolated copy queue and the global counters
 /// let us check the submitted lists as well as their GPU-visible results.
 #[test]
