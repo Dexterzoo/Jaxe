@@ -79,7 +79,14 @@ pub(crate) mod gates {
         WAIT_ZERO, WAIT_COVERED, WAIT_COMPLETE, WAIT_ISSUED,
         WRITER_WAITS, WRITER_REPEATS, WRITER_SKIPPED,
         ROW_EVICTED, ROW_PROMOTED, ROW_PROTECTED_HITS, ROW_RACED,
-        BLAS_NO_DEST, BLAS_NO_RECIPE, BLAS_PAIRS,
+        BLAS_NO_DEST, BLAS_NO_RECIPE, BLAS_PAIRS, BLAS_RETIRE_BUSY, BLAS_RETIRE_STALE,
+        BLAS_SLAB_SWITCH, BLAS_SLAB_EVICTED,
+        BLAS_RETIRE_LOCKED, BLAS_RETIRE_PRESSURE, BLAS_PRESSURE_EVICTED,
+        BLAS_CAPACITY, BLAS_LOOKUP_LOCKED, BLAS_HELD, BLAS_DIFFERENT_RECIPE,
+        BLAS_NOT_RETAINED, BLAS_SEEN_INPUTS, BLAS_SEEN_RECIPE, BLAS_HISTORY_RESET,
+        PAIR_BUSY, PAIR_RECOVERED, PAIR_VALID, PAIR_REJECTED,
+        BARRIER_FLAGS, BARRIER_NARROW, BARRIER_COMMON_MISSING,
+        MIP_REGIONS, MIP_STAGED_BYTES,
     );
     #[inline]
     pub(crate) fn note(counter: &AtomicU64) {
@@ -91,8 +98,10 @@ pub(crate) mod gates {
 
 pub(crate) fn report() {
     gates::report();
-    if blas() || barriers() || empty() || schedule() || volumes() {
-        let (static_saved, static_restored) = crate::rt::recovery_counts();
+    let (static_saved, static_restored) = crate::rt::recovery_counts();
+    if blas() || barriers() || empty() || schedule() || volumes()
+        || static_saved != 0 || static_restored != 0 || gates::enabled()
+    {
         tracing::info!(
             static_saved,
             static_restored,

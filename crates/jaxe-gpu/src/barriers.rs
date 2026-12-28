@@ -1944,6 +1944,16 @@ impl Batch {
         } else if !crate::gpu_cost::barriers() {
             &BARRIER_DISABLED
         } else if textures.iter().any(|t| t.sync != [SYNC_ALL; 2] || t.flags != 0) {
+            // Secondary classifications only. A scope mismatch never
+            // authorizes discarding a flag or widening either sync mask.
+            note(if textures.iter().any(|t| t.flags != 0) {
+                &BARRIER_FLAGS
+            } else {
+                &BARRIER_NARROW
+            });
+            if textures.iter().any(|t| !t.layout.contains(&LAYOUT_COMMON)) {
+                note(&BARRIER_COMMON_MISSING);
+            }
             &BARRIER_SCOPE
         } else if !textures.iter().all(Self::eligible) {
             &BARRIER_LAYOUT

@@ -10925,6 +10925,10 @@ impl Host {
                         for (op_idx, a, b) in batch_ops.drain(..) {
                             match &ops[op_idx] {
                                 Op::Upload { buffer, copies, .. } => {
+                                    if crate::gpu_cost::gates::enabled() {
+                                        crate::gpu_cost::gates::MIP_REGIONS
+                                            .fetch_add(copies.len() as u64, Ordering::Relaxed);
+                                    }
                                     for &(subresource, footprint) in copies {
                                         let to = D3D12_TEXTURE_COPY_LOCATION {
                                             pResource: unsafe {
@@ -20850,6 +20854,7 @@ fn completed_present(result: windows::core::HRESULT, base: bool, elapsed: std::t
         if result.0 == 0 {
             crate::dlssfg::drive_present();
             crate::session::presented();
+            crate::rt::trim_retired();
         }
     }
     if result.0 == 0 {
@@ -23014,6 +23019,12 @@ mod fold_barrier_tests {
             assert_eq!(gates::BARRIER_GROUP.load(Ordering::Relaxed), 2);
             assert_eq!(gates::GROUP_FOLDED.load(Ordering::Relaxed), 4);
             assert_eq!(gates::GROUP_PAIR_MISMATCH.load(Ordering::Relaxed), 1);
+            let mut scoped = end;
+            scoped[0].sync[0] = 0;
+            crate::barriers::Batch::trace_group(&[], &scoped, false);
+            assert_eq!(gates::BARRIER_NARROW.load(Ordering::Relaxed), 1);
+            assert_eq!(gates::BARRIER_FLAGS.load(Ordering::Relaxed), 0);
+            assert_eq!(gates::BARRIER_GROUP.load(Ordering::Relaxed), 2);
         }
     }
 
