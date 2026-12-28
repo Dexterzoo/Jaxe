@@ -737,6 +737,10 @@ pub struct StreamPager {
     /// in (`jaxe_gpu::pager` `STREAMING_PAUSE`). `xmem_stream_pressure_frame_update_q`
     /// breaks into the debugger over a starved pool while the byte is over 1.
     pub pause: usize,
+    /// The end of that check, [`STREAM_STOP`]: the `int3` with the two tests
+    /// of the pause ahead of it. What it jumps to only restores the
+    /// function's frame and returns.
+    pub stop: usize,
     /// `g_mem_pager_window_A_prereserved` and
     /// `g_mem_pager_window_size_prereserved`: the windows the boot reserved
     /// (`xmem_init_memtype_heaps`), whose size overrides the init's argument.
@@ -747,6 +751,13 @@ pub struct StreamPager {
     pub window_size: usize,
     pub window_b: usize,
 }
+
+/// The code at [`StreamPager::stop`]: `cmp al, 1; ja` to the `int3`; `test
+/// bl, 1; je` out; `int3; jmp` out. No branch enters it but at its first
+/// instruction.
+pub const STREAM_STOP: [u8; 12] = [
+    0x3C, 0x01, 0x77, 0x05, 0xF6, 0xC3, 0x01, 0x74, 0x97, 0xCC, 0xEB, 0x94,
+];
 
 /// Title functions `xmem_readback_item_alloc_dest_q` calls, by offset.
 #[derive(Debug, Clone, Copy)]
@@ -1584,6 +1595,7 @@ const HOOKS: &[Hooks] = &[Hooks {
         // `sys_pause_update_q` at title+0x22264D0 (`or`/`and` of the byte at
         // +0x2226990/+0x22269A0); the kind 2 request at +0x23D5232.
         pause: 0x744_6278,
+        stop: 0x227_9DA1,
         prereserved: 0x71B_F970,
         prereserved_size: 0x71B_F980,
         window_a: 0x9E1_DAC0,
