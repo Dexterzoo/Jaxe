@@ -4,6 +4,12 @@ The classic Windows launcher uses **Auto** by default. Launch normally. The laun
 
 On **Play**, a green **Legacy support selected automatically** indicator in **This PC** shows the CPU core and thread counts, **Low RAM mode** with the installed capacity, or both. Hover over it for the options Auto selected. The GPU profile stays separate. A GPU-only selection leaves the indicator hidden.
 
+These examples show the same simulated four-core PC with 8 GB of RAM and 8 GB of VRAM. The checkmark shows what Auto selected. The engine can keep idle buffers until memory pressure rises.
+
+| Hardware support off | Hardware support on Auto |
+|---|---|
+| ![This PC without the automatic indicator](hardware-support-off.png) | ![This PC showing CPU 4C / 8T and Low RAM mode (8 GB)](hardware-support-auto.png) |
+
 Under **System → Legacy hardware and low memory → Hardware support**, the switches in **Auto** show which changes the launcher requests. Check **Preview Launch** and the engine log. The engine verifies the actual device, CPU topology or memory again before making a change. Some options only take effect under pressure.
 
 - **Auto** uses hardware detection, including on upgrade from a launcher with no saved mode.
