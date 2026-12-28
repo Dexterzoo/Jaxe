@@ -21,3 +21,11 @@ Keep bin\fsr intact. Recheck both companions after updates. Missing or mismatche
 Select FSR and Auto or 4.1, leave Native FSR 4 Exact on Auto and restart. On applies the same checks and also reports an absent pack in the launch summary. Off keeps the standard runtime even if a matching pack is present. AMD-NR takes precedence even if setup is cancelled. Switch AMD-NR off to resume the saved native preference. OptiScaler, recovery, other GPUs and FSR 3.1 launches use the standard directory. Runtime folder changes require a restart, including after changing version through F10.
 
 Check the launch summary for the requested family, then confirm the FidelityFX loader directory and selected provider in the engine log. A request alone does not establish that the driver used Exact. To revert, switch Native FSR 4 Exact off and restart.
+
+## Trying FSR 4.1.2 Lite
+
+Choose **Graphics > Upscaling > Upscaler > FSR 4.1.2 Lite (Experimental)** and restart. Lite asks the bundled OptiScaler for the smaller INT8 model. The saved FSR version and Exact preference resume when you select FSR again. Quality and sharpening remain independent.
+
+Use Home to check the model in OptiScaler. Look for Lite or FSR4L-i8. Seeing FSR 4.1 alone does not confirm Lite. The bundled configuration lists Lite for the Vulkan driver runtime. Availability through DirectX 12, image quality and performance are unverified.
+
+Other proxy modes and Native Mochi take priority. Missing launcher components leave regular FSR selected. A manual OptiScaler installation keeps its own settings. To revert, select FSR and restart.

@@ -1770,6 +1770,10 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         if ($uq -eq 'Profile') { $uq = $display.Quality }
     }
     $up = & $pick $s.Upscaler 'FSR' 'FSR'
+    $lite = $up -eq 'FSR 4.1.2 Lite (Experimental)'
+    # Keep the saved version for when the player switches back.
+    $fsrVersion = if ($lite) { '4.1 (FSR 4)' } else { $s.FsrVersion }
+    if ($lite) { $up = 'FSR' }
     # 30 game, 60 shown: the game runs at its own 30 (its clock steps in 1/30 s, so above 30 everything runs fast),
     # FSR frame generation shows 60. Needs an upscaler of ours; frame generation set here unless one was picked.
     $fg30 = $rate -eq '30 game, 60 shown'
@@ -1833,12 +1837,12 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     elseif ($fgPick -match '^XeSS (\d)x \(OptiScaler\)$') {
         # jaxe's own XeSS FG (with XeLL) and OptiScaler's XeFG behind it for the count (Set-OptiScaler).
         $e.JAXE_XESS_FG = $Matches[1]; $e.JAXE_XESS_FG_UNCAPPED = 1
-        $opti = [pscustomobject]@{ Mode = 'xefg'; Count = [int]$Matches[1]; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
+        $opti = [pscustomobject]@{ Mode = 'xefg'; Count = [int]$Matches[1]; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($fsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
     }
     elseif (-not $s.Contains('_Bench') -and $fgPick -match '^XeSS ([56])x \(AMD-NR\)$') {
         # AMD-NR XeFG Multi-Frame Generation up to 6x (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.32).
         $e.JAXE_XESS_FG = $Matches[1]; $e.JAXE_XESS_FG_UNCAPPED = 1
-        $amdnr = [pscustomobject]@{ FromFg = $true; FgMode = "XeFG $($Matches[1])x"; Count = [int]$Matches[1]; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
+        $amdnr = [pscustomobject]@{ FromFg = $true; FgMode = "XeFG $($Matches[1])x"; Count = [int]$Matches[1]; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($fsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
     }
     elseif ($fgPick -match '^ANR (\d)x \(OptiScaler\)$') {
         # Apex ANR FG (V.B20): jaxe drives NGX DLSS-G (dlssfg.rs) at 2x/3x/4x; OptiScaler intercepts _nvngx.dll and
@@ -1848,7 +1852,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         $game['frame_generation'] = "${n}x"; $game['frame_generator'] = 'dlss'
         # Reflex stays off: through OptiScaler's fake nvapi its sleep held every frame ~200 ms (5 fps, tested 12-07).
         $e.JAXE_REFLEX = 'off'; $e.JAXE_FG_LABEL = 'ANR'
-        $opti = [pscustomobject]@{ Mode = 'anr'; Count = $n; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
+        $opti = [pscustomobject]@{ Mode = 'anr'; Count = $n; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($fsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
     }
     elseif ($fgPick -match '^XeSS (\d)x$') { $e.JAXE_XESS_FG = $Matches[1] }
     # AMD-NR Suite (Neural Rendering page): 6x XeFG MFG, Mochi / lmxxf /
@@ -1893,19 +1897,19 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
             SkinProtect = [string]$s.AmdNrSkinProtect; SkinIndep = [string]$s.AmdNrSkinIndep; HaloGuard = [string]$s.AmdNrHaloGuard
             Interleave = [string]$s.AmdNrInterleave; ChainedHist = [string]$s.AmdNrChainedHist; FastMode = [string]$s.AmdNrFastMode; DynamicRes = [string]$s.AmdNrDynamicRes
             Fsr4Fast = [string]$s.AmdNrFsr4Fast; Rtgi = [string]$s.AmdNrRtgi; Gi = [string]$s.AmdNrGi; Look = [string]$s.AmdNrLook; NeuralLight = [string]$s.AmdNrNeuralLight; OtterRR = [string]$s.AmdNrOtterRR
-            Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4'); Gen = $hw.Gen
+            Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($fsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4'); Gen = $hw.Gen
         }
     }
     # FSR version picked by hand, on any card (Auto: the newest the driver offers): the upscaler's through the game's
     # settings file (fsr_version, live in F10), frame generation's as a switch.
     # Only a 3.x pick pins frame generation: there is no 4.1 frame generation, so "4.1" pinned nothing and logged a
     # warning; a 4.x pick keeps the newest (FSR 4's on RX 9000; 3.1 is set above for the other cards).
-    if ($s.FsrVersion -match '^(3\.\d)') {
+    if ($fsrVersion -match '^(3\.\d)') {
         if ($e.JAXE_FRAME_GENERATOR -eq 'fsr') { $e.JAXE_FSR_FG_VERSION = $Matches[1] }
     }
     $game['upscaler_mode'] = Get-GameQuality $uq
     # off: the game's own upscaler (Game or Off here); FSR: its version; XeSS: F10 leaves it as started.
-    $game['fsr_version'] = if ($up -in 'Game', 'Off') { 'off' } elseif ($up -eq 'FSR') { Get-GameFsrVersion $(if ($s.FsrVersion -eq 'Auto') { '4.1 (FSR 4)' } else { $s.FsrVersion }) } else { 'default' }
+    $game['fsr_version'] = if ($up -in 'Game', 'Off') { 'off' } elseif ($up -eq 'FSR') { Get-GameFsrVersion $(if ($fsrVersion -eq 'Auto') { '4.1 (FSR 4)' } else { $fsrVersion }) } else { 'default' }
     # Borderless (No Signal fix): for 240Hz+ DSC monitors that go black when the game takes the screen: the window 1px
     # short and no tearing keep Windows composing (a little less smooth; the taskbar can show).
     if ($s.Window -like 'Borderless (*') { $e.JAXE_DISPLAY_MODE = 'borderless'; $e.JAXE_BORDERLESS_SHORT = 1; $e.JAXE_NO_TEARING = 1 }
@@ -2366,6 +2370,15 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
             $sum += ", Native Mochi ($($s.AmdNrQuickPreset))"
         }
     }
+    if ($lite -and $e.JAXE_UPSCALER -eq 'fsr') {
+        # Existing frame generation and neural setups take priority.
+        if ($opti -or $amdnr -or $s.Contains('_Bench') -or $e.JAXE_NATIVE_NR) {
+            $sum += ', Lite skipped (other backend or benchmark)'
+        } else {
+            $opti = [pscustomobject]@{ Mode = 'lite'; Upscaler = 'fsr' }
+            $sum += ', Lite requested (check Home)'
+        }
+    }
     if ($amdnr) {
         $nrTags = @()
         if ($amdnr.Runtime -and $amdnr.Runtime -ne 'Off') { $nrTags += ($amdnr.Runtime -replace '\s*\(.*\)$', '') }
@@ -2450,7 +2463,7 @@ function Get-GameFsrVersion($v) { if ($LinkedFsr.Contains("$v")) { $LinkedFsr["$
 # (XeSS 3x/4x, OptiScaler, ANR) are 'default', which F10 leaves as the launcher started it.
 function Set-FrameGenKey($l) {
     $xe = "$($l.Env.JAXE_XESS_FG)"
-    $l.Game['frame_gen'] = if ($l.Opti -or $l.AmdNr) { 'default' }
+    $l.Game['frame_gen'] = if (($l.Opti -and $l.Opti.Mode -ne 'lite') -or $l.AmdNr) { 'default' }
         elseif ($xe -eq '2') { 'xess 2x' }
         elseif ($xe) { 'default' }
         elseif ($l.Env.JAXE_FRAME_GENERATOR -eq 'fsr' -and $l.Env.JAXE_FRAME_GENERATION -eq '2x') { 'fsr 3.1 2x' }
@@ -2534,7 +2547,10 @@ function Sync-FromGameNow {
                     $s.Taa -in 'Native TAA (no upscaler)', 'Off')) { continue }
             $picks = [ordered]@{}
             if ($f10 -eq 'off') { $picks['Upscaler'] = 'Game' }
-            elseif ($f10 -eq 'default') { $picks['FsrVersion'] = 'Auto' }
+            elseif ($f10 -eq 'default') {
+                if ($s.Upscaler -eq 'FSR 4.1.2 Lite (Experimental)') { $picks['Upscaler'] = 'FSR' }
+                $picks['FsrVersion'] = 'Auto'
+            }
             elseif ($LinkedFsr.Values -contains $f10) { $picks['Upscaler'] = 'FSR'; $picks['FsrVersion'] = @($LinkedFsr.Keys | Where-Object { $LinkedFsr[$_] -eq $f10 })[0] }
             if ($picks.Upscaler -eq 'FSR' -and $s.Taa -in 'Native TAA (no upscaler)', 'Off') { $picks['Taa'] = 'Default' }
             foreach ($pk in $picks.Keys) {
@@ -3774,6 +3790,14 @@ function Set-OptiScaler($opti) {
         }
         return $false
     }
+    if ($opti.Mode -eq 'lite') {
+        $template = Join-Path $src 'OptiScaler.ini'
+        if ((Test-Path -LiteralPath $dll) -and !(Test-Path -LiteralPath $mark)) { return $false }
+        # Older templates cannot request Lite. Fall through to managed cleanup.
+        if (![IO.File]::Exists($template) -or
+            !(Select-String -LiteralPath $template -Pattern '^Fsr4Model=' -Quiet) -or
+            !(Select-String -LiteralPath $template -Pattern '^Fsr4GpuSupport=' -Quiet)) { $opti = $null }
+    }
     if ($opti -and (Test-Path -LiteralPath (Join-Path $src 'OptiScaler.dll'))) {
         Update-OptiFile $dll (Join-Path $src 'OptiScaler.dll')
         $n = [int]$opti.Count - 1
@@ -3795,7 +3819,13 @@ function Set-OptiScaler($opti) {
         if ($opti.Fsr31) { $set['FSR'] = @{ UpscalerIndex = '1' } }
         # Use Home for OptiScaler. VISE defaults to Insert.
         $set['Menu'] = @{ ShortcutKey = '0x24' }
-        if ($opti.Mode -eq 'anr') {
+        if ($opti.Mode -eq 'lite') {
+            # OptiScaler numbers the capability override and model separately.
+            $set['FSR'] = @{ UpscalerIndex = '0'; Fsr4GpuSupport = '4'; Fsr4Model = '3' }
+            $set['Inputs'] = @{ EnableFfxInputs = 'true'; UseFfxInputs = 'true'; EnableDlssInputs = 'false'; EnableXeSSInputs = 'false' }
+            $set['FrameGen'] = @{ Enabled = 'false'; FGInput = 'nofg'; FGOutput = 'nofg' }
+            $set['Plugins'] = @{ LoadAsiPlugins = 'false' }
+        } elseif ($opti.Mode -eq 'anr') {
             $set['FrameGen'] = @{ Enabled = 'true'; FGInput = 'nvngxfg'; FGOutput = 'auto'; FGNvngxReplacement = 'Apex Neural Rendering FG'; DisableHudless = 'false' }
             # EnableDlssInputs hooks _nvngx.dll for jaxe's dlssfg.rs; Ffx/XeSS inputs keep OptiScaler sharpening active.
             $set['Inputs'] = @{ EnableDlssInputs = 'true'; EnableXeSSInputs = 'true'; EnableFsr2Inputs = 'false'; EnableFsr3Inputs = 'false'; EnableFfxInputs = 'true'; UseFfxInputs = 'true' }
@@ -5516,7 +5546,7 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
         if ($hw.Gen -ne 'RDNA4') { $l.Env.JAXE_FSR_FG_VERSION = '3.1' }
     }
     $script:OwnOpti = $false; $script:OwnOptiFg = $false
-    [void](Repair-OwnOptiScaler)
+    if ($l.Opti.Mode -ne 'lite') { [void](Repair-OwnOptiScaler) }
     try {
         $requestedRuntime = $l.AmdNr.Runtime
         $optiReady = if ($l.AmdNr) { Set-AmdNr $l.AmdNr $l.Env } else { Set-OptiScaler $l.Opti }
@@ -5540,6 +5570,9 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
             # The player's own OptiScaler does the frame generation: none of ours beside it.
             $l.Env.Remove('JAXE_XESS_FG'); $l.Env.Remove('JAXE_XESS_FG_UNCAPPED'); $l.Env.Remove('JAXE_FRAME_GENERATION'); $l.Env.Remove('JAXE_FRAME_GENERATOR')
             $l.Game['frame_generation'] = 'off'
+        } elseif ($l.Opti.Mode -eq 'lite') {
+            $l.Summary += ', Lite unavailable, using regular FSR'
+            if (!$script:OwnOpti -and !$NoGui) { Show-Toast 'FSR Lite unavailable. Using regular FSR.' 'E946' }
         } elseif ($l.Opti) {
             if ($l.Opti.Mode -eq 'xefg') {
                 if (-not $script:OwnOpti) { Show-Msg "OptiScaler is missing from this install (optiscaler\). XeSS 2x is used instead this time." | Out-Null }
@@ -8109,7 +8142,7 @@ $help = @{
     Console        = "Profile uses Series X. PS5 Pro uses the game's ray-traced shadows and needs the newest engine and more video memory. Try Series S if memory runs short. Restart the game to apply changes."
     CameraFov      = "Gameplay field of view. Select 1.0 to restore the original scale. Restart to enable live F10 changes. Default uses your ultrawide options when active. Tight scopes and separate cinematic cameras keep their own view."
     Resolution     = "Classic follows the monitor. Updated fits the display and memory budget, up to 1440p. Monitor allows up to 4K, capped at 1440p below 10 GB VRAM. Game uses the game's own output size. Auto keeps the last standard height limit on wide monitors."
-    Upscaler       = "Profile uses FSR. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR or XeSS."
+    Upscaler       = "Profile uses FSR. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR or XeSS. Lite requests a smaller model via OptiScaler. Detail may suffer. Check Home after launch. Other proxy modes take priority."
     UpscaleQuality = "Internal render resolution scale before FSR or XeSS upscaling:`n- Native (1.0x): Full output resolution (anti-aliasing only $([char]0x2014) sharpest image, highest GPU cost)`n- Ultra Quality (0.77x / 1.3x scale): Near-native clarity with a modest FPS boost`n- Quality (0.67x / 1.5x scale): 2/3 per axis (1440p -> 960p, 4K -> 1440p) $([char]0x2014) best balance`n- Balanced (0.58x / 1.72x scale): Good middle ground for demanding scenes`n- Performance (0.50x / 2.0x scale): Half resolution per axis (1080p -> 540p, 4K -> 1080p)`n- Ultra Performance (0.33x / 3.0x scale): One-third per axis $([char]0x2014) maximum FPS, softest image`nWith FSR or XeSS, Profile chooses the scale based on your GPU and display."
     NativeFsrExact = "Auto uses a separately installed Cyboman Exact upscaler in bin\fsr-exact\rx6000 or rx7000 for FSR 4. AMD-NR and OptiScaler take priority. On also reports a missing pack in the launch summary. Off uses stock. Restart the game."
     FsrVersion     = "Auto requests FSR 4.1 for upscaling. The available version depends on the driver. FSR 2x frame generation uses 3.1 outside the RX 9000 series. Choosing 3.1 also requests that version on RX 9000."
@@ -10418,7 +10451,7 @@ function Invoke-RowChanged([string]$key) {
     $s[$key] = Get-Val $boxes[$key]
     # Keep manual choices consistent with Get-Launch. Only an explicit edit
     # resolves a conflict, so opening a saved profile leaves it untouched.
-    if ($s.Taa -in 'Native TAA (no upscaler)', 'Off' -and $s.Upscaler -in 'FSR', 'XeSS') {
+    if ($s.Taa -in 'Native TAA (no upscaler)', 'Off' -and $s.Upscaler -in 'FSR', 'XeSS', 'FSR 4.1.2 Lite (Experimental)') {
         if ($key -eq 'Upscaler') { $s.Taa = 'Default'; Set-Val 'Taa' }
         elseif ($key -eq 'Taa' -and $s.FrameGen -eq 'Off') { $s.Upscaler = 'Off'; Set-Val 'Upscaler' }
     }
@@ -11326,7 +11359,7 @@ Add-Choice $sec 'HDR paper white (nits)' 'HdrPaperWhite' @('100', '150', '200', 
 Add-Choice $sec 'Texture filtering' 'Anisotropy' @('Game', '4x', '8x', '16x', '16x (all textures)')
 Add-Choice $sec 'V-Sync' 'VSync' @('Off', 'On')
 $sec = New-UiSection $pGr 'Upscaling'
-Add-Choice $sec 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'XeSS', 'Off')
+Add-Choice $sec 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'FSR 4.1.2 Lite (Experimental)', 'XeSS', 'Off') -Combo
 Add-Choice $sec 'FSR version' 'FsrVersion' @('Auto', '4.1 (FSR 4)', '3.1 (FSR 3)')
 Add-Choice $sec 'Native FSR 4 Exact (RX 6000/7000)' 'NativeFsrExact' @('Auto', 'Off', 'On')
 Add-Choice $sec 'Upscale quality' 'UpscaleQuality' @('Profile', 'Native', 'Ultra Quality', 'Quality', 'Balanced', 'Performance', 'Ultra Performance')
@@ -13524,6 +13557,9 @@ function Show-Tier([switch]$FromEdit) {
     $smallCardBtn.Visibility = if ($small -and ($s.Console -ne 'Series S' -or $s.FrameGen -ne 'Off' -or
         $s.AmdNrFgMode -ne 'Off' -or $s.FrameRate -eq '30 game, 60 shown')) { 'Visible' } else { 'Collapsed' }
     $script:uiProfNote.Visibility = $(if ($low) { 'Visible' } else { 'Collapsed' })
+    foreach ($fsrKey in 'FsrVersion','NativeFsrExact') {
+        if ($boxes[$fsrKey]) { $boxes[$fsrKey].IsEnabled = $s.Upscaler -ne 'FSR 4.1.2 Lite (Experimental)' }
+    }
     if ($boxes['UpscaleQuality']) { $boxes['UpscaleQuality'].IsEnabled = $s.Upscaler -notin 'Off','Game' }
     $selectedEngine = Select-PlayEngine $hw $s
     Update-ShaderOptimizerView $selectedEngine
