@@ -2465,6 +2465,7 @@ fn hud_mode_applies_the_frame_strip_only_on_confirm() {
         manager: None,
         live: false,
         applied: false,
+        applied_lod: None,
         ultrawide_output: None,
     };
     s.menu.page = TAB_HUD;
@@ -3186,6 +3187,7 @@ mod reflection_tests {
             manager: None,
             live: false,
             applied: false,
+            applied_lod: None,
             ultrawide_output: None,
         }
     }
@@ -3445,6 +3447,7 @@ mod reflection_tests {
             manager: None,
             live: true,
             applied: false,
+            applied_lod: None,
             ultrawide_output: None,
         };
         assert_eq!(on_page(&s, TAB_PICTURE).len(), 2);
@@ -3513,6 +3516,7 @@ mod flare_tests {
             manager: None,
             live: false,
             applied: false,
+            applied_lod: None,
             ultrawide_output: None,
         };
         act_on(&mut s, CONFIRM);
@@ -4061,6 +4065,7 @@ mod layout_tests {
             manager: None,
             live: false,
             applied: false,
+            applied_lod: None,
             ultrawide_output: None,
         }
     }

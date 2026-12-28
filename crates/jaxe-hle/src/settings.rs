@@ -181,6 +181,13 @@ struct State {
     live: bool,
     /// The title's first apply was seen.
     applied: bool,
+    /// Last override written to the block. The menu may have an unapplied edit.
+    applied_lod: Option<f32>,
+}
+
+/// Object distance to restore if world initialization resets the applied value.
+pub fn applied_object_distance() -> Option<f32> {
+    state().as_ref()?.applied_lod
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -912,6 +919,7 @@ pub fn load(path: PathBuf) {
         manager: None,
         live: false,
         applied: false,
+        applied_lod: None,
     });
     // The size the file asks for (F10's or the launcher's, which no longer passes JAXE_RESOLUTION) is the display's
     // mode the title is told, as the switch's was; not under the ultrawide output, which sizes the output itself.
@@ -1175,6 +1183,7 @@ pub unsafe fn applying(block: *mut u8) {
         reflection_gi(&mut s.opts, crate::reflections::active());
     }
     s.applied = true;
+    s.applied_lod = None;
     let mut ours = Vec::new();
     for o in &mut s.opts {
         // SAFETY: the caller's block.
@@ -1189,6 +1198,9 @@ pub unsafe fn applying(block: *mut u8) {
                 }
                 // SAFETY: as above, and writable (the caller).
                 unsafe { put(block, o.def.target, v) };
+                if o.def.key == "lod_scale" {
+                    s.applied_lod = Some(v as f32);
+                }
                 if first {
                     ours.push(format!(
                         "{} {} (the title's {})",
