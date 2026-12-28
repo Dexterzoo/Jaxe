@@ -58,8 +58,37 @@ fn distance(age: usize) -> &'static std::sync::atomic::AtomicU64 {
     }
 }
 
-pub(super) fn lookup(next: &Recipe, restored: bool, held: bool, other: bool) {
-    let missing = !restored && !held && !other;
+// Multiple rows can have the same source ID. A later successful match
+// takes precedence over every earlier rejection in the shortlist.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Restored,
+    Held,
+    Different,
+    Missing,
+}
+
+fn outcome(restored: bool, matched_recipe: bool, matched_sources: bool) -> Outcome {
+    if restored {
+        Outcome::Restored
+    } else if matched_recipe {
+        Outcome::Held
+    } else if matched_sources {
+        Outcome::Different
+    } else {
+        Outcome::Missing
+    }
+}
+
+pub(super) fn lookup(next: &Recipe, restored: bool, matched_recipe: bool, matched_sources: bool) {
+    let result = outcome(restored, matched_recipe, matched_sources);
+    match result {
+        Outcome::Restored => {}
+        Outcome::Held => gates::note(&gates::BLAS_HELD),
+        Outcome::Different => gates::note(&gates::BLAS_DIFFERENT_RECIPE),
+        Outcome::Missing => gates::note(&gates::BLAS_NOT_RETAINED),
+    }
+    let missing = result == Outcome::Missing;
     if !missing && !(cfg!(feature = "bench")
         && tracing::enabled!(target: "jaxe_blas_replay", tracing::Level::DEBUG))
     {
@@ -83,8 +112,16 @@ pub(super) fn lookup(next: &Recipe, restored: bool, held: bool, other: bool) {
     if let Some((tag, _)) = seen {
         let seq = h.admissions;
         drop(h);
-        tracing::debug!(target: "jaxe_blas_replay", seq, tag, restored, held, other, "lookup");
+        tracing::debug!(target: "jaxe_blas_replay", seq, tag, ?result, "lookup");
     }
+}
+
+#[test]
+fn trace_reports_only_the_final_lookup_outcome() {
+    assert_eq!(outcome(true, true, true), Outcome::Restored);
+    assert_eq!(outcome(false, true, true), Outcome::Held);
+    assert_eq!(outcome(false, false, true), Outcome::Different);
+    assert_eq!(outcome(false, false, false), Outcome::Missing);
 }
 
 #[test]

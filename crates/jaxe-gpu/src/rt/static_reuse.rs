@@ -329,13 +329,6 @@ fn recover(m: &mut BTreeMap<u64, Structure>, dest: u64, next: &Recipe) -> bool {
         history::lookup(next, record.is_some(), matched_recipe, matched_sources);
     }
     let Some(record) = record else {
-        gates::note(if matched_recipe {
-            &gates::BLAS_HELD
-        } else if matched_sources {
-            &gates::BLAS_DIFFERENT_RECIPE
-        } else {
-            &gates::BLAS_NOT_RETAINED
-        });
         return false;
     };
     // put also invalidates the address table built by live().
