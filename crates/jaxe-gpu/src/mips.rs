@@ -2168,10 +2168,11 @@ fn detile(
                     piece_hash(data, &f, rows, row_bytes)
                 }));
             }
-            add(
-                count,
-                u64::from(f.Footprint.RowPitch) * u64::from(rows) * u64::from(f.Footprint.Depth),
-            );
+            let bytes = u64::from(f.Footprint.RowPitch) * u64::from(rows) * u64::from(f.Footprint.Depth);
+            add(count, bytes);
+            if crate::gpu_cost::gates::enabled() {
+                crate::gpu_cost::gates::MIP_STAGED_BYTES.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+            }
             let mut f = f;
             f.Offset += at;
             copies.push((sub, f));

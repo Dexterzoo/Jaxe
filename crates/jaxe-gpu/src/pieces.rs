@@ -252,9 +252,66 @@ pub(crate) fn static_input(
     len: u64,
     packed_index: impl FnOnce() -> bool,
 ) -> Result<(u64, bool), crate::rt::SourceMiss> {
+    let g = STATE.try_lock().map_err(|_| crate::rt::SourceMiss::PieceBusy)?;
+    checked_input(g.as_ref(), at, len, packed_index)
+}
+
+type InputProof = Result<(u64, bool), crate::rt::SourceMiss>;
+
+/// Cheap rejection at retirement, never authorization for reuse. The pager
+/// releases pieces first, and a replacement at the same address gets a new
+/// ID. Check all inputs under one try-lock, outside the RT map/cache locks.
+pub(crate) fn retained_sources_live(inputs: &[(u64, u64, u64)]) -> Option<bool> {
+    let g = STATE.try_lock().ok()?;
+    Some(!inputs.is_empty() && inputs.iter().all(|&(id, at, _)| {
+        g.as_ref().and_then(|s| s.at(at)).is_some_and(|(_, p)| {
+            p.id == id && matches!(p.kind, Kind::Placed) && p.initial_upload
+                && !p.written && !p.refilled
+        })
+    }))
+}
+
+/// A vertex and index pair from the same piece registry. Hold one try-lock
+/// only for the two lookups. The caller handles the first error in order.
+pub(crate) fn static_pair(
+    [(a, na), (b, nb)]: [(u64, u64); 2],
+    packed: impl Fn(usize) -> bool,
+) -> [InputProof; 2] {
+    use crate::gpu_cost::gates;
+    let check = |s: Option<&State>, precomputed: Option<[bool; 2]>| {
+        let proof = |slot: usize| precomputed.map_or_else(|| packed(slot), |p| p[slot]);
+        let first = checked_input(s, a, na, || proof(0));
+        if first.is_err() {
+            return [first; 2];
+        }
+        [first, checked_input(s, b, nb, || proof(1))]
+    };
+    if let Ok(g) = STATE.try_lock() {
+        return check(g.as_ref(), None);
+    }
+    // On contention, move decoder-slot classification outside the lock and
+    // make just one more nonblocking attempt. Never reuse an earlier ID.
+    gates::note(&gates::PAIR_BUSY);
+    let slots = [packed(0), packed(1)];
+    let Ok(g) = STATE.try_lock() else {
+        return [Err(crate::rt::SourceMiss::PieceBusy); 2];
+    };
+    let result = check(g.as_ref(), Some(slots));
+    drop(g);
+    if matches!(result, [Ok(_), Ok(_)]) {
+        gates::note(&gates::PAIR_RECOVERED);
+    }
+    result
+}
+
+fn checked_input(
+    state: Option<&State>,
+    at: u64,
+    len: u64,
+    packed_index: impl FnOnce() -> bool,
+) -> InputProof {
     use crate::rt::SourceMiss::*;
-    let g = STATE.try_lock().map_err(|_| PieceBusy)?;
-    let (&base, p) = g.as_ref().and_then(|state| state.at(at)).ok_or(PieceMissing)?;
+    let (&base, p) = state.and_then(|s| s.at(at)).ok_or(PieceMissing)?;
     match p.kind {
         Kind::Placed => {}
         Kind::VertexCopy => return Err(PieceVertex),
@@ -277,6 +334,47 @@ pub(crate) fn static_input(
     } else {
         Err(PieceRange)
     }
+}
+
+#[test]
+#[ignore = "isolated piece registry"]
+fn paired_static_inputs_reject_busy_and_changed_sources_without_waiting() {
+    use crate::rt::SourceMiss::{PieceBusy, PieceRange, PieceWritten};
+    let pair = [(0x20000, 36), (0x20100, 36)];
+    test_static_piece(pair[0].0, 7, None);
+    test_static_piece(pair[1].0, 8, None);
+    let inputs = [(7, pair[0].0, 36), (8, pair[1].0, 36)];
+    assert_eq!(retained_sources_live(&inputs), Some(true));
+    assert_eq!(retained_sources_live(&[(6, pair[0].0, 36)]), Some(false));
+    assert_eq!(retained_sources_live(&[]), Some(false));
+    let held = state();
+    assert_eq!(retained_sources_live(&inputs), None);
+    assert_eq!(static_pair(pair, |_| false), [Err(PieceBusy); 2]);
+    drop(held);
+    let transient = std::cell::RefCell::new(Some(state()));
+    assert_eq!(static_pair(pair, |_| {
+        drop(transient.borrow_mut().take());
+        false
+    }), [Ok((7, false)), Ok((8, false))]);
+    assert_eq!(static_pair(pair, |_| false), [Ok((7, false)), Ok((8, false))]);
+    assert_eq!(static_pair([pair[0], (pair[1].0, 37)], |_| false)[1], Err(PieceRange));
+    gpu_written(pair[1].0, 36);
+    assert_eq!(retained_sources_live(&inputs), Some(false));
+    assert_eq!(static_pair(pair, |_| false), [Ok((7, false)), Err(PieceWritten)]);
+}
+
+#[cfg(test)]
+pub(crate) fn release_test_source(at: u64, system: usize) {
+    // Let the real pager release path find this isolated registry fixture.
+    {
+        let mut guard = state();
+        let s = guard.as_mut().unwrap();
+        s.pieces.get_mut(&at).unwrap().system = system;
+        s.by_system.entry(system / REACH).or_default().push(at);
+    }
+    let end = RANGE[1].swap(at + UNIT, Relaxed);
+    released(system, 1);
+    RANGE[1].store(end, Relaxed);
 }
 
 #[cfg(test)]

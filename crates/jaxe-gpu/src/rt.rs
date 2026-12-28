@@ -101,7 +101,7 @@ pub(crate) mod current;
 mod static_reuse;
 mod prebuild_cache;
 mod shrink;
-pub(crate) use static_reuse::{SourceMiss, enabled as retaining_statics};
+pub(crate) use static_reuse::{SourceMiss, enabled as retaining_statics, recovery_counts, trim_retired};
 
 #[cfg(feature = "bench")]
 pub(crate) fn append_build_profile(counts: &mut String) {
@@ -1731,7 +1731,7 @@ pub(crate) fn released(at: usize, len: usize) {
         }
         #[cfg(feature = "diagnostics")]
         with(&ENDED, |e| e.insert(name, ()));
-        ended(name, Some(s));
+        ended(name, static_reuse::retire(s));
     }
 }
 

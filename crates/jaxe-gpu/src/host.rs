@@ -284,6 +284,9 @@ pub(crate) struct Host {
     tiles_fence: ID3D12Fence,
     tiles_sent: std::sync::atomic::AtomicU64,
     tiles_waited: std::sync::atomic::AtomicU64,
+    /// Last successful wait on each host fence by this copy queue. Access
+    /// serialized by the submission lock, independent of tile/copy fences.
+    writer_waits: WriterWaits,
     /// Waited on under the submission lock, for `fences[GRAPHICS]`.
     event: HANDLE,
     /// The size of a render target descriptor, for the slots of the
@@ -3411,6 +3414,7 @@ fn create() -> windows::core::Result<Host> {
             tiles_fence,
             tiles_sent: std::sync::atomic::AtomicU64::new(0),
             tiles_waited: std::sync::atomic::AtomicU64::new(0),
+            writer_waits: WriterWaits::default(),
             event,
             rtv_size,
             messages,
@@ -6757,6 +6761,91 @@ fn card_behind() -> bool {
     FINISHED.load(Ordering::Acquire) < LAST_PRESENT.load(Ordering::Relaxed)
 }
 
+
+#[derive(Default)]
+struct WriterWaits([std::sync::atomic::AtomicU64; 2]);
+
+impl WriterWaits {
+    fn issue<E>(
+        &self,
+        queue: usize,
+        value: u64,
+        dedup: bool,
+        wait: impl FnOnce() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        use crate::gpu_cost::gates;
+        let last = &self.0[queue];
+        if dedup || gates::enabled() {
+            if value <= last.load(Ordering::Relaxed) {
+                gates::note(&gates::WRITER_REPEATS);
+                if dedup {
+                    gates::note(&gates::WRITER_SKIPPED);
+                    return Ok(false);
+                }
+            }
+            wait()?;
+            last.fetch_max(value, Ordering::Relaxed);
+            gates::note(&gates::WRITER_WAITS);
+        } else {
+            wait()?;
+        }
+        Ok(true)
+    }
+}
+
+#[test]
+fn copy_waits_cover_only_successful_values_of_the_same_fence() {
+    let waits = WriterWaits::default();
+    let mut issued = Vec::new();
+    for (queue, value) in [(0, 7), (0, 7), (0, 4), (1, 4), (1, 7), (0, 8)] {
+        waits.issue(queue, value, true, || {
+            issued.push((queue, value));
+            Ok::<_, ()>(())
+        }).unwrap();
+    }
+    assert_eq!(issued, [(0, 7), (1, 4), (1, 7), (0, 8)]);
+    assert_eq!(waits.issue(1, 8, true, || Err(())), Err(()));
+    assert_eq!(waits.issue(1, 8, true, || Ok::<_, ()>(())), Ok(true));
+    assert_eq!(waits.issue(1, 8, false, || Ok::<_, ()>(())), Ok(true));
+}
+
+#[test]
+#[ignore = "isolated D3D12 host with a dedicated copy queue"]
+fn repeated_writer_waits_on_device_keep_both_host_fences_ordered() {
+    use crate::queues::{COMPUTE, GRAPHICS};
+    use crate::gpu_cost::gates;
+    let h = host().unwrap();
+    assert!(!h.direct_uploads);
+    let mut submitted = h.submitted.lock().unwrap();
+    let before = COPY_WAITS[2].load(Ordering::Relaxed);
+    for queue in [GRAPHICS, COMPUTE] {
+        let value = h.signal(&mut submitted, queue).unwrap();
+        h.wait_for_copy_writer(queue, value);
+        h.wait_for_copy_writer(queue, value);
+    }
+    let newer = h.signal(&mut submitted, GRAPHICS).unwrap();
+    h.wait_for_copy_writer(GRAPHICS, newer);
+    let dedup = jaxe_core::config::frame_feature("JAXE_COPY_WRITER_DEDUP");
+    let issued = if dedup { 3 } else { 5 };
+    assert_eq!(COPY_WAITS[2].load(Ordering::Relaxed) - before, issued);
+    if gates::enabled() {
+        assert_eq!(gates::WRITER_WAITS.load(Ordering::Relaxed), issued);
+        assert_eq!(gates::WRITER_REPEATS.load(Ordering::Relaxed), 2);
+        assert_eq!(gates::WRITER_SKIPPED.load(Ordering::Relaxed), 5 - issued);
+    }
+    // SAFETY: the marker follows all copy waits. Use the host event exclusively
+    // under the submission lock and verify both signalled values on completion.
+    unsafe {
+        let done: ID3D12Fence = h.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+        h.copy_queue.Signal(&done, 1).unwrap();
+        done.SetEventOnCompletion(1, h.event).unwrap();
+        assert_eq!(WaitForSingleObject(h.event, 10000), windows::Win32::Foundation::WAIT_OBJECT_0);
+        for queue in [GRAPHICS, COMPUTE] {
+            assert_eq!(h.fences[queue].GetCompletedValue(), submitted[queue]);
+        }
+        h.device.GetDeviceRemovedReason().unwrap();
+    }
+}
 
 /// The fence value of the newest of `flights` (oldest first) above `waited`
 /// that `names` what the layer is about to send; one whose uses are not
@@ -10853,6 +10942,10 @@ impl Host {
                         for (op_idx, a, b) in batch_ops.drain(..) {
                             match &ops[op_idx] {
                                 Op::Upload { buffer, copies, .. } => {
+                                    if crate::gpu_cost::gates::enabled() {
+                                        crate::gpu_cost::gates::MIP_REGIONS
+                                            .fetch_add(copies.len() as u64, Ordering::Relaxed);
+                                    }
                                     for &(subresource, footprint) in copies {
                                         let to = D3D12_TEXTURE_COPY_LOCATION {
                                             pResource: unsafe {
@@ -12953,10 +13046,14 @@ impl Host {
     /// queue after it returns is behind the wait.
     fn order(&self, queue: usize, value: u64, why: usize) -> bool {
         let mut waited = self.waited.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::gpu_cost::gates;
+        if value <= waited[queue] {
+            gates::note(if value == 0 { &gates::WAIT_ZERO } else { &gates::WAIT_COVERED });
+            return false;
+        }
         // SAFETY: a plain query.
-        if value <= waited[queue]
-            || unsafe { self.fences[crate::queues::other(queue)].GetCompletedValue() } >= value
-        {
+        if unsafe { self.fences[crate::queues::other(queue)].GetCompletedValue() } >= value {
+            gates::note(&gates::WAIT_COMPLETE);
             return false;
         }
         // SAFETY: our queue and the other queue's fence, at a value whose
@@ -12969,6 +13066,7 @@ impl Host {
             ));
         }
         waited[queue] = value;
+        gates::note(&gates::WAIT_ISSUED);
         crate::queues::waited(queue, why);
         crate::cardzones::behind(
             queue,
@@ -13284,14 +13382,25 @@ impl Host {
         for queue in [crate::queues::GRAPHICS, crate::queues::COMPUTE] {
             let last = self.flights(queue, 0, |flights, _| newest_naming(flights, 0, &writes));
             let Some(Some(value)) = last else { continue };
-            COPY_WAITS[2].fetch_add(1, Ordering::Relaxed);
-            // SAFETY: our queue and a host queue's fence, at a value signalled
-            // on it behind a flight.
-            if let Err(e) = unsafe { self.copy_queue.Wait(&self.fences[queue], value) } {
-                fail(format_args!(
-                    "the copy queue could not be told to wait for a writer ({e})"
-                ));
+            self.wait_for_copy_writer(queue, value);
+        }
+    }
+
+    /// Called under the submission lock with a signalled host fence value.
+    fn wait_for_copy_writer(&self, queue: usize, value: u64) {
+        static DEDUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let dedup = *DEDUP.get_or_init(|| jaxe_core::config::frame_feature("JAXE_COPY_WRITER_DEDUP"));
+        match self.writer_waits.issue(queue, value, dedup, || {
+            // SAFETY: the flight signalled this value on the corresponding host fence.
+            unsafe { self.copy_queue.Wait(&self.fences[queue], value) }
+        }) {
+            Ok(true) => {
+                COPY_WAITS[2].fetch_add(1, Ordering::Relaxed);
             }
+            Ok(false) => {}
+            Err(e) => fail(format_args!(
+                "the copy queue could not be told to wait for a writer ({e})"
+            )),
         }
     }
 
@@ -13413,6 +13522,16 @@ impl Host {
         }) else {
             return;
         };
+        use crate::gpu_cost::gates;
+        if gates::enabled() {
+            match (shared, untold) {
+                (0, None) => {}
+                (0, Some(_)) => gates::note(&gates::UNTOLD_ONLY),
+                (_, None) => gates::note(&gates::SHARED_ONLY),
+                (_, Some((latest, _))) if latest > shared => gates::note(&gates::BOTH_STRONGER),
+                _ => gates::note(&gates::BOTH_COVERED),
+            }
+        }
         // The same monotonically increasing compute fence covers both
         // dependencies. No graphics work is issued between these waits.
         if crate::gpu_cost::schedule() && crate::queues::hw_compute()
@@ -15334,7 +15453,15 @@ impl HostList {
         textures: &[crate::barriers::Texture],
     ) {
         let mode = folding();
-        if self.gpu_work.load(Ordering::Relaxed) >= GPU_COMMANDS {
+        let commands = self.gpu_work.load(Ordering::Relaxed) >= GPU_COMMANDS;
+        if crate::gpu_cost::gates::enabled() {
+            if mode == Folding::Off {
+                crate::gpu_cost::gates::note(&crate::gpu_cost::gates::BARRIER_DISABLED);
+            } else {
+                crate::barriers::Batch::trace_group(globals, textures, commands);
+            }
+        }
+        if commands {
             return;
         }
         if mode == Folding::Off
@@ -20744,6 +20871,7 @@ fn completed_present(result: windows::core::HRESULT, base: bool, elapsed: std::t
         if result.0 == 0 {
             crate::dlssfg::drive_present();
             crate::session::presented();
+            crate::rt::trim_retired();
         }
     }
     if result.0 == 0 {
@@ -22779,6 +22907,13 @@ fn queue_prelude<T>(work: &mut Vec<PreludeWork<T>>, repeat_sync: bool, fills: Ve
 }
 
 fn queue_barriers<T>(work: &mut Vec<PreludeWork<T>>, batches: Vec<crate::barriers::Batch>) {
+    if crate::gpu_cost::gates::enabled() {
+        for batch in &batches {
+            if batch.resources().nth(1).is_some() && batch.first_edge().is_some() {
+                crate::gpu_cost::gates::note(&crate::gpu_cost::gates::GROUP_FOLDED);
+            }
+        }
+    }
     let mut previous_full = ends_in_full_wait(work);
     let keep = |batch: &crate::barriers::Batch| {
         let full = batch.full();
@@ -22865,6 +23000,49 @@ mod fold_barrier_tests {
         assert_eq!(crate::gpu_cost::DRAWS.load(Ordering::Relaxed), 3);
         assert!(list.can_skip_empty(Repeat::default(), false));
         assert!(!list.can_skip_empty(Repeat::default(), true));
+    }
+
+    #[test]
+    #[ignore = "isolated D3D12 host with default compatible folding"]
+    fn grouped_transitions_reach_the_prelude_only_with_matching_neighbors() {
+        use crate::barriers::{test_edge, LAYOUT_COMMON, LAYOUT_RENDER_TARGET};
+        use crate::gpu_cost::{gates, TRANSITIONS};
+        let host = host().unwrap();
+        let a = host.new_list().unwrap();
+        let b = host.new_list().unwrap();
+        let end = [1, 2].map(|id| test_edge(id).first_edge().unwrap());
+        let start = end.map(|mut edge| {
+            edge.layout = [LAYOUT_RENDER_TARGET, LAYOUT_COMMON];
+            edge.access = [crate::barriers::ACCESS_COMMON; 2];
+            edge
+        });
+        // Synthetic IDs exercise recording and folding only. Never submit them.
+        a.note_barriers(&[], &start);
+        b.note_barriers(&[], &end);
+        assert!(has_foldable_boundary(&[&a, &b]));
+        let mut work: Vec<PreludeWork<()>> = Vec::new();
+        queue_barriers(&mut work, a.fold_barriers(true, false).unwrap());
+        queue_barriers(&mut work, b.fold_barriers(true, false).unwrap());
+        assert!(matches!(&work[..], [PreludeWork::TitleBarriers(v)] if v.len() == 1));
+        assert_eq!(TRANSITIONS.load(Ordering::Relaxed), 2);
+        // A different order cannot collapse. The original two batches survive.
+        work.clear();
+        queue_barriers(&mut work, a.fold_barriers(true, true).unwrap());
+        let reversed = [end[1], end[0]];
+        queue_barriers(&mut work, vec![crate::barriers::Batch::new(&[], &reversed)]);
+        assert!(matches!(&work[..], [PreludeWork::TitleBarriers(v)] if v.len() == 2));
+        assert_eq!(TRANSITIONS.load(Ordering::Relaxed), 2);
+        if gates::enabled() {
+            assert_eq!(gates::BARRIER_GROUP.load(Ordering::Relaxed), 2);
+            assert_eq!(gates::GROUP_FOLDED.load(Ordering::Relaxed), 4);
+            assert_eq!(gates::GROUP_PAIR_MISMATCH.load(Ordering::Relaxed), 1);
+            let mut scoped = end;
+            scoped[0].sync[0] = 0;
+            crate::barriers::Batch::trace_group(&[], &scoped, false);
+            assert_eq!(gates::BARRIER_NARROW.load(Ordering::Relaxed), 1);
+            assert_eq!(gates::BARRIER_FLAGS.load(Ordering::Relaxed), 0);
+            assert_eq!(gates::BARRIER_GROUP.load(Ordering::Relaxed), 2);
+        }
     }
 
     #[test]

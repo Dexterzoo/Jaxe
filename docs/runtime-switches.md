@@ -56,6 +56,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_BATCH_SIGNALS` | [host.rs](../crates/jaxe-gpu/src/host.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_BATCH_STATIC_BLAS` | [gpu_cost.rs](../crates/jaxe-gpu/src/gpu_cost.rs) |
 | `JAXE_BC7_PACKED` | [avx2.rs](../crates/jaxe-formats/src/bcpack/avx2.rs) |
+| `JAXE_BC7_PROTECT` | [texevents.rs](../crates/jaxe-gpu/src/texevents.rs) |
 | `JAXE_BC7_ROWS` | [texevents.rs](../crates/jaxe-gpu/src/texevents.rs) |
 | `JAXE_BCPACK_AVX2` | [bcpack.rs](../crates/jaxe-formats/src/bcpack.rs), [avx2.rs](../crates/jaxe-formats/src/bcpack/avx2.rs) |
 | `JAXE_BCPACK_AVX512` | [avx2.rs](../crates/jaxe-formats/src/bcpack/avx2.rs) |
@@ -128,6 +129,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_COPY_ON_GRAPHICS` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_COPY_SLAB_REUSE` | [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs) |
 | `JAXE_COPY_TIGHT` | [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs) |
+| `JAXE_COPY_WRITER_DEDUP` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_CORES` | [placement.rs](../crates/jaxe-hle/src/modules/placement.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_CORPUS_COVERAGE` | [translate.rs](../apps/jaxe/src/translate.rs) |
 | `JAXE_COVERAGE` | [translate.rs](../apps/jaxe/src/translate.rs) |
@@ -277,6 +279,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_GPU_TIMING` | [host.rs](../crates/jaxe-gpu/src/host.rs), [submitahead.rs](../crates/jaxe-gpu/src/submitahead.rs) |
 | `JAXE_GPU_UPLOAD` | [radeon.rs](../crates/jaxe-gpu/src/cardmem/radeon.rs), [host.rs](../crates/jaxe-gpu/src/host.rs), [legacy_gpu.rs](../crates/jaxe-gpu/src/legacy_gpu.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_GPU_WORK_REDUCTION` | [subrender.rs](../apps/jaxe/src/subrender.rs), [gpu_cost.rs](../crates/jaxe-gpu/src/gpu_cost.rs) |
+| `JAXE_GPU_WORK_TRACE` | [gpu_cost.rs](../crates/jaxe-gpu/src/gpu_cost.rs) |
 | `JAXE_GROUP_BARRIER_LISTS` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_GROUP_TRANSITIONS` | [gpu_cost.rs](../crates/jaxe-gpu/src/gpu_cost.rs) |
 | `JAXE_GUARD_MESH_INDIRECT` | [draw.rs](../crates/jaxe-gpu/src/draw.rs), [indirect.rs](../crates/jaxe-gpu/src/indirect.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -585,6 +588,8 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_STALL_S` | [stall.rs](../crates/jaxe-gpu/src/stall.rs) |
 | `JAXE_STARBURST` | [optics.rs](../crates/jaxe-shader/src/emit/optics.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_STARTUP_PROFILE` | [xgamesave.rs](../crates/jaxe-hle/src/modules/xgamesave.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_STATIC_BLAS_PAIR` | [static_reuse.rs](../crates/jaxe-gpu/src/rt/static_reuse.rs) |
+| `JAXE_STATIC_BLAS_RECOVER` | [static_reuse.rs](../crates/jaxe-gpu/src/rt/static_reuse.rs) |
 | `JAXE_STATIC_BLAS_REUSE` | [static_reuse.rs](../crates/jaxe-gpu/src/rt/static_reuse.rs) |
 | `JAXE_STEAM_ACTION_MANIFEST` | [steam_input.rs](../crates/jaxe-hle/src/modules/gameinput/steam_input.rs) |
 | `JAXE_STEAM_APP_ID` | [steam_input.rs](../crates/jaxe-hle/src/modules/gameinput/steam_input.rs) |

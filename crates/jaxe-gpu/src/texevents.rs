@@ -1450,21 +1450,32 @@ impl std::hash::Hash for ReadyKey {
     }
 }
 
+struct CachedRow {
+    data: Arc<Vec<u8>>,
+    recent: bool,
+    protected: bool,
+}
+
 #[derive(Default)]
 struct ReadyRows {
-    entries: std::collections::HashMap<Arc<ReadyKey>, (Arc<Vec<u8>>, bool)>,
+    entries: std::collections::HashMap<Arc<ReadyKey>, CachedRow>,
     clock: std::collections::VecDeque<Arc<ReadyKey>>,
+    protected: std::collections::VecDeque<Arc<ReadyKey>>,
+    protected_bytes: usize,
     bytes: usize,
 }
 
 impl ReadyRows {
     fn lookup(&mut self, key: &ReadyKey, total: usize) -> Option<Arc<Vec<u8>>> {
-        let (data, recent) = self.entries.get_mut(key)?;
-        if data.len() != total {
+        let row = self.entries.get_mut(key)?;
+        if row.data.len() != total {
             return None;
         }
-        *recent = true;
-        Some(Arc::clone(data))
+        if row.protected {
+            crate::gpu_cost::gates::note(&crate::gpu_cost::gates::ROW_PROTECTED_HITS);
+        }
+        row.recent = true;
+        Some(Arc::clone(&row.data))
     }
 
     fn insert(&mut self, key: ReadyKey, bytes: Arc<Vec<u8>>) {
@@ -1472,24 +1483,55 @@ impl ReadyRows {
     }
 
     fn admit(&mut self, key: ReadyKey, bytes: Arc<Vec<u8>>, budget: usize, limit: usize) {
-        if bytes.len() > budget || limit == 0 || self.entries.contains_key(&key) {
+        use crate::gpu_cost::gates;
+        if bytes.len() > budget || limit == 0 {
             return;
         }
-        // Give a reused row one extra rotation ahead of a stream of one-off
-        // misses. A lookup never grows the queue and eviction is bounded.
+        if self.entries.contains_key(&key) {
+            gates::note(&gates::ROW_RACED);
+            return;
+        }
+        // Protect reused rows during long streams of single-use mips.
+        // With protection off, the clock gives a hit one extra turn.
+        // Never reserve more than half the bytes or slots for them.
+        static PROTECT: OnceLock<bool> = OnceLock::new();
+        let protect = *PROTECT.get_or_init(|| jaxe_core::config::frame_feature("JAXE_BC7_PROTECT"));
         while self.bytes + bytes.len() > budget || self.entries.len() >= limit {
-            let victim = self.clock.pop_front().unwrap();
-            let (_, recent) = self.entries.get_mut(&victim).unwrap();
-            if std::mem::take(recent) {
-                self.clock.push_back(victim);
+            let Some(victim) = self.clock.pop_front() else {
+                // A large incoming row may require space from both queues.
+                let key = self.protected.pop_front().unwrap();
+                let n = self.entries.remove(&key).unwrap().data.len();
+                self.protected_bytes -= n;
+                self.bytes -= n;
+                gates::note(&gates::ROW_EVICTED);
+                continue;
+            };
+            let row = self.entries.get_mut(&victim).unwrap();
+            let n = row.data.len();
+            if !std::mem::take(&mut row.recent) {
+                self.entries.remove(&victim);
+                self.bytes -= n;
+                gates::note(&gates::ROW_EVICTED);
+            } else if protect && limit >= 2 && n <= budget / 2 {
+                row.protected = true;
+                while self.protected.len() >= limit / 2 || self.protected_bytes + n > budget / 2 {
+                    let old = self.protected.pop_front().unwrap();
+                    let demoted = self.entries.get_mut(&old).unwrap();
+                    demoted.protected = false;
+                    self.protected_bytes -= demoted.data.len();
+                    self.clock.push_back(old);
+                }
+                gates::note(&gates::ROW_PROMOTED);
+                self.protected.push_back(victim);
+                self.protected_bytes += n;
             } else {
-                self.bytes -= self.entries.remove(&victim).unwrap().0.len();
+                self.clock.push_back(victim);
             }
         }
         self.bytes += bytes.len();
         let key = Arc::new(key);
         self.clock.push_back(key.clone());
-        self.entries.insert(key, (bytes, false));
+        self.entries.insert(key, CachedRow { data: bytes, recent: false, protected: false });
     }
 }
 
@@ -5045,6 +5087,17 @@ fn independent_mips(ops: &[crate::mips::Op], uploads: &[Pending]) -> bool {
 
 pub(crate) fn ready_prefix(ops: &[crate::mips::Op]) -> Option<Drained> {
     let (pending, bytes) = with_queue(|q| {
+        use crate::gpu_cost::gates;
+        if gates::enabled() {
+            let category = if !q.uploads.is_empty() {
+                &gates::AHEAD_EVENTS
+            } else if ops.iter().any(|op| matches!(op, crate::mips::Op::Upload { .. })) {
+                &gates::AHEAD_MIPS_ALONE
+            } else {
+                &gates::AHEAD_EMPTY
+            };
+            gates::note(category);
+        }
         // An independent mip upload is already ready to record even when the
         // only texture event is still being detiled. Keep these separate from
         // the byte count for early event textures.
@@ -5122,6 +5175,14 @@ fn mixed_prefix_rejects_mip_aliases_on_either_end_of_a_copy() {
         buffer: buffer.clone(),
         copies: vec![(0, Default::default())],
     };
+    use crate::gpu_cost::gates;
+    assert!(ready_prefix(&[]).is_none());
+    assert!(ready_prefix(&[upload(&b)]).is_none());
+    if gates::enabled() {
+        assert_eq!(gates::AHEAD_EMPTY.load(Relaxed), 1);
+        assert_eq!(gates::AHEAD_MIPS_ALONE.load(Relaxed), 1);
+        assert_eq!(gates::AHEAD_EVENTS.load(Relaxed), 0);
+    }
     a.queued.store(1, Relaxed);
     with_queue(|q| q.uploads.extend(uploads));
     assert!(ready_prefix(&[upload(&a)]).is_none());
@@ -5145,6 +5206,9 @@ fn mixed_prefix_rejects_mip_aliases_on_either_end_of_a_copy() {
     assert_eq!(c.queued.load(Relaxed), 0);
     assert_eq!(a.queued.load(Relaxed), 1);
     assert_eq!(crate::work::AHEAD_BYTES.load(Relaxed), 256);
+    if gates::enabled() {
+        assert_eq!(gates::AHEAD_EVENTS.load(Relaxed), 4);
+    }
     assert_eq!(pending_bytes(), Some(0));
     with_queue(|q| {
         assert_eq!(q.uploads.len(), 1);
@@ -6655,6 +6719,28 @@ mod tests {
         let make = |base| ReadyKey::new(
             blake3::hash(&[8; 8]), &shape.layout, key, base, 0, 1, vec![], &f.parts,
         );
+        // One repeatedly requested row followed by a cold traversal.
+        let mut scan = ReadyRows::default();
+        scan.admit(make(0), Arc::new(vec![42; 4]), 16, 4);
+        assert!(scan.lookup(&make(0), 4).is_some());
+        for base in 1..16 {
+            scan.admit(make(base), Arc::new(vec![0; 4]), 16, 4);
+        }
+        let protect = jaxe_core::config::frame_feature("JAXE_BC7_PROTECT");
+        assert_eq!(scan.lookup(&make(0), 4).is_some(), protect);
+        assert_eq!(scan.entries.len(), 4);
+        assert_eq!(scan.bytes, 16);
+        // Hot rows must yield to newer hits and to a single full-size row.
+        for base in 16..40 {
+            scan.admit(make(base), Arc::new(vec![0; 4]), 16, 4);
+            assert!(scan.lookup(&make(base), 4).is_some());
+            assert!(scan.protected_bytes <= 8 && scan.protected.len() <= 2);
+            assert_eq!(scan.entries.len(), scan.clock.len() + scan.protected.len());
+        }
+        assert!(scan.lookup(&make(0), 4).is_none());
+        scan.admit(make(40), Arc::new(vec![0; 16]), 16, 4);
+        assert_eq!((scan.bytes, scan.entries.len(), scan.protected_bytes), (16, 1, 0));
+
         let mut rows = ReadyRows::default();
         for base in [0, 1] {
             rows.admit(make(base), Arc::new(vec![base as u8; 4]), 8, 2);
