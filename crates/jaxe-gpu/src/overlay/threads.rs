@@ -622,7 +622,10 @@ fn full_panel_avoids_guessing_at_the_cap_or_under_mixed_load() {
                 .env("JAXE_LOADING_FPS", "60")
                 .env_remove("JAXE_BACKGROUND_FPS")
                 .env("JAXE_CONSOLE_SHOWN", "SERIES X")
-                .env("JAXE_GPU_PROFILE_SHOWN", "RX 9000")
+                .env(
+                    "JAXE_GPU_PROFILE_SHOWN",
+                    if vsync == "1" { "GTX 16xx" } else { "RX 9000" },
+                )
                 .output()
                 .unwrap();
             let log = String::from_utf8_lossy(&run.stdout);
@@ -666,7 +669,11 @@ fn full_panel_avoids_guessing_at_the_cap_or_under_mixed_load() {
     frame::set_phase(false, false);
     let cpu = panel(0, 70.0, Some(95.0));
     let gpu = panel(0, 99.0, Some(40.0));
-    assert!(gpu.windows(5).any(|s| s == ["PROFILE", "SERIES X", "GPU PROFILE", "RX 9000", "RT"]));
+    let series = if vsync == "1" { "GTX 16xx" } else { "RX 9000" };
+    assert!(
+        gpu.windows(5)
+            .any(|s| s == ["PROFILE", "SERIES X", "GPU PROFILE", series, "RT"])
+    );
     assert!(gpu.iter().any(|s| s == "~16.5 ms"));
     if vsync == "1" {
         no_hint(cpu);

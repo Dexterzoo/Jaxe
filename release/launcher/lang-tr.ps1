@@ -65,6 +65,13 @@ play.tune|Bu fps i\u00e7in ayarla (oyunu \u00e7al\u0131\u015ft\u0131r\u0131r)
 play.tuneStopped|Oyun s\u0131ras\u0131nda yeterli FPS \u00f6l\u00e7\u00fcm\u00fc al\u0131namad\u0131\u011f\u0131 i\u00e7in otomatik ayarlama durduruldu. Ba\u015flat\u0131c\u0131 ayarlar\u0131 de\u011fi\u015fmedi. Tekrar denemeden \u00f6nce oyunu normal \u015fekilde ba\u015flat\u0131p bir kay\u0131t y\u00fckleyin.
 play.tuneNote|Ayarlama bir k\u0131yaslama \u00e7al\u0131\u015ft\u0131r\u0131r: oyun kendili\u011finden birka\u00e7 kez yeniden ba\u015flar (en fazla 25 dk).
 play.prof.RX 5000|RX 5000\nRDNA 1 i\u00e7in Series S, mesh em\u00fclasyonu ve FSR.
+ui.gpuSeries|{0} serisi
+ui.gpuDetected|Alg\u0131land\u0131
+ui.gpuIdentified|{0} alg\u0131land\u0131. {1} profili kullan\u0131l\u0131yor.
+ui.genericActive|Genel GPU profili etkin. Sistem ayarlar\u0131n\u0131 ve geli\u015fmi\u015f anahtarlar\u0131 denetleyin.
+lbl.GenericProfile|Genel GPU profili (geli\u015fmi\u015f)
+help.GenericProfile|Bu bilgisayarda genel profili kullan\u0131r. Kapat\u0131nca \u00f6nceki se\u00e7ime d\u00f6ner. Donan\u0131m korumalar\u0131 etkin kal\u0131r.
+play.prof.Auto|Otomatik\nAyr\u0131nt\u0131 d\u00fczeyi ekran kart\u0131 ve sistem belle\u011fine g\u00f6re belirlenir.
 ui.polarisAuto|Otomatik Polaris uyumlulu\u011fu (deneysel).
 ui.profLowNote|10 GB alt\u0131 VRAM, 15 GB alt\u0131 RAM veya baz\u0131 mobil ekran kartlar\u0131nda ayr\u0131nt\u0131 d\u00fczeyi azal\u0131r.
 ui.smallCard|Ekran kart\u0131 belle\u011fi s\u0131n\u0131rl\u0131. Series S bellek kullan\u0131m\u0131n\u0131 azaltabilir.
@@ -814,7 +821,7 @@ page.cancel|\u0130ptal
 page.free|{0}  -  {1:N0} GB bo\u015f
 page.note|40 GB bo\u015f alan, y\u00f6netici izni ve yeniden ba\u015flatma gerekir. Bu i\u015flem t\u00fcm s\u00fcr\u00fcc\u00fclerde otomatik disk belle\u011fi y\u00f6netimini kapat\u0131r ve mevcut dosyalar\u0131 ta\u015f\u0131maz.
 page.title|32 GB disk belle\u011fi dosyas\u0131 ayarla
-play.prof.Other|Di\u011fer ekran kart\u0131\nNVIDIA, Intel ve di\u011fer GPU\u2019lar. Ayr\u0131nt\u0131 d\u00fczeyi belle\u011fe g\u00f6re belirlenir.
+play.prof.Other|Di\u011fer ekran kart\u0131\nUygun profil yok. Ayr\u0131nt\u0131 d\u00fczeyi kullan\u0131labilir belle\u011fe g\u00f6re belirlenir.
 play.prof.RX 6000|RX 6000\nRX 6000 i\u00e7in FSR Kalite ve uyumlu g\u00f6lgelendiriciler.
 play.prof.RX 7000|RX 7000\nOtomatik ayarlama, RX 7000 \u00fczerinde FSR 4 ile 3.1\u2019i kar\u015f\u0131la\u015ft\u0131rabilir.
 play.prof.RX 9000|RX 9000\nFSR \u00f6l\u00e7e\u011fi ve ayr\u0131nt\u0131 d\u00fczeyi belle\u011fe g\u00f6re otomatik ayarlan\u0131r.

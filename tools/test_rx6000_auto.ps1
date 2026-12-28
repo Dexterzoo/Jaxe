@@ -167,7 +167,10 @@ try {
             Test-F10Launch '1.5' 'medium'
             Set-F10Fixture 'invalid' 'bogus'
             Test-F10Launch '1.5' 'medium'
+            # A saved Other migrating to Auto must keep pending in-game choices.
+            [IO.File]::WriteAllLines($stamp,[string[]]((Get-Content $stamp) -replace '^pick_Profile=Auto$','pick_Profile=Other'))
             Set-F10Fixture '0.5' 'ultra'
+            Test-F10Launch '0.5' 'ultra'
             Test-F10Launch '1.5' 'medium' -TuneStep
             Set-F10Fixture '0.25' 'high'
             Test-F10Launch '0.25' 'high'
@@ -463,7 +466,10 @@ try {
             }
         }
         $profile.Profile = 'Other'
+        Assert-RadeonDefaults $true
+        $profile.GenericProfile = 'On'
         Assert-RadeonDefaults $false
+        $profile.GenericProfile = 'Off'
         $profile.Profile = 'RX 7000'
         $profile.Engine = 'RX 6000 build'
         Assert-RadeonDefaults $false
@@ -472,7 +478,8 @@ try {
             $device.Gpu = $name
             $device.Gen = Get-GpuGeneration $name
             $device.IsAMD = $name.StartsWith('AMD')
-            Assert-RadeonDefaults $false
+            if ($name -eq 'AMD Radeon RX 6600M') { Assert-RadeonDefaults $true 'JAXE_RX6000_RENDER_AUTO' }
+            else { Assert-RadeonDefaults $false }
         }
         $device.Gpu = 'AMD Radeon RX 7900 XT'
         $device.Gen = 'RDNA3'
@@ -530,12 +537,15 @@ try {
         Assert-RadeonDefaults $false
         $profile.Engine = 'Newest'
         $profile.Profile = 'Other'
-        Assert-RadeonDefaults $false
+        Assert-RadeonDefaults $true $marker
+        $profile.GenericProfile = 'On'
+        Assert-RadeonDefaults $false $marker
+        $profile.GenericProfile = 'Off'
         $profile.Profile = 'RX 6000'
         foreach ($name in 'RX 60000','RX 7600M XT','RX 9070 XT','Radeon 680M','Radeon Pro W6800') {
             $device.Gpu = "AMD Radeon $name"
             $device.Gen = Get-GpuGeneration $device.Gpu
-            Assert-RadeonDefaults $false
+            Assert-RadeonDefaults ($name -eq 'RX 7600M XT')
         }
         Write-Output 'RX 6000/7000 hardware, Play, preparation, profiles and overrides passed'
     }

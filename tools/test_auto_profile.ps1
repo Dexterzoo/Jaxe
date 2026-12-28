@@ -39,14 +39,14 @@ if ($Wpf) {
             $card = $script:uiProfCards | Where-Object Tag -eq 'RX 5000'
             $other = $script:uiProfCards | Where-Object Tag -eq 'Other'
             $launch = Get-Launch $hw $s -ForGame
-            if (!$card.IsChecked -or $card.NameTb.Text -ne 'RX 5000' -or
+            if (!$card.IsChecked -or $card.NameTb.Text -ne 'RX 5600 XT' -or
                 $card.HardwareBadge.Visibility -ne 'Visible' -or $card.Visibility -ne 'Visible' -or
                 $other.Visibility -ne 'Collapsed' -or $launch.Cmd[1] -ne 'series-s' -or
                 $launch.Env.JAXE_GPU_PROFILE_SHOWN -ne 'RX 5000') { throw 'RX 5000 Auto card was not selected' }
             $s.Extra = 'JAXE_RDNA1_AUTO=0'
             Show-Tier -FromEdit
-            if ($card.IsChecked -or !$other.IsChecked -or $other.Visibility -ne 'Visible' -or
-                $s.Profile -ne 'Auto') { throw 'RX 5000 opt-out still shows the tuned profile' }
+            if ($card.IsChecked -or $other.IsChecked -or $other.Visibility -ne 'Collapsed' -or
+                $s.Profile -ne 'Auto' -or (Get-Launch $hw $s).GpuProfile -ne 'Other') { throw 'RX 5000 opt-out still shows the tuned profile' }
             $s.Extra = ''
             Show-Tier -FromEdit
             if (!$card.IsChecked -or $other.Visibility -ne 'Collapsed') { throw 'RX 5000 Auto was not restored' }
@@ -66,19 +66,19 @@ if ($Wpf) {
             return
         }
         if ($Polaris) {
-            $card = $script:uiProfCards | Where-Object Tag -eq 'Other'
+            $card = $script:uiProfCards | Where-Object Tag -eq 'Auto'
             $launch = Get-Launch $hw $s -ForGame
-            if (!$card.IsChecked -or $card.NameTb.Text -ne 'RX 400/500' -or
+            if (!$card.IsChecked -or $card.NameTb.Text -ne 'RX 580 2048SP' -or
                 $card.HardwareBadge.Visibility -ne 'Visible' -or $card.DescTb.Text -notmatch 'Polaris' -or
                 $launch.Env.JAXE_POLARIS_AUTO -ne '1' -or $launch.Cmd[1] -ne 'series-s' -or
                 $launch.Game.resolution -ne '1920x1080' -or $launch.Game.upscaler_mode -ne 'performance') {
                 throw "Polaris Auto card was not selected ($($card.NameTb.Text), $($hw.Gen), $($s.Profile))"
             }
-            $hw.Gpu = 'AMD Radeon RX 9070 XT'
-            $hw.Gen = 'RDNA4'
-            Update-ProfCardTexts
+            $result = @{Gpu='AMD Radeon RX 9070 XT'; Kind='discrete'; DedicatedMB=16384; Pci='1002:7550'}
+            Set-RebarStatus $result @{Build=26100; Windows='Windows'; Boot='UEFI'}
             $native = Get-Launch $hw $s -ForGame
-            if ($card.NameTb.Text -eq 'RX 400/500' -or $card.HardwareBadge.Visibility -eq 'Visible' -or
+            if ($card.Visibility -ne 'Collapsed' -or $card.HardwareBadge.Visibility -eq 'Visible' -or
+                $native.GpuProfile -ne 'RX 9000' -or
                 $native.Env.Contains('JAXE_POLARIS_AUTO') -or $native.Cmd[1] -ne 'series-x' -or
                 $native.Game.upscaler_mode -eq 'performance') { throw 'Polaris remained after adapter change' }
             'Polaris WPF Auto, badge and return to RDNA4 passed'
@@ -228,7 +228,8 @@ if ($Wpf) {
         foreach ($lang in $LangShow.Keys) {
             Initialize-LauncherLanguage $lang
             if ($lang -eq 'English') { continue }
-            foreach ($key in 'ui.profLowNote','ui.smallCard','ui.seriesSNoFg','ui.profileReset','lbl.ProfileRules','help.ProfileRules','opt.Classic','opt.Updated','ui.confirmDetect',
+            foreach ($key in 'ui.gpuSeries','ui.gpuDetected','ui.gpuIdentified','ui.genericActive','lbl.GenericProfile','help.GenericProfile','play.prof.Auto','play.prof.Other',
+                'ui.profLowNote','ui.smallCard','ui.seriesSNoFg','ui.profileReset','lbl.ProfileRules','help.ProfileRules','opt.Classic','opt.Updated','ui.confirmDetect',
                 'lbl.ShaderOptimizer','help.ShaderOptimizer','opt.Original','opt.Combined','probe.newest','probe.override','fix.nvidiaMesh.title','fix.nvidiaMesh.desc','ui.fixAuto','ui.fixDisable') {
                 if (!$script:i18n[$lang][$key]) { throw "Missing $key in $lang" }
             }
@@ -305,14 +306,27 @@ if ($Wpf) {
         $saved = Load-Settings
         if ($mesh.Reset.Visibility -ne 'Visible' -or
             (Get-Launch $hw $saved -ForGame).Env.JAXE_NVIDIA_MESH_GUARD -ne '0') { throw 'Lost NVIDIA opt-out after restart' }
-        ($uiProfCards | Where-Object Tag -eq 'RX 7000').IsChecked = $true
-        if ($mesh.Apply.Visibility -ne 'Collapsed' -or $mesh.Reset.Visibility -ne 'Visible' -or
-            (Get-Launch $hw $s).Env.Contains('JAXE_NVIDIA_MESH_GUARD')) { throw 'NVIDIA fix leaked into RX profile' }
-        ($uiProfCards | Where-Object Tag -eq 'Other').IsChecked = $true
-        if ((Get-Launch $hw $s).Env.JAXE_NVIDIA_MESH_GUARD -ne '0') { throw 'Other lost the saved opt-out' }
+        $other = $uiProfCards | Where-Object Tag -eq 'Other'
+        $detected = $uiProfCards | Where-Object Tag -eq 'Auto'
+        if ($other.Visibility -ne 'Collapsed' -or !$detected.IsChecked -or !$detected.IsEnabled -or
+            $detected.NameTb.Text -ne 'GTX 1660 SUPER' -or $detected.HardwareBadge.Visibility -ne 'Visible' -or
+            $resetHint.Text -notlike '*GTX 1660 SUPER*GTX 16 Series*') { throw 'Missing NVIDIA identification' }
+        [void]$detected.ApplyTemplate()
+        $highlight = $detected.Template.FindName('Sel',$detected)
+        if ($highlight.Opacity -ne 1 -or $highlight.BorderBrush -ne (Sty 'GoodBrush') -or
+            $highlight.Background -ne (Sty 'GoodSoftBrush')) { throw 'Detected GPU is not highlighted in green' }
+        $s.Resolution = '936p'; Set-Val Resolution
+        foreach ($blocked in $uiProfCards | Where-Object { $_ -ne $detected }) {
+            if ($blocked.IsEnabled) { throw "Unrelated card is clickable: $($blocked.Tag)" }
+            # Also simulate a Checked event queued before adapter correction.
+            $blocked.IsChecked = $true
+            if ($s.Profile -ne 'Auto' -or $s.Resolution -ne '936p' -or !$detected.IsChecked -or $blocked.IsChecked -or
+                (Get-Launch $hw $s).Env.JAXE_NVIDIA_MESH_GUARD -ne '0') { throw "Stale click applied $($blocked.Tag)" }
+        }
+        'PASS detected NVIDIA card blocks unrelated choices without resetting settings'
         $mesh.Reset.RaiseEvent([Windows.RoutedEventArgs]::new($click))
         if ((Get-Launch $hw (Load-Settings) -ForGame).Env.JAXE_NVIDIA_MESH_GUARD -ne '1' -or
-            $s.Extra -match 'JAXE_NVIDIA_MESH_GUARD') { throw 'Reset did not restore automatic NVIDIA fix on Other' }
+            $s.Extra -match 'JAXE_NVIDIA_MESH_GUARD') { throw 'Reset did not restore automatic NVIDIA fix on detected card' }
         Add-ExtraSwitch 'JAXE_NVIDIA_MESH_GUARD' '1'
         if ((Get-Launch $hw (Load-Settings)).Env.JAXE_NVIDIA_MESH_GUARD -ne '1') { throw 'Lost existing NVIDIA opt-in' }
         foreach ($adapter in $record,(ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t8086:56A0`t8192`tno`tIntel Arc A770"))) {
@@ -326,6 +340,52 @@ if ($Wpf) {
         Set-RebarStatus $nv $system
         if ((Get-Launch $hw (Load-Settings)).Env.JAXE_NVIDIA_MESH_GUARD -ne '1') { throw 'Reset did not persist' }
         'PASS automatic NVIDIA mesh guard, strict runs, opt-out, restart, profiles, adapter changes and reset'
+
+        Select-Page $pSy.Index
+        $boxes.GenericProfile.IsChecked = $true
+        Read-Form; Save-Settings $s
+        $saved = Load-Settings
+        if ($saved.GenericProfile -ne 'On' -or $saved.Resolution -ne '936p' -or $detected.IsChecked -or
+            $other.Visibility -ne 'Collapsed' -or (Get-Launch $hw $saved).GpuProfile -ne 'Other') {
+            throw 'Local fallback or restart failed'
+        }
+        Save-ProfileSlot 1
+        if ((Get-ProfileSlots).Slot1.Settings.GenericProfile -or (Write-LauncherSettings $s '') -match '^GenericProfile=') {
+            throw 'A local override was exported'
+        }
+        $detected.IsChecked = $true
+        if ($boxes.GenericProfile.IsChecked -or $s.GenericProfile -ne 'Off' -or $s.Resolution -ne '936p' -or
+            (Get-Launch $hw $s).GpuProfile -ne 'GTX 16xx') { throw 'Returning to detected profile changed settings' }
+
+        $TitleId = 'abc'
+        $portable = Join-Path $fixture 'other.json'
+        $payload = @{ Version=1; Title=$TitleId; Profile='Other'; Files=@{}
+            Launcher=@('GenericProfile=On','FrameRate=45'); Slots=@{
+                Slot1=@{ Profile='Other'; Settings=@{ GenericProfile='On'; Resolution='936p' } }
+            }
+        }
+        Write-ProfileRecord $portable ($payload | ConvertTo-Json -Depth 7)
+        [void](Import-PortableProfile $portable $s)
+        $saved = Load-Settings
+        if ($saved.Profile -ne 'Auto' -or $saved.GenericProfile -ne 'Off' -or $saved.FrameRate -ne '45' -or
+            (Get-Launch $hw $saved).GpuProfile -ne 'GTX 16xx') { throw 'Portable profile replaced detected card' }
+        Restore-ProfileSlot 1
+        if ($s.GenericProfile -ne 'Off' -or !$detected.IsChecked -or $s.Resolution -ne '936p') {
+            throw 'Imported slot replaced detected card'
+        }
+        Write-ProfileSlots $payload.Slots
+        Restore-ProfileSlot 1
+        if ($s.GenericProfile -ne 'Off' -or !$detected.IsChecked -or $s.Profile -ne 'Auto') {
+            throw 'Legacy local slot replaced detected card'
+        }
+        'PASS local fallback, return to detected card, portable and local slots'
+        foreach ($model in 'GTX 1060','GTX 1080','GTX 1080 Ti') {
+            $adapter = @{Gpu="NVIDIA GeForce $model"; Kind='discrete'; DedicatedMB=8192; Pci='10de:1b80'}
+            Set-RebarStatus $adapter $system
+            if ($detected.NameTb.Text -ne $model -or $resetHint.Text -notlike '*GTX 10 Series*' -or
+                (Get-Launch $hw $s).GpuProfile -ne 'GTX 10xx' -or !$detected.IsChecked) { throw "Wrong model for $model" }
+        }
+        'PASS distinct GTX 1060 and 1080 models in one family'
     } finally {
         $env:LOCALAPPDATA = $oldLocal
         if ((Split-Path $fixture -Parent) -eq $env:TEMP.TrimEnd('\') -and (Split-Path $fixture -Leaf) -match '^jaxe-profile-ui-[a-f0-9]{32}$') {
@@ -404,9 +464,14 @@ try {
             }
         }
         $s.Profile = 'Other'
+        $recovered = Get-Launch $hw $s
+        Assert-Pick ($recovered.Cmd[1] -eq 'series-s' -and $recovered.Env.JAXE_GPU_PROFILE_SHOWN -eq 'RX 5000' -and
+            $recovered.Env.JAXE_RDNA_REFLECTIONS -eq '1') "$gpu legacy Other follows Auto"
+        $s.GenericProfile = 'On'
         $other = Get-Launch $hw $s
+        $s.GenericProfile = 'Off'
         Assert-Pick ($other.Cmd[1] -eq 'series-x' -and $other.Env.JAXE_GPU_PROFILE_SHOWN -eq 'Other' -and
-            !$other.Env.Contains('JAXE_RDNA_REFLECTIONS')) "$gpu manual Other"
+            !$other.Env.Contains('JAXE_RDNA_REFLECTIONS')) "$gpu advanced generic profile"
         $s.Profile = 'Auto'
         Assert-Pick ($s.SpeckleFilter -eq 'Profile') "$gpu default filtering follows profile"
         $s.SpeckleFilter = 'Off'
@@ -468,6 +533,12 @@ try {
     $mixed = Get-Launch $hw $s
     Assert-Pick ($mixed.Cmd[1] -eq 'series-x' -and $mixed.Game.resolution -eq '2560x1440' -and
         $mixed.Game.upscaler_mode -eq 'default' -and !$mixed.Env.Contains('JAXE_POLARIS_AUTO')) 'Polaris cannot override the selected RDNA4 adapter'
+    $reverse = $script:updatedHardware
+    $script:updatedHardware = $hw
+    $script:classicHardware = $reverse
+    $mixed = Get-Launch $reverse $s
+    Assert-Pick ($mixed.Cmd[1] -eq 'series-s' -and $mixed.Env.JAXE_POLARIS_AUTO -eq '1' -and
+        $mixed.Game.upscaler_mode -eq 'performance') 'Selected Polaris overrides stale Radeon hardware'
     $script:classicHardware = $script:updatedHardware = $null
     $s.Console = 'Series X'
     $s.Resolution = 'Monitor'
@@ -523,8 +594,14 @@ try {
     }
     foreach ($case in @(
         @('RX 9070 XT','Auto','RX 9000'), @('RX 7600','Auto','RX 7000'), @('RX 6600','Auto','RX 6000'),
-        @('RX 580','Auto','Legacy'), @('RX 480','Auto','Legacy'), @('RX 5800','Auto','Other'),
-        @('NVIDIA GeForce RTX 4080','Auto','Other'), @('RX 9070 XT','Other','Other'), @('RX 7600','RX 6000','RX 6000')
+        @('RX 580','Auto','Legacy'), @('RX 480','Auto','Legacy'), @('RX 5800','Auto','Other'), @('RX 60000','Auto','Other'), @('RX 90000','Auto','Other'),
+        @('NVIDIA GeForce GTX 980 Ti','Auto','GTX 9xx'), @('GeForce GTX 1050 Ti','Other','GTX 10xx'),
+        @('NVIDIA GeForce GTX 1660 SUPER','Other','GTX 16xx'), @('GeForce RTX 2060','Other','RTX 20xx'),
+        @('GeForce RTX 3050 Laptop GPU','Auto','RTX 30xx'), @('NVIDIA GeForce RTX 4080','Auto','RTX 40xx'),
+        @('NVIDIA GeForce RTX 5090','Other','RTX 50xx'), @('NVIDIA RTX A4000','Other','NVIDIA'),
+        @('Intel(R) Arc(TM) A770 Graphics','Other','Intel Arc'), @('AMD Radeon RX Vega 56','Other','Vega'),
+        @('Unknown adapter','Other','Other'), @('RX 9070 XT','Other','RX 9000'), @('RX 7600','RX 6000','RX 7000'),
+        @('NVIDIA GeForce GTX 1660','RX 7000','GTX 16xx'), @('Unknown adapter','RX 7000','RX 7000')
     )) {
         $name,$profile,$expected = $case
         $card = @{Gpu=$name; Gen=(Get-GpuGeneration $name); IsAMD=($name -like 'RX *'); VramGB=8; RamGB=16; Threads=8}
@@ -596,6 +673,20 @@ try {
     Assert-Pick (!$unknown.VramGB -and (Get-Profile $unknown) -eq 'Low end') 'saturated WMI reading stays unknown'
     $legacy = 2GB
     Assert-Pick ((Get-Hardware).VramGB -eq 2) 'unsaturated WMI reading retained'
+    foreach ($noWindow in $false,$true) {
+        $NoGui = $noWindow
+        [IO.File]::WriteAllLines($Ini,[string[]]@('SmoothOnce=6','Profile=Other','Resolution=936p','FrameRate=45','Console=Series S'))
+        $saved = Load-Settings
+        Save-Settings $saved
+        $saved = Load-Settings
+        $nv = @{Gpu='NVIDIA GeForce GTX 1660'; Gen='Other'; IsAMD=$false; VramGB=6; RamGB=16; Threads=8}
+        foreach ($game in $false,$true) {
+            $run = Get-Launch $nv $saved -ForGame:$game
+            Assert-Pick ($saved.Profile -eq 'Auto' -and $run.GpuProfile -eq 'GTX 16xx' -and
+                $run.Env.JAXE_NVIDIA_MESH_GUARD -eq '1' -and $run.Game.resolution -eq '1664x936' -and
+                $run.Game.frame_rate -eq '45' -and $run.Cmd[1] -eq 'series-s') "Other migration, NoGui=$noWindow ForGame=$game"
+        }
+    }
     # Upgrades must preserve effective settings, including the old meaning of Profile.
     $script:screen = @{Width=3840;Height=2160}
     $hw = @{Gpu='RX 7600'; Gen='RDNA3'; IsAMD=$true; VramGB=8; RamGB=16; Threads=8}

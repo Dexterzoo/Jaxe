@@ -66,6 +66,14 @@ play.tuneStopped|O ajuste autom\u00e1tico parou por falta de medi\u00e7\u00f5es 
 play.tuneNote|Ajustar executa um benchmark: o jogo reinicia sozinho v\u00e1rias vezes (at\u00e9 25 min).
 help.SpeckleFilter|Perfil filtra as sombras na RX 5000 e desativa o filtro nas outras placas. Ativado tamb\u00e9m filtra \u00e1reas em movimento.
 play.prof.RX 5000|RX 5000\nSeries S, emula\u00e7\u00e3o de malha e FSR para RDNA 1.
+ui.gpuSeries|S\u00e9rie {0}
+ui.gpuDetected|Detectada
+ui.gpuIdentified|{0} detectada. Perfil {1} em uso.
+ui.genericActive|Perfil gen\u00e9rico ativo. Confira o sistema e as op\u00e7\u00f5es avan\u00e7adas.
+lbl.GenericProfile|Perfil gen\u00e9rico de GPU (avan\u00e7ado)
+help.GenericProfile|Usa o perfil gen\u00e9rico neste PC. Desative para restaurar a sele\u00e7\u00e3o anterior. A prote\u00e7\u00e3o do hardware continua ativa.
+play.prof.Auto|Auto\nOs detalhes dependem da mem\u00f3ria de v\u00eddeo e do sistema.
+play.prof.Other|Outra placa de v\u00eddeo\nNenhum perfil correspondente. Os detalhes dependem da mem\u00f3ria dispon\u00edvel.
 ui.polarisAuto|Compatibilidade autom\u00e1tica com Polaris (experimental).
 ui.profLowNote|Detalhes reduzidos com menos de 10 GB de VRAM ou 15 GB de RAM e em algumas GPUs m\u00f3veis.
 ui.smallCard|Mem\u00f3ria de v\u00eddeo limitada. O Series S pode reduzir o uso.

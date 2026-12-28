@@ -48,6 +48,11 @@ if ($Wpf) {
         if (-not ('jaxeLauncher.DiscordPresence' -as [type])) { throw 'Discord integration failed to compile' }
         if ($hw.Gpu -or $hw.Cpu -or $hw.RamGB) { throw 'Expected no hardware results' }
         if ($s.GameDir -ne 'UnavailableJaxeDrive:\game' -or $script:uiFolderOk) { throw 'Missing-drive state lost' }
+        $other = $uiProfCards | Where-Object Tag -eq 'Other'
+        if ($other.Visibility -ne 'Visible' -or !$other.IsEnabled -or
+            @($uiProfCards | Where-Object { $_.HardwareBadge.Visibility -eq 'Visible' }).Count) {
+            throw 'Unknown hardware must expose Other without claiming a detection'
+        }
         if ((Get-SeriesProfile $hw $s) -ne 'RX 7000') { throw "Manual profile lost ($($s.Profile))" }
         if (!$script:uiReadyForMsg -or $folderStatus.Text -notmatch 'MicrosoftGame') { throw 'Missing setup prompt' }
         foreach ($lang in $LangShow.Keys) {
@@ -305,7 +310,8 @@ $failures = @()
 foreach ($fault in 'none','Win32_VideoController','Win32_ComputerSystem','Win32_Processor','all','empty') {
     try {
         $hw = Get-Hardware
-        if ((Get-SeriesProfile $hw @{Profile='RX 7000'}) -ne 'RX 7000') { throw 'Lost manual selection' }
+        $expected = if ($hw.Gpu) { 'RX 6000' } else { 'RX 7000' }
+        if ((Get-SeriesProfile $hw @{Profile='RX 7000'}) -ne $expected) { throw 'Wrong detected or manual profile' }
         if (!$hw -or $hw.Threads -lt 1) { throw 'No hardware result' }
         if ($fault -in 'Win32_VideoController','all','empty') {
             if ($hw.Gpu -or $hw.IsAMD -or $hw.Gen -ne 'Other' -or $hw.VramGB -or $hw.VideoControllers.Count) { throw 'Expected unknown GPU' }

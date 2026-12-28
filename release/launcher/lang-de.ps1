@@ -66,6 +66,14 @@ play.tuneStopped|Die automatische Anpassung wurde wegen zu weniger FPS-Messungen
 play.tuneNote|Das Abstimmen startet einen Benchmark: Das Spiel startet mehrmals selbst neu (bis zu 25 Min.).
 help.SpeckleFilter|Profil filtert Schatten auf der RX 5000. Bei anderen Karten bleibt der Filter aus. Ein filtert auch bewegte Bereiche.
 play.prof.RX 5000|RX 5000\nSeries S, Mesh-Emulation und FSR f\u00fcr RDNA 1.
+ui.gpuSeries|{0}-Serie
+ui.gpuDetected|Erkannt
+ui.gpuIdentified|{0} erkannt. Profil {1} aktiv.
+ui.genericActive|Allgemeines GPU-Profil aktiv. Pr\u00fcfe System und erweiterte Schalter.
+lbl.GenericProfile|Allgemeines GPU-Profil (erweitert)
+help.GenericProfile|Verwendet auf diesem PC das allgemeine Profil. Ausschalten stellt die vorherige Auswahl wieder her. Hardwareschutz bleibt aktiv.
+play.prof.Auto|Auto\nDetails je nach verf\u00fcgbarem Grafik- und Arbeitsspeicher.
+play.prof.Other|Andere Grafikkarte\nKein passendes Profil. Details je nach verf\u00fcgbarem Speicher.
 ui.polarisAuto|Automatische Polaris-Kompatibilit\u00e4t (experimentell).
 ui.profLowNote|Weniger Details bei unter 10 GB VRAM, unter 15 GB RAM oder bestimmten mobilen GPUs.
 ui.smallCard|Knapper Grafikspeicher. Series S kann den Verbrauch senken.
