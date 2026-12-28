@@ -687,6 +687,111 @@ mod console_preset_tests {
     }
 }
 
+/// The maker of the texture records' pool, as the title has it.
+static TEXTURE_RECORDS_MAKER: AtomicUsize = AtomicUsize::new(0);
+
+/// The records the pool is made with. An index is 16 bits, 0xFFFE marks an
+/// empty pool and the lookup table made after it has 0x1000 entries more, so
+/// twice the title's 40,000 would not fit.
+const TEXTURE_RECORDS: u32 = 60_000;
+const _: () = assert!(TEXTURE_RECORDS + 0x1000 < 0xFFFE);
+
+/// In place of the title's one call of the maker: the same with more room.
+extern "system" fn texture_records_made(pool: usize, asked: u32, size: u32) {
+    let count = asked.max(TEXTURE_RECORDS);
+    // SAFETY: the maker the table names, with the title's own arguments.
+    let maker: extern "system" fn(usize, u32, u32) =
+        unsafe { std::mem::transmute(TEXTURE_RECORDS_MAKER.load(Ordering::Acquire)) };
+    maker(pool, count, size);
+    tracing::info!(asked, count, "hook: the title's texture record pool made");
+}
+
+/// Gives the pool of the streaming's texture records more room
+/// (`jaxe_game::hooks::TextureRecords`), in the image at `base`: a long
+/// session or a mission change can take the last one, and the title stops
+/// itself at the next. Call before the title runs.
+///
+/// Adapted from larp #1396 (d5cb16a4, gamingwithhomie, GPL-3.0-or-later).
+pub fn texture_records(blake3_hex: &str, base: usize) -> bool {
+    let Some(t) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.texture_records) else {
+        tracing::debug!("hook: none for this build (texture records)");
+        return false;
+    };
+    TEXTURE_RECORDS_MAKER.store(base + t.maker, Ordering::Release);
+    // SAFETY: the table is for this exact image; the call's bytes are compared
+    // first, the hook has the maker's signature and no title code runs yet.
+    match unsafe {
+        jaxe_loader::call_site(
+            base + t.made.rva,
+            &t.made.bytes,
+            texture_records_made as *const () as usize,
+        )
+    } {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("hook: the texture record pool keeps the title's size: {e}");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod texture_record_tests {
+    use super::texture_records;
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, VirtualAlloc,
+        VirtualFree,
+    };
+
+    /// The title's call and a maker that says what it was given, at their
+    /// places in a stand-in image: 40,000 records before the hook, 60,000
+    /// after it, and the pool and the record size as the title passed them.
+    #[test]
+    fn the_title_makes_its_texture_record_pool_with_more_room() {
+        let hash = jaxe_game::KNOWN_BUILDS[0].blake3;
+        let t = jaxe_game::hooks::hooks(hash)
+            .and_then(|h| h.texture_records)
+            .unwrap();
+        // sub rsp, 28h | the call | add rsp, 28h; ret
+        let mut caller = vec![0x48, 0x83, 0xEC, 0x28];
+        caller.extend(t.made.bytes);
+        caller.extend([0x48, 0x83, 0xC4, 0x28, 0xC3]);
+        // mov [rcx], edx; mov [rcx+4], r8d; ret
+        let maker = [0x89, 0x11, 0x44, 0x89, 0x41, 0x04, 0xC3];
+        // SAFETY: address space of the test's own with the code above in it.
+        unsafe {
+            let size = t.made.rva.max(t.maker) + 0x1000;
+            let base = VirtualAlloc(std::ptr::null(), size, MEM_RESERVE, PAGE_NOACCESS) as usize;
+            assert_ne!(base, 0);
+            for (at, code) in [(t.made.rva - 4, &caller[..]), (t.maker, &maker[..])] {
+                let page = VirtualAlloc(
+                    (base + at) as *const _,
+                    code.len(),
+                    MEM_COMMIT,
+                    PAGE_EXECUTE_READWRITE,
+                );
+                assert!(!page.is_null());
+                std::ptr::copy_nonoverlapping(code.as_ptr(), (base + at) as *mut u8, code.len());
+            }
+            let make: extern "system" fn(*mut [u32; 2], u32, u32) =
+                std::mem::transmute(base + t.made.rva - 4);
+            let made = |asked| {
+                let mut pool = [0u32; 2];
+                make(&mut pool, asked, 16);
+                pool
+            };
+            assert_eq!(made(40_000), [40_000, 16]);
+            assert!(!texture_records("another build", base));
+            assert_eq!(made(40_000), [40_000, 16]);
+            assert!(texture_records(hash, base));
+            assert_eq!(made(40_000), [60_000, 16]);
+            assert_eq!(made(60_001), [60_001, 16]);
+            assert!(!texture_records(hash, base), "the call is ours by now");
+            VirtualFree(base as *mut _, 0, MEM_RELEASE);
+        }
+    }
+}
+
 /// Gives the title's write-combined heap and its alias pool room past the
 /// console's (`jaxe_game::hooks::Capacities`), in the image at `base`,
 /// if it is a build we have them for. Both are sized for the console's

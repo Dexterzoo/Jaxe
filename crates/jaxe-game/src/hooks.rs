@@ -338,6 +338,22 @@ pub struct Capacities {
     pub alias_page_table_uses: [(usize, [u8; 3]); 4],
 }
 
+/// The pool of 16-byte records the title's streaming keeps of the textures
+/// it knows, made once at its start with the count its config gives
+/// (40,000). A take that finds it empty (0xFFFE at the head of the free
+/// list) is an `int3` at title+0x3E425DA, which ends the process.
+///
+/// The record storage, the bits of the records in use and the free list are
+/// all made from the count the maker is given, and the lookup table made
+/// right after it (title+0x1D4B840) from the pool's own count and 0x1000
+/// more. Records are named by 16-bit indices, read without a sign.
+#[derive(Debug, Clone, Copy)]
+pub struct TextureRecords {
+    /// The one call of the maker, `maker(pool, count: u32, size: u32)`.
+    pub made: CallSite,
+    pub maker: usize,
+}
+
 /// The title's range allocator with 16-bit node indices (its node array
 /// `[+0x908F020]`, 20-byte nodes on two doubly linked lists between a head
 /// and a tail sentinel; each slot's 48-byte record at `[+0x908EFF0]` names
@@ -1244,6 +1260,8 @@ pub struct Hooks {
     pub wcheap: Option<WcHeapWrites>,
     pub upscaler_mode: Option<UpscalerMode>,
     pub capacities: Option<Capacities>,
+    /// The pool of the streaming's texture records.
+    pub texture_records: Option<TextureRecords>,
     /// Loading producer's slot wait and cleanup on the supported build.
     pub loading_stream: Option<LoadingStream>,
     pub range_allocator: Option<RangeAllocator>,
@@ -1820,6 +1838,13 @@ const HOOKS: &[Hooks] = &[Hooks {
         wait: 0x5AB_1460,
         cleanup: 0x5AB_1426,
         cleanup_code: [0x48, 0x89, 0xEC, 0x5B, 0x5F, 0x5E, 0x41, 0x5E, 0x5D, 0xC3],
+    }),
+    texture_records: Some(TextureRecords {
+        made: CallSite {
+            rva: 0x5DC_1061,
+            bytes: [0xE8, 0x2A, 0x4A, 0xD9, 0xFF],
+        },
+        maker: 0x5B5_5A90,
     }),
     capacities: Some(Capacities {
         wc_heap: [(0x618_6268, 0x4FD0_0000), (0x618_62B8, 0x8970_0000)],
