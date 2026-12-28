@@ -11,8 +11,8 @@ fn staged_heap_shares_a_copy_submission_with_independent_buffers() {
     use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     let h = host().expect("D3D12");
     assert!(!h.direct_uploads && !h.uploads_on_graphics());
-    let combined = crate::cardmem::radeon::options().staged_batch;
-    if cfg!(feature = "bench")
+    let combined = h.stage_together();
+    if cfg!(feature = "bench") && !crate::legacy_gpu::batch()
         && std::env::var("JAXE_RX7000_AUTO").as_deref() != Ok("1")
         && std::env::var("JAXE_RX6000_RENDER_AUTO").as_deref() != Ok("1")
     {
@@ -81,6 +81,16 @@ fn staged_heap_shares_a_copy_submission_with_independent_buffers() {
     }
     eprintln!("{}: {} bytes verified, {calls} copy submissions", h.adapter_name(), expected.len());
     assert_eq!(calls, if combined { 1 } else { 2 });
+}
+
+#[test]
+#[ignore = "isolated D3D12 host with the copy queue enabled"]
+fn legacy_staging_combines_safe_copies_and_reads_back_both_buffers() {
+    let h = host().unwrap();
+    assert!(!h.stage_together());
+    crate::legacy_gpu::simulate_small_card();
+    assert!(h.stage_together());
+    staged_heap_shares_a_copy_submission_with_independent_buffers();
 }
 
 /// Exercise both the sorted and input-order recorders in isolated processes.

@@ -128,33 +128,15 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/lower.rs.txt"),
         upstream_fnv: 0x0a889a00ccaeb94f,
     },
-    // The Radeon fixes key only their selected programs in rules_for.
-    // lib.rs adds per-program switches to the test allowlist.
-    Kept {
-        path: "lib.rs",
-        ours: 0x58f152a4abf02dc4,
-        upstream: include_str!("../key-sources/v2026.12.22.3/lib.rs.txt"),
-        upstream_fnv: 0xab11cfb7d02ff7f9,
-    },
-    // Glass and classified gather trials change the optimizer mask only
-    // for the selected programs. Their rule keys include the mask.
-    Kept {
-        path: "emit/mod.rs",
-        ours: 0x140cd76b13c40389,
-        upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
-        upstream_fnv: 0xdfe8dedf6d1e83a7,
-    },
 ];
 
-// The native translator changes in these six files are guarded by shader_work().
+// These remaining native translator changes are guarded by shader_work().
 // Keep the existing, byte-checked aliases only for the original path. Never
 // hide an edit to a file participating in the optimized program's identity.
 const WORK_FILES: &[&str] = &[
     "emit/bitcode/opt.rs",
     "emit/lower.rs",
-    "emit/mod.rs",
     "emit/shader.rs",
-    "lib.rs",
     "structure.rs",
 ];
 
@@ -223,6 +205,16 @@ mod tests {
             assert_eq!(fnv(k.upstream), k.upstream_fnv, "{}", k.path);
             if k.path != "emit/lower.rs" {
                 assert!(!k.upstream.contains('\r'), "{}: line ends changed", k.path);
+            }
+        }
+    }
+
+    #[test]
+    fn compatibility_mode_selection_always_keys_current_sources() {
+        for path in ["lib.rs", "emit/mod.rs"] {
+            let &(_, text) = crate::OWN_SOURCES.iter().find(|&&(p, _)| p == path).unwrap();
+            for work in [false, true] {
+                assert!(std::ptr::eq(for_shader_work(path, text, work), text));
             }
         }
     }

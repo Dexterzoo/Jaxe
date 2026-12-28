@@ -70,6 +70,10 @@ ui.gpuSeries|Serie {0}
 ui.gpuDetected|Detectada
 ui.gpuIdentified|Se detect\u00f3 {0}. Se usa {1}.
 ui.genericActive|Perfil gen\u00e9rico activo. Revisa Sistema y las opciones avanzadas.
+sec.GPU compatibility|Compatibilidad de GPU
+lbl.LegacyGpu|Tarjetas gr\u00e1ficas antiguas
+opt.Experimental|Experimental
+help.LegacyGpu|Auto activa la compatibilidad experimental con GTX 10 y Vega 56/64. Experimental tambi\u00e9n prueba ajustes de memoria, transferencias, iluminaci\u00f3n en GTX 16 y shaders en Polaris. Desactivado restaura el comportamiento anterior. Reinicia tras cambiarlo.
 lbl.GenericProfile|Perfil gen\u00e9rico de GPU (avanzado)
 help.GenericProfile|Usa el perfil gen\u00e9rico en este PC. Desact\u00edvalo para recuperar la selecci\u00f3n anterior. Se mantienen las protecciones del hardware.
 play.prof.Auto|Auto\nEl detalle depende de la memoria de v\u00eddeo y del sistema.

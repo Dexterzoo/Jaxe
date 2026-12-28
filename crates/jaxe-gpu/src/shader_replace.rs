@@ -211,7 +211,8 @@ pub(crate) fn contact_quality() -> Option<&'static str> {
     static CHOICE: OnceLock<Option<&'static str>> = OnceLock::new();
     *CHOICE.get_or_init(|| {
         quality(
-            std::env::var("JAXE_RT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")),
+            (jaxe_shader::emit::legacy_gpu() && jaxe_shader::emit::ray_misses())
+                || std::env::var("JAXE_RT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")),
             std::env::var("JAXE_NO_RT_LIGHTING").ok().as_deref(),
         )
     })
@@ -287,7 +288,11 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
     if !legacy && !jaxe_shader::emit::ray_misses() {
         return (!(stage == "mesh" && jaxe_shader::emit::emulate_mesh())).then_some(file);
     }
-    legacy_file(hash, stage, file, !legacy || crate::barriers::legacy::supports_wave32())
+    legacy_file(hash, stage, file, if legacy {
+        crate::barriers::legacy::supports_wave32()
+    } else {
+        !jaxe_shader::emit::polaris()
+    })
 }
 
 fn legacy_file<'a>(hash: &str, stage: &str, file: &'a File, wave32: bool) -> Option<&'a File> {

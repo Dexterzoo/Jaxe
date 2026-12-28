@@ -350,7 +350,8 @@ if ($Wpf) {
             throw 'Local fallback or restart failed'
         }
         Save-ProfileSlot 1
-        if ((Get-ProfileSlots).Slot1.Settings.GenericProfile -or (Write-LauncherSettings $s '') -match '^GenericProfile=') {
+        if ((Get-ProfileSlots).Slot1.Settings.GenericProfile -or (Get-ProfileSlots).Slot1.Settings.LegacyGpu -or
+            (Write-LauncherSettings $s '') -match '^(GenericProfile|LegacyGpu)=') {
             throw 'A local override was exported'
         }
         $detected.IsChecked = $true
@@ -360,22 +361,22 @@ if ($Wpf) {
         $TitleId = 'abc'
         $portable = Join-Path $fixture 'other.json'
         $payload = @{ Version=1; Title=$TitleId; Profile='Other'; Files=@{}
-            Launcher=@('GenericProfile=On','FrameRate=45'); Slots=@{
-                Slot1=@{ Profile='Other'; Settings=@{ GenericProfile='On'; Resolution='936p' } }
+            Launcher=@('GenericProfile=On','LegacyGpu=Experimental','FrameRate=45'); Slots=@{
+                Slot1=@{ Profile='Other'; Settings=@{ GenericProfile='On'; LegacyGpu='Off'; Resolution='936p' } }
             }
         }
         Write-ProfileRecord $portable ($payload | ConvertTo-Json -Depth 7)
         [void](Import-PortableProfile $portable $s)
         $saved = Load-Settings
-        if ($saved.Profile -ne 'Auto' -or $saved.GenericProfile -ne 'Off' -or $saved.FrameRate -ne '45' -or
+        if ($saved.Profile -ne 'Auto' -or $saved.GenericProfile -ne 'Off' -or $saved.LegacyGpu -ne 'Auto' -or $saved.FrameRate -ne '45' -or
             (Get-Launch $hw $saved).GpuProfile -ne 'GTX 16xx') { throw 'Portable profile replaced detected card' }
         Restore-ProfileSlot 1
-        if ($s.GenericProfile -ne 'Off' -or !$detected.IsChecked -or $s.Resolution -ne '936p') {
+        if ($s.GenericProfile -ne 'Off' -or $s.LegacyGpu -ne 'Auto' -or !$detected.IsChecked -or $s.Resolution -ne '936p') {
             throw 'Imported slot replaced detected card'
         }
         Write-ProfileSlots $payload.Slots
         Restore-ProfileSlot 1
-        if ($s.GenericProfile -ne 'Off' -or !$detected.IsChecked -or $s.Profile -ne 'Auto') {
+        if ($s.GenericProfile -ne 'Off' -or $s.LegacyGpu -ne 'Auto' -or !$detected.IsChecked -or $s.Profile -ne 'Auto') {
             throw 'Legacy local slot replaced detected card'
         }
         'PASS local fallback, return to detected card, portable and local slots'
@@ -386,6 +387,20 @@ if ($Wpf) {
                 (Get-Launch $hw $s).GpuProfile -ne 'GTX 10xx' -or !$detected.IsChecked) { throw "Wrong model for $model" }
         }
         'PASS distinct GTX 1060 and 1080 models in one family'
+        Select-Page $pPl.Index
+        if ($legacySection.Wrap.Visibility -ne 'Visible') { throw 'No compatibility card for GTX 1080 Ti' }
+        $legacySection.Wrap.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.FrameworkElement]::LoadedEvent))
+        $compat = $boxes.LegacyGpu
+        if (!$compat -or $compat.SelectedItem.Tag -ne 'Auto') { throw 'Play compatibility setting missing' }
+        foreach ($mode in 'Experimental','Off','Auto') {
+            $compat.SelectedIndex = [array]::IndexOf($choices.LegacyGpu, $mode)
+            Save-Settings $s
+            $restored = Load-Settings
+            $preview = Get-Launch $hw $restored -ForGame
+            if ($restored.LegacyGpu -ne $mode -or ($mode -eq 'Auto' -and $preview.Env.Contains('JAXE_LEGACY_GPU')) -or
+                ($mode -ne 'Auto' -and $preview.Env.JAXE_LEGACY_GPU -ne $mode)) { throw "Play lost $mode on restart" }
+        }
+        'PASS Play compatibility selection survives restart and returns to Auto'
     } finally {
         $env:LOCALAPPDATA = $oldLocal
         if ((Split-Path $fixture -Parent) -eq $env:TEMP.TrimEnd('\') -and (Split-Path $fixture -Leaf) -match '^jaxe-profile-ui-[a-f0-9]{32}$') {
@@ -591,6 +606,63 @@ try {
         $s.Resolution = 'Profile'; $s.UpscaleQuality = 'Profile'
         $reset = Get-Launch $hw $s
         Assert-Pick ($reset.Game.resolution -eq $expected -and $reset.Game.upscaler_mode -eq $quality) "$id profile reset"
+    }
+    $card = @{Gpu='AMD Radeon RX 5600 XT'; Gen='RDNA1'; IsAMD=$true; VramGB=6; RamGB=16; Threads=8}
+    $pick = @{} + $Defaults
+    $pick.LegacyGpu = 'Experimental'
+    $adaptive = Get-Launch $card $pick -ForGame
+    Assert-Pick ('--stream-budget' -notin $adaptive.Cmd -and $adaptive.Env.JAXE_MEMORY_AUTO -eq 1 -and
+        $adaptive.Env.JAXE_LEGACY_GPU -eq 'experimental') 'RX 5000 trial leaves the adaptive streaming controller active'
+    $pick.MemoryManagement = 'Off'
+    Assert-Pick ('1800' -in (Get-Launch $card $pick -ForGame).Cmd) 'memory opt-out restores fixed RX 5000 streaming'
+    $pick.MemoryManagement = 'Auto'
+    $pick.Extra = 'JAXE_STREAM_AUTO=0'
+    Assert-Pick ('1800' -in (Get-Launch $card $pick -ForGame).Cmd) 'advanced streaming opt-out survives experimental selection'
+    $pick.Extra = 'JAXE_LEGACY_GPU=off'
+    Assert-Pick ('1800' -in (Get-Launch $card $pick -ForGame).Cmd) 'advanced GPU opt-out survives experimental selection'
+    # Resolve the selected profile through both launch consumers, including
+    # saved overrides. These are synthetic inputs, never a renderer probe.
+    $script:screen = @{Width=2560;Height=1440}
+    foreach ($case in @(
+        @('NVIDIA GeForce GTX 1050 Ti',4,'1280x720'), @('NVIDIA GeForce GTX 1060',6,'1664x936'),
+        @('NVIDIA GeForce GTX 1080 Ti',11,'1920x1080'), @('AMD Radeon RX Vega 56',8,'1920x1080')
+    )) {
+        $model,$mb,$size = $case
+        $card = @{Gpu=$model; Gen=(Get-GpuGeneration $model); IsAMD=$model.StartsWith('AMD'); VramGB=$mb; RamGB=16; Threads=8}
+        foreach ($rules in 'Classic','Updated') {
+            $pick = @{} + $Defaults
+            $pick.ProfileRules = $rules
+            foreach ($play in $true,$false) {
+                $l = Get-Launch $card $pick -ForGame:$play
+                Assert-Pick ($l.Cmd[1] -eq 'series-s' -and $l.Game.resolution -eq $size -and
+                    $l.Game.upscaler_mode -eq 'performance' -and !$l.Env.Contains('JAXE_POLARIS_AUTO') -and
+                    !$l.Env.Contains('JAXE_RDNA1_AUTO')) "legacy $model $rules Play=$play automatic launch"
+            }
+            $pick.Console='Series X'; $pick.Resolution='936p'; $pick.FrameRate='45'
+            $pick.StreamBudget='2100'; $pick.UpscaleQuality='Quality'
+            $pick.LegacyGpu='Experimental'
+            $l = Get-Launch $card $pick -ForGame
+            Assert-Pick ($l.Cmd[1] -eq 'series-x' -and $l.Game.resolution -eq '1664x936' -and
+                $l.Game.frame_rate -eq '45' -and '2100' -in $l.Cmd -and $l.Game.upscaler_mode -eq 'quality' -and
+                $l.Env.JAXE_LEGACY_GPU -eq 'experimental') "legacy $model $rules individual choices win"
+        }
+        foreach ($off in 'Off','Generic','Override','Rollback') {
+            $pick = @{} + $Defaults
+            if ($off -eq 'Off') { $pick.LegacyGpu='Off' }
+            if ($off -eq 'Generic') { $pick.GenericProfile='On' }
+            if ($off -eq 'Override') { $pick.Extra='JAXE_LEGACY_GPU=0' }
+            $script:rollback = $off -eq 'Rollback'
+            $l = Get-Launch $card $pick -ForGame
+            $script:rollback = $false
+            Assert-Pick ($l.Cmd[1] -eq 'series-x' -and ($off -in 'Rollback','Generic' -or
+                $l.Env.JAXE_LEGACY_GPU -in '0','off')) "legacy $model $off profile fallback"
+        }
+    }
+    foreach ($model in 'NVIDIA GeForce GTX 1660 SUPER','NVIDIA GeForce RTX 2060','AMD Radeon RX 9070 XT','Unknown GPU') {
+        $pick = @{} + $Defaults
+        $card = @{Gpu=$model; Gen=(Get-GpuGeneration $model); IsAMD=$model.StartsWith('AMD'); VramGB=8; RamGB=16; Threads=8}
+        $l = Get-Launch $card $pick -ForGame
+        Assert-Pick ($l.Cmd[1] -eq 'series-x' -and !$l.Env.Contains('JAXE_LEGACY_GPU')) "legacy $model native Auto control"
     }
     foreach ($case in @(
         @('RX 9070 XT','Auto','RX 9000'), @('RX 7600','Auto','RX 7000'), @('RX 6600','Auto','RX 6000'),

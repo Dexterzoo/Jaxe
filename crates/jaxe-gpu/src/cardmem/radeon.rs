@@ -46,6 +46,10 @@ fn selected(vendor: u32, device: u32, discrete: bool, name: &str) -> Option<Seri
     }
 }
 
+pub(crate) fn supports_stream_tuning(vendor: u32, device: u32, discrete: bool, name: &str) -> bool {
+    selected(vendor, device, discrete, name).is_some()
+}
+
 fn resolve(selected: Option<Series>, bench: bool, read: impl Fn(&str) -> bool) -> Options {
     // A profile may have been constructed for a different GPU. Reject
     // mismatched or conflicting markers even across two supported cards.

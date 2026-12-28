@@ -136,6 +136,19 @@ const NO_BARY: u8 = 4;
 const EXACT: u8 = 8;
 const PIXEL_GUARD: u8 = 16;
 const NO_RT: u8 = 32;
+// The shader cache packs this mask into seven bits. The top bit here
+// distinguishes the capability-selected mesh path from both Radeon paths.
+const LEGACY_MESH: u8 = 64;
+
+pub fn set_legacy_gpu(mesh: bool, native_bary: bool, wave64_only: bool, rt: bool) {
+    let mut bits = if mesh { LEGACY_MESH | PIXEL_GUARD } else { 0 };
+    if mesh && wave64_only { bits |= POLARIS; }
+    if mesh && !native_bary { bits |= NO_BARY | EXACT; }
+    if !rt { bits |= NO_RT; }
+    COMPAT.store(bits, std::sync::atomic::Ordering::Release);
+}
+
+pub fn legacy_gpu() -> bool { compatibility() & LEGACY_MESH != 0 || compatibility() == NO_RT }
 
 pub fn set_polaris() {
     COMPAT.store(POLARIS | NO_BARY | NO_RT, std::sync::atomic::Ordering::Release);
@@ -178,7 +191,7 @@ pub fn shader_work() -> bool {
 pub fn compatibility() -> u8 { COMPAT.load(std::sync::atomic::Ordering::Acquire) }
 pub fn polaris() -> bool { compatibility() & POLARIS != 0 }
 pub fn rdna1() -> bool { compatibility() & RDNA1 != 0 }
-pub fn emulate_mesh() -> bool { compatibility() != 0 }
+pub fn emulate_mesh() -> bool { compatibility() & (POLARIS | RDNA1 | LEGACY_MESH) != 0 }
 
 thread_local! {
     static WAXMAN: std::cell::Cell<Option<Waxman>> = const { std::cell::Cell::new(None) };

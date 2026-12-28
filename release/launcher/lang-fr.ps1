@@ -70,6 +70,10 @@ ui.gpuSeries|S\u00e9rie {0}
 ui.gpuDetected|D\u00e9tect\u00e9e
 ui.gpuIdentified|{0} d\u00e9tect\u00e9e. Profil {1} actif.
 ui.genericActive|Profil g\u00e9n\u00e9rique actif. V\u00e9rifiez le syst\u00e8me et les options avanc\u00e9es.
+sec.GPU compatibility|Compatibilit\u00e9 GPU
+lbl.LegacyGpu|Anciennes cartes graphiques
+opt.Experimental|Exp\u00e9rimental
+help.LegacyGpu|Auto active la prise en charge exp\u00e9rimentale des GTX 10 et Vega 56/64. Exp\u00e9rimental teste aussi la m\u00e9moire, les transferts, l\u2019\u00e9clairage sur GTX 16 et les shaders Polaris. D\u00e9sactiv\u00e9 r\u00e9tablit le comportement pr\u00e9c\u00e9dent. Red\u00e9marrez apr\u00e8s modification.
 lbl.GenericProfile|Profil GPU g\u00e9n\u00e9rique (avanc\u00e9)
 help.GenericProfile|Utilise le profil g\u00e9n\u00e9rique sur ce PC. D\u00e9sactivez-le pour r\u00e9tablir le choix pr\u00e9c\u00e9dent. Les protections mat\u00e9rielles restent actives.
 play.prof.Auto|Auto\nLe niveau de d\u00e9tail d\u00e9pend de la m\u00e9moire vid\u00e9o et syst\u00e8me.
