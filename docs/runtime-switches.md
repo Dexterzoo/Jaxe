@@ -197,7 +197,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_DUMP_DRAW_BYTES` | [capture.rs](../crates/jaxe-gpu/src/capture.rs) |
 | `JAXE_DUMP_TARGETS` | [capture.rs](../crates/jaxe-gpu/src/capture.rs) |
 | `JAXE_DXGI` | [rebar.rs](../crates/jaxe-gpu/src/rebar.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_DXIL` | [validator.rs](../crates/jaxe-shader/src/emit/validator.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
+| `JAXE_DXIL` | [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs), [validator.rs](../crates/jaxe-shader/src/emit/validator.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
 | `JAXE_EMIT_DUMP` | [translate.rs](../apps/jaxe/src/translate.rs) |
 | `JAXE_EMPTY_GRIDS` | [gpu_cost.rs](../crates/jaxe-gpu/src/gpu_cost.rs), [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_EVEN_PACING` | [frame.rs](../crates/jaxe-gpu/src/frame.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -470,6 +470,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_RDNA1_WIDE_MESH` | [mesh_emu.rs](../crates/jaxe-gpu/src/mesh_emu.rs) |
 | `JAXE_RDNA2_RT_GUARD` | [rt.rs](../crates/jaxe-gpu/src/rt.rs) |
 | `JAXE_RDNA3_WAXMAN` | [host.rs](../crates/jaxe-gpu/src/pipeline/host.rs), [waxman.rs](../crates/jaxe-gpu/src/pipeline/host/waxman.rs), [by_hash.rs](../crates/jaxe-shader/src/emit/by_hash.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [amd_lod.rs](../crates/jaxe-shader/tests/amd_lod.rs), [mesh_compute.rs](../crates/jaxe-shader/tests/mesh_compute.rs) |
+| `JAXE_RDNA4` | [host.rs](../crates/jaxe-gpu/src/host.rs), [prebuild_cache.rs](../crates/jaxe-gpu/src/rt/prebuild_cache.rs), [dxc.rs](../crates/jaxe-gpu/src/shader_cache/dxc.rs), [rdna4.rs](../crates/jaxe-shader/src/emit/rdna4.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
 | `JAXE_RDNA_FLOAT` | [host.rs](../crates/jaxe-gpu/src/host.rs), [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RDNA_REFLECTIONS` | [reflection.rs](../crates/jaxe-gpu/src/reflection.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_READ_RECORD_SPINS` | [descriptor.rs](../crates/jaxe-gpu/src/descriptor.rs) |
@@ -639,7 +640,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_TEST_RX6000_HIT` | [shader_cache.rs](../crates/jaxe-gpu/src/shader_cache.rs) |
 | `JAXE_TEST_RX6000_PIXEL` | [shader_cache.rs](../crates/jaxe-gpu/src/shader_cache.rs) |
 | `JAXE_TEST_RX6700XT` | [rx6000.rs](../crates/jaxe-gpu/src/cardmem/rx6000.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_TEST_SHADER_CACHE` | [host.rs](../crates/jaxe-gpu/src/pipeline/host.rs), [rdna1_tests.rs](../crates/jaxe-gpu/src/pipeline/host/rdna1_tests.rs), [waxman.rs](../crates/jaxe-gpu/src/pipeline/host/waxman.rs), [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [work_tests.rs](../crates/jaxe-gpu/src/shader_replace/work_tests.rs), [amd_lod.rs](../crates/jaxe-shader/tests/amd_lod.rs), [mesh_compute.rs](../crates/jaxe-shader/tests/mesh_compute.rs), [mesh_outputs.rs](../crates/jaxe-shader/tests/mesh_outputs.rs), [ped_skinning.rs](../crates/jaxe-shader/tests/ped_skinning.rs), [polaris_mesh.rs](../crates/jaxe-shader/tests/polaris_mesh.rs), [rdna2_heap.rs](../crates/jaxe-shader/tests/rdna2_heap.rs), [rx6000_live.rs](../crates/jaxe-shader/tests/rx6000_live.rs), [shader_work.rs](../crates/jaxe-shader/tests/shader_work.rs), [tinted_glass.rs](../crates/jaxe-shader/tests/tinted_glass.rs) |
+| `JAXE_TEST_SHADER_CACHE` | [host.rs](../crates/jaxe-gpu/src/pipeline/host.rs), [rdna1_tests.rs](../crates/jaxe-gpu/src/pipeline/host/rdna1_tests.rs), [waxman.rs](../crates/jaxe-gpu/src/pipeline/host/waxman.rs), [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [dxc.rs](../crates/jaxe-gpu/src/shader_cache/dxc.rs), [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs), [work_tests.rs](../crates/jaxe-gpu/src/shader_replace/work_tests.rs), [amd_lod.rs](../crates/jaxe-shader/tests/amd_lod.rs), [mesh_compute.rs](../crates/jaxe-shader/tests/mesh_compute.rs), [mesh_outputs.rs](../crates/jaxe-shader/tests/mesh_outputs.rs), [ped_skinning.rs](../crates/jaxe-shader/tests/ped_skinning.rs), [polaris_mesh.rs](../crates/jaxe-shader/tests/polaris_mesh.rs), [rdna2_heap.rs](../crates/jaxe-shader/tests/rdna2_heap.rs), [rx6000_live.rs](../crates/jaxe-shader/tests/rx6000_live.rs), [shader_work.rs](../crates/jaxe-shader/tests/shader_work.rs), [tinted_glass.rs](../crates/jaxe-shader/tests/tinted_glass.rs) |
 | `JAXE_TEST_SHADER_LIST` | [startup_tests.rs](../crates/jaxe-gpu/src/pipeline/make/startup_tests.rs) |
 | `JAXE_TEST_SHADER_PACK` | [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs) |
 | `JAXE_TEST_SHADER_WORK_CHILD` | [shader_work.rs](../crates/jaxe-shader/tests/shader_work.rs) |

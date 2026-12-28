@@ -1048,8 +1048,13 @@ impl Shader {
             }
             if self.threads.is_some() && self.mesh.is_none() {
                 // Merge sibling copies before the split duplicates any join blocks.
-                if super::probe::place(super::by_hash::current_hash()) {
-                    self.m.place_probe_values(passes);
+                let hash = super::by_hash::current_hash();
+                if super::probe::place(hash) {
+                    if hash == super::probe::ACTIVATE_RAYS {
+                        self.m.place_probe_values(passes);
+                    } else {
+                        self.m.place_lighting_values(passes);
+                    }
                 }
                 // JAXE_SPLIT_JOINS (bitcode/tree.rs, by DexterZoo).
                 if super::split_joins() && self.m.split_side_joins() {
