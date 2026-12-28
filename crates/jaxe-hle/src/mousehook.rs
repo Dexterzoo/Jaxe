@@ -3347,6 +3347,13 @@ mod tests {
                 assert!(lens > 60.0 && lens < 61.0);
                 assert_eq!(eye, 10.3);
                 assert_eq!(view(), (lens, eye));
+                for height in [0.5, 0.15, 0.0, -0.15, -0.3] {
+                    crate::fov::set_override(
+                        jaxe_game::settings::Target::VehicleHeight,
+                        Some(height),
+                    );
+                    assert_eq!(view(), (lens, 10.0 + height as f32));
+                }
                 current.write_unaligned(0);
                 assert_eq!(view(), (50.0, 10.0));
             }
