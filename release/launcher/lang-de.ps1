@@ -1,4 +1,8 @@
 @'
+lbl.FastSimulation|Schnelle Simulation
+opt.Work batches|Arbeitspakete
+opt.Background updates|Hintergrundaktualisierung
+help.FastSimulation|Experimentell, nur im Einzelspielermodus. CPU-Aufgaben b\xfcndeln, entfernte Personen au\xdferhalb des Bildes seltener aktualisieren oder beides. Bei Rucklern deaktivieren. Neustart erforderlich.
 fix.nvidiaMesh.title|Zu wenig Arbeitsspeicher bei der Shader-Vorbereitung (NVIDIA)
 fix.nvidiaMesh.desc|Experimentell. Wenn Windows kaum noch Speicher zuweisen kann, werden optionale Mesh-Shader erst bei Bedarf erstellt. Das kann zu Rucklern oder versp\u00e4tet sichtbaren Objekten f\u00fchren. Nach jeder \u00c4nderung das Spiel neu starten.
 ui.fixAuto|Auto (ein)

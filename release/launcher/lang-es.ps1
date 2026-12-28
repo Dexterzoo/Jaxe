@@ -1,4 +1,8 @@
 @'
+lbl.FastSimulation|Simulaci\xf3n r\xe1pida
+opt.Work batches|Trabajo en lotes
+opt.Background updates|Actualizaci\xf3n en segundo plano
+help.FastSimulation|Experimental, solo para un jugador. Agrupa tareas de CPU, actualiza con menos frecuencia a personas lejanas fuera de pantalla o combina ambas opciones. Desactiva si hay tirones. Requiere reinicio.
 fix.nvidiaMesh.title|Poca memoria al preparar los sombreadores (NVIDIA)
 fix.nvidiaMesh.desc|Experimental. Si Windows se queda sin memoria disponible, se posponen los sombreadores de malla opcionales hasta que el juego los necesite. Puede haber tirones o aparecer objetos de golpe. Reinicia el juego despu\u00e9s de cambiar este ajuste.
 ui.fixAuto|Auto (activado)

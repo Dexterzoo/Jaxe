@@ -1,4 +1,8 @@
 @'
+lbl.FastSimulation|H\u0131zl\u0131 sim\xfclasyon
+opt.Work batches|G\xf6rev gruplar\u0131
+opt.Background updates|Arka plan g\xfcncellemeleri
+help.FastSimulation|Deneysel, yaln\u0131zca tek oyunculu modda. \u0130\u015flemci g\xf6revlerini gruplar, ekran d\u0131\u015f\u0131ndaki uzak yayalar\u0131 daha seyrek g\xfcnceller veya ikisini birlikte uygular. Tak\u0131lma olursa kapat\u0131n. Yeniden ba\u015flatma gerekir.
 fix.nvidiaMesh.title|Shader haz\u0131rl\u0131\u011f\u0131 s\u0131ras\u0131nda bellek yetersizli\u011fi (NVIDIA)
 fix.nvidiaMesh.desc|Deneysel. Windows belle\u011fi t\u00fckenmek \u00fczereyken iste\u011fe ba\u011fl\u0131 mesh shader\u2019lar\u0131n\u0131 oyun ihtiya\u00e7 duyana kadar erteler. Tak\u0131lmalar olabilir veya nesneler ge\u00e7 g\u00f6r\u00fcnebilir. Ayar\u0131 de\u011fi\u015ftirdikten sonra oyunu yeniden ba\u015flat\u0131n.
 ui.fixAuto|Otomatik (a\u00e7\u0131k)
