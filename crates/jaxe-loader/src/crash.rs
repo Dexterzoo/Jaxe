@@ -118,7 +118,7 @@ fn title_output() -> String {
 }
 
 /// Installs the handlers; call once before running title code.
-pub fn report_crashes() {
+pub fn report_crashes() -> anyhow::Result<()> {
     unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
         // SAFETY: the system passes the exception being dispatched.
         unsafe { report_unhandled(info) };
@@ -130,11 +130,14 @@ pub fn report_crashes() {
     // The console instruction setting read here, not first in the handler (which must not take locks).
     crate::console_insn::read_settings();
     unsafe {
-        AddVectoredExceptionHandler(0, Some(handler));
+        let handler = AddVectoredExceptionHandler(0, Some(handler));
+        anyhow::ensure!(!handler.is_null() || !crate::console_insn::legacy::selected(),
+            "cannot install the Windows handler required for legacy AVX compatibility");
         SetUnhandledExceptionFilter(Some(filter));
     }
     #[cfg(feature = "diagnostics")]
     crate::tls_watch::install();
+    Ok(())
 }
 
 /// What the vectored handler reports as it happens.
@@ -457,7 +460,7 @@ unsafe fn sse4a(code: *const u8, xmm: &mut [M128A; 16]) -> Option<usize> {
     Some(len)
 }
 
-unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     if info.is_null() {
         return EXCEPTION_CONTINUE_SEARCH;
     }
@@ -469,9 +472,10 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
 
     // an instruction of the console's CPU this one lacks: emulated, the title goes on
     // SAFETY: the system passed a non-null exception record above.
-    if unsafe { (*pointers.ExceptionRecord).ExceptionCode } == EXCEPTION_ILLEGAL_INSTRUCTION {
-        // SAFETY: the faulting thread's context, for the exception being dispatched.
-        let r = unsafe { crate::console_insn::emulate(&mut *(*info).ContextRecord) };
+    let fault = unsafe { &*pointers.ExceptionRecord };
+    if fault.ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION {
+        // SAFETY: the faulting thread's context and its exception record.
+        let r = unsafe { crate::console_insn::emulate(&mut *pointers.ContextRecord, fault) };
         if r != 0 {
             return r;
         }
