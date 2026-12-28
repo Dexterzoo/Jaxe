@@ -254,7 +254,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_FSR_FG_VERSION` | [fsrfg.rs](../crates/jaxe-gpu/src/fsrfg.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_FSR_HIGHLIGHTS` | [highlights.rs](../crates/jaxe-gpu/src/fsr/highlights.rs) |
 | `JAXE_FSR_LEARN_PROFILE` | [frame_lab.rs](../crates/jaxe-gpu/src/frame_lab.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_FSR_PATH` | [ffx.rs](../crates/jaxe-gpu/src/ffx.rs), [rt.rs](../crates/jaxe-gpu/src/rt.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_FSR_PATH` | [ffx.rs](../crates/jaxe-gpu/src/ffx.rs), [fsr.rs](../crates/jaxe-gpu/src/fsr.rs), [rt.rs](../crates/jaxe-gpu/src/rt.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_FSR_TARGET_FPS` | [frame_lab.rs](../crates/jaxe-gpu/src/frame_lab.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_FSR_VERSION` | [fsr.rs](../crates/jaxe-gpu/src/fsr.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_FULL_SIZE_REFLECTIONS` | [main.rs](../apps/jaxe/src/main.rs), [jaxe.ps1](../release/jaxe.ps1) |

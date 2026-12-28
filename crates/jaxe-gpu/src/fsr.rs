@@ -235,7 +235,7 @@ impl Drop for Runtime {
         let Some(api) = ffx::api() else { return };
         let context = self.context.get_mut().unwrap_or_else(|e| e.into_inner());
         // SAFETY: a context the runtime made, used by nothing still to run.
-        let result = unsafe { (api.destroy)(context, std::ptr::null()) };
+        let result = unsafe { api.call(|exports| (exports.destroy)(context, std::ptr::null())) };
         if result != ffx::OK {
             tracing::warn!(result, "FSR: a context could not be destroyed");
         }
@@ -424,7 +424,9 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     memory("right before the FSR context is made");
     // SAFETY: the runtime's call with a chain of our descriptions, alive
     // for the call.
-    let result = unsafe { (api.create)(&mut context, &mut create.header, std::ptr::null()) };
+    let result = unsafe {
+        api.call(|exports| (exports.create)(&mut context, &mut create.header, std::ptr::null()))
+    };
     memory("right after the FSR context is made");
     if result != ffx::OK || context.is_null() {
         return refused("the runtime refused it", result);
@@ -483,7 +485,7 @@ pub(crate) fn query(ctx: &Context, desc: *mut u8) -> Option<u32> {
     copy[1] = 0;
     let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: the runtime's context and a description of the type it names.
-    Some(unsafe { (api.query)(&mut *context, copy.as_mut_ptr().cast()) })
+    Some(unsafe { api.call(|exports| (exports.query)(&mut *context, copy.as_mut_ptr().cast())) })
 }
 
 /// `FfxApiResourceState` bits as the legacy D3D12 states the runtime's
@@ -745,6 +747,45 @@ fn copied_masks_without_layout_changes_record_on_device() {
     unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
 }
 
+/// The runtime ended this process with 0xC0000005 where the title makes its
+/// context on a removed device.
+#[test]
+#[ignore = "run alone, needs JAXE_FSR_PATH and removes this process's D3D12 device"]
+fn a_removed_device_is_not_given_to_the_runtime() {
+    use windows::Win32::Graphics::Direct3D12::ID3D12Device5;
+    use windows::core::Interface;
+    prepare().unwrap();
+    let make = |width| {
+        let desc = CreateUpscale {
+            header: Header::new(ffx::CREATE_UPSCALE),
+            flags: ffx::AUTO_EXPOSURE,
+            max_render: [width, 360],
+            max_upscale: [1280, 720],
+            message: None,
+        };
+        create((&raw const desc).cast())
+    };
+    let (live, code) = make(640);
+    assert_eq!((live.runtime.is_some(), code), (true, ffx::OK));
+    let cached = ffx::api().unwrap();
+    let mut calls = 0;
+    let mut count = |_: &ffx::Exports| {
+        calls += 1;
+        ffx::OK
+    };
+    assert_eq!(cached.call(&mut count), ffx::OK);
+    let device = &crate::host::host().unwrap().device;
+    // SAFETY: this process's own device; nothing of the test runs on it.
+    unsafe { device.cast::<ID3D12Device5>().unwrap().RemoveDevice() };
+    // (Another size: the first context's runtime is not taken back for it.)
+    let (refused, code) = make(320);
+    assert_eq!((refused.runtime.is_some(), code), (false, ffx::ERROR));
+    assert!(ffx::api().is_none());
+    assert!(ffx::versions(ffx::CREATE_UPSCALE).is_empty());
+    assert_eq!(cached.call(&mut count), ffx::ERROR);
+    assert_eq!(calls, 1, "the cached API entered the runtime after removal");
+}
+
 fn missing_required<T>(host: &[Option<T>; 7]) -> impl Iterator<Item = usize> + '_ {
     REQUIRED
         .into_iter()
@@ -903,7 +944,8 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             list.note_gpu_work();
             // SAFETY: the runtime's context, an open host list and live
             // host resources.
-            result = Some(unsafe { (api.dispatch)(&mut *context, &d.header) });
+            result =
+                Some(unsafe { api.call(|exports| (exports.dispatch)(&mut *context, &d.header)) });
             drop(context);
             if let Some(copy) = prepared {
                 copy.finish(list);
