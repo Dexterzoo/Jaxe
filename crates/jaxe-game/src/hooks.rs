@@ -1250,6 +1250,10 @@ pub struct Hooks {
     /// More recording threads than the build's five (`crate::subrender`).
     pub subrender: Option<&'static crate::subrender::Subrender>,
     pub viewports: Option<Viewports>,
+    /// Where the title stops itself (`int3`) because a set of 27 names has no
+    /// room for one more, in the one function that puts names in such sets
+    /// (`apps/jaxe` `hooks.rs` `name_sets`).
+    pub name_set_stop: Option<usize>,
     /// `xmem_alloc_wc_256_or_break(size) -> address`: a block of ray-tracing structure memory
     /// from the write-combined heap (it calls `xmem_alloc_bvh_q(size, 1)` and breaks on a null
     /// return). Its callers: the structure arena's block (`xmem_bvh_arena_create_q`), each top
@@ -1809,6 +1813,7 @@ const HOOKS: &[Hooks] = &[Hooks {
         camera: 0xC0,
         perspective: 0x6D0,
     }),
+    name_set_stop: Some(0x2B2_258F),
     subrender: Some(&crate::subrender::SUBRENDER),
     loading_stream: Some(LoadingStream {
         wait_site: 0x5AB_1301,
