@@ -436,6 +436,7 @@ struct Buffer {
 struct Memory {
     at: *mut u8,
     len: usize,
+    virtual_pages: bool,
 }
 
 // SAFETY: plain heap memory, written by the storage workers through their
@@ -447,8 +448,26 @@ unsafe impl Sync for Memory {}
 impl Memory {
     /// `len` zeroed bytes.
     fn zeroed(len: usize) -> Arc<Memory> {
+        use jaxe_shader::emit::rdna4;
+        Self::allocate(len, rdna4::enabled(rdna4::MIPS))
+    }
+
+    fn allocate(len: usize, demand_zero: bool) -> Arc<Self> {
+        use windows_sys::Win32::System::Memory::*;
+        if demand_zero && len >= 256 * 1024 {
+            // SAFETY: private committed pages, zero on first access. Hold
+            // retains the region until every storage worker releases it.
+            let at = unsafe {
+                VirtualAlloc(std::ptr::null(), len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+            };
+            if !at.is_null() {
+                static FIRST: std::sync::Once = std::sync::Once::new();
+                FIRST.call_once(|| tracing::info!(len, "mips: first demand-zero read"));
+                return Arc::new(Self { at: at.cast(), len, virtual_pages: true });
+            }
+        }
         let at = Box::into_raw(vec![0u8; len].into_boxed_slice()).cast::<u8>();
-        Arc::new(Memory { at, len })
+        Arc::new(Self { at, len, virtual_pages: false })
     }
 
     /// The bytes, to read.
@@ -464,6 +483,12 @@ impl Memory {
 
 impl Drop for Memory {
     fn drop(&mut self) {
+        if self.virtual_pages {
+            use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+            // SAFETY: the final Arc owns this entire VirtualAlloc reservation.
+            unsafe { VirtualFree(self.at.cast(), 0, MEM_RELEASE) };
+            return;
+        }
         // SAFETY: the box `zeroed` made, freed only here.
         drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.at, self.len)) });
     }
@@ -4470,4 +4495,20 @@ pub(crate) fn publish_test_levels(
         assert!(r.shown_name.is_some());
         (t, base)
     })
+}
+
+#[test]
+fn large_mip_reads_are_zeroed_and_live_through_the_last_hold() {
+    for (len, enabled, pages) in [(262143, true, false), (262144, false, false), (262145, true, true)] {
+        let read = Memory::allocate(len, enabled);
+        assert_eq!(read.virtual_pages, pages);
+        let held = read.clone();
+        drop(read);
+        // SAFETY: no workers, the test exclusively owns the allocation.
+        unsafe {
+            assert!(held.bytes().iter().all(|&b| b == 0));
+            held.at.add(len - 1).write(17);
+            assert_eq!(held.bytes()[len - 1], 17);
+        }
+    }
 }

@@ -99,6 +99,7 @@
 
 pub(crate) mod current;
 mod static_reuse;
+mod prebuild_cache;
 mod shrink;
 pub(crate) use static_reuse::{SourceMiss, enabled as retaining_statics};
 
@@ -3548,12 +3549,7 @@ fn size_job(ready: &Ready, job: &mut Job) {
                     0
                 },
             };
-            // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
-            unsafe {
-                ready
-                    .device
-                    .GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info)
-            };
+            job.info = prebuild_cache::sizes(ready, &inputs, &job.geometries);
         }
         for (p, &orig) in job.positions.iter().zip(sp.iter()).rev() {
             job.geometries[p.0]
@@ -3863,12 +3859,7 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
         let flags = build_flags(h.top && RADEON_BUILDS.load(Ordering::Relaxed), h.flags);
         let inputs = host_inputs(h.top, flags, h.count, &geometries, instances);
         let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
-        // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
-        unsafe {
-            ready
-                .device
-                .GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info)
-        };
+        info = prebuild_cache::sizes(ready, &inputs, &geometries);
         Ok((h.top, h.top.then_some(h.count), info))
     });
     match sized {
