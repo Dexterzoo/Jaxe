@@ -192,6 +192,91 @@ static MENU_HOVER_SEQ: AtomicU64 = AtomicU64::new(0);
 static MENU_HOVER_CONSUMED_SEQ: AtomicU64 = AtomicU64::new(0);
 static MAP_CURSOR_SEQ: AtomicU64 = AtomicU64::new(0);
 static MAP_CURSOR_CONSUMED_SEQ: AtomicU64 = AtomicU64::new(0);
+// Filter before counts enter either the viewport prediction or the look
+// block. Once a gesture starts, pass even one-count corrections unchanged.
+static LOOK_THRESHOLD: AtomicU32 = AtomicU32::new(0);
+static DRIVING_LOOK: Mutex<DrivingLook> = Mutex::new(DrivingLook::idle());
+
+#[derive(Clone, Copy)]
+struct DrivingLook {
+    pending: (i32, i32),
+    since: u64,
+    active: bool,
+}
+
+impl DrivingLook {
+    const fn idle() -> Self {
+        Self { pending: (0, 0), since: 0, active: false }
+    }
+
+    fn motion(&mut self, dx: i32, dy: i32, us: u64, threshold: u32) -> (i32, i32) {
+        // Use a bounded window, so sparse sensor noise cannot accumulate
+        // forever. Opposite counts cancel. Deliver the entire first gesture.
+        if us.saturating_sub(self.since) > 100_000 {
+            *self = Self::idle();
+        }
+        if self.active {
+            // Tiny corrections pass during a gesture but background noise
+            // alone must not extend this grace period indefinitely.
+            if dx.unsigned_abs().max(dy.unsigned_abs()) >= threshold {
+                self.since = us;
+            }
+            return (dx, dy);
+        }
+        if self.pending == (0, 0) {
+            self.since = us;
+        }
+        let x = self.pending.0.saturating_add(dx);
+        let y = self.pending.1.saturating_add(dy);
+        if x.unsigned_abs().max(y.unsigned_abs()) < threshold {
+            self.pending = (x, y);
+            return (0, 0);
+        }
+        self.active = true;
+        self.since = us;
+        (x, y)
+    }
+}
+
+fn look_threshold(driving: bool, pad: bool) -> u32 {
+    match (driving, pad) {
+        (false, _) => 0,
+        (true, false) => 2,
+        (true, true) => 4,
+    }
+}
+
+fn set_look_threshold(threshold: u32) {
+    let previous = LOOK_THRESHOLD.load(Ordering::Relaxed);
+    if previous != threshold {
+        // Do not lose a slow gesture as throttle pressure changes.
+        if threshold == 0 || previous == 0 {
+            *lock(&DRIVING_LOOK) = DrivingLook::idle();
+        }
+        LOOK_THRESHOLD.store(threshold, Ordering::Relaxed);
+    }
+}
+
+fn queue_motion(dx: i32, dy: i32, relative: bool) {
+    if (dx, dy) == (0, 0) {
+        return;
+    }
+    let threshold = LOOK_THRESHOLD.load(Ordering::Relaxed);
+    let (dx, dy) = if threshold != 0 && !right_stick_mouse_active() && !cached_radial_wheel_active() {
+        lock(&DRIVING_LOOK).motion(dx, dy, now(), threshold)
+    } else {
+        (dx, dy)
+    };
+    if (dx, dy) == (0, 0) {
+        return;
+    }
+    if relative {
+        super::prompts::motion(dx, dy);
+    }
+    RAW_DX.fetch_add(dx, Ordering::Relaxed);
+    RAW_DY.fetch_add(dy, Ordering::Relaxed);
+}
+
 static BLEND_LATCH: Mutex<(usize, u64, i32, i32)> = Mutex::new((0, 0, 0, 0));
 
 pub(super) fn note_pad_delivered(ts: u64) {
@@ -1775,6 +1860,9 @@ pub fn apply_effective_capture(
     if prev == capture {
         return;
     }
+    set_look_threshold(0);
+    crate::mousehook::clear_vehicle_look();
+    *lock(&BLEND_LATCH) = (0, 0, 0, 0);
     *lock(&SCOPE_SCROLL) = ScopeScroll::default();
     RAW_DX.store(0, Ordering::Relaxed);
     RAW_DY.store(0, Ordering::Relaxed);
@@ -1964,9 +2052,7 @@ pub fn on_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, lparam: isize) {
         }
     }
     if (mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 {
-        super::prompts::motion(mouse.lLastX, mouse.lLastY);
-        RAW_DX.fetch_add(mouse.lLastX, Ordering::Relaxed);
-        RAW_DY.fetch_add(mouse.lLastY, Ordering::Relaxed);
+        queue_motion(mouse.lLastX, mouse.lLastY, true);
     } else if !hwnd.is_null() {
         let mut rect = RECT::default();
         let mut cur = POINT::default();
@@ -1978,8 +2064,7 @@ pub fn on_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, lparam: isize) {
                     y: (rect.bottom - rect.top) / 2,
                 };
                 if ClientToScreen(hwnd, &mut center) != 0 {
-                    RAW_DX.fetch_add(cur.x - center.x, Ordering::Relaxed);
-                    RAW_DY.fetch_add(cur.y - center.y, Ordering::Relaxed);
+                    queue_motion(cur.x - center.x, cur.y - center.y, false);
                     SetCursorPos(center.x, center.y);
                 }
             }
@@ -2451,6 +2536,20 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
         mouse_captured(),
     );
 
+    // Use real host controls before merging the keyboard overlay. A connected
+    // but untouched pad must not change the mouse's starting threshold.
+    let driving = seat == VehicleSeat::Driver
+        && mode == InputMode::Gameplay
+        && !cinematic
+        && crate::mousehook::auto_follow()
+        && !crate::mousehook::is_first_person_aim_camera_active();
+    let pad = driving && pads.iter().flatten().any(PadState::pressed);
+    set_look_threshold(look_threshold(driving, pad));
+    if pad && pads.iter().flatten().any(|p| p.right_x.abs().max(p.right_y.abs()) > 0.25) {
+        // A deliberate stick look takes over from an earlier mouse gesture.
+        crate::mousehook::clear_vehicle_look();
+    }
+
     // Serialize the physical snapshot with button messages so an old "up"
     // sample cannot consume a new press.
     let mut ui = lock(&UI_STATE);
@@ -2757,8 +2856,68 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
 }
 
 #[cfg(test)]
+pub(crate) fn test_driver_motion(mouse_x: i32, stick_x: f32) {
+    TEST_FOCUS.store(true, Ordering::Relaxed);
+    let mut pads = [None; PADS];
+    pads[0] = Some(PadState { left_x: 0.6, right_x: stick_x, ..Default::default() });
+    assert_eq!(sample_overlay(&pads, &[]).seat, VehicleSeat::Driver);
+    assert!(mouse_captured());
+    queue_motion(mouse_x, 0, true);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn driving_noise_expires_but_a_slow_pan_delivers_all_counts() {
+        let mut look = DrivingLook::idle();
+        let threshold = look_threshold(true, true);
+        for t in [10, 200_000, 400_000] {
+            assert_eq!(look.motion(1, 0, t, threshold), (0, 0));
+            assert_eq!(look.motion(-1, 0, t + 1, threshold), (0, 0));
+        }
+        // Three small movements in the same direction are retained.
+        for t in [410_000, 420_000, 430_000] {
+            assert_eq!(look.motion(1, 0, t, threshold), (0, 0));
+        }
+        assert_eq!(look.motion(1, -1, 440_000, threshold), (4, -1));
+        assert_eq!(look.motion(0, 1, 500_000, threshold), (0, 1));
+        assert_eq!(look.motion(0, -1, 550_000, threshold), (0, 0));
+        assert_eq!(look.motion(0, -1, 700_000, threshold), (0, 0));
+        assert_eq!(look.motion(0, -1, 710_000, look_threshold(true, false)), (0, -2));
+    }
+
+    #[test]
+    fn idle_mouse_leaves_vehicle_look_neutral_in_prediction_and_both_camera_blocks() {
+        const NAME: &str = concat!(
+            "modules::gameinput::native_mouse::tests::",
+            "idle_mouse_leaves_vehicle_look_neutral_in_prediction_and_both_camera_blocks"
+        );
+        if mnk::alone(NAME, None, &[]).is_none() {
+            return;
+        }
+        CAPTURED.store(true, Ordering::SeqCst);
+        let pad = PadState { right_trigger: 0.8, ..Default::default() };
+        set_look_threshold(look_threshold(true, pad.pressed()));
+        queue_motion(1, 1, true);
+        queue_motion(-1, -1, true);
+        queue_motion(2, 0, false);
+        assert_eq!(pending_mouse_delta(), (0, 0));
+        assert_eq!(take_mouse_delta_at(1, 20_000), (0, 0));
+        assert_eq!(take_mouse_delta_at(2, 20_100), (0, 0));
+
+        queue_motion(6, -2, true);
+        assert_eq!(pending_mouse_delta(), (8, -2));
+        assert_eq!(take_mouse_delta_at(1, 30_000), (8, -2));
+        assert_eq!(take_mouse_delta_at(2, 30_100), (8, -2));
+        assert_eq!(pending_mouse_delta(), (0, 0));
+
+        // On foot, a single count reaches the look block immediately.
+        set_look_threshold(look_threshold(false, true));
+        queue_motion(1, 0, true);
+        assert_eq!(take_mouse_delta_at(1, 40_000), (1, 0));
+    }
 
     #[test]
     fn driver_can_hold_and_trim_revs_without_switching_to_on_foot_controls() {

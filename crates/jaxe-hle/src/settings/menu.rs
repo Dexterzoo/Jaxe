@@ -682,7 +682,7 @@ fn act_on(s: &mut State, act: u32) {
     s.menu.note = None;
     if let Some(e) = s.menu.edit {
         let opt = &s.opts[o];
-        if opt.def.target == Target::FovScale {
+        if opt.def.target.is_lens() {
             camera_slider::edit(s, o, e, act);
             return;
         }
@@ -1644,10 +1644,10 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "Invert vertical camera mouse movement.",
         ),
         ControlRow::VehicleAutoCenter => (
-            "Vehicle auto-center",
+            jaxe_core::i18n::text("menu.camera.center_label"),
             b.vehicle_auto_center.display_label().to_owned(),
             "now",
-            "Auto-center driving camera: auto (after 1.5s idle, PC default), on (always), or off (F8 cycles).",
+            jaxe_core::i18n::text("menu.camera.center_about"),
         ),
         ControlRow::MenuMouse => (
             "Menu & map mouse",
@@ -1975,8 +1975,13 @@ fn group_of(def: &jaxe_game::settings::Setting) -> Option<&'static str> {
         | "FSR technology"
         | "Upscaler sharpening"
         | "Lens flare intensity"
-        | "Exposure (EV)"
-        | "Field of view" => "menu.group.image",
+        | "Exposure (EV)" => "menu.group.image",
+        "Field of view"
+        | "On-foot FOV"
+        | "Vehicle FOV"
+        | "First-person FOV"
+        | "Vehicle camera height (m)"
+        | "Vehicle follow delay (s)" => "menu.group.camera",
         "Borderless fullscreen" | "Display mode" => "menu.group.output",
         "AMD Anti-Lag 2" | "Frame generation" | "Frame generator" | "NVIDIA Reflex" => {
             "menu.group.smoothness"
@@ -2021,6 +2026,18 @@ fn default_choice(def: &jaxe_game::settings::Setting) -> Option<usize> {
     def.choices.iter().position(|c| c.text == ours)
 }
 
+// A per-view default inherits the global scale, including the legacy file
+// fallback. Use its closest slider step without writing that value to disk.
+fn default_lens(def: &jaxe_game::settings::Setting) -> Option<usize> {
+    if def.target == Target::FovScale {
+        return default_choice(def);
+    }
+    let global = f64::from(crate::fov::global_scale());
+    def.choices.iter().enumerate().min_by(|(_, a), (_, b)| {
+        (a.value - global).abs().total_cmp(&(b.value - global).abs())
+    }).map(|(i, _)| i)
+}
+
 /// A span that ends at the panel's right edge.
 fn at_right(columns: u16, text: impl Into<String>, tone: Tone) -> Span {
     let text = text.into();
@@ -2033,10 +2050,12 @@ fn at_right(columns: u16, text: impl Into<String>, tone: Tone) -> Span {
 fn value_spans(opt: &super::Opt, shown: Pick, editing: bool) -> Vec<Span> {
     let choices = opt.def.choices;
     // During editing, distinguish the default from the same explicit value.
-    if editing && shown.is_none() && opt.def.target != Target::FovScale {
+    if editing && shown.is_none() && !opt.def.target.is_lens() {
         return field(opt.display_text(None), Tone::Value, true);
     }
-    let index = shown.or_else(|| default_choice(opt.def));
+    let index = shown.or_else(|| {
+        if opt.def.target.is_lens() { default_lens(opt.def) } else { default_choice(opt.def) }
+    });
     let switch = choices.len() == 2 && choices[0].text == "off" && choices[1].text == "on";
     let figures = choices.len() >= 8 && choices.windows(2).all(|w| w[0].value < w[1].value);
     if switch && let Some(i) = index {
@@ -2047,9 +2066,9 @@ fn value_spans(opt: &super::Opt, shown: Pick, editing: bool) -> Vec<Span> {
         let at = i as f64 / (choices.len() - 1) as f64;
         let text = if opt.def.target == Target::LensFlareIntensity {
             format!("{:.0}%", choices[i].value * 100.0)
-        } else if opt.def.target == Target::FovScale {
-            if editing && shown.is_none() {
-                "Auto".to_owned()
+        } else if opt.def.target.is_lens() {
+            if shown.is_none() && (editing || opt.def.target != Target::FovScale) {
+                jaxe_core::i18n::text("menu.choice.auto").to_owned()
             } else {
                 format!("{:.2}×", choices[i].value)
             }
@@ -3903,7 +3922,7 @@ mod display_tests {
             assert_eq!(lens(50.0), wide);
             for size in [(1280, 720), (1920, 1080), (3440, 1440), (3840, 2160)] {
                 let (_, _, [left, top, right, bottom]) =
-                    camera_slider::track(state().as_ref().unwrap(), size).unwrap();
+                    camera_slider::track(state().as_ref().unwrap(), size, |t, _| t == Target::FovScale).unwrap();
                 let y = (top + bottom) / 2;
                 camera_slider::start((left - 1, y), Some(size));
                 camera_slider::move_to(right, true);
@@ -3953,6 +3972,47 @@ mod display_tests {
             tap(BACK);
             assert_eq!(lens(50.0), fallback);
             tap(TOGGLE);
+            choose("foot_fov", "0.8");
+            choose("vehicle_fov", "1.25");
+            choose("first_person_fov", "1.4");
+            choose("vehicle_camera_height", "0.3");
+            choose("vehicle_follow_delay", "0.25");
+            load(path.clone());
+            assert!(lens(50.0) < 50.0);
+            let follows = |us: u64| !crate::mousehook::should_bypass_auto_center_at(0, 1, us + 1);
+            assert!(!follows(249_999));
+            assert!(follows(250_000));
+            choose("vehicle_follow_delay", "0");
+            assert!(follows(0));
+            choose("vehicle_follow_delay", "default");
+            assert!(!follows(1_499_999));
+            assert!(follows(1_500_000));
+
+            let mut view = 0;
+            // SAFETY: local camera selector fields, no native call.
+            let mut select = |first| unsafe {
+                crate::firstperson::set(first);
+                crate::firstperson::selecting(&mut view, &mut 0, true, || unreachable!());
+            };
+            select(true);
+            assert!(lens(50.0) > wide);
+            select(false);
+            let foot = lens(50.0);
+            assert!(foot < 50.0);
+            tap(TOGGLE);
+            let size = (5120, 1440);
+            let (_, _, [left, top, right, bottom]) =
+                camera_slider::track(state().as_ref().unwrap(), size, |t, _| t == Target::FootFov).unwrap();
+            let y = (top + bottom) / 2;
+            crate::modules::lifecycle::test_menu_drag(size, left, right, y, || {
+                input(0, false);
+                assert!(lens(50.0) > wide);
+            });
+            tap(BACK);
+            assert_eq!(lens(50.0), foot);
+            tap(TOGGLE);
+            choose("foot_fov", "default");
+            assert_eq!(lens(50.0), fallback);
             start("1920x1080", "auto");
             assert_eq!(ultrawide_requested(), Some(None));
             assert_eq!(requested_resolution(), Some((1920, 1080)));

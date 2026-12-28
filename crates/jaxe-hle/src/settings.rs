@@ -90,7 +90,9 @@ impl Opt {
         {
             return When::Start("reflection settings are applied at startup");
         }
-        if self.def.target == Target::FovScale && !crate::fov::available() {
+        if (self.def.target.is_lens() || self.def.target == Target::VehicleHeight)
+            && !crate::fov::available()
+        {
             return When::Start("restart to enable camera scaling on supported builds");
         }
         match self.def.when {
@@ -347,7 +349,8 @@ fn env(s: &Setting) -> Option<(String, f64, bool)> {
             .ok()
             .filter(|v| (0.8..=2.0).contains(v)),
         // One of the option's own values, by its text.
-        Target::Reflex => s
+        Target::FootFov | Target::VehicleFov | Target::FirstPersonFov
+        | Target::VehicleHeight | Target::FollowDelay | Target::Reflex => s
             .choices
             .iter()
             .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
@@ -440,6 +443,10 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Sharpening => jaxe_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Exposure => jaxe_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::FovScale => crate::fov::ask(value),
+        Target::FootFov | Target::VehicleFov | Target::FirstPersonFov | Target::VehicleHeight => {
+            crate::fov::set_override(target, value)
+        }
+        Target::FollowDelay => crate::mousehook::set_follow_delay(value),
         Target::Borderless => jaxe_gpu::ask_borderless(value.map(|v| v >= 0.5)),
         Target::FrameGenerator => jaxe_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         // Its digits as the value: 31 asks for 3.1, 41 for 4.1; the default leaves JAXE_FSR_VERSION's or the newest.
@@ -585,6 +592,8 @@ fn ours_status(target: Target) -> String {
         Target::Sharpening => jaxe_gpu::sharpen::status(),
         Target::Exposure => jaxe_gpu::planes::exposure_status(),
         Target::FovScale => crate::fov::status(),
+        Target::FootFov | Target::VehicleFov | Target::FirstPersonFov
+        | Target::VehicleHeight | Target::FollowDelay => String::new(),
         Target::Borderless => jaxe_gpu::borderless_status(),
         Target::FrameGenerator => jaxe_gpu::dlssfg::status(),
         Target::FsrVersion => jaxe_gpu::dlss::status(),
@@ -1067,6 +1076,11 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::LensFlareIntensity
             | Target::Sharpening
             | Target::Exposure
+            | Target::FootFov
+            | Target::VehicleFov
+            | Target::FirstPersonFov
+            | Target::VehicleHeight
+            | Target::FollowDelay
             | Target::FovScale
             | Target::Borderless
             | Target::FrameGeneration
@@ -1120,6 +1134,11 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::LensFlareIntensity
             | Target::Sharpening
             | Target::Exposure
+            | Target::FootFov
+            | Target::VehicleFov
+            | Target::FirstPersonFov
+            | Target::VehicleHeight
+            | Target::FollowDelay
             | Target::FovScale
             | Target::Borderless
             | Target::FrameGeneration

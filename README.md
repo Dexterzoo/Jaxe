@@ -88,7 +88,7 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 | <kbd>Shift</kbd> + <kbd>2</kbd> | Copy the current frame to the clipboard, including visible panels. |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> | Save a full output-resolution PNG to `screenshots` in the launcher directory. Set `JAXE_SCREENSHOTS` to choose another folder. |
 | <kbd>V</kbd> | Cycle camera distances. Tap once in first person to return to third person. |
-| <kbd>F8</kbd> | With native mouse controls, cycle driving camera auto-centering through Auto (1.5 s), Off and On. The new mode appears for two seconds. |
+| <kbd>F8</kbd> | With native mouse controls, cycle driving camera auto-centering through Auto, Off and On. The new mode appears for two seconds. |
 | <kbd>F11</kbd> | Toggle mouse capture. |
 | <kbd>Alt</kbd> + <kbd>Enter</kbd> | Switch between windowed and fullscreen. |
 | <kbd>Insert</kbd> | Open VISE in single-player. [Custom bindings](#mods-and-multiplayer) take priority. |
@@ -99,6 +99,12 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 | <kbd>Home</kbd> | Open the AMD-NR or OptiScaler menu when active. |
 
 **F10 → Picture → First-person view** shows the current camera. Open the row to edit the saved choice. Confirm **Off** or **Default (Off)** to leave first person, even if that choice was already saved. If a mod keeps forcing first person, turn it off in the mod too.
+
+**F10 → Picture → Camera** lets you set separate fields of view on foot, in vehicles and in first person. First person takes precedence in a vehicle. Leave a slider on Auto to inherit the global field of view. If the menu shows a restart is needed, save your choice and restart once to enable live preview. Drag or use the arrow keys, press Enter to save or Esc to cancel.
+
+**Vehicle camera height** adjusts the third-person view from −0.30 to +0.50 m. Return to zero if the view clips through a roof. Built-in ultrawide output keeps the vertical field of view stable. If you previously halved `fov_scale` in `uw-options.ini` for 32:9, remove that workaround to check the new framing.
+
+**F10 → Controls → Vehicle auto-center** sets how the driving camera follows turns. Auto ignores small idle mouse movements and resumes native follow after 1.5 seconds by default. Change **Vehicle follow delay** under **Picture → Camera** from 0 to 3 seconds. On leaves follow to the game. Off keeps manual control.
 
 ### Controllers and key bindings
 

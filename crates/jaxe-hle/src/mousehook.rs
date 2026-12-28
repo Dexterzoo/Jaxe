@@ -92,6 +92,12 @@ pub fn is_first_person_aim_camera_active() -> bool {
     if base == 0 {
         return false;
     }
+    // SAFETY: the mouse hook is installed only for the known layout.
+    unsafe { first_person_aim_in(base) }
+}
+
+/// SAFETY: the caller has verified the camera director layout of the mapped image.
+pub(crate) unsafe fn first_person_aim_in(base: usize) -> bool {
     // The title's IS_FIRST_PERSON_AIM_CAM_ACTIVE (1.0.2.1, RVA 0x117f370)
     // reads this flag via the gameplay director getter and RVA 0x4f92d40.
     unsafe {
@@ -183,15 +189,29 @@ static MAP_RAYCAST_OK: AtomicBool = AtomicBool::new(false);
 static LOGGED_MAP_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LOGGED_MAP_DRAG: AtomicBool = AtomicBool::new(false);
 static LOGGED_MAP_ZOOM: AtomicBool = AtomicBool::new(false);
-static LAST_LOGGED_SEAT: AtomicU8 = AtomicU8::new(0);
+static CURRENT_SEAT: AtomicU8 = AtomicU8::new(0);
 static LAST_LOGGED_CINEMATIC: AtomicBool = AtomicBool::new(false);
 
 const AUTO_CENTER_MODE_AUTO: u8 = 0;
 const AUTO_CENTER_MODE_ON: u8 = 1;
 const AUTO_CENTER_MODE_OFF: u8 = 2;
-/// In `auto` mode, hold vehicle camera free for 1.5s after mouse movement,
-/// then let the title smoothly auto-center behind the car (PC feel).
-const AUTO_CENTER_IDLE_DELAY_US: u64 = 1_500_000;
+const DEFAULT_DELAY_US: u64 = 1_500_000;
+static FOLLOW_DELAY_US: AtomicU64 = AtomicU64::new(DEFAULT_DELAY_US);
+
+pub(crate) fn set_follow_delay(seconds: Option<f64>) {
+    let delay = seconds
+        .filter(|s| (0.0..=3.0).contains(s))
+        .map_or(DEFAULT_DELAY_US, |s| (s * 1_000_000.0).round() as u64);
+    FOLLOW_DELAY_US.store(delay, Ordering::Relaxed);
+}
+
+pub(crate) fn auto_follow() -> bool {
+    AUTO_CENTER_MODE.load(Ordering::Relaxed) == AUTO_CENTER_MODE_AUTO
+}
+
+pub(crate) fn clear_vehicle_look() {
+    LAST_LOOK_MOUSE_MOVE_US.store(0, Ordering::Relaxed);
+}
 
 static LAST_LOOK_MOUSE_MOVE_US: AtomicU64 = AtomicU64::new(0);
 /// The look block's last zoom scale (x, y), f32 bits: frame warp turns pending mouse counts into the radians
@@ -247,11 +267,14 @@ fn env_auto_center_mode() -> u8 {
     }
 }
 
-fn should_bypass_auto_center_at(mode: u8, last_move_us: u64, now_us: u64) -> bool {
+pub(crate) fn should_bypass_auto_center_at(mode: u8, last_move_us: u64, now_us: u64) -> bool {
     match mode {
         AUTO_CENTER_MODE_OFF => true,
         AUTO_CENTER_MODE_ON => false,
-        _ => last_move_us != 0 && now_us.saturating_sub(last_move_us) < AUTO_CENTER_IDLE_DELAY_US,
+        _ => {
+            last_move_us != 0
+                && now_us.saturating_sub(last_move_us) < FOLLOW_DELAY_US.load(Ordering::Relaxed)
+        }
     }
 }
 
@@ -278,11 +301,14 @@ pub fn sync_vehicle_auto_center_from_env() {
     let mode = crate::modules::gameinput::mnk::current()
         .vehicle_auto_center
         .to_index() as u8;
-    AUTO_CENTER_MODE.store(mode, Ordering::Relaxed);
+    if AUTO_CENTER_MODE.swap(mode, Ordering::Relaxed) != mode {
+        clear_vehicle_look();
+    }
 }
 
 /// Sets vehicle camera auto-center mode directly (`auto`, `on`, or `off`).
 pub(crate) fn set_vehicle_auto_center_mode(mode: crate::modules::gameinput::mnk::AutoCenterMode) {
+    clear_vehicle_look();
     AUTO_CENTER_MODE.store(mode.to_index() as u8, Ordering::SeqCst);
     // SAFETY: synchronized by std's environment lock.
     unsafe {
@@ -316,6 +342,7 @@ pub fn toggle_vehicle_auto_center() -> u8 {
             _ => AUTO_CENTER_MODE_AUTO,
         })
         .unwrap_or(AUTO_CENTER_MODE_AUTO);
+    clear_vehicle_look();
     let mode = AutoCenterMode::from_index(next as usize);
     #[cfg(not(test))]
     let _ = crate::modules::gameinput::mnk::update(|b| b.vehicle_auto_center = mode);
@@ -376,7 +403,7 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     if dx == 0 && dy == 0 {
         return;
     }
-    if AUTO_CENTER_MODE.load(Ordering::Relaxed) == AUTO_CENTER_MODE_AUTO {
+    if auto_follow() && CURRENT_SEAT.load(Ordering::Relaxed) != 0 {
         LAST_LOOK_MOUSE_MOVE_US.store(gameinput::monotonic_us(), Ordering::Relaxed);
     }
 
@@ -2403,6 +2430,21 @@ unsafe fn is_aircraft_vehicle(veh: u64) -> bool {
     }
 }
 
+/// Read the live player for the viewport even in controller-only mode,
+/// where the input overlay may never sample seats. Do not change input state.
+/// SAFETY: called on the camera thread with the verified mapped image.
+pub(crate) unsafe fn player_in_vehicle(base: usize) -> bool {
+    // SAFETY: use the same local player and handle checks as the seat reader.
+    unsafe {
+        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+        if !ptr_ok(player) {
+            return false;
+        }
+        let handle = ((player + 0x9c) as *const u32).read_unaligned();
+        vehicle_ped_is_in(base, player, handle).is_some()
+    }
+}
+
 unsafe fn vehicle_seat_for_player(base: usize, local_player: u64) -> VehicleSeat {
     if !ptr_ok(local_player) {
         return VehicleSeat::None;
@@ -2455,7 +2497,8 @@ pub(crate) fn vehicle_seat_with_menu(in_menu: bool) -> VehicleSeat {
         VehicleSeat::Passenger => 2,
         VehicleSeat::AircraftPilot => 3,
     };
-    if LAST_LOGGED_SEAT.swap(code, Ordering::Relaxed) != code {
+    if CURRENT_SEAT.swap(code, Ordering::Relaxed) != code {
+        clear_vehicle_look();
         tracing::info!(?seat, "vehicle seat state changed");
     }
     seat
@@ -2477,9 +2520,10 @@ pub unsafe fn gameplay_camera_in(base: usize) -> bool {
 pub(crate) fn test_gameplay_image() -> usize {
     static IMAGE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     IMAGE.get_or_init(|| {
-        let mut image = vec![0u8; CAM_GAMEPLAY_DIRECTOR + 8];
+        let mut image = vec![0u8; CAM_GAMEPLAY_DIRECTOR.max(LOCAL_PLAYER) + 8];
         let base = image.as_ptr() as usize;
-        let game = 0x0000_0001_2345_1000u64.to_ne_bytes();
+        static DIRECTOR: [u32; 0x310] = [0; 0x310];
+        let game = (DIRECTOR.as_ptr() as u64).to_ne_bytes();
         image[CAM_GAMEPLAY_DIRECTOR..][..8].copy_from_slice(&game);
         // SAFETY: the test arena covers both slots.
         assert!(!unsafe { gameplay_camera_in(base) });
@@ -3056,6 +3100,10 @@ mod tests {
 
     #[test]
     fn vehicle_seat_distinguishes_none_driver_passenger_and_exited_driver() {
+        seat_fixture(|_| {});
+    }
+
+    fn seat_fixture(driver: impl FnOnce(usize)) {
         let mut arena = vec![0u8; 0x0ac0_0000];
         let base = arena.as_ptr() as usize;
 
@@ -3154,6 +3202,9 @@ mod tests {
             );
             assert_eq!(vehicle_seat_for_player(base, player_ptr), VehicleSeat::None);
 
+            write_u64(&mut arena, LOCAL_PLAYER, player_ptr);
+            assert!(!player_in_vehicle(base));
+
             // 2. Seated in `CVehicle` (no model info yet) via `comp47` + `CSeatManager` -> Driver.
             write_u32(&mut comp47_pool, c47_off + 0x10, PED_IN_VEHICLE_BIT);
             write_u64(&mut comp47_pool, c47_off + 0x898, veh_ptr);
@@ -3163,6 +3214,9 @@ mod tests {
                 vehicle_seat_for_player(base, player_ptr),
                 VehicleSeat::Driver
             );
+
+            assert!(player_in_vehicle(base));
+            driver(base);
 
             // 2b. Wire `CVehicleModelInfo`: ground/water/rail types keep `Driver`; Plane(1)/Heli(5)/Blimp(6) -> `AircraftPilot`.
             write_u64(&mut veh.0, 0x20, model_info_ptr);
@@ -3226,6 +3280,8 @@ mod tests {
             write_u32(&mut comp47_pool, c47_off + 0x10, 0x2000);
             assert_eq!(vehicle_seat_for_player(base, player_ptr), VehicleSeat::None);
 
+            assert!(!player_in_vehicle(base));
+
             // 6. Fallback: `comp46` (`+0xdb2 & 1`, `+0xda0`) + `ENTITY_POOL_PED` when `PED_POOL` is null -> Driver.
             write_u32(&mut comp47_pool, c47_off + 0x10, 0);
             comp46_pool[c46_off + 0xdb2] = 1;
@@ -3265,6 +3321,85 @@ mod tests {
     #[repr(C, align(16))]
     struct FakeAutoCenter {
         bytes: [u8; 0x180],
+    }
+
+    #[test]
+    fn controller_only_driver_gets_saved_lens_and_height_only_in_gameplay() {
+        const NAME: &str = "mousehook::tests::controller_only_driver_gets_saved_lens_and_height_only_in_gameplay";
+        let Some(file) = gameinput::mnk::alone(NAME, None, &[("JAXE_MNK", "0")]) else {
+            return;
+        };
+        let settings = file.with_file_name("settings.ini");
+        std::fs::write(&settings, "[picture]\nvehicle_fov = 1.25\nvehicle_camera_height = 0.3\n").unwrap();
+        crate::settings::load(settings);
+        assert_eq!(BASE.load(Ordering::Acquire), 0);
+        seat_fixture(|base| {
+            let director = [0u32; 0x310];
+            let game = director.as_ptr() as u64;
+            // SAFETY: isolated child. The mapped slots and director remain valid
+            // until the last viewport call. Only this fixture writes the slots.
+            unsafe {
+                let current = (base + CAM_DOMINANT_DIRECTOR) as *mut u64;
+                ((base + CAM_GAMEPLAY_DIRECTOR) as *mut u64).write_unaligned(game);
+                current.write_unaligned(game);
+                let view = crate::fov::test_vehicle_view(base);
+                let (lens, eye) = view();
+                assert!(lens > 60.0 && lens < 61.0);
+                assert_eq!(eye, 10.3);
+                assert_eq!(view(), (lens, eye));
+                current.write_unaligned(0);
+                assert_eq!(view(), (50.0, 10.0));
+            }
+        });
+    }
+
+    #[test]
+    fn steering_keeps_native_heading_through_noise_and_after_stick_takeover() {
+        const NAME: &str = "mousehook::tests::steering_keeps_native_heading_through_noise_and_after_stick_takeover";
+        if gameinput::mnk::alone(NAME, None, &[]).is_none() {
+            return;
+        }
+        // Run in a child because the camera hooks and seat reader share globals.
+        seat_fixture(|base| {
+            BASE.store(base, Ordering::Release);
+            AUTO_CENTER_AFTER.store(2, Ordering::Relaxed);
+            let mut look = [0.0_f32; 40];
+            let mut ac = FakeAutoCenter { bytes: [0; 0x180] };
+            let mut output = [0.0_f32; 4];
+            // SAFETY: the seat fixture covers the mapped globals and the arrays
+            // cover all look, heading, pitch, spring and output fields.
+            let mut turn = |mouse, stick| unsafe {
+                gameinput::test_driver_motion(mouse, stick);
+                let mut regs: Regs = std::mem::zeroed();
+                regs.rcx = look.as_mut_ptr() as u64;
+                regs.ret = 1;
+                look_entered(&mut regs);
+                look_returned(0, &mut regs.ret);
+                write_u64(&mut ac.bytes, 0xd8, look.as_ptr() as u64);
+                write_u64(&mut ac.bytes, 0xe0, look.as_ptr().add(1) as u64);
+                write_u64(&mut ac.bytes, 0xe8, output.as_mut_ptr() as u64);
+                regs.rcx = ac.bytes.as_mut_ptr() as u64;
+                auto_center_before(&mut regs);
+                // Stand in for a turn computed by the game. A held camera
+                // replaces this heading in the actual return hook.
+                output[0] = 0.75;
+                if regs.ret == 2 {
+                    auto_center_after(0, &mut regs.ret);
+                }
+                assert_eq!(regs.ret, 1);
+                output[0]
+            };
+            assert_eq!(turn(1, 0.0), 0.75);
+            assert!(turn(10, 0.0) < 0.0, "intentional mouse look should hold");
+            assert_eq!(turn(0, 0.8), 0.75);
+            set_follow_delay(Some(0.0));
+            assert_eq!(turn(10, 0.0), 0.75);
+            set_vehicle_auto_center_mode(gameinput::mnk::AutoCenterMode::Off);
+            assert!(turn(0, 0.0) < 0.0);
+            set_vehicle_auto_center_mode(gameinput::mnk::AutoCenterMode::On);
+            assert_eq!(turn(10, 0.0), 0.75);
+            BASE.store(0, Ordering::Release);
+        });
     }
 
     #[test]
