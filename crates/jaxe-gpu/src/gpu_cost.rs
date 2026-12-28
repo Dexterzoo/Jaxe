@@ -52,9 +52,50 @@ pub fn prefer_native_compute() -> bool {
         && crate::queues::hw_compute()
 }
 
+// These are diagnostic counts, never inputs to scheduling. Only the
+// optional trace increments atomics in the recording and submission paths.
+pub(crate) mod gates {
+    use super::*;
+    pub(crate) fn enabled() -> bool {
+        static TRACE: OnceLock<bool> = OnceLock::new();
+        crate::perf_flags::trial(&TRACE, "JAXE_GPU_WORK_TRACE")
+    }
+    macro_rules! counters {
+        ($($name:ident),+ $(,)?) => {
+            $(pub(crate) static $name: AtomicU64 = AtomicU64::new(0);)+
+            pub(super) fn report() {
+                if enabled() {
+                    tracing::info!($($name = $name.load(Relaxed),)+ "GPU eligibility totals");
+                }
+            }
+        };
+    }
+    counters!(
+        BARRIER_COMMANDS, BARRIER_GLOBALS, BARRIER_SINGLE, BARRIER_SIZE,
+        BARRIER_SCOPE, BARRIER_LAYOUT, BARRIER_DUPLICATE, BARRIER_GROUP,
+        BARRIER_DISABLED, GROUP_FOLDED, GROUP_SIZE_MISMATCH, GROUP_PAIR_MISMATCH,
+        AHEAD_EMPTY, AHEAD_MIPS_ALONE, AHEAD_EVENTS,
+        SHARED_ONLY, UNTOLD_ONLY, BOTH_COVERED, BOTH_STRONGER,
+        WAIT_ZERO, WAIT_COVERED, WAIT_COMPLETE, WAIT_ISSUED,
+        WRITER_WAITS, WRITER_REPEATS, WRITER_SKIPPED,
+        ROW_EVICTED, ROW_PROMOTED, ROW_PROTECTED_HITS, ROW_RACED,
+        BLAS_NO_DEST, BLAS_NO_RECIPE, BLAS_PAIRS,
+    );
+    #[inline]
+    pub(crate) fn note(counter: &AtomicU64) {
+        if enabled() {
+            counter.fetch_add(1, Relaxed);
+        }
+    }
+}
+
 pub(crate) fn report() {
+    gates::report();
     if blas() || barriers() || empty() || schedule() || volumes() {
+        let (static_saved, static_restored) = crate::rt::recovery_counts();
         tracing::info!(
+            static_saved,
+            static_restored,
             packed_inputs = crate::cardmem::radeon::options().packed_reuse,
             batch_blas = BLAS.load(Relaxed),
             group_transitions = TRANSITIONS.load(Relaxed),

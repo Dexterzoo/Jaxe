@@ -50,3 +50,24 @@ All five GPU work reductions run by default when eligible. Set `JAXE_GPU_WORK_RE
 Search the info log for **GPU work reduction totals**. Counters are cumulative. Compare deltas over the same gameplay interval. `packed_inputs` reports policy. `volume_dispatches` counts recorded dispatches using the selected variant. `coalesced_waits` counts combined dependency requests, including fences that might already have completed. A zero delta gives no evidence that the route exercised that change.
 
 For a performance comparison keep both arms uncapped, match RT and resolution, and collect GPU time per frame with valid clock coverage. Check moving reflections, water, shadows and missing geometry separately. A reduction in sustained utilization requires comparing at the same delivered frame rate. A higher uncapped frame rate alone cannot establish that reduction.
+
+## Diagnosing GPU eligibility
+
+Set `JAXE_GPU_WORK_TRACE=1` before launch for cumulative **GPU eligibility totals**. Leave it unset for timing runs. Use deltas within a single gameplay interval. These counters measure decisions and requests. They cannot establish GPU time saved.
+
+- **Barriers**. `BARRIER_COMMANDS` counts calls that arrive after a list has become ineligible. Other recording gates identify global barriers, single textures, unsupported sizes, scope or layout restrictions, duplicate resources and disabled folding. Compare `BARRIER_GROUP` with `GROUP_FOLDED` to see which groups reach the submission prelude. Recording and submission counts can differ on replay. A group can still fail if its neighbor has a different size or global scope, or if any ordered transition fails to match. `group_transitions` counts textures joined. Stage narrowing is independent.
+- **BLAS**. `BLAS_NO_DEST` means no current destination. `BLAS_NO_RECIPE` means a mapping exists with no usable retained record. Neither proves redundant work. Check `static_saved` and `static_restored` in the GPU work report for the optional recovery trial. Restores also count toward `static_reuse`.
+- **BC7**. Compare `ROW_EVICTED`, `ROW_PROMOTED`, `ROW_PROTECTED_HITS` and `ROW_RACED` with existing hits and misses. A raced insertion found its key already present after decoding. Protected hits overlap total hits.
+- **Uploads**. `AHEAD_EVENTS` counts drains with event textures. `AHEAD_MIPS_ALONE` means only the mip path had upload work. `AHEAD_EMPTY` includes drains containing only copies or view changes. `ahead_upload_bytes` excludes mip bytes even when `ahead_mip_only` records overlap. Sending a ready event prefix requires a later pending read.
+- **Queue waits**. A shared dependency and a higher unreported texture dependency on the same compute fence produce `BOTH_STRONGER`. A weaker second dependency produces `BOTH_COVERED`. Compare with `SHARED_ONLY` and `UNTOLD_ONLY`. Host ordering requests split into `WAIT_ZERO`, `WAIT_COVERED`, `WAIT_COMPLETE` and `WAIT_ISSUED`. Copy-queue writer waits have their own counters.
+
+### Independent trials
+
+Each trial defaults off. Set one to `1` before launch and remove it or set it to `0` to roll back. Restart between runs. Keep RT, graphics and resolution fixed. The trials have no demonstrated gameplay gain.
+
+| Switch | Scope | What to verify |
+| --- | --- | --- |
+| `JAXE_STATIC_BLAS_PAIR` | Check two placed geometry sources together with one nonblocking lock. A busy registry, stale allocation or unproven index still falls back. | Compare `BLAS_PAIRS`, source rejections and actual rehydrate builds. Check contention and submission time. |
+| `JAXE_STATIC_BLAS_RECOVER` | Allow a completed static structure released by streaming to return when all immutable piece IDs and the recipe still match. Requires ordinary static reuse, a vacant destination and exclusive ownership. A pending compaction reference blocks recovery. Retains at most one 4 MiB slab and 64 position ranges of up to 32 KiB each. Pool backing can cost more than the live ranges. | Repeat traversal and compare recorded rehydrate builds. Check newly streamed geometry, updates, memory pressure and GPU health. |
+| `JAXE_BC7_PROTECT` | Protect reused rows from one-pass traffic within the existing 64 MiB and 512-entry cache. At most half the bytes and entries get protection. | Compare total misses, detile time, upload cost and image detail under pressure. |
+| `JAXE_COPY_WRITER_DEDUP` | Avoid a repeated copy-queue wait only after a successful wait for that exact host fence at the same or a higher value. Direct graphics uploads bypass this path. | Compare `WRITER_WAITS`, `WRITER_REPEATS` and `WRITER_SKIPPED` on a copy workload. Check cross-queue ordering and device health. |

@@ -252,9 +252,36 @@ pub(crate) fn static_input(
     len: u64,
     packed_index: impl FnOnce() -> bool,
 ) -> Result<(u64, bool), crate::rt::SourceMiss> {
+    let g = STATE.try_lock().map_err(|_| crate::rt::SourceMiss::PieceBusy)?;
+    checked_input(g.as_ref(), at, len, packed_index)
+}
+
+type InputProof = Result<(u64, bool), crate::rt::SourceMiss>;
+
+/// A vertex and index pair from the same piece registry. Hold one try-lock
+/// only for the two lookups. The caller handles the first error in order.
+pub(crate) fn static_pair(
+    [(a, na), (b, nb)]: [(u64, u64); 2],
+    packed: impl Fn(usize) -> bool,
+) -> [InputProof; 2] {
+    let Ok(g) = STATE.try_lock() else {
+        return [Err(crate::rt::SourceMiss::PieceBusy); 2];
+    };
+    let first = checked_input(g.as_ref(), a, na, || packed(0));
+    if first.is_err() {
+        return [first; 2];
+    }
+    [first, checked_input(g.as_ref(), b, nb, || packed(1))]
+}
+
+fn checked_input(
+    state: Option<&State>,
+    at: u64,
+    len: u64,
+    packed_index: impl FnOnce() -> bool,
+) -> InputProof {
     use crate::rt::SourceMiss::*;
-    let g = STATE.try_lock().map_err(|_| PieceBusy)?;
-    let (&base, p) = g.as_ref().and_then(|state| state.at(at)).ok_or(PieceMissing)?;
+    let (&base, p) = state.and_then(|s| s.at(at)).ok_or(PieceMissing)?;
     match p.kind {
         Kind::Placed => {}
         Kind::VertexCopy => return Err(PieceVertex),
@@ -277,6 +304,22 @@ pub(crate) fn static_input(
     } else {
         Err(PieceRange)
     }
+}
+
+#[test]
+#[ignore = "isolated piece registry"]
+fn paired_static_inputs_reject_busy_and_changed_sources_without_waiting() {
+    use crate::rt::SourceMiss::{PieceBusy, PieceRange, PieceWritten};
+    let pair = [(0x20000, 36), (0x20100, 36)];
+    test_static_piece(pair[0].0, 7, None);
+    test_static_piece(pair[1].0, 8, None);
+    let held = state();
+    assert_eq!(static_pair(pair, |_| false), [Err(PieceBusy); 2]);
+    drop(held);
+    assert_eq!(static_pair(pair, |_| false), [Ok((7, false)), Ok((8, false))]);
+    assert_eq!(static_pair([pair[0], (pair[1].0, 37)], |_| false)[1], Err(PieceRange));
+    gpu_written(pair[1].0, 36);
+    assert_eq!(static_pair(pair, |_| false), [Ok((7, false)), Err(PieceWritten)]);
 }
 
 #[cfg(test)]

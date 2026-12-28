@@ -1929,6 +1929,32 @@ impl Batch {
         }
     }
 
+    // Called only for tracing. Use the same eligibility predicates as
+    // capture, and classify by the first condition that prevents a group.
+    pub(crate) fn trace_group(globals: &[Global], textures: &[Texture], commands: bool) {
+        use crate::gpu_cost::gates::*;
+        let gate = if commands {
+            &BARRIER_COMMANDS
+        } else if !globals.is_empty() {
+            &BARRIER_GLOBALS
+        } else if textures.len() == 1 {
+            &BARRIER_SINGLE
+        } else if !(2..=8).contains(&textures.len()) {
+            &BARRIER_SIZE
+        } else if !crate::gpu_cost::barriers() {
+            &BARRIER_DISABLED
+        } else if textures.iter().any(|t| t.sync != [SYNC_ALL; 2] || t.flags != 0) {
+            &BARRIER_SCOPE
+        } else if !textures.iter().all(Self::eligible) {
+            &BARRIER_LAYOUT
+        } else if !Self::group(textures) {
+            &BARRIER_DUPLICATE
+        } else {
+            &BARRIER_GROUP
+        };
+        note(gate);
+    }
+
     fn group(textures: &[Texture]) -> bool {
         textures.iter().enumerate().all(|(i, t)| {
             Self::eligible(t)
@@ -1962,6 +1988,9 @@ impl Batch {
     pub(crate) fn join_texture(&mut self, next: &Self) -> bool {
         let n = self.textures.len();
         if n != next.textures.len() || !self.globals.is_empty() || !next.globals.is_empty() {
+            if n > 1 || next.textures.len() > 1 {
+                crate::gpu_cost::gates::note(&crate::gpu_cost::gates::GROUP_SIZE_MISMATCH);
+            }
             return false;
         }
         if n == 1 {
@@ -1973,7 +2002,11 @@ impl Batch {
             self.textures[0].access[1] = b.access[1];
             return true;
         }
-        if !(2..=8).contains(&n) || !crate::gpu_cost::barriers() || !self.join_group(next) {
+        if !(2..=8).contains(&n) || !crate::gpu_cost::barriers() {
+            return false;
+        }
+        if !self.join_group(next) {
+            crate::gpu_cost::gates::note(&crate::gpu_cost::gates::GROUP_PAIR_MISMATCH);
             return false;
         }
         crate::frame_lab::activated("barriers");

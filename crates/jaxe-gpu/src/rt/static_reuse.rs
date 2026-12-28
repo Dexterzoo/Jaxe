@@ -185,18 +185,113 @@ fn packed_index(job: &Job, slot: usize, gpu: u64) -> bool {
     false
 }
 
+// Retain at most one ordinary slab (4 MiB) and 64 position ranges of
+// <= 32 KiB. Only the pager offers records, after removing their names.
+// A rebuild, compaction or replacement must never leave a writable alias.
+const RETIRED_LIMIT: usize = 64;
+static RETIRED: Mutex<Vec<Structure>> = Mutex::new(Vec::new());
+static SAVED: AtomicU64 = AtomicU64::new(0);
+static RECOVERED: AtomicU64 = AtomicU64::new(0);
+
+fn recover_enabled() -> bool {
+    static TRIAL: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::trial(&TRIAL, "JAXE_STATIC_BLAS_RECOVER")
+}
+
+pub(super) fn retire(s: Structure) -> Option<Structure> {
+    let (Some(built), Some(lease), Some(range)) = (&s.retained, &s.lease, &s.range) else {
+        return Some(s);
+    };
+    let submitted = built.submitted.load(Ordering::Acquire);
+    if !recover_enabled()
+        || !built.recipe.placed
+        || s.top
+        || s.compactable
+        || s.compacted.is_some()
+        || s.updated.is_some()
+        || lease.len > SLAB_OWN
+        || range.len > 32 << 10
+        || submitted == 0
+        || submitted > crate::host::finished()
+    {
+        return Some(s);
+    }
+    let Ok(mut cache) = RETIRED.try_lock() else { return Some(s) };
+    // Never drop a lease under RETIRED. Its destructor takes the slab lock.
+    let old = if cache.first().is_some_and(|v| v.lease.as_ref().unwrap().slab != lease.slab) {
+        std::mem::take(&mut *cache)
+    } else {
+        Vec::new()
+    };
+    let victim = (cache.len() == RETIRED_LIMIT).then(|| cache.remove(0));
+    cache.push(s);
+    drop(cache);
+    drop(old);
+    SAVED.fetch_add(1, Ordering::Relaxed);
+    victim
+}
+
+fn recover(m: &mut BTreeMap<u64, Structure>, dest: u64, next: &Recipe) -> bool {
+    if !next.placed || !recover_enabled() || m.contains_key(&dest) {
+        return false;
+    }
+    let Ok(mut cache) = RETIRED.try_lock() else { return false };
+    let finished = crate::host::finished();
+    let Some(i) = cache.iter_mut().position(|s| {
+        let built = s.retained.as_ref().unwrap();
+        let submitted = built.submitted.load(Ordering::Acquire);
+        // No replayable recording, live TLAS, position consumer or other
+        // owner may still refer to the old allocation when we rebind it.
+        built.recipe.sources == next.sources
+            && built.recipe == *next
+            && submitted != 0
+            && submitted <= finished
+            && Arc::strong_count(built) == 1
+            // A pending compaction can still upgrade its weak source lease.
+            // Check both kinds of owner together before publishing the old GPU address.
+            && Arc::get_mut(s.lease.as_mut().unwrap()).is_some()
+            && Arc::strong_count(s.range.as_ref().unwrap()) == 1
+    }) else { return false };
+    let record = cache.remove(i);
+    drop(cache);
+    // put also invalidates the address table built by live().
+    put(m, dest, record);
+    RECOVERED.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+pub(crate) fn recovery_counts() -> (u64, u64) {
+    (SAVED.load(Ordering::Relaxed), RECOVERED.load(Ordering::Relaxed))
+}
+
 pub(super) fn reuse_or_track(job: &mut Job, first: usize, since: u64) -> bool {
     #[cfg(feature = "bench")]
     let mut proven = false;
     let next = COPIES.with_borrow(|copies| {
         let src = &copies[first..];
         let placed = src.first().is_some_and(|(s, _, _)| s.pieces_buffer());
+        static PAIR: OnceLock<bool> = OnceLock::new();
+        let pair = if placed && src.len() == 2 && src[1].0.pieces_buffer()
+            && crate::perf_flags::trial(&PAIR, "JAXE_STATIC_BLAS_PAIR")
+        {
+            // Validate both IDs before allocating or acquiring the map lock.
+            let proof = crate::pieces::static_pair(
+                [(src[0].1, src[0].2), (src[1].1, src[1].2)],
+                |slot| packed_index(job, slot, src[slot].0.gpu(src[slot].1)),
+            );
+            crate::gpu_cost::gates::note(&crate::gpu_cost::gates::BLAS_PAIRS);
+            Some(proof)
+        } else {
+            None
+        };
         // Most misses here are source rejections. Don't allocate a recipe's
         // source list before the first copy has a usable allocation identity.
         let mut sources = Vec::new();
         for (slot, (s, at, n)) in src.iter().enumerate() {
             let id = if placed != s.pieces_buffer() {
                 Err(SourceMiss::Mixed)
+            } else if let Some(proof) = &pair {
+                proof[slot]
             } else if placed {
                 crate::pieces::static_input(*at, *n, || packed_index(job, slot, s.gpu(*at)))
             } else {
@@ -246,25 +341,30 @@ pub(super) fn reuse_or_track(job: &mut Job, first: usize, since: u64) -> bool {
         PACKED_CHECKS.fetch_add(1, Ordering::Relaxed);
     }
     // Check under the destination map lock. Guard and journal contention fail
-    // closed. Eviction, replacement and compaction discard the retained record.
-    let hit = map()
-        .as_ref()
-        .and_then(|m| m.get(&job.dest))
-        .filter(|s| !s.top && s.lease.is_some() && s.range.is_some())
-        .and_then(|s| s.retained.as_ref())
-        .map_or_else(
-            || {
-                crate::work::STATIC_COLD.fetch_add(1, Ordering::Relaxed);
-                false
-            },
-            |s| {
-                s.reusable(
-                    &next,
-                    crate::host::finished(),
-                    crate::watch::static_unchanged,
-                )
-            },
-        );
+    // closed. Only streaming release can offer a record for later recovery.
+    let hit = {
+        let mut guard = map();
+        let retained = guard.as_ref()
+            .and_then(|m| m.get(&job.dest))
+            .filter(|s| !s.top && s.lease.is_some() && s.range.is_some())
+            .and_then(|s| s.retained.as_ref());
+        if let Some(s) = retained {
+            s.reusable(&next, crate::host::finished(), crate::watch::static_unchanged)
+        } else if guard.as_mut().is_some_and(|m| recover(m, job.dest, &next)) {
+            true
+        } else {
+            use crate::gpu_cost::gates;
+            if gates::enabled() {
+                gates::note(if guard.as_ref().is_some_and(|m| m.contains_key(&job.dest)) {
+                    &gates::BLAS_NO_RECIPE
+                } else {
+                    &gates::BLAS_NO_DEST
+                });
+            }
+            crate::work::STATIC_COLD.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+    };
     if hit {
         COPIES.with_borrow_mut(|copies| copies.truncate(first));
         crate::work::STATIC_HITS.fetch_add(1, Ordering::Relaxed);
@@ -400,6 +500,10 @@ fn packed_blas_needs_a_proven_index_slot_and_completed_build() {
     };
     let (hit, mut first) = attempt(false);
     assert!(!hit && first.retained.is_some());
+    if crate::gpu_cost::gates::enabled() {
+        let paired = std::env::var("JAXE_STATIC_BLAS_PAIR").is_ok_and(|v| v.trim() == "1");
+        assert_eq!(crate::gpu_cost::gates::BLAS_PAIRS.load(Ordering::Relaxed), u64::from(paired));
+    }
     let dest = first.dest;
     size_job(&ready, &mut first);
     let list = host.new_list().unwrap();
@@ -432,7 +536,7 @@ fn packed_blas_needs_a_proven_index_slot_and_completed_build() {
 #[ignore = "isolated D3D12 ray tracing device with default frame settings"]
 fn completed_blas_is_reused_until_a_piece_is_replaced_or_written() {
     let host = host().unwrap();
-    let ready = make_ready().unwrap();
+    let ready = READY.get_or_init(make_ready).as_ref().unwrap();
     let (vertices, data) = host
         .upload_buffer(crate::hostmem::Pool::RayTracing, 256)
         .unwrap();
@@ -472,6 +576,28 @@ fn completed_blas_is_reused_until_a_piece_is_replaced_or_written() {
     host.execute(&[&list]);
     unsafe { ready.device.GetDeviceRemovedReason() }.unwrap();
     assert!(attempt().0);
+    drop(list);
+    let (gpu, held) = {
+        let m = map();
+        let live = &m.as_ref().unwrap()[&dest];
+        (live.gpu, live.lease.clone().unwrap())
+    };
+    released(dest as usize, 1);
+    assert!(!map().as_ref().unwrap().contains_key(&dest));
+    // A reference from an earlier top-level structure blocks recovery.
+    assert!(!attempt().0);
+    // The compaction worker can still upgrade its weak source lease.
+    let pending = Arc::downgrade(&held);
+    drop(held);
+    assert!(!attempt().0, "pending compaction still names this allocation");
+    drop(pending);
+    let restore = std::env::var("JAXE_STATIC_BLAS_RECOVER").is_ok_and(|v| v.trim() == "1");
+    assert_eq!(attempt().0, restore);
+    if restore {
+        assert_eq!(map().as_ref().unwrap()[&dest].gpu, gpu);
+        released(dest as usize, 1);
+        // A new allocation at exactly the old address must force a build.
+    }
     crate::pieces::test_static_piece(address, 8, None);
     assert!(!attempt().0);
     crate::pieces::gpu_written(address, 36);
