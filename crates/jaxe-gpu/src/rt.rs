@@ -99,6 +99,7 @@
 
 pub(crate) mod current;
 mod static_reuse;
+mod shrink;
 pub(crate) use static_reuse::{SourceMiss, enabled as retaining_statics};
 
 #[cfg(feature = "bench")]
@@ -2823,6 +2824,7 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
 
 /// One structure of a call, as the host builds it.
 struct Job {
+    shrink: bool,
     retained: Option<Arc<static_reuse::Built>>,
     layout: BuildLayout,
     dest: u64,
@@ -3032,6 +3034,7 @@ fn duplicate_static(a: &Job, b: &Job) -> bool {
         || b.top
         || a.flags & (1 | 0x20) != 0
         || a.flags != b.flags
+        || a.shrink != b.shrink
         || a.dest != b.dest
         || a.count == 0
         || a.count != b.count
@@ -3109,6 +3112,8 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
     C[C_REHYDRATE_OVER].fetch_add(over as u64, Ordering::Relaxed);
     let epoch = static_reuse::epoch();
     let expanded = dests.len() > 1 && crate::gpu_cost::blas() && static_reuse::enabled();
+    let compact = crate::cardmem::radeon::tuning().compact_rt
+        && crate::cardmem::room().1.is_none_or(|n| n >= 32 << 20);
     let mut seen = BTreeSet::new();
     let mut builds = BatchBuilds::default();
     for (i, d, dest) in dests {
@@ -3124,6 +3129,10 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         #[cfg(not(feature = "diagnostics"))]
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
+            // Compare identical effective flags in both reuse paths and prebuild.
+            if compact {
+                shrink::prepare(&mut job);
+            }
             if expanded {
                 if let Some(index) = previous
                     && duplicate_static(&jobs[index], &job)
@@ -3227,6 +3236,11 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             gone(m, dest);
             return;
         };
+        // A prebuilt source may move once its compact copy has completed.
+        // Keep its exact range, not just the containing slab.
+        if crate::cardmem::radeon::tuning().compact_rt && let Some(lease) = &from.lease {
+            l.hold(Box::new(lease.clone()));
+        }
         let (from_gpu, top, holds) = (from.gpu, from.top, from.holds.clone());
         // A compacted structure takes updates as its source did (D3D12 keeps in it what an
         // update needs while ALLOW_UPDATE is set, and an update's output needs its input's
@@ -3381,6 +3395,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         Err(r) => return refuse(r),
     };
     let mut job = Job {
+        shrink: false,
         retained: None,
         layout: BuildLayout::default(),
         dest,
@@ -4430,6 +4445,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else {
         return false;
     };
+    if !rehydrate && crate::cardmem::radeon::tuning().compact_rt {
+        shrink::step(l, &l4);
+    }
     place_transforms(l, &mut jobs);
     if jobs.is_empty() {
         return false;
@@ -4690,6 +4708,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         (compactable > 0).then(|| post_build(compactable)).flatten()
     };
     let mut slots = 0u32;
+    let mut candidates = Vec::new();
     // The top levels built (dest, buffer, address, span, holds): the heap slots that show them
     // ([`shown_built`]), once the builds are recorded.
     #[allow(clippy::type_complexity)]
@@ -4761,7 +4780,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             let placed = match &job.block {
                 Some(block) => Some((block.clone(), job.dest, None)),
                 None => match mapped.filter(|s| {
-                    s.0 == job.top && s.2 >= info.ResultDataMaxSizeInBytes && s.5.is_some()
+                    // Both ends must be immutable. An older recording could
+                    // otherwise replay a build into the source during a copy.
+                    !job.shrink && s.0 == job.top && s.2 >= info.ResultDataMaxSizeInBytes
+                        && s.5.as_ref().is_some_and(|lease| Arc::weak_count(lease) == 0)
                 }) {
                     Some(s) => {
                         C[C_IN_PLACE].fetch_add(1, Ordering::Relaxed);
@@ -4888,7 +4910,14 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             if updating && m.get(&job.dest).is_some_and(Structure::resized) {
                 C[C_UPDATE_RESIZED].fetch_add(1, Ordering::Relaxed);
             }
-            let (compacted, updated) = if updating {
+            // A private size query never changes the title's copy semantics.
+            // A pending weak lease excludes in-place writes until retirement.
+            let (compacted, updated) = if job.shrink {
+                if let (Some(lease), Some(slot)) = (&lease, slot) {
+                    candidates.push(shrink::Candidate::new(job.dest, lease, slot));
+                }
+                (None, None)
+            } else if updating {
                 (m.get(&job.dest).and_then(|s| s.compacted.clone()), slot)
             } else {
                 (slot, None)
@@ -4908,7 +4937,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     holds,
                     range,
                     ranges,
-                    compactable,
+                    compactable: compactable && !job.shrink,
                     compacted,
                     updated,
                 },
@@ -5146,6 +5175,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         }
     }
     give_sizes(l, post.as_ref(), local.is_some(), &jobs, &descs);
+    if !candidates.is_empty() {
+        shrink::enqueue(l, candidates);
+    }
     if let Some(scratch) = scratch {
         if crate::frame_work::enabled() && scratch_len <= 32 << 20 {
             l.hold_rt_scratch(scratch_len, scratch);
@@ -7554,6 +7586,7 @@ mod hazard_tests {
 #[cfg(test)]
 fn static_job() -> Job {
     Job {
+        shrink: false,
         retained: None,
         layout: BuildLayout::default(),
         dest: 123,

@@ -209,6 +209,7 @@ fn build(identity: Identity) -> &'static [u8; 32] {
             // Same launcher settings, different selected adapter or Wine.
             u8::from(jaxe_shader::emit::rx6000_live_lanes()),
             u8::from(jaxe_shader::emit::guard_pixel_lanes()),
+            u8::from(jaxe_shader::emit::uniform_loads()),
         ]);
         // And the programs whose heap indices are marked non-uniform: their default list
         // depends on the host (RDNA 2), not only on JAXE_HEAP_NONUNIFORM.

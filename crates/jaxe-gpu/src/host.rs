@@ -3289,7 +3289,12 @@ fn create() -> windows::core::Result<Host> {
                     .then_some(crate::legacy_gpu::Card::SmallDiscrete));
             crate::legacy_gpu::init(&device, card, discrete, bytes);
         }
-        crate::cardmem::radeon::init(vendor, device_id, discrete, &rx_name);
+        crate::cardmem::radeon::init(vendor, device_id, discrete, &rx_name, bytes, || {
+            let mut local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            adapter.as_ref().and_then(|a| a.QueryVideoMemoryInfo(
+                0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut local).ok())
+                .map_or(0, |_| local.Budget.saturating_sub(local.CurrentUsage))
+        });
         jaxe_shader::emit::set_rx6000_gather_opt(crate::cardmem::radeon::options().gather_opt);
         jaxe_shader::emit::set_host_rdna3(device_id, &rx_name);
         let rx6000 = crate::cardmem::rx6000::init(&rx_name, is_amd);
@@ -3326,6 +3331,7 @@ fn create() -> windows::core::Result<Host> {
                 heap_first_lane = jaxe_shader::emit::heap_first_lane(),
                 rx6000_live_lanes = jaxe_shader::emit::rx6000_live_lanes(),
                 pixel_guard = jaxe_shader::emit::guard_pixel_lanes(),
+                uniform_loads = jaxe_shader::emit::uniform_loads(),
                 heap_nonuniform = ?jaxe_shader::emit::heap_nonuniform_programs()
                     .iter()
                     .map(|h| format!("{h:016x}"))
@@ -9755,7 +9761,7 @@ impl Host {
                     to: send.copy.buffer.clone(),
                     from: send.upload.clone(),
                     offset: send.offset,
-                    at: 0,
+                    at: send.at,
                     len: send.len,
                 })
                 .collect();

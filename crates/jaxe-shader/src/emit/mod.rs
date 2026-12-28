@@ -327,6 +327,13 @@ fn windows_switch(name: &str) -> bool {
     }
 }
 
+static RX6000_COMPUTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set after the DXGI adapter check. Never change descriptor or pixel guards.
+pub fn set_rx6000_compute(on: bool) {
+    RX6000_COMPUTE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// `JAXE_UNIFORM_LOADS`: in a compute program, each 32-bit element a buffer or texture read
 /// gives at a wave-uniform place goes through `WaveReadLaneFirst` at once
 /// ([`bitcode::Module::first_lane_loads`]), so that the AMD compiler keeps it, and what is
@@ -334,11 +341,14 @@ fn windows_switch(name: &str) -> bool {
 /// 7 -> 8 waves). Exact: a place is taken as uniform only where the module proves it (the
 /// lanes that run the read together read the same bytes). On by default on Windows (measured
 /// on an RX 7900 XT), off under Wine; `0` / `1` say otherwise. Part of the translation: the
-/// shader cache keys on it ([`crate::SWITCHES`]). From upstream v2026.12.10.1 (ported from
+/// shader cache keys on it ([`crate::SWITCHES`]). A validated RX 6000 profile
+/// skips this pass with the pixel guard active unless explicitly overridden.
+/// From upstream v2026.12.10.1 (ported from
 /// cool_fox 1e316adbe).
 pub fn uniform_loads() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| windows_switch("JAXE_UNIFORM_LOADS"))
+        && !(RX6000_COMPUTE.load(std::sync::atomic::Ordering::Relaxed) && guard_pixel_lanes())
 }
 
 /// Whether the clean-up ([`bitcode::opt::NEW`]) moves what does not change in this program's
