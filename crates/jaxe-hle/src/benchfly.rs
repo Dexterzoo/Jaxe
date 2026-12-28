@@ -38,8 +38,8 @@
 //! The setter `Entity_SetMatrix` 0x145270110 (entity, &matrix, notify,
 //! physics, warp); the entity's vtable slot +0x170 must hold it or a known
 //! override, checked before each use and every 60 frames during the fly. The
-//! clock: `i32` hour, minute, second at 0x14ab5cdd0, its advance interval at
-//! 0x147f028e4.
+//! clock: `i32` hour, minute, second at 0x14ab5cdd0, the pause its missions and
+//! scripts set at 0x1492e0031.
 
 mod camera;
 mod law;
@@ -98,7 +98,9 @@ const PHYSICAL_SET_MATRIX: u64 = 0x1_401a_5f20;
 const PED_SET_MATRIX: u64 = 0x1_4506_e300;
 const SET_MATRIX_SLOT: usize = 0x170;
 const CLOCK_GLOBAL: u64 = 0x1_4ab5_cdd0;
-const CLOCK_INTERVAL: u64 = 0x1_47f0_28e4;
+/// While it is 1 the title's clock adds no minutes. The length of a minute
+/// (0x147f028e4) is not for this: the title divides by it.
+const CLOCK_PAUSE: u64 = 0x1_492e_0031;
 /// How long a job for the main thread is waited for.
 const CALL_WAIT: Duration = Duration::from_secs(5);
 /// The setter's flags: bit 0 notify, bit 1 physics, bit 2 warp.
@@ -1205,36 +1207,39 @@ fn matrix_setter(image: &Image, entity: usize) -> Result<Setter, String> {
     })
 }
 
-/// The clock set to `hour`:`minute`:00 and frozen (its interval 0), on the main thread.
+/// Writes `hour`:`minute`:00 to the clock at `at` and pauses it; the pause before.
+fn pause_clock(
+    at: usize,
+    pause_at: usize,
+    hour: i32,
+    minute: i32,
+) -> Result<Option<[u8; 1]>, String> {
+    let mut hms = [0u8; 12];
+    hms[..4].copy_from_slice(&hour.to_le_bytes());
+    hms[4..8].copy_from_slice(&minute.to_le_bytes());
+    let old = read_array::<1>(pause_at);
+    let wrote = |to: usize, bytes: &[u8]| writable_len(to, bytes.len()) && write_bytes(to, bytes);
+    if !wrote(at, &hms) {
+        return Err(format!("the clock at 0x{at:x} cannot be written"));
+    }
+    if !wrote(pause_at, &[1]) {
+        return Err(format!("the pause at 0x{pause_at:x} cannot be written"));
+    }
+    Ok(old)
+}
+
+/// The clock set to `hour`:`minute`:00 and paused, on the main thread.
 fn clock(hour: i32, minute: i32) -> Result<String, String> {
     let image = title_image()?;
     let at = image
         .at(CLOCK_GLOBAL, 12)
         .ok_or("the clock lies outside the image")?;
-    let interval_at = image
-        .at(CLOCK_INTERVAL, 4)
-        .ok_or("the clock's interval lies outside the image")?;
-    let mut hms = [0u8; 12];
-    hms[..4].copy_from_slice(&hour.to_le_bytes());
-    hms[4..8].copy_from_slice(&minute.to_le_bytes());
-    let ran = titlecalls::run_on_main(
-        "clock",
-        CALL_WAIT,
-        move || -> Result<Option<[u8; 4]>, String> {
-            let old = read_array::<4>(interval_at);
-            let wrote =
-                |to: usize, bytes: &[u8]| writable_len(to, bytes.len()) && write_bytes(to, bytes);
-            if !wrote(at, &hms) {
-                return Err(format!("the clock at 0x{at:x} cannot be written"));
-            }
-            if !wrote(interval_at, &[0u8; 4]) {
-                return Err(format!(
-                    "the interval at 0x{interval_at:x} cannot be written"
-                ));
-            }
-            Ok(old)
-        },
-    )?;
+    let pause_at = image
+        .at(CLOCK_PAUSE, 1)
+        .ok_or("the clock's pause lies outside the image")?;
+    let ran = titlecalls::run_on_main("clock", CALL_WAIT, move || {
+        pause_clock(at, pause_at, hour, minute)
+    })?;
     let old = ran.value?;
     let show = |b: Option<[u8; 12]>| {
         b.map_or_else(
@@ -1249,7 +1254,7 @@ fn clock(hour: i32, minute: i32) -> Result<String, String> {
     sleep(Duration::from_secs(1));
     let later = read_array::<12>(at);
     Ok(format!(
-        "clock: set and frozen; {} at once, {} 1 s after (it {}); interval was {} (frame {}, {:.0} ms after asking)",
+        "clock: set and paused; {} at once, {} 1 s after (it {}); the pause was {} (frame {}, {:.0} ms after asking)",
         show(now),
         show(later),
         if now.is_some() && now == later {
@@ -1257,10 +1262,7 @@ fn clock(hour: i32, minute: i32) -> Result<String, String> {
         } else {
             "moved or could not be read"
         },
-        old.map_or_else(
-            || "unreadable".to_string(),
-            |b| format!("0x{:08x}", u32::from_le_bytes(b))
-        ),
+        old.map_or_else(|| "unreadable".to_string(), |[b]| b.to_string()),
         ran.frame,
         ran.waited.as_secs_f64() * 1000.0,
     ))
@@ -2262,6 +2264,16 @@ mod tests {
         assert_eq!(settle_ticks(1), 1);
         assert_eq!(settle_ticks(5), 1);
         assert_eq!(settle_ticks(60), 12);
+    }
+
+    /// The time and the title's pause are written, and nothing beside them.
+    #[test]
+    fn the_clock_is_set_and_paused() {
+        let mut title = [0xAAu8; 20];
+        let at = title.as_mut_ptr() as usize;
+        assert_eq!(pause_clock(at, at + 16, 12, 30), Ok(Some([0xAA])));
+        assert_eq!(title[..12], [12, 0, 0, 0, 30, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(title[12..], [0xAA, 0xAA, 0xAA, 0xAA, 1, 0xAA, 0xAA, 0xAA]);
     }
 
     #[test]
