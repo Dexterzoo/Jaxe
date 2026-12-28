@@ -63,7 +63,7 @@ try {
     $s.Engine = 'Newest'
     $s.LensEffects = 'Native'
     Update-LensEffectsView
-    foreach ($key in 'KeroseneChannel','LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','Resolution','CameraFov','ShaderOptimizer','MemoryManagement') {
+    foreach ($key in 'KeroseneChannel','NativeFsrExact','LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','Resolution','CameraFov','ShaderOptimizer','MemoryManagement') {
         $row = $script:uiRows[$key]
         Select-Page $row.Page.Index
         Assert-Ui ($row.Label.Text -eq $dict["lbl.$key"]) "Wrong label for $key"
@@ -72,7 +72,7 @@ try {
     }
     foreach ($language in $LangShow.Keys) {
         Initialize-LauncherLanguage $language
-        foreach ($k in 'help.KeroseneChannel','pkg.menuWarning','pkg.menuForce','tool.Restore managed Kerosene') {
+        foreach ($k in 'lbl.NativeFsrExact','help.NativeFsrExact','help.KeroseneChannel','pkg.menuWarning','pkg.menuForce','tool.Restore managed Kerosene') {
             Assert-Ui ($language -eq 'English' -or $script:i18n[$language][$k]) "Missing $k in $language"
         }
         $guide = $script:i18n[$language]['help.Window']
@@ -81,6 +81,14 @@ try {
         Assert-Ui ($guide -match 'Windowed' -and $guide -match 'Alt\+Enter') "Missing window toggle in $language"
     }
     Select-Page $pMo.Index
+    $exact = $boxes.NativeFsrExact
+    $expected = if ($Mode -eq 'restart') { 'Off' } else { 'Auto' }
+    Assert-Ui ($s.NativeFsrExact -eq $expected -and (Get-Val $exact) -eq $expected) 'Native FSR Exact on load'
+    foreach ($pick in 'On','Auto','Off') {
+        $exact.SelectedIndex = [array]::IndexOf($choices.NativeFsrExact, $pick)
+        Read-Form
+        Assert-Ui ($s.NativeFsrExact -eq $pick) "Native FSR Exact lost $pick"
+    }
     $channel = $boxes.KeroseneChannel
     $expected = if ($Mode -eq 'restart') { 'Latest upstream' } else { 'Jaxe managed' }
     Assert-Ui ($s.KeroseneChannel -eq $expected -and (Get-Val $channel) -eq $expected) 'Kerosene channel on load'

@@ -1,6 +1,6 @@
 # Native FSR 4 Exact
 
-Graphics > Upscaling > Native FSR 4 Exact is an opt-in launcher setting for RX 6000 and RX 7000 cards. It defaults to Off. It works independently of the AMD-NR Suite. Jaxe does not distribute or automatically install the modified upscaler.
+Graphics > Upscaling > Native FSR 4 Exact defaults to **Auto**. It selects Exact on RX 6000 and RX 7000 cards when a matching runtime is installed. Other cards keep the standard runtime. It works independently of the AMD-NR Suite. Jaxe does not distribute or automatically install the modified upscaler.
 
 ## Runtime layout
 
@@ -18,6 +18,6 @@ Keep bin\fsr intact. Recheck both companions after updates. Missing or mismatche
 
 ## Selection and verification
 
-Select FSR and Auto or 4.1, enable Native FSR 4 Exact and restart. AMD-NR takes precedence even if setup is cancelled. Switch AMD-NR off to resume the saved native preference. OptiScaler, recovery, other GPUs and FSR 3.1 launches use the standard directory. Runtime folder changes require a restart, including after changing version through F10.
+Select FSR and Auto or 4.1, leave Native FSR 4 Exact on Auto and restart. On applies the same checks and also reports an absent pack in the launch summary. Off keeps the standard runtime even if a matching pack is present. AMD-NR takes precedence even if setup is cancelled. Switch AMD-NR off to resume the saved native preference. OptiScaler, recovery, other GPUs and FSR 3.1 launches use the standard directory. Runtime folder changes require a restart, including after changing version through F10.
 
 Check the launch summary for the requested family, then confirm the FidelityFX loader directory and selected provider in the engine log. A request alone does not establish that the driver used Exact. To revert, switch Native FSR 4 Exact off and restart.

@@ -48,20 +48,24 @@ $hw = @{Gen='RDNA3'; VramGB=8; RamGB=32; Threads=16; IsAMD=$true; Gpu='AMD Radeo
 
 try {
     [void][IO.Directory]::CreateDirectory($stock)
-    [void][IO.Directory]::CreateDirectory($fast)
     $Defaults.GameDir = $Root
     $s = Load-Settings
-    if ($s.NativeFsrExact -ne 'Off') { throw 'New installations must default to Off' }
+    if ($s.NativeFsrExact -ne 'Auto') { throw 'New installations must default to Auto' }
     [IO.File]::WriteAllText($Ini, "GameDir=$Root")
     $s = Load-Settings
-    if ($s.NativeFsrExact -ne 'Off') { throw 'Existing profiles must default to Off' }
-    $s.NativeFsrExact = 'On'
+    if ($s.NativeFsrExact -ne 'Auto') { throw 'Existing profiles must default to Auto' }
     $s.Upscaler = 'FSR'
     $s.FrameGen = 'Off'
     Save-Settings $s
     $s = Load-Settings
     $l = Get-Launch $hw $s -ForGame
     Assert-Route $stock 'missing files'
+    if ($l.Summary -match 'FSR Exact files') { throw 'Auto reported an absent optional pack' }
+    $s.NativeFsrExact = 'On'
+    Assert-Route $stock 'missing with explicit On'
+    if ($l.Summary -notmatch 'FSR Exact files') { throw 'On did not report the missing runtime' }
+    $s.NativeFsrExact = 'Auto'
+    [void][IO.Directory]::CreateDirectory($fast)
     foreach ($part in 'loader','framegeneration','upscaler') {
         $file = "amd_fidelityfx_${part}_dx12.dll"
         [IO.File]::WriteAllText("$stock\$file", $part)
@@ -71,7 +75,20 @@ try {
     [IO.File]::WriteAllText($dll, 'exact')
     Assert-Route $stock 'unknown DLL'
     $NativeFsrHashes['rx7000'] = Get-Sha256 $dll
-    Assert-Route $fast 'saved On'
+    Assert-Route $fast 'Auto with matching RX 7000 runtime'
+    $s.NativeFsrExact = 'Off'
+    Save-Settings $s
+    $s = Load-Settings
+    $l = Get-Launch $hw $s -ForGame
+    Assert-Route $stock 'saved opt-out survives restart'
+    $s.NativeFsrExact = 'Auto'
+    Save-Settings $s
+    $s = Load-Settings
+    $l = Get-Launch $hw $s -ForGame
+    Assert-Route $fast 'restored Auto'
+    $hw.IsAMD = $false
+    Assert-Route $stock 'invalid vendor'
+    $hw.IsAMD = $true
     foreach ($mode in 'Off (Stock)','Exact','Lossy') {
         $s.AmdNrEnabled = 'On'
         $s.AmdNrFsr4Fast = $mode
@@ -97,8 +114,12 @@ try {
     Assert-Route $stock 'recovery'
     $l.Env.Remove('JAXE_RECOVERY_SESSION')
     $hw.Gen = 'RDNA4'
+    $hw.Gpu = 'AMD Radeon RX 9070 XT'
     Assert-Route $stock 'FP8'
     $hw.Gen = 'RDNA3'
+    $hw.Gpu = 'AMD Radeon 780M'
+    Assert-Route $stock 'integrated GPU'
+    $hw.Gpu = 'AMD Radeon RX 7600'
     $s.FsrVersion = '3.1 (FSR 3)'
     $l = Get-Launch $hw $s -ForGame
     Assert-Route $stock 'FSR 3'
@@ -111,9 +132,11 @@ try {
     $s.NativeFsrExact = 'Off'
     Assert-Route $stock 'disabled'
     $s.NativeFsrExact = 'On'
+    Assert-Route $fast 'explicit On'
+    $s.NativeFsrExact = 'Auto'
     [IO.File]::WriteAllText("$fast\amd_fidelityfx_loader_dx12.dll", 'stale')
     Assert-Route $stock 'stale loader'
-    $hw = @{Gen='RDNA2'; Gpu='AMD Radeon RX 6800 XT'}
+    $hw = @{Gen='RDNA2'; IsAMD=$true; Gpu='AMD Radeon RX 6800 XT'}
     $other = "$Bin\fsr-exact\rx6000"
     [void][IO.Directory]::CreateDirectory($other)
     Copy-Item "$stock\*" -Destination $other
