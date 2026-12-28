@@ -581,6 +581,9 @@ void comp_main()
                 float _997 = asfloat(h_srv_raw_204_800.Load<uint>(shifted_by(sh_204_800, (1992u >> 2u) * 4 + 0)));
                 uint4 _1012 = asuint(cbv_row(cb_204_4128, cbo_204_4128, 26u));
                 uint _1013 = _1012.w;
+#ifdef RDNA4_RAY_LIMIT
+                _1013 = min(_1013, 4095u);
+#endif
                 bool _1015 = _990 > abs(_997);
                 uint _24470;
                 uint _24471;

@@ -85,6 +85,7 @@ const OWN_SOURCES: &[(&str, &str)] = &[
     ("dxbc.rs", include_str!("dxbc.rs")),
     ("dxil.rs", include_str!("dxil.rs")),
     ("emit/alike.rs", include_str!("emit/alike.rs")),
+    ("emit/rdna4.rs", include_str!("emit/rdna4.rs")),
     ("emit/bitcode.rs", include_str!("emit/bitcode.rs")),
     (
         "emit/bitcode/fastfp.rs",
@@ -191,6 +192,7 @@ mod switches_tests {
         "JAXE_PED_SKINNING_FIX",
         "JAXE_PROBE_OPT",
         "JAXE_RDNA3_WAXMAN",
+        "JAXE_RDNA4",
         "JAXE_REFLECTION_RULES",
         "JAXE_ROAD_GRADIENTS",
         "JAXE_RX6000_GLASS_OPT",

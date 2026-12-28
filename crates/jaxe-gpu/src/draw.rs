@@ -10006,12 +10006,26 @@ impl State {
             // it is executed (its barrier to execute-indirect after the
             // write, passed through, or its wait for the writer's value: a
             // barrier at the start of the host list after it, `crate::list`
-            // `cut`). Only split dispatches and explicitly guarded mesh
-            // draws use scratch. Single-record validation skips the budget.
+            // `cut`). Split work, opted-in RT and guarded mesh draws use scratch.
+            use jaxe_shader::emit::rdna4;
             let mut mesh_check = None;
+            let mut rt_checked = false;
             let bounded = if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset))
                     .map(|(scratch, at)| (Cow::Owned(scratch), at))
+            } else if kind == DISPATCH && max != 0 && rdna4::enabled(rdna4::DISPATCH)
+                && let Some(stage) = p.stages.first()
+                && crate::indirect::guard_rt(&stage.shader.hash, stage.heap_structures || stage.plan.structures)
+            {
+                let count = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
+                let checked = crate::indirect::bound_rt(list, (&args.buffer, offset), stride, max, count);
+                rt_checked = checked.is_some();
+                if rt_checked {
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    FIRST.call_once(|| tracing::info!(hash = %stage.shader.hash, stride, max,
+                        "RDNA4: recorded indirect RT argument guard"));
+                }
+                checked.map(|(scratch, at)| (Cow::Owned(scratch), at))
             } else if kind == MESH
                 && max != 0
                 && crate::indirect::mesh_guard_enabled()
@@ -10082,7 +10096,7 @@ impl State {
             // Diagnostics: whether a record executed as made by its count's
             // bound asks more than the host runs.
             #[cfg(feature = "diagnostics")]
-            let checked = exempt.is_some() && {
+            let checked = !rt_checked && exempt.is_some() && {
                 let tag = p
                     .stages
                     .first()
@@ -10092,7 +10106,7 @@ impl State {
             #[cfg(not(feature = "diagnostics"))]
             let checked = false;
             // (A clamp or a check bound its own compute pipeline and root.)
-            if parts.is_some() || mesh_check.is_some() || checked {
+            if parts.is_some() || mesh_check.is_some() || rt_checked || checked {
                 self.host_pipeline = 0;
                 self.host_depth_bias = None;
                 self.host_roots[1] = 0;

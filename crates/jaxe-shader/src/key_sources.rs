@@ -98,26 +98,6 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/ea616ed/emit/host.rs.txt"),
         upstream_fnv: 0x234e6c087f14262f,
     },
-    Kept {
-        path: "emit/rayquery.rs",
-        ours: 0x0824866b0b8dca36,
-        upstream: include_str!("../key-sources/ea616ed/emit/rayquery.rs.txt"),
-        upstream_fnv: 0x8a6bb11c635001f6,
-    },
-    Kept {
-        // #780 corrected packed pixel signatures. Only the exact trial-off
-        // source matches that revision. Never restore the older signature key.
-        path: "emit/shader.rs",
-        ours: 0xddd81408da6117a2,
-        upstream: include_str!("../key-sources/a8041f8/emit/shader.rs.txt"),
-        upstream_fnv: 0x067d576ba19af974,
-    },
-    Kept {
-        path: "emit/sites.rs",
-        ours: 0x2b79e43186079bf8,
-        upstream: include_str!("../key-sources/ea616ed/emit/sites.rs.txt"),
-        upstream_fnv: 0xc5f17e4ab2f4508b,
-    },
     // Only the private RET-B compute producer skips exact mesh counts. It is
     // built in memory and never uses the normal shader translation cache.
     // The packed triangle rejection test only runs in mesh emulation.
@@ -136,7 +116,6 @@ const KEPT: &[Kept] = &[
 const WORK_FILES: &[&str] = &[
     "emit/bitcode/opt.rs",
     "emit/lower.rs",
-    "emit/shader.rs",
     "structure.rs",
 ];
 

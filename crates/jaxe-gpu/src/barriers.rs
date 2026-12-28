@@ -2414,6 +2414,7 @@ pub(crate) enum MeshOrder {
     Cable,
     Full,
     Full8,
+    Rdna4Direct,
     Reported(crate::indirect::ReportedPair),
 }
 
@@ -2438,6 +2439,7 @@ impl MeshOrder {
             Self::Cable | Self::Full => true,
             Self::Full8 => batch.needs_barrier(call),
             Self::Reported(_) => matches!(call, MeshCall::Indirect { single: true }),
+            Self::Rdna4Direct => matches!(call, MeshCall::Direct),
         }
     }
 
@@ -2458,6 +2460,10 @@ impl MeshOrder {
         use crate::indirect::ReportedPair;
         use std::sync::Once;
         match self {
+            Self::Rdna4Direct => {
+                static DIRECT: Once = Once::new();
+                DIRECT.call_once(|| tracing::info!(pair = name, "RDNA4: ordered direct mesh draw"));
+            }
             Self::Reported(pair) => {
                 static WORLD: Once = Once::new();
                 static TREES: Once = Once::new();
@@ -4955,4 +4961,11 @@ pub(crate) fn srv_to_uav_around(texture: &ID3D12Resource) -> [Texture; 2] {
             flags: 0,
         },
     ]
+}
+
+#[test]
+fn rdna4_mesh_order_leaves_indirect_work_alone() {
+    let batch = CableBatch::default();
+    assert!(MeshOrder::Rdna4Direct.needed(&batch, MeshCall::Direct));
+    assert!(!MeshOrder::Rdna4Direct.needed(&batch, MeshCall::indirect(12, 1, false)));
 }

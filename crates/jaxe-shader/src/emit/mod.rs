@@ -119,6 +119,7 @@ pub mod optics;
 mod made;
 mod own_bits;
 mod probe;
+pub mod rdna4;
 mod rect;
 mod relay;
 mod sampler;

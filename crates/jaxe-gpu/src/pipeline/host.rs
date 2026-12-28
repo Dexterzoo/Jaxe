@@ -191,6 +191,20 @@ fn affected_adapter(name: &str) -> bool {
     model.ends_with("RX7900XT") || model.ends_with("RX7900XTX")
 }
 
+fn rdna4_pair(mesh: &str, pixel: &str, replaced: bool, legacy: bool) -> bool {
+    !legacy && !replaced && mesh == "7036663534e997a7" && pixel == "e0a6962789823b4c"
+}
+
+#[test]
+fn rdna4_orders_only_the_unmodified_reported_direct_pair() {
+    let (mesh, pixel) = ("7036663534e997a7", "e0a6962789823b4c");
+    assert!(rdna4_pair(mesh, pixel, false, false));
+    assert!(!rdna4_pair(mesh, pixel, false, true));
+    assert!(!rdna4_pair(mesh, pixel, true, false));
+    assert!(!rdna4_pair(mesh, "other", false, false));
+    assert!(!rdna4_pair("other", pixel, false, false));
+}
+
 struct MeshTrials {
     cables: MeshOrder,
     reported: bool,
@@ -1712,7 +1726,14 @@ impl HostPipeline {
                     },
                 )
             });
-            trials.apply(&mut raster, &ms.hash, &ps.hash, replaced, jaxe_shader::emit::rdna3_lod_trial())
+            use jaxe_shader::emit::rdna4;
+            if rdna4::enabled(rdna4::MESH)
+                && rdna4_pair(&ms.hash, &ps.hash, replaced, crate::barriers::legacy::enabled())
+            {
+                MeshOrder::Rdna4Direct
+            } else {
+                trials.apply(&mut raster, &ms.hash, &ps.hash, replaced, jaxe_shader::emit::rdna3_lod_trial())
+            }
         } else {
             MeshOrder::Off
         };
