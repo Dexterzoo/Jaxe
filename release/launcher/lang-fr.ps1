@@ -75,6 +75,24 @@ ui.gpuDetected|D\u00e9tect\u00e9e
 ui.gpuIdentified|{0} d\u00e9tect\u00e9e. Profil {1} actif.
 ui.genericActive|Profil g\u00e9n\u00e9rique actif. V\u00e9rifiez le syst\u00e8me et les options avanc\u00e9es.
 sec.GPU compatibility|Compatibilit\u00e9 GPU
+sec.Legacy hardware and low memory|Mat\u00e9riel ancien et m\u00e9moire limit\u00e9e
+lbl.SupportPack|Prise en charge du mat\u00e9riel
+opt.Custom|Personnalis\u00e9
+lbl.PackStorage|Lectures en retard
+lbl.PackTextures|Blocs de texture r\u00e9duits
+lbl.PackRam|Lib\u00e9ration de RAM
+lbl.PackApu|D\u00e9codage audio
+lbl.PackDsp|R\u00e9verb\u00e9ration
+help.SupportPack|Auto adapte les options au processeur, \u00e0 la m\u00e9moire vid\u00e9o et \u00e0 la RAM. Personnalis\u00e9 permet de les choisir. D\u00e9sactiv\u00e9 coupe le pack. Red\u00e9marrez le jeu apr\u00e8s une modification.
+help.PackStorage|Prot\u00e8ge les lectures en retard si le nombre de threads choisi correspond au mode Auto sur les petits processeurs. D\u00e9j\u00e0 inclus en mode Auto.
+help.PackTextures|Utilise des blocs de 16 Mio pour les pools compacts sur cartes d\u00e9di\u00e9es de 6 \u00e0 8 Go. Des pauses sont possibles.
+help.PackRam|Lib\u00e8re plus t\u00f4t les tampons de texture inactifs en cas de pression sur les PC avec 16 Go de RAM ou moins.
+help.PackApu|Utilise un thread Opus sur les processeurs ayant jusqu\u2019\u00e0 quatre c\u0153urs rapides.
+help.PackDsp|Utilise un thread de r\u00e9verb\u00e9ration sur les processeurs ayant jusqu\u2019\u00e0 quatre c\u0153urs rapides. Priorit\u00e9 aux r\u00e9glages manuels.
+pack.autoBadge|Prise en charge automatique des anciens PC
+pack.ramBadge|RAM limit\u00e9e ({0} Go)
+pack.requested|Prise en charge du mat\u00e9riel ({0})
+pack.skipped|Ignor\u00e9 selon le mat\u00e9riel, le moteur ou les r\u00e9glages.
 lbl.LegacyGpu|Anciennes cartes graphiques
 opt.Experimental|Exp\u00e9rimental
 help.LegacyGpu|Auto active la prise en charge exp\u00e9rimentale des GTX 10 et Vega 56/64. Exp\u00e9rimental teste aussi la m\u00e9moire, les transferts, l\u2019\u00e9clairage sur GTX 16 et les shaders Polaris. D\u00e9sactiv\u00e9 r\u00e9tablit le comportement pr\u00e9c\u00e9dent. Red\u00e9marrez apr\u00e8s modification.

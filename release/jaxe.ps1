@@ -504,7 +504,9 @@ $Defaults = [ordered]@{
     LensEffects = 'Native'; StarburstStrength = '100%'; GhostStrength = '100%'
     LensBloom = 'Native'; LensPrecision = 'Default'; LensExposure = 'Default'
     ShadowDistance = 'Auto'; ShadowCascades = 'Auto'
-    GameDir = ''; ProfileRules = 'Classic'; Profile = 'Auto'; GenericProfile = 'Off'; LegacyGpu = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
+    GameDir = ''; ProfileRules = 'Classic'; Profile = 'Auto'; GenericProfile = 'Off'; LegacyGpu = 'Auto'
+    SupportPack = 'Auto'; PackStorage = 'Off'; PackTextures = 'Off'; PackRam = 'Off'; PackApu = 'Off'; PackDsp = 'Off'
+    Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Profile'; Compile = 'Smooth'; ModMenu = 'Off'; Window = 'Borderless'
     D_full_size_glass = 'Profile'; D_full_size_water = 'Profile'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
@@ -594,6 +596,10 @@ function Load-Settings {
         if ($s.ProfileRules -ne 'Updated') { $s.ProfileRules = 'Classic' }
     }
     if ($s.Contains('Language')) { $s['Language'] = ([string]$s['Language'] -replace '\s*\([^)]+\)$', '') }
+    # Earlier local builds used On for a manually selected subset. Keep it,
+    # including an explicit Off. Profiles without this key inherit Auto.
+    if ($s.SupportPack -eq 'On') { $s.SupportPack = 'Custom' }
+    if ($s.SupportPack -notin 'Auto','Custom','Off') { $s.SupportPack = 'Off' }
     if ($s.KeroseneChannel -ne 'Latest upstream') { $s.KeroseneChannel = 'Jaxe managed' }
     if ($s.FlickerProtection -notin 'Auto','Off','Aggressive') { $s.FlickerProtection = 'Auto' }
     if ($s.FastSimulation -notin 'Work batches','Background updates','Combined') { $s.FastSimulation = 'Off' }
@@ -738,7 +744,7 @@ function Get-ProfileDisplay($hw, $s, $bounds = [System.Windows.Forms.Screen]::Pr
 # Save the automatic choices, not a snapshot of the first Windows adapter.
 # Get-Launch resolves them after the GPU check and on later hardware changes.
 function Reset-AutoSettings($s) {
-    foreach ($key in 'ProfileRules','Profile','GenericProfile','LegacyGpu','Console','Resolution','Upscaler','UpscaleQuality','Taa','FsrVersion',
+    foreach ($key in 'ProfileRules','Profile','GenericProfile','LegacyGpu','SupportPack','PackStorage','PackTextures','PackRam','PackApu','PackDsp','Console','Resolution','Upscaler','UpscaleQuality','Taa','FsrVersion',
         'FrameRate','FrameGen','AmdNrFgMode','AntiLag','Compile','ShaderOptimizer','CrashFix','CrashData','Window','StreamBudget','SpeckleFilter') {
         $s[$key] = $Defaults[$key]
     }
@@ -1663,6 +1669,40 @@ function Set-LearnedFsrScale($e, $s, $hw, $res, $uq, $rate, $oldEngine, $Root) {
     }
 }
 
+# Resolve the current hardware at launch, without saving a machine-specific
+# selection. The engine rechecks topology, adapter and memory at point of use.
+function Get-HardwareSupport($card, $settings, $flags) {
+    $auto = $settings.SupportPack -eq 'Auto'
+    if (!$auto -and $settings.SupportPack -ne 'Custom') { return }
+    $threads = [int]$card.Threads
+    $fast = [int]$card.CpuLayout.Fast
+    $known = $threads -ge 2 -and $threads -le 12 -and $fast -ge 2 -and $fast -le 6 -and
+        $fast -le $threads -and $card.CpuLayout.Threads -eq $threads
+    $count = [Math]::Max(2, [int][Math]::Floor($threads / 4))
+    # Auto already protects late reads. Never replace a different count,
+    # an explicit priority or the launcher's automatic count marker.
+    if (($auto -or $settings.PackStorage -eq 'On') -and $known -and
+        "$($flags.JAXE_DSTORAGE_WORKERS)".Trim() -ceq "$count" -and
+        !$flags.Contains('JAXE_DSTORAGE_AUTO_WORKERS') -and
+        (!$flags.Contains('JAXE_DSTORAGE_PRIORITY') -or "$($flags.JAXE_DSTORAGE_PRIORITY)".Trim() -ceq 'auto') -and
+        ($flags.JAXE_STREAM_GUARD -notin '0','off','false' -or $flags.JAXE_STREAM_COOPERATE -notin '0','off','false')) {
+        'storage'
+    }
+    if (($auto -or $settings.PackTextures -eq 'On') -and $card.Gpu -and !$card.ClassicVramGB -and
+        $card.VramGB -in 6,7,8 -and $flags.JAXE_MEMORY_AUTO -notin '0','off','false' -and
+        $flags.JAXE_COMPACT_HEAPS -notin '0','off','false' -and !$flags.Contains('JAXE_TEX_BLOCK_MB') -and
+        !$flags.Contains('JAXE_TEST_VRAM_GB')) {
+        'textures'
+    }
+    if (($auto -or $settings.PackRam -eq 'On') -and $card.RamGB -gt 0 -and $card.RamGB -le 16 -and
+        !$flags.Contains('JAXE_MIP_READ_POOL')) { 'ram' }
+    if ($known -and $threads -le 8 -and $fast -le 4) {
+        if (($auto -or $settings.PackApu -eq 'On') -and !$flags.Contains('JAXE_APU_WORKERS') -and $null -eq $env:APU_WORKERS) { 'apu' }
+        if (($auto -or $settings.PackDsp -eq 'On') -and !$flags.Contains('JAXE_DSP_WORKERS') -and
+            !$flags.Contains('JAXE_DSP_THREAD') -and $null -eq $env:DSP_THREAD) { 'dsp' }
+    }
+}
+
 # $Menus says which mod menus Play has put in place. Without it (previews) the selected ones are expected to work.
 function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $s = Resolve-AmdNrQuick $s $hw
@@ -2451,6 +2491,17 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     if ($s.Kerosene -eq 'On') { $sum += ', Kerosene' + $(if ($s.Mods -eq 'Off') { ' OFF (Mods is off)' } else { & $menuOff $Menus.Kerosene }) }
     if ($e.JAXE_ANTILAG2) { $sum += ', Anti-Lag 2' }
     elseif ($s.AntiLag -eq 'On') { $sum += ', Anti-Lag 2 OFF (it works with frame gen Off or FSR 2x only)' }
+    # The launcher owns this switch. Recompute it after overrides on every launch.
+    $e.Remove('JAXE_SUPPORT_PACK')
+    if ($s.SupportPack -in 'Auto','Custom' -and !$oldEngine -and !$s.Contains('_Bench') -and !$script:IrradianceLimit) {
+        $support = @(Get-HardwareSupport $rxAdapter $s $e)
+        if ($support.Count) {
+            $e.JAXE_SUPPORT_PACK = $support -join ','
+            $label = 'Hardware support ({0})'
+            if (Test-Path Function:\TL) { $label = TL 'pack.requested' $label }
+            $sum += ', ' + ($label -f ($support -join ', '))
+        }
+    }
     # Run benchmark: the unattended drive bench (menus by Enter, one detached camera lap) and the
     # per-second perf log; bench-watch.ps1 closes the game at the end and scores the lap.
     if ($s.Contains('_Bench')) {
@@ -6872,7 +6923,7 @@ function Reset-GameSettings {
 }
 # Share the Export Settings allowlist. Never copy jaxe.ini (tester key, paths and Advanced switches).
 function Write-LauncherSettings($settings, [string]$path) {
-    $lines = $settings.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -notin 'CrashReports','GenericProfile','LegacyGpu' } |
+    $lines = $settings.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -notin 'CrashReports','GenericProfile','LegacyGpu','SupportPack','PackStorage','PackTextures','PackRam','PackApu','PackDsp' } |
         Where-Object { $_.Key -ne 'CrashData' -or $_.Value -ne 'Next game' } |
         ForEach-Object { "$($_.Key)=$($_.Value)" }
     if ($path) { $lines | Set-Content -LiteralPath $path -Encoding UTF8 } else { $lines }
@@ -6884,7 +6935,7 @@ function Import-LauncherSettings($settings, [string]$path) {
         # Only known choices can be shared. Never import arbitrary paths or switches.
         if ($entry -notmatch '^(\w+)=(.*)$') { continue }
         $key = $Matches[1]; $value = $Matches[2]
-        if (!$choices.Contains($key) -or $key -in 'CrashReports','GenericProfile','LegacyGpu') { continue }
+        if (!$choices.Contains($key) -or $key -in 'CrashReports','GenericProfile','LegacyGpu','SupportPack','PackStorage','PackTextures','PackRam','PackApu','PackDsp') { continue }
         $pick = $choices[$key] | Where-Object { $_ -eq $value -or (Remove-Star $_) -eq (Remove-Star $value) } | Select-Object -First 1
         if ($null -ne $pick) { $accepted[$key] = $pick }
     }
@@ -8399,6 +8450,12 @@ $help = @{
     LensExposure = "Tests fixes for flashes when lighting changes. Stabilize transitions adds GPU synchronization and can cost performance. Upscaler auto exposure asks FSR or DLSS to meter the scene. Default follows the game."
     D_lens_flare_intensity = "Scales lens flares and light halos in 5% steps. 100% keeps the selected preset. At 0% the lamps and their beams stay lit. Adjust live in F10 > Picture on build 1.0.2.1."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Profile: the profile's own. Also live in the game (F10 > Picture)."
+    SupportPack    = "Auto selects options for the detected CPU, graphics memory and system RAM. Custom lets you choose. Off disables this pack. Restart the game to apply changes."
+    PackStorage    = "Keep late-read protection with a manual worker count matching Auto on small CPUs. Auto already has it."
+    PackTextures   = "Use 16 MiB texture blocks on 6-8 GB dedicated cards already using compact pools. May increase allocation stalls."
+    PackRam        = "Release idle texture read buffers sooner under pressure on PCs with up to 16 GB of RAM."
+    PackApu        = "Use one Opus decoding worker on CPUs with up to four fast cores."
+    PackDsp        = "Use one reverb worker on CPUs with up to four fast cores. Explicit audio switches take priority."
     LegacyGpu      = "Auto adds experimental GTX 10 and Vega 56/64 support. Experimental also tries memory and upload tuning, GTX 16 lighting and Polaris shader changes. Off restores the previous behavior. Restart after changing."
     GenericProfile = "Use the generic GPU profile on this PC. Switch it off to restore your previous selection. Hardware safety checks still apply."
     Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here. Typing a JAXE_ name suggests switches; the Switches button lists them all."
@@ -10494,6 +10551,12 @@ function Set-Val($key) {
     $c = $boxes[$key]; $rec = $script:uiRows[$key]
     if (!$rec -or !$choices.ContainsKey($key)) { return }
     $items = $choices[$key]; $v = [string]$s[$key]; if ($key -eq 'Language') { $v = Get-LangLabel $v }
+    if ($c -and $key -in 'PackStorage','PackTextures','PackRam','PackApu','PackDsp') {
+        $c.IsEnabled = $s.SupportPack -eq 'Custom'
+        if (!$c.IsEnabled) {
+            $v = if ($s.SupportPack -eq 'Auto' -and $key.Substring(4) -in $script:packSelections) { 'On' } else { 'Off' }
+        }
+    }
     if ($key -eq 'Resolution' -and $s.Ultrawide -ne 'Off' -and $LinkedUw.Contains("$($s.Ultrawide)")) {
         $v = $s.Ultrawide
     }
@@ -10560,7 +10623,8 @@ function Set-Val($key) {
 # Every control's value into $s.
 function Read-Form {
     foreach ($k in @($boxes.Keys)) {
-        if ($k -eq 'D_global_illumination_quality' -and !$boxes[$k].IsEnabled) { continue }
+        # Read-only indicators in Auto and Off must never replace Custom values.
+        if (!$boxes[$k].IsEnabled -and $k -in 'D_global_illumination_quality','PackStorage','PackTextures','PackRam','PackApu','PackDsp') { continue }
         if ($k -eq 'Resolution' -and $s.Contains('Ultrawide') -and $LinkedUw) {
             $value = Get-Val $boxes[$k]
             if ($value -and $LinkedUw.Contains("$value") -and $value -ne 'Off') {
@@ -10746,13 +10810,52 @@ $script:barChip = New-RebarButton
 $hwSep = New-Object Windows.Controls.Border; $hwSep.Height = 1; $hwSep.Margin = '0,6,0,10'; Res $hwSep 'Background' 'LineBrush'
 $uiCacheLbl = New-Tb '' 12.5 'MutedBrush' -Wrap
 [Windows.Controls.ToolTipService]::SetShowDuration($uiCacheLbl, 30000)
-[void](Add-Kids $hwS @($hwHead, $hwChips, $script:barChip, $hwSep, $uiCacheLbl))
+# A dedicated CPU/RAM indicator. Graphics compatibility and GPU profiles
+# have their own controls, and a texture-only selection never shows this.
+$cpuRamBadge = New-Object Windows.Controls.Border
+$cpuRamBadge.CornerRadius = 6; $cpuRamBadge.Padding = '10,6'; $cpuRamBadge.Margin = '0,2,0,6'
+$cpuRamBadge.Visibility = 'Collapsed'
+Res $cpuRamBadge 'Background' 'GoodSoftBrush'
+$badgeGrid = New-Grid @('Auto', '*')
+$badgeCheck = New-Glyph 'E73E' 14 'GoodBrush'; $badgeCheck.Margin = '0,0,9,0'
+$badgeCheck.VerticalAlignment = 'Center'
+$badgeLines = New-Stack
+$cpuRamTitle = New-Tb '' 12.5 'GoodBrush' 'SemiBold' -Wrap
+$cpuRamDetail = New-Tb '' 12 'TextBrush' -Wrap
+[void](Add-Kids $badgeLines @($cpuRamTitle, $cpuRamDetail))
+[void](Add-Kids $badgeGrid @($badgeCheck, (Set-Cell $badgeLines 1)))
+$cpuRamBadge.Child = $badgeGrid
+[void](Add-Kids $hwS @($hwHead, $hwChips, $cpuRamBadge, $script:barChip, $hwSep, $uiCacheLbl))
 $heroR.Child = $hwS
 [void]$heroIn.Children.Add($heroL); [void]$heroIn.Children.Add((Set-Cell $heroR 1))
 [void]$heroG.Children.Add($heroIn)
 $uiHero.Child = $heroG
 [void]$pPlBody.Children.Add($uiHero)
 
+# Derive this display from the resolved launch, including explicit overrides.
+# A saved choice or a hardware threshold alone cannot activate the badge.
+function Update-CpuRamBadge($hardware, $mode, $selected) {
+    $parts = @()
+    $reasons = @()
+    if ($mode -eq 'Auto') {
+        foreach ($feature in 'Storage','Apu','Dsp') {
+            if ($feature -in $selected) { $reasons += T "lbl.Pack$feature" }
+        }
+        if ($reasons.Count) {
+            $cores = $hardware.CpuLayout.Cores
+            if (!$cores) { $cores = $hardware.CpuLayout.Fast }
+            $parts += "CPU ${cores}C / $($hardware.Threads)T"
+        }
+        if ('ram' -in $selected) {
+            $parts += (TL 'pack.ramBadge' 'Low RAM mode ({0} GB)') -f $hardware.RamGB
+            $reasons += T 'lbl.PackRam'
+        }
+    }
+    $cpuRamBadge.Visibility = if ($parts.Count) { 'Visible' } else { 'Collapsed' }
+    $cpuRamTitle.Text = TL 'pack.autoBadge' 'Legacy support selected automatically'
+    $cpuRamDetail.Text = $parts -join '   ·   '
+    $cpuRamBadge.ToolTip = $reasons -join [Environment]::NewLine
+}
 # Narrow windows: the PC card goes under the text.
 $uiHero.Add_SizeChanged({
     $narrow = ($this.ActualWidth -lt 900)
@@ -11465,7 +11568,7 @@ function Update-SlotButtons {
 function Save-ProfileSlot($num) {
     Read-Form
     $set = [ordered]@{}
-    foreach ($k in ($choices.Keys | Where-Object { $_ -notin 'Theme','Language','AutoHideHelp','GenericProfile','LegacyGpu' } | Sort-Object)) { $set[$k] = [string]$s[$k] }
+    foreach ($k in ($choices.Keys | Where-Object { $_ -notin 'Theme','Language','AutoHideHelp','GenericProfile','LegacyGpu','SupportPack','PackStorage','PackTextures','PackRam','PackApu','PackDsp' } | Sort-Object)) { $set[$k] = [string]$s[$k] }
     if ($set.CrashData -eq 'Next game') { $set.Remove('CrashData') }
     $extra = Get-UserSwitches $xt.Text
     try {
@@ -11495,7 +11598,7 @@ function Restore-ProfileSlot($num) {
         }
         foreach ($prop in $slot.Settings.PSObject.Properties) {
             $k = $prop.Name; $v = [string]$prop.Value
-            if ($k -in 'Theme','Language','AutoHideHelp','GenericProfile','LegacyGpu' -or -not $choices.Contains($k)) { continue }
+            if ($k -in 'Theme','Language','AutoHideHelp','GenericProfile','LegacyGpu','SupportPack','PackStorage','PackTextures','PackRam','PackApu','PackDsp' -or -not $choices.Contains($k)) { continue }
             $ok = ($choices[$k] -contains $v) -or (@($choices[$k] | Where-Object { (Remove-Star $_) -eq (Remove-Star $v) }).Count -gt 0) -or ($k -eq 'StreamBudget' -and $v -match '^\d+(\s*MB)?$')
             if ($ok) { $s[$k] = $v; Set-Val $k }
         }
@@ -11985,6 +12088,13 @@ Add-Choice $sec 'Shader compiles in play' 'Compile' @('Complete', 'Smooth')
 Add-Choice $sec 'Shader build threads' 'CompileThreads' @('Auto', 'Max', 'Fewer', 'Few')
 Add-Choice $sec 'Shader optimizer' 'ShaderOptimizer' @('Auto', 'Original', 'Split Joins', 'PLACE', 'Combined') -Combo
 Add-Choice $sec 'Shader wave width' 'WaveWidth' @('Auto', '32', '64')
+$sec = New-UiSection $pSy 'Legacy hardware and low memory'
+Add-Choice $sec 'Hardware support' 'SupportPack' @('Auto', 'Custom', 'Off')
+Add-Choice $sec 'Late storage reads' 'PackStorage' @('Off', 'On')
+Add-Choice $sec 'Smaller texture pools' 'PackTextures' @('Off', 'On')
+Add-Choice $sec 'Idle RAM release' 'PackRam' @('Off', 'On')
+Add-Choice $sec 'Audio decoding' 'PackApu' @('Off', 'On')
+Add-Choice $sec 'Audio reverb' 'PackDsp' @('Off', 'On')
 $sec = New-UiSection $pSy 'Diagnostics'
 Add-Choice $sec 'Crash data' 'CrashData' @('Off', 'Next game', 'On')
 Add-Choice $sec 'Debug mode' 'DebugMode' @('Off', 'On')
@@ -12286,7 +12396,7 @@ function Get-PortableSlots($inputSlots) {
         if (!$item.Settings) { continue }
         $values = [ordered]@{}
         foreach ($p in $item.Settings.PSObject.Properties) {
-            if ($choices.Contains($p.Name) -and $p.Name -notin 'CrashReports','CrashData','GenericProfile','LegacyGpu' -and [string]$p.Value -in $choices[$p.Name]) {
+            if ($choices.Contains($p.Name) -and $p.Name -notin 'CrashReports','CrashData','GenericProfile','LegacyGpu','SupportPack','PackStorage','PackTextures','PackRam','PackApu','PackDsp' -and [string]$p.Value -in $choices[$p.Name]) {
                 $values[$p.Name] = [string]$p.Value
             }
         }
@@ -13391,6 +13501,7 @@ function Set-Desc($key) {
     $cur = if ($key -eq 'Extra') { $xt.Text.Trim() } elseif ($boxes.ContainsKey($key)) { Get-Val $boxes[$key] } else { [string]$s[$key] }
     if ($script:nrOverrides.ContainsKey($key)) { $cur = $script:nrOverrides[$key] }
     $base = Get-BaseVal $key
+    if ($s.SupportPack -eq 'Auto' -and $key -in 'PackStorage','PackTextures','PackRam','PackApu','PackDsp') { $base = $cur }
     $mod = ($key -ne 'Theme' -and $key -ne 'Language' -and "$cur" -ne "$base")
     $vg = New-Grid @('*', '10', '*'); $vg.Margin = '0,18,0,0'
     $i = 0
@@ -13739,6 +13850,17 @@ function Show-Tier([switch]$FromEdit) {
         Update-FlickerCard $preview
         $preview.Summary
     } catch { '' }
+    $script:packSelections = $preview.Env.JAXE_SUPPORT_PACK -split ','
+    Update-CpuRamBadge $hw $s.SupportPack $script:packSelections
+    foreach ($key in 'PackStorage','PackTextures','PackRam','PackApu','PackDsp') {
+        $row = $script:uiRows[$key]
+        if (!$row.Ctl) { continue }
+        Set-Val $key
+        $row.Hint.Text = if ($row.Ctl.IsEnabled -and $s[$key] -eq 'On' -and $preview -and
+            $key.Substring(4) -notin $script:packSelections) {
+            TL 'pack.skipped' 'Skipped for this hardware, engine or existing settings.'
+        } else { Get-HelpHint $key }
+    }
     $prof = if ($preview) { $preview.GpuProfile } else { Get-SeriesProfile $script:updatedHardware $s }
     $legacyHw = $script:updatedHardware
     $legacyVisible = $s.LegacyGpu -ne 'Auto' -or
@@ -13781,6 +13903,7 @@ function Show-Tier([switch]$FromEdit) {
         $key = $rec.Key
         if ($key -in 'Theme','Language') { continue }
         $isMod = ([string]$s[$key] -ne $rec.Base -and !$script:nrOverrides.ContainsKey($key))
+        if ($s.SupportPack -ne 'Custom' -and $key -in 'PackStorage','PackTextures','PackRam','PackApu','PackDsp') { $isMod = $false }
         if ($isMod -and $rec.Sec -eq $script:lensSection) {
             $isMod = if ($key -eq 'D_lens_flare_intensity') { $script:flareVisible }
                 else { $script:lensAvailable -and ($key -eq 'LensEffects' -or $s.LensEffects -eq 'Custom') }

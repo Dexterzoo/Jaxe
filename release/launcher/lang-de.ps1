@@ -75,6 +75,24 @@ ui.gpuDetected|Erkannt
 ui.gpuIdentified|{0} erkannt. Profil {1} aktiv.
 ui.genericActive|Allgemeines GPU-Profil aktiv. Pr\u00fcfe System und erweiterte Schalter.
 sec.GPU compatibility|GPU-Kompatibilit\u00e4t
+sec.Legacy hardware and low memory|\u00c4ltere Hardware und wenig Speicher
+lbl.SupportPack|Hardwareunterst\u00fctzung
+opt.Custom|Benutzerdefiniert
+lbl.PackStorage|Versp\u00e4tete Lesevorg\u00e4nge
+lbl.PackTextures|Kleinere Texturbl\u00f6cke
+lbl.PackRam|Freigabe von RAM
+lbl.PackApu|Audiodekodierung
+lbl.PackDsp|Hall
+help.SupportPack|Auto w\u00e4hlt die Optionen f\u00fcr CPU, Grafikspeicher und RAM aus. Mit Benutzerdefiniert w\u00e4hlen Sie selbst. Aus deaktiviert das Paket. Starten Sie das Spiel danach neu.
+help.PackStorage|Sch\u00fctzt sp\u00e4te Lesevorg\u00e4nge auf kleinen CPUs, wenn die manuelle Threadzahl dem Automatikwert entspricht. Bei Auto bereits aktiv.
+help.PackTextures|Verwendet 16-MiB-Bl\u00f6cke in kompakten Pools auf dedizierten Karten mit 6\u20138 GB. Kann zu Wartezeiten f\u00fchren.
+help.PackRam|Gibt ungenutzte Texturpuffer bei Speicherknappheit auf PCs mit bis zu 16 GB RAM fr\u00fcher frei.
+help.PackApu|Verwendet einen Opus-Thread bei bis zu vier schnellen Kernen.
+help.PackDsp|Verwendet einen Hall-Thread bei bis zu vier schnellen Kernen. Manuelle Einstellungen haben Vorrang.
+pack.autoBadge|Legacy-Unterst\u00fctzung automatisch gew\u00e4hlt
+pack.ramBadge|RAM-Sparmodus ({0} GB)
+pack.requested|Hardwareunterst\u00fctzung ({0})
+pack.skipped|Wegen Hardware, Engine oder Einstellungen \u00fcbersprungen.
 lbl.LegacyGpu|\u00c4ltere Grafikkarten
 opt.Experimental|Experimentell
 help.LegacyGpu|Auto aktiviert die experimentelle Unterst\u00fctzung f\u00fcr GTX 10 und Vega 56/64. Experimentell testet zus\u00e4tzlich Speicher, \u00dcbertragungen, GTX-16-Beleuchtung und Polaris-Shader. Aus stellt das bisherige Verhalten wieder her. Nach \u00c4nderungen neu starten.

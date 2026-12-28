@@ -68,6 +68,8 @@ struct Cli {
 enum Command {
     /// Report CPU-visible VRAM and D3D12 upload support for the selected GPU.
     GpuProbe,
+    /// Report usable CPU features without opening or starting a title.
+    CpuProbe,
     /// Snapshot verified translated shaders for memory-mapped cache reads.
     PackShaders,
     /// Activate a complete extracted replacement folder for the next launch.
@@ -268,6 +270,23 @@ fn main() -> Result<()> {
     }
     match cli.command {
         Command::GpuProbe => Ok(jaxe_gpu::rebar::probe()?),
+        Command::CpuProbe => {
+            // Use runtime detection, including OS vector state. This is an
+            // inventory, not authorization to run unsupported instructions.
+            #[cfg(target_arch = "x86_64")]
+            {
+                macro_rules! report {
+                    ($($feature:tt),+) => {
+                        $(println!("{}={}", $feature, std::is_x86_feature_detected!($feature));)+
+                    };
+                }
+                report!("sse4.2", "popcnt", "avx", "avx2", "fma", "f16c", "bmi1", "bmi2", "lzcnt");
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            println!("x86_64=false");
+            println!("title_compatibility=unverified");
+            Ok(())
+        }
         Command::Inspect {
             file,
             imports,

@@ -75,6 +75,24 @@ ui.gpuDetected|Detectada
 ui.gpuIdentified|{0} detectada. Perfil {1} em uso.
 ui.genericActive|Perfil gen\u00e9rico ativo. Confira o sistema e as op\u00e7\u00f5es avan\u00e7adas.
 sec.GPU compatibility|Compatibilidade da GPU
+sec.Legacy hardware and low memory|Hardware antigo e pouca mem\u00f3ria
+lbl.SupportPack|Suporte de hardware
+opt.Custom|Personalizado
+lbl.PackStorage|Leituras atrasadas
+lbl.PackTextures|Blocos de textura menores
+lbl.PackRam|Liberar RAM ociosa
+lbl.PackApu|Decodifica\u00e7\u00e3o de \u00e1udio
+lbl.PackDsp|Reverbera\u00e7\u00e3o
+help.SupportPack|Auto seleciona op\u00e7\u00f5es conforme a CPU, a mem\u00f3ria de v\u00eddeo e a RAM. Personalizado permite escolher. Desligado desativa o pacote. Reinicie o jogo para aplicar as altera\u00e7\u00f5es.
+help.PackStorage|Protege leituras atrasadas em CPUs menores se o n\u00famero manual de threads for igual ao autom\u00e1tico. J\u00e1 inclu\u00eddo no modo Auto.
+help.PackTextures|Usa blocos de 16 MiB em pools compactos de placas dedicadas de 6 a 8 GB. Pode causar pausas.
+help.PackRam|Libera antes os buffers de textura ociosos quando h\u00e1 pouca mem\u00f3ria em PCs com at\u00e9 16 GB de RAM.
+help.PackApu|Usa uma thread de Opus em CPUs com at\u00e9 quatro n\u00facleos r\u00e1pidos.
+help.PackDsp|Usa uma thread de reverbera\u00e7\u00e3o em CPUs com at\u00e9 quatro n\u00facleos r\u00e1pidos. Ajustes manuais t\u00eam prioridade.
+pack.autoBadge|Suporte autom\u00e1tico para PCs antigos
+pack.ramBadge|Pouca RAM ({0} GB)
+pack.requested|Suporte de hardware ({0})
+pack.skipped|Ignorado devido ao hardware, motor ou ajustes.
 lbl.LegacyGpu|Placas de v\u00eddeo antigas
 opt.Experimental|Experimental
 help.LegacyGpu|Auto ativa o suporte experimental para GTX 10 e Vega 56/64. Experimental tamb\u00e9m testa ajustes de mem\u00f3ria, transfer\u00eancias, ilumina\u00e7\u00e3o na GTX 16 e shaders em Polaris. Desligado restaura o comportamento anterior. Reinicie ap\u00f3s alterar.

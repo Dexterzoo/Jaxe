@@ -2810,6 +2810,25 @@ mod queue_tests {
     }
 
     #[test]
+    #[ignore = "isolated 4C/8T process, manual 2 readers or Auto, optional support pack"]
+    fn support_worker_policy_completes_real_batches() {
+        let _guard = QUEUE_TEST.lock().unwrap();
+        assert_eq!(jaxe_gpu::work::visible_processors(), Some(8));
+        assert_eq!(crate::modules::placement::fast_core_count(), Some(4));
+        let policy = scheduler().unwrap().streaming;
+        assert_eq!(workers(), 2);
+        let manual = std::env::var("JAXE_DSTORAGE_WORKERS").ok();
+        let enabled = matches!(manual.as_deref(), None | Some("" | "auto"))
+            || jaxe_core::support::requested("storage");
+        let late = policy.read(0, 2, Duration::from_millis(8));
+        eprintln!("workers=2 manual={manual:?} {policy:?}");
+        assert_eq!((late.boost, late.cooperate), (enabled, enabled));
+        let before = REALTIME_STARTS.load(Ordering::Relaxed);
+        exercise_priority([6, 16].into_iter(), false, 2);
+        assert!(REALTIME_STARTS.load(Ordering::Relaxed) >= before + 22);
+    }
+
+    #[test]
     #[ignore = "isolated automatic pool with six visible cores and six or twelve logical processors"]
     fn six_visible_cores_use_automatic_scheduling_and_complete_reads() {
         let _guard = QUEUE_TEST.lock().unwrap();
