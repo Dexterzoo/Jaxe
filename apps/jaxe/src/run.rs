@@ -37,6 +37,7 @@ pub fn run(
     }
 
     if execute {
+        jaxe_loader::select_legacy_cpu();
         jaxe_gpu::session::boot("prepared");
         crate::pieces::table(&hash).map_err(anyhow::Error::msg)?;
     }
@@ -271,7 +272,7 @@ pub fn run(
         )
         .map_err(anyhow::Error::msg)?;
     }
-    jaxe_loader::report_crashes();
+    jaxe_loader::report_crashes()?;
     jaxe_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     jaxe_hle::modules::kernel::report_host_aborts();
     jaxe_hle::runtime::use_console_timers();

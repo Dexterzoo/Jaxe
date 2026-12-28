@@ -16,7 +16,7 @@ Under **System → Legacy hardware and low memory → Hardware support**, the sw
 - **Custom** uses only the options you select, with the same checks. Earlier preview installations with On retain their manual choices here.
 - **Off** disables the pack and preserves your Custom choices. A saved Off stays off. Detect returns to Auto and resets Custom.
 
-Restart the game after changing the mode. These settings stay local to the PC and are excluded from shared profiles. The separate **Older graphics cards** option is unchanged. Gameplay gains on constrained hardware remain unverified. This feature does not add AVX1 support.
+Restart the game after changing the mode. These settings stay local to the PC and are excluded from shared profiles. The separate **Older graphics cards** option is unchanged. Gameplay gains on constrained hardware remain unverified. See the [AVX1 compatibility path and its limits](cpu.md#avx1-compatibility-on-windows) for AVX-only systems.
 
 ## Which changes apply
 
