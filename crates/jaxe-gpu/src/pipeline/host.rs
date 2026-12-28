@@ -2412,11 +2412,12 @@ fn rx5000_legacy_barriers_keep_low_memory_serial_mesh() {
 }
 
 #[test]
-#[ignore = "isolated AMD D3D12 process with JAXE_RDNA3_WAXMAN=auto and JAXE_TEST_SHADER_CACHE"]
+#[ignore = "isolated AMD D3D12 process with default or auto and JAXE_TEST_SHADER_CACHE"]
 fn auto_mesh_replays_with_simulated_rdna3_and_native_controls() {
     crate::shader_replace::open().unwrap();
     host().unwrap();
-    assert_eq!(std::env::var("JAXE_RDNA3_WAXMAN").as_deref(), Ok("auto"));
+    assert!(matches!(std::env::var("JAXE_RDNA3_WAXMAN").as_deref(), Err(_) | Ok("auto")));
+    assert!(std::env::var_os("JAXE_MESH_COMPUTE").is_none());
     jaxe_shader::emit::set_host_rdna3(0x744c, "AMD Radeon RX 7900 XT");
     check_reported_mesh();
 }

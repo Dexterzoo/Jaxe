@@ -467,7 +467,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_RDNA1_TIMES` | [cardzones.rs](../crates/jaxe-gpu/src/cardzones.rs), [mesh_emu.rs](../crates/jaxe-gpu/src/mesh_emu.rs) |
 | `JAXE_RDNA1_WIDE_MESH` | [mesh_emu.rs](../crates/jaxe-gpu/src/mesh_emu.rs) |
 | `JAXE_RDNA2_RT_GUARD` | [rt.rs](../crates/jaxe-gpu/src/rt.rs) |
-| `JAXE_RDNA3_WAXMAN` | [waxman.rs](../crates/jaxe-gpu/src/pipeline/host/waxman.rs), [by_hash.rs](../crates/jaxe-shader/src/emit/by_hash.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [mesh_compute.rs](../crates/jaxe-shader/tests/mesh_compute.rs) |
+| `JAXE_RDNA3_WAXMAN` | [host.rs](../crates/jaxe-gpu/src/pipeline/host.rs), [waxman.rs](../crates/jaxe-gpu/src/pipeline/host/waxman.rs), [by_hash.rs](../crates/jaxe-shader/src/emit/by_hash.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [amd_lod.rs](../crates/jaxe-shader/tests/amd_lod.rs), [mesh_compute.rs](../crates/jaxe-shader/tests/mesh_compute.rs) |
 | `JAXE_RDNA_FLOAT` | [host.rs](../crates/jaxe-gpu/src/host.rs), [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RDNA_REFLECTIONS` | [reflection.rs](../crates/jaxe-gpu/src/reflection.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_READ_RECORD_SPINS` | [descriptor.rs](../crates/jaxe-gpu/src/descriptor.rs) |

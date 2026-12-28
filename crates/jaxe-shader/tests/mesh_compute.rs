@@ -40,7 +40,7 @@ fn reported_mesh_runs_as_compute_and_its_neighbours_keep_the_mesh_stage() {
     let flag = std::env::var("JAXE_MESH_COMPUTE").unwrap_or_default();
     let asked = match std::env::var("JAXE_RDNA3_WAXMAN").as_deref() {
         Ok("auto") => flag != "0",
-        Err(_) | Ok("") => flag == "reported",
+        Err(_) | Ok("") => flag.trim().is_empty() || flag.trim().eq_ignore_ascii_case("reported"),
         _ => false,
     };
     assert_eq!(emit::mesh_compute_enabled(), asked);

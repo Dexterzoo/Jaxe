@@ -517,19 +517,18 @@ On Windows, select the **Newest** engine. In **System → Diagnostics → Advanc
 
 The RDNA 3 modes use the detected adapter (including RDNA 3.5), keep the cable fade and turn off conservative rasterization for one cable draw type. The indirect mesh guard stays at your chosen setting. Custom shaders take precedence.
 
-**Waxman Island test for RX 7000.** On Windows with a detected RDNA 3 adapter, leave LOD on Auto. In **System → Diagnostics → Advanced switches**, choose one test and restart. Wait for shader preparation after each change.
+**Waxman Island test for RX 7000.** Jaxe automatically runs the reported mesh as compute on detected Windows RDNA 3 and 3.5 adapters with native mesh support. Leave LOD on Auto. For a comparison, choose one override in **System → Diagnostics → Advanced switches** and restart. Wait for shader preparation after each change.
 
 | Setting | Effect |
 |---|---|
-| Unset | Both trials are off unless you set DexterZoo’s original switch, `JAXE_MESH_COMPUTE=reported`. |
-| `JAXE_RDNA3_WAXMAN=auto` | Select the reported mesh program for compute with any pixel partner. Other meshes stay native. Up to 256 MiB of scratch space may be needed. `JAXE_MESH_COMPUTE=0` blocks Auto. |
+| Unset or `JAXE_RDNA3_WAXMAN=auto` | Select the reported mesh program for compute with any pixel partner. Other meshes stay native. Up to 256 MiB of scratch space may be needed. `JAXE_MESH_COMPUTE=0` blocks Auto. |
 | `JAXE_RDNA3_WAXMAN=depth` | Keep native mesh and test depth rejection for the dock rope and carpet pair. Only eligible single-sample, reversed-depth pipelines use it. Quad-masked draws retain their original cutout. Watch for filled holes, sky specks and missing surfaces. |
 | `JAXE_RDNA3_WAXMAN=compute` | Restrict the same compute renderer to that exact mesh and pixel pair. Check geometry, shadows, frame pacing and memory use. |
 | `JAXE_RDNA3_WAXMAN=0` | Disable both trials, including the original reported-mesh switch. |
 
 Depth and pair-only compute require the RDNA 3 LOD fix and skip custom replacements. The explicit Waxman setting takes priority over `reported`. Auto and `reported` are independent of the LOD fix. Remove any exclusion for the reported mesh before testing.
 
-Look for `RDNA3 Waxman trial pipeline created` for the pair trials or `JAXE_MESH_COMPUTE` for compute pipeline creation. `RDNA3 mesh compute draw recorded` confirms recording the first compute draw. Remove both switches and restart to roll back. Compare the same camera pan by the first guard and the return behind the containers with the same scale, guard and logging settings. Report attempts, hangs and any visible differences in [#158](https://github.com/JaxeMaster/Jaxe/issues/158). Test wide LOD separately.
+Look for `RDNA3 Waxman trial pipeline created` for the pair trials or `JAXE_MESH_COMPUTE` for compute pipeline creation. `RDNA3 mesh compute draw recorded` confirms recording the first compute draw. Set `JAXE_RDNA3_WAXMAN=0` and restart to restore native rendering. Removing both switches restores Auto. Compare the same camera pan by the first guard and the return behind the containers with the same scale, guard and logging settings. Report attempts, hangs and any visible differences in [#158](https://github.com/JaxeMaster/Jaxe/issues/158). Test wide LOD separately.
 
 Look for `LOD dither disabled` in the log (`6590393ed93ff071` for the dive). Check for abrupt detail changes, overlapping objects and thinner cables while moving. If it hangs again, enable **Crash data** before repeating the same route, then use **Tools → Save Logs**. Note where it happened and which setting you used. Set `JAXE_AMD_LOD_FIX=0` and restart to restore the original fades and cable rendering. Remove the switch to return to automatic selection. No shader cache reset is needed.
 

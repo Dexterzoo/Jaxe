@@ -319,13 +319,16 @@ const MESH_COMPUTE: &[(u64, usize, u64)] = &[(0x4e12_d1e7_c112_dfc2, 4544, 0xdfd
 // to the same draw as the reported-program compute workaround.
 fn mesh_compute_asked(waxman: Option<&str>, legacy: Option<&str>) -> bool {
     match waxman.map(str::trim) {
-        None | Some("") => legacy.is_some_and(|v| v.trim().eq_ignore_ascii_case("reported")),
+        None | Some("") => match legacy.map(str::trim) {
+            None | Some("") => true,
+            Some(value) => value.eq_ignore_ascii_case("reported"),
+        },
         Some("auto") => !matches!(legacy.map(str::trim), Some("0")),
         _ => false,
     }
 }
 
-/// Program-wide compute is opt-in. The pair-only trial uses the same lowering
+/// Default to the reported program on eligible adapters. The pair-only trial uses the same lowering
 /// through a pipeline-local translation and leaves shared native entries alone.
 pub fn mesh_compute_enabled() -> bool {
     static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -350,8 +353,10 @@ pub(super) fn mesh_as_compute(code: &[u8]) -> bool {
 }
 
 #[test]
-fn mesh_compute_is_opt_in_and_takes_only_the_exact_program() {
-    for value in [None, Some(""), Some("0"), Some("1"), Some("all")] {
+fn mesh_compute_defaults_to_only_the_reported_program_and_respects_opt_out() {
+    assert!(mesh_compute_asked(None, None));
+    assert!(mesh_compute_asked(Some(" "), Some("")));
+    for value in [Some("0"), Some("1"), Some("all")] {
         assert!(!mesh_compute_asked(None, value), "{value:?}");
     }
     assert!(mesh_compute_asked(None, Some(" Reported ")));

@@ -79,7 +79,7 @@ const KEPT: &[Kept] = &[
     // trial's source only for selected programs.
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0x803f9b9c8bebd3df,
+        ours: 0x387d5a6063d06356,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },

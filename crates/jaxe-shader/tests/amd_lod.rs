@@ -67,6 +67,9 @@ fn lod_fix_keeps_mesh_draws_alpha_clipping_and_quad_masks() {
                     "--exact",
                     "lod_fix_keeps_mesh_draws_alpha_clipping_and_quad_masks",
                 ])
+                // This fixture builds native mesh PSOs. Exercise the default
+                // compute path separately in the mesh_compute fixture.
+                .env("JAXE_RDNA3_WAXMAN", "0")
                 .env("JAXE_TEST_LOD_CHILD", "1")
                 .env("JAXE_SHADER_OPT", mask)
                 .output()
