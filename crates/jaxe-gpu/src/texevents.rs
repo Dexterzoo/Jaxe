@@ -2637,14 +2637,30 @@ fn find(r: &Registry, view: &View) -> Found {
         return Found::none(Miss::NoMemory, None);
     }
     let key = crate::resource::placed_desc_key(resource);
-    let e = match r.entries.get(&address) {
-        Some(e) if e.key == key => e,
-        Some(_) => return Found::none(Miss::Other, Some(NO_TEXTURE_OTHER)),
-        None if crate::mips::is_handle(address) => {
-            return Found::none(Miss::Creation, Some(CREATION_NULL));
-        }
-        None => return Found::none(Miss::NoEntry, Some(NO_TEXTURE_NONE)),
+    find_placed(r, address, &key, desc).0
+}
+
+/// A matching entry can still fail level conversion. Keep it available for
+/// the slot's hold decision even when the adjusted view would read null.
+fn find_placed<'r>(
+    r: &'r Registry,
+    address: u64,
+    key: &[u32; 14],
+    desc: &[u32; 16],
+) -> (Found, Option<&'r Entry>) {
+    let entry = r.entries.get(&address);
+    let matched = entry.filter(|e| &e.key == key);
+    let found = match matched {
+        _ if address == 0 => Found::none(Miss::NoMemory, None),
+        Some(e) => entry_view(e, desc),
+        None if entry.is_some() => Found::none(Miss::Other, Some(NO_TEXTURE_OTHER)),
+        None if crate::mips::is_handle(address) => Found::none(Miss::Creation, Some(CREATION_NULL)),
+        None => Found::none(Miss::NoEntry, Some(NO_TEXTURE_NONE)),
     };
+    (found, matched)
+}
+
+fn entry_view(e: &Entry, desc: &[u32; 16]) -> Found {
     let clamped = e.first != crate::resource::first_mip(desc);
     let Ok(mut words) = <[u32; 10]>::try_from(&desc[..10]) else {
         return Found {
@@ -3039,7 +3055,7 @@ pub(crate) fn hold(handle: u64, key: u64, view: &View, for_draw: bool) -> Hold {
     let (texture, found) = with_registry(|r| {
         // What the slot is made of if it is made: read under the lock the
         // decision is taken under.
-        let texture = find(r, view);
+        let (texture, entry) = find_placed(r, address, &new_key, desc);
         // What the slot shows: a texture of the registry, or one whose
         // memory the title released since (`released`), which the slot
         // shows until it is made again or its lists have finished.
@@ -3053,12 +3069,7 @@ pub(crate) fn hold(handle: u64, key: u64, view: &View, for_draw: bool) -> Hold {
             ),
             None => (r.lingering.get(&handle).map(|(s, old)| (s, old)), true),
         };
-        let Some(new) = r
-            .entries
-            .get(&address)
-            .filter(|e| e.key == new_key)
-            .map(|e| e.hosted.clone())
-        else {
+        let Some(new) = entry.map(|e| e.hosted.clone()) else {
             let released = released && showing.is_some();
             // (Kept on the released texture; else made null.)
             if !released {
@@ -6602,6 +6613,9 @@ pub mod mips {
 }
 
 #[cfg(test)]
+mod lookup_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_BC5_UNORM;
@@ -6840,24 +6854,7 @@ pub(crate) fn check_stream_publication(mut submit: impl FnMut(&[(u64, Arc<Hosted
     key[9] = 1;
     key[11] = 0x105;
     let shape = Arc::new(make_shape(&key, 0, false).unwrap());
-    // Unmaterialized textures. No D3D device is required for publication.
-    let old = Arc::new(Hosted {
-        desc: Default::default(),
-        title: shape.desc,
-        made: OnceLock::new(),
-        first_tiled: 0,
-        paint_selected: AtomicBool::new(false),
-        bound_at: AtomicU64::new(0),
-        kind: MIP_HANDLE,
-        ready: AtomicBool::new(false),
-        sent: AtomicU64::new(0),
-        queued: Default::default(),
-        left: AtomicBool::new(false),
-        entries: Default::default(),
-        rest: SHADER_READ,
-        #[cfg(feature = "diagnostics")]
-        present: std::sync::atomic::AtomicU32::new(crate::texlevels::NEVER_READ),
-    });
+    let old = lookup_tests::unmaterialized(&shape);
     let (skipped, first, final_view, later) = (old.twin(), old.twin(), old.twin(), old.twin());
     let h = 0xffff_aaaa_0000_0000;
     for texture in [&old, &skipped, &first, &final_view, &later] {
