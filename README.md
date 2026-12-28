@@ -39,7 +39,7 @@ If an older update or desktop shortcut still opens `jaxe Launcher.exe`, start `j
 
 *Windows launcher · [v2026.12.27.2](https://github.com/JaxeMaster/Jaxe/releases/tag/v2026.12.27.2) · RX 9070 XT · Select a render to see it full size. The guide follows main, so newer options may appear here first.*
 
-**Take the scenic route.** Press <kbd>F10</kbd> and set up **Picture**. Save two looks under **Controls → Graphics profiles**. Name them *Drive* and *Photo*. Press **LB + RB + View** to open Quick and load a look, then press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> to save a full-resolution PNG.
+**Take the scenic route.** Press <kbd>F10</kbd> and set up **Picture**. Save two looks under **Controls → Graphics profiles**. Name them *Drive* and *Photo*. Press **LB + RB + View** to open Quick and load a look, then press <kbd>Print Screen</kbd> to save a full-resolution PNG.
 
 **Find the corner that costs you frames.** Press <kbd>Ctrl</kbd> + <kbd>F1</kbd> when you feel a hitch. Then [bookmark that intersection](#benchmark-a-favorite-spot) for your next benchmark.
 
@@ -86,7 +86,7 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 | <kbd>F1</kbd> | Cycle through full stats, compact stats, the one-line strip, transparent FPS and hidden. |
 | <kbd>Ctrl</kbd> + <kbd>F1</kbd> | Mark a problem in the run log, even with the performance panel hidden. |
 | <kbd>Shift</kbd> + <kbd>2</kbd> | Copy the current frame to the clipboard, including visible panels. |
-| <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> | Save a full output-resolution PNG to `screenshots` in the launcher directory. Set `JAXE_SCREENSHOTS` to choose another folder. |
+| <kbd>Print Screen</kbd> | Save a full-resolution PNG to `screenshots` in the launcher directory. Enabled by default while the game has focus. Set `JAXE_SCREENSHOTS` to choose another folder. |
 | <kbd>V</kbd> | Cycle camera distances. Tap once in first person to return to third person. |
 | <kbd>F8</kbd> | With native mouse controls, cycle driving camera auto-centering through Auto, Off and On. The new mode appears for two seconds. |
 | <kbd>F11</kbd> | Toggle mouse capture. |
