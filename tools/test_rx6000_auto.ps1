@@ -217,6 +217,16 @@ try {
                 $hw.VramGB = $gb
                 $s.Extra = ''
                 if ($s.MemoryManagement -ne 'Auto') {throw 'Expected Auto without extra switches'}
+                $s.Profile = 'RX 6000'
+                $s.Extra = 'JAXE_RX6000_TUNING=0'
+                Save-Settings $s
+                $s = Load-Settings
+                if ((Get-Launch $hw $s -ForGame).Env.JAXE_RX6000_TUNING -ne '0') { throw 'Lost RX 6000 rollback' }
+                $s.Profile = 'Auto'
+                $s.Extra = ''
+                Save-Settings $s
+                $s = Load-Settings
+                if ((Get-Launch $hw $s -ForGame).Env.JAXE_RX6000_TUNING -ne '1') { throw 'RX 6000 rollback stuck' }
                 Test-TextureLaunch 'full'
                 Save-Settings $s
                 $s = Load-Settings
@@ -400,6 +410,9 @@ try {
             foreach ($play in $true,$false) {
                 $map = (Get-Launch $device $profile -ForGame:$play).Env
                 $gather = $want -and $marker -eq 'JAXE_RX6000_RENDER_AUTO'
+                foreach ($key in 'JAXE_RX6000_TUNING','JAXE_RX6000_UPLOAD_RANGES') {
+                    if (($map[$key] -eq '1') -ne $gather) { throw "$key mismatch for $($device.Gpu), play=$play" }
+                }
                 if (($map.JAXE_RX6000_GATHER_OPT -eq '1') -ne $gather) { throw "Gather default on $($device.Gpu)" }
                 foreach ($other in 'JAXE_RX6000_RENDER_AUTO','JAXE_RX7000_AUTO') {
                     if ($other -ne $marker -and $map.Contains($other)) { throw "$other leaked to $($device.Gpu)" }
@@ -512,6 +525,7 @@ try {
         $map = (Get-Launch $device $profile -ForGame).Env
         if ($map.Contains('JAXE_STAGED_UPLOAD_BATCH') -or $map.JAXE_RT_PACKED_INDICES -ne '1' -or
             $map.JAXE_RT_EXACT_PACKED_REUSE -ne '1') { throw 'RX 6000 Upload Off' }
+        if ($map.Contains('JAXE_RX6000_UPLOAD_RANGES')) { throw 'Upload Off requested buffer comparisons' }
         $profile.UploadMode = 'Auto'
         foreach ($key in $keys) {
             $profile.Extra = "$key=0"
@@ -520,6 +534,11 @@ try {
                 if ($map[$option] -ne [int]($option -ne $key)) { throw "RX 6000 override $key changed $option" }
             }
         }
+        $profile.Extra = 'JAXE_RX6000_TUNING=0;JAXE_UNIFORM_LOADS=1;JAXE_TEX_BLOCK_MB=16'
+        $map = (Get-Launch $device $profile -ForGame).Env
+        if ($map.JAXE_RX6000_TUNING -ne '0' -or $map.JAXE_UNIFORM_LOADS -ne '1' -or
+            $map.JAXE_TEX_BLOCK_MB -ne '16' -or $map.JAXE_RX6000_GATHER_OPT -ne '1' -or
+            $map.Contains('JAXE_RX6000_UPLOAD_RANGES')) { throw 'New tuning rollback changed existing settings' }
         $profile.Extra = 'JAXE_RX6000_GATHER_OPT=0'
         $map = (Get-Launch $device $profile -ForGame).Env
         if ($map.JAXE_RX6000_GATHER_OPT -ne '0' -or $map.JAXE_RX6000_GLASS_OPT -ne 'both' -or
@@ -528,7 +547,7 @@ try {
         Assert-RadeonDefaults $true $marker
         $profile.Extra = 'JAXE_RX6000_RENDER_AUTO=0'
         $map = (Get-Launch $device $profile -ForGame).Env
-        foreach ($key in $keys + 'JAXE_RX6000_GATHER_OPT') {
+        foreach ($key in $keys + 'JAXE_RX6000_GATHER_OPT' + 'JAXE_RX6000_TUNING' + 'JAXE_RX6000_UPLOAD_RANGES') {
             if ($map.Contains($key)) { throw "RX 6000 opt-out left $key" }
         }
         if ($map.JAXE_RX6000_LIVE_LANES -ne 1) { throw 'Rendering opt-out changed crash protection' }

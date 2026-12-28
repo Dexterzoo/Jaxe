@@ -2214,6 +2214,13 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     }
     if ($renderMarker -and $extra[$renderMarker] -notin '0','off') {
         $e[$renderMarker] = '1'
+        # Only request tuning. The current engine validates the Windows adapter
+        # and memory budget for both preparation and Play.
+        if ($renderMarker -eq 'JAXE_RX6000_RENDER_AUTO' -and
+            $extra.JAXE_RX6000_TUNING -notin '0','off' -and $env:JAXE_RX6000_TUNING -notin '0','off') {
+            $e.JAXE_RX6000_TUNING = '1'
+            if ($s.UploadMode -ne 'Off') { $e.JAXE_RX6000_UPLOAD_RANGES = '1' }
+        }
         if ($renderMarker -eq 'JAXE_RX6000_RENDER_AUTO' -and $e.JAXE_RX6000_LIVE_LANES -eq 1) {
             $e.JAXE_RX6000_GATHER_OPT = '1'
         }
@@ -9824,6 +9831,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_SOUND_THREADS', '1', 'The title''s sound threads in Windows'' class for sound threads (Pro Audio): the mixer, what paces it and the XMA decoder. At normal priority the sound breaks up (130-190 holes of 10 ms in 10 s in the reference build, 6-22 in this class). 0 turns it off.')
         ,@('JAXE_XMA_PRIORITY', '1', 'The XMA decoder thread''s priority: -2 to 2. Not given: the sound class and a time-critical priority.')
         ,@('JAXE_OPT_FENCE_WAIT', '1', 'The title''s fence wait reads the fence''s value straight from the memory the card sees: a fence already reached costs one load instead of a kernel wait. 0 turns the detour off (use it if the game misbehaves).')
+        ,@('JAXE_RX6000_TUNING', '0', 'RX 6000: restore the previous shader, upload and memory choices. Keeps crash protection.')
         ,@('JAXE_UNIFORM_LOADS', '1', 'Shader translation: a compute program''s read at a wave-uniform place goes through the first lane, so the AMD compiler keeps it in scalar registers (one program: 198 -> 192 VGPRs, 7 -> 8 waves). 0 turns it off.')
         ,@('JAXE_COHERENT_VIEWS', '1', 'Shader translation: on AMD, the UAVs of a compute program that hands data between its threads across its group barriers are made globally coherent (fixes torn reads, e.g. deformed NPC mouths). 0 turns it off.')
         ,@('JAXE_NO_LIVE_QUADS', 'auto', 'Shader translation: the pixel programs whose killed lanes leave at the kill instead of going on with their quad (breaks foliage edges). Unset: on an AMD card under Windows, for the programs JAXE_KILLS_GO_ON does not take (none by default). 0 keeps the console''s form everywhere.')
