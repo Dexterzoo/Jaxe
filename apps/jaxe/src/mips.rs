@@ -723,6 +723,8 @@ fn set_levels(handle: u64, first: u32) {
 /// drops, then its loads, then the count and the job moved to the reading
 /// list, stamped with the reader's issued sequence.
 extern "system" fn residency_update(job: u64) -> u64 {
+    #[cfg(feature = "diagnostics")]
+    let _timing = jaxe_gpu::mip_trace::span(jaxe_gpu::mip_trace::Kind::Residency, 0);
     let t = at();
     let job = job as usize;
     let mut counter: i32 = 0;

@@ -82,6 +82,8 @@ mod hostmem;
 mod made;
 /// The programs translated with `JAXE_SHADER_OPT` bit 4096, named at a GPU failure.
 mod minmax_watch;
+#[cfg(feature = "diagnostics")]
+pub mod mip_trace;
 /// Streamed mip levels on the card, under handles (in the title's memory's place).
 pub mod mips;
 /// Live texture overrides for native mods (exported by the exe as `larp_texture_*`).

@@ -65,6 +65,7 @@ pub(crate) fn tick(hitch: Option<Hitch>) {
     if !super::perf::needs_samples()
         && !crate::perflog::on()
         && !tracing::enabled!(tracing::Level::INFO)
+        && !crate::mips::pooling()
     {
         return;
     }
@@ -130,6 +131,9 @@ fn run(rx: mpsc::Receiver<Option<Hitch>>) {
     let mut last_window = None;
     let mut last_report = None;
     for hitch in rx {
+        // Returning idle pages to Windows can take time. Keep that work
+        // off Present and outside the texture registry.
+        crate::mips::maintain_read_buffers();
         let at = Instant::now();
         let figures = sampler.sample();
         let snapshot = log

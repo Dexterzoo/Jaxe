@@ -1095,6 +1095,8 @@ extern "system" fn release(this: This) -> u32 {
 /// Runs the lists' host lists and waits for them (decision 0007). A queue
 /// that waits for a fence keeps them until the fence is reached.
 extern "system" fn execute(this: This, count: u32, lists: *const This) {
+    #[cfg(feature = "diagnostics")]
+    let _timing = crate::mip_trace::span(crate::mip_trace::Kind::Submit, u64::from(count));
     if lists.is_null() {
         return;
     }
