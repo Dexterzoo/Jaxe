@@ -444,6 +444,32 @@ pub struct CopyBack {
 /// A direct call in title code: where it is and its five bytes.
 pub use crate::mips::CallSite;
 
+/// The title's getter of the type of an entry of a pack. It asks three
+/// tables in turn, compares the first two answers with null and reads the
+/// last one's type (a byte at +0xE) unchecked, so an entry that is in none
+/// of them ends the run. Offsets in the image; every return address is that
+/// of a call the title makes.
+#[derive(Debug, Clone, Copy)]
+pub struct EntryTypes {
+    /// The getter's call of the last lookup, `fn(pack, entry) -> record`.
+    pub asked: CallSite,
+    /// That lookup.
+    pub lookup: usize,
+    /// Where the getter returns to in the readers that take the title's own
+    /// "no type", 0xFF: the listing of a pack's entries goes on to the next
+    /// one, four searches by name compare it with the type asked for, and
+    /// the search by text has a case for it.
+    pub readers: &'static [usize],
+    /// Where it returns to in the function that registers an entry by its
+    /// type and makes "no handle" of "no type".
+    pub registers: usize,
+    /// Where that function returns to in its two callers that walk a pack's
+    /// entries: one skips "no handle", the other does not look at it. Its
+    /// third caller registers the pack itself and makes an array index of
+    /// the handle; "no handle" there is a write in front of the array.
+    pub walks: &'static [usize],
+}
+
 /// The rain collision volume's height range, read by the height map's
 /// build after the next tick may have rewritten it
 /// (`jaxe_hle::rainrange`): where the layer copies it and the two reads
@@ -1292,6 +1318,7 @@ pub struct Hooks {
     pub copy_back: Option<CopyBack>,
     pub mip_counts: Option<MipCounts>,
     pub video_planes: Option<VideoPlanes>,
+    pub entry_types: Option<EntryTypes>,
     pub heap_events: Option<HeapEvents>,
     pub rain_height_range: Option<RainHeightRange>,
     /// The weather and season cycle fixes (`apps/jaxe` `weather.rs`).
@@ -2111,6 +2138,18 @@ const HOOKS: &[Hooks] = &[Hooks {
         scales: 0x712_8834,
         mip_bias: 0x75B_3120,
         motion: 0x98D_7800,
+    }),
+    entry_types: Some(EntryTypes {
+        asked: CallSite {
+            rva: 0x56_EDA6,
+            bytes: [0xE8, 0x75, 0xE4, 0x35, 0x02],
+        },
+        lookup: 0x28C_D220,
+        readers: &[
+            0x258_FC01, 0x56_ECF2, 0x56_ED49, 0x56_F212, 0x56_F234, 0x28C_D645,
+        ],
+        registers: 0x258_E252,
+        walks: &[0x1DE_F358, 0x1DE_F3D3],
     }),
     video_planes: Some(VideoPlanes {
         // push rsi, rdi, rbx; sub rsp, 20h.

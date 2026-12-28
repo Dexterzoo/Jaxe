@@ -349,6 +349,7 @@ pub fn run(
     crate::hooks::mip_counts(&hash, image.base());
     #[cfg(feature = "diagnostics")]
     crate::hooks::speech(&hash, image.base());
+    crate::hooks::entry_types::install(&hash, image.base());
     crate::hooks::video_planes(&hash, image.base());
     crate::heap_events::heap_events(&hash, image.base());
     // SAFETY: mapped and bound, the gameplay adapter has been selected and no title thread runs.

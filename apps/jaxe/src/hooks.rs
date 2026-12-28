@@ -2,6 +2,7 @@
 //! the build is `jaxe_game::hooks`, the detours are the loader's, and
 //! what a hook learns goes to the graphics side.
 
+pub(crate) mod entry_types;
 pub(crate) mod loading_stream;
 
 use std::ffi::c_void;
