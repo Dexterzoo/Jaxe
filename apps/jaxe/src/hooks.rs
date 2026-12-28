@@ -3179,12 +3179,12 @@ struct NamePlace {
 /// The title's insert, at its own stop over a full set: tells the caller,
 /// whose code is at `caller`, what it tells of a name the set has already, so
 /// that it writes none and goes on to its next.
-extern "system" fn name_set_full(
-    place: &mut NamePlace,
+unsafe extern "system" fn name_set_full(
+    place: *mut NamePlace,
     groups: u32,
     first: usize,
     caller: usize,
-) -> &mut NamePlace {
+) -> *mut NamePlace {
     let count = NAME_SETS_FULL.fetch_add(1, Ordering::Relaxed) + 1;
     if count.is_power_of_two() {
         let caller = caller.wrapping_sub(NAME_SETS_BASE.load(Ordering::Relaxed));
@@ -3194,11 +3194,15 @@ extern "system" fn name_set_full(
              stop itself (for title+{caller:#x})"
         );
     }
-    *place = NamePlace {
-        groups: first,
-        end: groups * 16,
-        at: groups * 16,
-        new: false,
+    // SAFETY: the caller supplies writable output storage. Its old contents
+    // need not be initialized, in particular the byte for the bool.
+    unsafe {
+        place.write(NamePlace {
+            groups: first,
+            end: groups * 16,
+            at: groups * 16,
+            new: false,
+        })
     };
     place
 }
@@ -3305,16 +3309,11 @@ mod name_set_tests {
             let insert: extern "system" fn(*const u32, *mut NamePlace) -> usize =
                 std::mem::transmute(base + START);
             let set = [2u32, 27];
-            let mut place = NamePlace {
-                groups: 1,
-                end: 1,
-                at: 1,
-                new: true,
-            };
-            assert_eq!(
-                insert(set.as_ptr(), &raw mut place),
-                &raw const place as usize
-            );
+            let mut out = std::mem::MaybeUninit::<NamePlace>::uninit();
+            let ptr = out.as_mut_ptr();
+            assert_eq!(insert(set.as_ptr(), ptr), ptr as usize);
+            // The patched overflow path initialized the output in full.
+            let place = out.assume_init();
             let left_out = NamePlace {
                 groups: set.as_ptr() as usize + 0x10,
                 end: 32,
