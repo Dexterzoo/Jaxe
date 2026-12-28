@@ -713,6 +713,19 @@ extern "system" fn texture_records_made(pool: usize, asked: u32, size: u32) {
 ///
 /// Adapted from larp #1396 (d5cb16a4, gamingwithhomie, GPL-3.0-or-later).
 pub fn texture_records(blake3_hex: &str, base: usize) -> bool {
+    texture_records_for(
+        blake3_hex,
+        base,
+        std::env::var("JAXE_TEXTURE_RECORDS").ok().as_deref(),
+    )
+}
+
+// Keep the original allocation unless explicitly testing the larger pool.
+// Series S has limited heap headroom. Never pass an arbitrary size to the title.
+fn texture_records_for(blake3_hex: &str, base: usize, request: Option<&str>) -> bool {
+    if request != Some("60000") {
+        return false;
+    }
     let Some(t) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.texture_records) else {
         tracing::debug!("hook: none for this build (texture records)");
         return false;
@@ -737,7 +750,7 @@ pub fn texture_records(blake3_hex: &str, base: usize) -> bool {
 
 #[cfg(test)]
 mod texture_record_tests {
-    use super::texture_records;
+    use super::texture_records_for;
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, VirtualAlloc,
         VirtualFree,
@@ -781,12 +794,26 @@ mod texture_record_tests {
                 pool
             };
             assert_eq!(made(40_000), [40_000, 16]);
-            assert!(!texture_records("another build", base));
+            for request in [
+                None,
+                Some("0"),
+                Some("1"),
+                Some("59999"),
+                Some("65535"),
+                Some("invalid"),
+            ] {
+                assert!(!texture_records_for(hash, base, request));
+                assert_eq!(made(40_000), [40_000, 16]);
+            }
+            assert!(!texture_records_for("another build", base, Some("60000")));
             assert_eq!(made(40_000), [40_000, 16]);
-            assert!(texture_records(hash, base));
+            assert!(texture_records_for(hash, base, Some("60000")));
             assert_eq!(made(40_000), [60_000, 16]);
             assert_eq!(made(60_001), [60_001, 16]);
-            assert!(!texture_records(hash, base), "the call is ours by now");
+            assert!(
+                !texture_records_for(hash, base, Some("60000")),
+                "the call is ours by now"
+            );
             VirtualFree(base as *mut _, 0, MEM_RELEASE);
         }
     }
