@@ -3712,6 +3712,28 @@ struct Described {
     swap: bool,
 }
 
+#[test]
+fn unindexed_triangles_keep_their_vertices_and_no_index_allocation() {
+    for (index_format, indices, expected) in [(0, 0, 0), (57, 12, 57), (42, 12, 42), (53, 21, 57)] {
+        let input = TriangleInputs {
+            index_format,
+            vertex_format: 6,
+            indices,
+            vertices: 18,
+            stride_word: 12,
+            ..Default::default()
+        };
+        let d = describe((&raw const input) as u64, 256).ok().unwrap();
+        // SAFETY: describe accepted the triangle record above.
+        let t = unsafe { d.desc.Anonymous.Triangles };
+        assert_eq!(t.VertexCount, 18);
+        assert_eq!(t.VertexBuffer.StartAddress, 256);
+        assert_eq!(t.IndexFormat.0, expected);
+        assert_eq!(t.IndexCount, indices);
+        assert_eq!(t.IndexBuffer, if index_format == 0 { 0 } else { 256 });
+    }
+}
+
 /// The geometry description (56 bytes: type, flags, transform, index format, vertex format,
 /// index count, vertex count, index buffer, vertex buffer, stride) at `g` in host form, reading
 /// no buffer: what the build takes ([`geometry`] sets its addresses) and the prebuild sizes
@@ -3858,8 +3880,7 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
         let instances = if h.top && h.count > 0 { stand_in } else { 0 };
         let flags = build_flags(h.top && RADEON_BUILDS.load(Ordering::Relaxed), h.flags);
         let inputs = host_inputs(h.top, flags, h.count, &geometries, instances);
-        let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
-        info = prebuild_cache::sizes(ready, &inputs, &geometries);
+        let info = prebuild_cache::sizes(ready, &inputs, &geometries);
         Ok((h.top, h.top.then_some(h.count), info))
     });
     match sized {
