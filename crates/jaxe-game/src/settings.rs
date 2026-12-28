@@ -49,6 +49,11 @@ pub enum Target {
     Exposure,
     /// Field-of-view multiplier for ultrawide/native camera rendering.
     FovScale,
+    FootFov,
+    VehicleFov,
+    FirstPersonFov,
+    VehicleHeight,
+    FollowDelay,
     /// The window as a borderless one over its monitor (`jaxe_gpu::host::ask_borderless`):
     /// 0 off, 1 on.
     Borderless,
@@ -102,6 +107,10 @@ pub enum Target {
 }
 
 impl Target {
+    pub const fn is_lens(self) -> bool {
+        matches!(self, Self::FovScale | Self::FootFov | Self::VehicleFov | Self::FirstPersonFov)
+    }
+
     /// The text of what the layer does with one of its own options left
     /// at default; `None` for a field of the title's, whose default is the
     /// title's value.
@@ -114,6 +123,9 @@ impl Target {
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
             Target::FovScale => Some("1.0"),
+            Target::FootFov | Target::VehicleFov | Target::FirstPersonFov => Some("global"),
+            Target::VehicleHeight => Some("0 m"),
+            Target::FollowDelay => Some("1.5 s"),
             Target::Borderless => Some("as the window is (Alt+Enter switches)"),
             Target::Reflex => Some("on"),
             Target::FrameGeneration => Some("off"),
@@ -145,6 +157,11 @@ impl Target {
             | Target::LensFlareIntensity
             | Target::Sharpening
             | Target::Exposure
+            | Target::FootFov
+            | Target::VehicleFov
+            | Target::FirstPersonFov
+            | Target::VehicleHeight
+            | Target::FollowDelay
             | Target::FovScale
             | Target::Borderless
             | Target::FrameGeneration
@@ -253,6 +270,14 @@ pub struct Setting {
     /// the file.
     pub env: Option<&'static str>,
 }
+
+const FOV_CHOICES: &[Choice] = &[
+    c("0.8", 0.8), c("0.85", 0.85), c("0.9", 0.9), c("0.95", 0.95), c("1.0", 1.0),
+    c("1.05", 1.05), c("1.1", 1.1), c("1.15", 1.15), c("1.2", 1.2), c("1.25", 1.25),
+    c("1.3", 1.3), c("1.35", 1.35), c("1.4", 1.4), c("1.45", 1.45), c("1.5", 1.5),
+    c("1.55", 1.55), c("1.6", 1.6), c("1.65", 1.65), c("1.7", 1.7), c("1.75", 1.75),
+    c("1.8", 1.8), c("1.85", 1.85), c("1.9", 1.9), c("1.95", 1.95), c("2.0", 2.0),
+];
 
 const fn c(text: &'static str, value: f64) -> Choice {
     Choice { text, value }
@@ -593,15 +618,59 @@ pub const SETTINGS: &[Setting] = &[
         label: "Field of view",
         about: "Camera multiplier. Restart to enable. Default restores the ultrawide options file.",
         target: Target::FovScale,
-        choices: &[
-            c("0.8", 0.8), c("0.85", 0.85), c("0.9", 0.9), c("0.95", 0.95), c("1.0", 1.0),
-            c("1.05", 1.05), c("1.1", 1.1), c("1.15", 1.15), c("1.2", 1.2), c("1.25", 1.25),
-            c("1.3", 1.3), c("1.35", 1.35), c("1.4", 1.4), c("1.45", 1.45), c("1.5", 1.5),
-            c("1.55", 1.55), c("1.6", 1.6), c("1.65", 1.65), c("1.7", 1.7), c("1.75", 1.75),
-            c("1.8", 1.8), c("1.85", 1.85), c("1.9", 1.9), c("1.95", 1.95), c("2.0", 2.0),
-        ],
+        choices: FOV_CHOICES,
         when: When::Now,
         env: Some("JAXE_FOV_SCALE"),
+    },
+    Setting {
+        key: "foot_fov",
+        page: Page::Picture,
+        label: "On-foot FOV",
+        about: "Third person on foot. Default uses the global field of view.",
+        target: Target::FootFov,
+        choices: FOV_CHOICES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "vehicle_fov",
+        page: Page::Picture,
+        label: "Vehicle FOV",
+        about: "Third person in vehicles. Default uses the global field of view.",
+        target: Target::VehicleFov,
+        choices: FOV_CHOICES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "first_person_fov",
+        page: Page::Picture,
+        label: "First-person FOV",
+        about: "First person on foot and in vehicles. Default uses the global field of view.",
+        target: Target::FirstPersonFov,
+        choices: FOV_CHOICES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "vehicle_camera_height",
+        page: Page::Picture,
+        label: "Vehicle camera height (m)",
+        about: "Raise or lower the third-person vehicle view. Large offsets may clip.",
+        target: Target::VehicleHeight,
+        choices: &[c("-0.3", -0.3), c("-0.15", -0.15), c("0", 0.0), c("0.15", 0.15), c("0.3", 0.3), c("0.5", 0.5)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "vehicle_follow_delay",
+        page: Page::Picture,
+        label: "Vehicle follow delay (s)",
+        about: "In Auto, wait this long after mouse look before allowing camera follow.",
+        target: Target::FollowDelay,
+        choices: &[c("0", 0.0), c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("3", 3.0)],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "borderless",

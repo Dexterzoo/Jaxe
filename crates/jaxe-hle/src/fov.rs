@@ -1,7 +1,8 @@
-//! Apply an opt-in multiplier to the single-use copy read by the main viewport.
+//! Apply optional lens and eye height settings to the main viewport copy.
 //! The camera keeps its own lens, including any transient aim or impact response.
 //! Viewport layout reference: skuza-oss/vodka#2541 (bfe5806), build 1.0.2.1.
 
+use jaxe_game::settings::Target;
 use jaxe_loader::callhook::{self, Regs};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -10,6 +11,13 @@ const RETAIL: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504
 const VIEWPORT_CALL: usize = 0x04a2_4896;
 const CREATE_VIEWPORT: usize = 0x0087_4e80;
 const VERTICAL_DEGREES: usize = 0x50;
+// The fourth row of the packed viewport transform contains x, y, z and
+// the two cell indices. Z is in metres, independent of the XY cells.
+const EYE_Z: usize = 0x38;
+static FOOT: AtomicU32 = AtomicU32::new(0);
+static VEHICLE: AtomicU32 = AtomicU32::new(0);
+static FIRST: AtomicU32 = AtomicU32::new(0);
+static HEIGHT: AtomicU32 = AtomicU32::new(0);
 static CHOICE: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 static ACTIVE: OnceLock<Camera> = OnceLock::new();
 
@@ -23,6 +31,10 @@ fn requested() -> Option<f32> {
     v.is_finite().then_some(v)
 }
 
+pub(super) fn global_scale() -> f32 {
+    requested().unwrap_or_else(|| ACTIVE.get().map_or(1.0, |camera| camera.fallback))
+}
+
 pub(super) fn available() -> bool {
     ACTIVE.get().is_some()
 }
@@ -32,6 +44,63 @@ pub(super) fn ask(value: Option<f64>) {
         .filter(|v| v.is_finite())
         .map_or(f32::NAN, |v| v.clamp(0.8, 2.0) as f32);
     CHOICE.store(v.to_bits(), Ordering::Relaxed);
+}
+
+pub(super) fn set_override(target: Target, value: Option<f64>) {
+    // Zero is outside the lens range and is also the neutral height.
+    let slot = match target {
+        Target::FootFov => &FOOT,
+        Target::VehicleFov => &VEHICLE,
+        Target::FirstPersonFov => &FIRST,
+        Target::VehicleHeight => &HEIGHT,
+        _ => return,
+    };
+    let range = if target == Target::VehicleHeight {
+        -0.3..=0.5
+    } else {
+        0.8..=2.0
+    };
+    let value = value.filter(|v| range.contains(v)).unwrap_or_default() as f32;
+    slot.store(value.to_bits(), Ordering::Relaxed);
+}
+
+#[derive(Default, Clone, Copy)]
+struct Overrides {
+    foot: f32,
+    vehicle: f32,
+    first: f32,
+    height: f32,
+}
+
+impl Overrides {
+    fn load() -> Self {
+        let read = |slot: &AtomicU32| f32::from_bits(slot.load(Ordering::Relaxed));
+        Self {
+            foot: read(&FOOT),
+            vehicle: read(&VEHICLE),
+            first: read(&FIRST),
+            height: read(&HEIGHT),
+        }
+    }
+
+    fn needs_vehicle(self) -> bool {
+        self.foot != 0.0 || self.vehicle != 0.0 || self.height != 0.0
+    }
+
+    fn active(self) -> bool {
+        self.first != 0.0 || self.needs_vehicle()
+    }
+
+    fn view(self, global: f32, first: bool, vehicle: bool) -> (f32, f32) {
+        let (scale, height) = if first {
+            (self.first, 0.0)
+        } else if vehicle {
+            (self.vehicle, self.height)
+        } else {
+            (self.foot, 0.0)
+        };
+        (if scale == 0.0 { global } else { scale }, height)
+    }
 }
 
 pub(super) fn status() -> String {
@@ -57,20 +126,50 @@ fn vertical(native: f32, scale: f32) -> f32 {
 
 unsafe extern "C" fn viewport(regs: *mut Regs) {
     let Some(camera) = ACTIVE.get() else { return };
-    let scale = requested().unwrap_or(camera.fallback);
+    // The detached benchmark owns its lens, camera transform and pose checks.
+    if crate::benchfly::on() {
+        return;
+    }
+    let global = requested().unwrap_or(camera.fallback);
+    let overrides = Overrides::load();
+    if global == 1.0 && !overrides.active() {
+        return;
+    }
     // SAFETY: installation checks the full build and the exact viewport call.
     // The title passes its temporary frame as the second argument. No address
     // into the frame is kept after this callback.
     unsafe {
         let frame = (*regs).rdx as *mut u8;
-        if frame.is_null() || scale == 1.0 || !crate::mousehook::gameplay_camera_in(camera.base) {
+        if frame.is_null() || !crate::mousehook::gameplay_camera_in(camera.base) {
             return;
         }
+        let first = overrides.active()
+            && (crate::firstperson::selected()
+                || crate::mousehook::first_person_aim_in(camera.base));
+        let vehicle =
+            !first && overrides.needs_vehicle() && crate::mousehook::player_in_vehicle(camera.base);
+        let (scale, height) = overrides.view(global, first, vehicle);
+        apply_view(frame, scale, height);
+    }
+}
+
+// SAFETY: frame is the writable temporary passed to the verified viewport call.
+unsafe fn apply_view(frame: *mut u8, scale: f32, height: f32) {
+    // SAFETY: both fields are within that frame. Do not retain it or move
+    // the camera manager, which would accumulate height on successive frames.
+    unsafe {
         let lens = frame.add(VERTICAL_DEGREES).cast::<f32>();
         let native = lens.read_unaligned();
         let adjusted = vertical(native, scale);
         if native.to_bits() != adjusted.to_bits() {
             lens.write_unaligned(adjusted);
+        }
+        if height != 0.0 && native > 20.0 && native < 130.0 {
+            let z = frame.add(EYE_Z).cast::<f32>();
+            let raised = z.read_unaligned() + height;
+            if raised.is_finite() {
+                z.write_unaligned(raised);
+            }
         }
     }
 }
@@ -78,7 +177,7 @@ unsafe extern "C" fn viewport(regs: *mut Regs) {
 /// # Safety
 /// The original image identified by hash is mapped at base. No title thread runs yet.
 pub unsafe fn install(hash: &str, base: usize, fallback: Option<f64>) -> bool {
-    if requested().is_none() {
+    if requested().is_none() && !Overrides::load().active() {
         return false;
     }
     if !hash.eq_ignore_ascii_case(RETAIL) || base == 0 || available() {
@@ -119,9 +218,64 @@ pub(crate) fn test_camera(fallback: f32) -> impl Fn(f32) -> f32 {
     }
 }
 
+/// Only for the isolated driver test, while its seat and director are live.
+#[cfg(test)]
+pub(crate) unsafe fn test_vehicle_view(base: usize) -> impl Fn() -> (f32, f32) {
+    ACTIVE.set(Camera { base, fallback: 1.0 }).ok().unwrap();
+    || {
+        let mut frame = [0.0_f32; VERTICAL_DEGREES / 4 + 1];
+        frame[VERTICAL_DEGREES / 4] = 50.0;
+        frame[EYE_Z / 4] = 10.0;
+        // SAFETY: the isolated process owns the camera image and this frame.
+        unsafe {
+            let mut regs: Regs = std::mem::zeroed();
+            regs.rdx = frame.as_mut_ptr() as u64;
+            viewport(&mut regs);
+        }
+        (frame[VERTICAL_DEGREES / 4], frame[EYE_Z / 4])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vehicle_height_only_moves_the_temporary_third_person_eye() {
+        let settings = Overrides {
+            foot: 0.8,
+            vehicle: 1.2,
+            first: 1.4,
+            height: 0.3,
+        };
+        for (first, vehicle, scale, height) in [
+            (false, false, 0.8, 0.0),
+            (false, true, 1.2, 0.3),
+            (true, false, 1.4, 0.0),
+            (true, true, 1.4, 0.0),
+        ] {
+            let view = settings.view(1.1, first, vehicle);
+            assert_eq!(view, (scale, height));
+            for native in [15.0_f32, 50.0] {
+                let mut frame = [0x55; VERTICAL_DEGREES + 4];
+                frame[EYE_Z..EYE_Z + 4].copy_from_slice(&12.0_f32.to_ne_bytes());
+                frame[VERTICAL_DEGREES..].copy_from_slice(&native.to_ne_bytes());
+                let mut expected = frame;
+                if native > 20.0 {
+                    expected[EYE_Z..EYE_Z + 4].copy_from_slice(&(12.0 + height).to_ne_bytes());
+                    expected[VERTICAL_DEGREES..]
+                        .copy_from_slice(&vertical(native, scale).to_ne_bytes());
+                }
+                // SAFETY: this fixture covers the entire transform and lens.
+                unsafe { apply_view(frame.as_mut_ptr(), view.0, view.1) };
+                assert_eq!(
+                    frame, expected,
+                    "orientation, cell and clip planes must be untouched"
+                );
+            }
+        }
+        assert_eq!(Overrides::default().view(1.1, false, true), (1.1, 0.0));
+    }
 
     #[test]
     fn scopes_reset_and_bad_lenses_pass_through() {
