@@ -697,6 +697,10 @@ pub struct MipCounts {
 pub struct SettingsManager {
     /// Console preset selection just before the named preset is loaded from presets.zmt.
     pub console_preset: usize,
+    /// World initialization resets four detail scales after the preset is applied.
+    pub world_init: Function,
+    /// First of those four floats, the object distance from the settings block.
+    pub world_detail_at: usize,
     /// `frame_settings_mgr_apply(manager, settings, flag)`: copies a settings
     /// block (0x6F8 bytes) over the manager's current one and applies it. The
     /// only writer of the current block: the boot preset, the pending and the
@@ -1985,6 +1989,15 @@ const HOOKS: &[Hooks] = &[Hooks {
     }),
     settings: Some(SettingsManager {
         console_preset: 0x5B5_6BD1,
+        world_init: Function {
+            rva: 0x1DF_5040,
+            // sub rsp, 28h; vbroadcastss xmm0, dword ptr [rip+disp32].
+            entry: &[
+                0x48, 0x83, 0xEC, 0x28, 0xC4, 0xE2, 0x79, 0x18, 0x05, 0x8B, 0x1E, 0x1D, 0x04,
+            ],
+            rip_relative: &[9],
+        },
+        world_detail_at: 0xA15_E200,
         apply: Function {
             rva: 0x1D7_0C40,
             // push r15, r14, r13, r12, rsi, rdi, rbp, rbx.

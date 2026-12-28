@@ -3143,6 +3143,164 @@ static SETTINGS_UPDATE: AtomicUsize = AtomicUsize::new(0);
 /// `frame_settings_mgr_needs_update` as it was.
 static SETTINGS_ASK: AtomicUsize = AtomicUsize::new(0);
 
+static WORLD_INIT: AtomicUsize = AtomicUsize::new(0);
+static WORLD_DETAIL: AtomicUsize = AtomicUsize::new(0);
+
+extern "system" fn world_initialized() {
+    // SAFETY: installed only for the known no-argument world initializer.
+    let init: extern "system" fn() =
+        unsafe { std::mem::transmute(WORLD_INIT.load(Ordering::Acquire)) };
+    init();
+    let Some(distance) = jaxe_hle::settings::applied_object_distance() else {
+        return;
+    };
+    if distance == 1.0 {
+        return;
+    }
+    let scale = WORLD_DETAIL.load(Ordering::Acquire) as *mut f32;
+    // SAFETY: the matching image's initializer just set up the four writable
+    // scales, before returning to the world startup code. Only the first is
+    // lod_scale. Leave a non-default value supplied by the title intact.
+    unsafe {
+        if scale.read() == 1.0 {
+            scale.write(distance);
+            tracing::debug!("settings: restored object distance {distance} after world init");
+        }
+    }
+}
+
+// Settings, environment and hook targets are shared by all tests in a process.
+#[cfg(test)]
+fn settings_fixture(name: &str, pro_detail: bool, test: impl FnOnce(&std::path::Path)) {
+    const CHILD: &str = "JAXE_TEST_SETTINGS_FIXTURE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().starts_with("JAXE_") {
+                cmd.env_remove(k);
+            }
+        }
+        let output = cmd
+            .args(["--exact", name])
+            .env(CHILD, "1")
+            .env("JAXE_PRO_DETAIL", if pro_detail { "1" } else { "0" })
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    if std::env::var("JAXE_PRO_DETAIL").is_ok_and(|v| v == "1") != pro_detail {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("jaxe-settings-fixture-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("settings.ini");
+    test(&file);
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir(dir.join("history")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn pro_detail_uses_the_actual_preset_and_keeps_f10_choices() {
+    use jaxe_game::settings::{BLOCK_SIZE, PRESET_AT, PS5_PRO_PRESET};
+    for enabled in [false, true] {
+        settings_fixture(
+            "hooks::pro_detail_uses_the_actual_preset_and_keeps_f10_choices",
+            enabled,
+            |file| {
+                for preset in [0, PS5_PRO_PRESET] {
+                    for manual in [false, true] {
+                        let text = if manual {
+                            "[untested]\nped_max_texture_quality = medium\nvrs_enabled = on\n"
+                        } else {
+                            "[untested]\n"
+                        };
+                        std::fs::write(file, text).unwrap();
+                        jaxe_hle::settings::load(file.to_owned());
+                        let mut block = [0u8; BLOCK_SIZE];
+                        block[PRESET_AT..PRESET_AT + 4].copy_from_slice(&preset.to_le_bytes());
+                        block[0x619] = 1;
+                        let trial = enabled && preset == PS5_PRO_PRESET;
+                        let mut expected = block;
+                        if trial {
+                            expected[0x57c] = 3;
+                            expected[0x580] = 3;
+                            expected[0x610] = 2;
+                            expected[0x619] = 0;
+                        }
+                        if manual {
+                            expected[0x57c] = 1;
+                            expected[0x619] = 1;
+                        }
+                        for _ in 0..2 {
+                            // SAFETY: this test owns a complete settings block.
+                            unsafe { jaxe_hle::settings::applying(block.as_mut_ptr()) };
+                            for (offset, (&got, want)) in block.iter().zip(expected).enumerate() {
+                                assert_eq!(
+                                    got, want,
+                                    "offset {offset:#x}, trial={trial}, manual={manual}"
+                                );
+                            }
+                        }
+                        assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+                    }
+                }
+            },
+        );
+    }
+}
+
+#[test]
+fn world_init_restores_only_the_applied_object_distance() {
+    settings_fixture(
+        "hooks::world_init_restores_only_the_applied_object_distance",
+        false,
+        |file| {
+            extern "system" fn reset() {
+                // SAFETY: the test puts a valid four-float array here before calling.
+                unsafe { (WORLD_DETAIL.load(Ordering::Acquire) as *mut [f32; 4]).write([1.0; 4]) };
+            }
+            extern "system" fn custom() {
+                // SAFETY: same array as in reset.
+                unsafe { (WORLD_DETAIL.load(Ordering::Acquire) as *mut f32).write(0.875) };
+            }
+            let mut world = [0.0f32; 4];
+            WORLD_DETAIL.store(world.as_mut_ptr() as usize, Ordering::Release);
+            for (pick, expected) in [
+                ("0.75", 0.75f32),
+                ("1.5", 1.5),
+                ("1", 1.0),
+                ("default", 1.0),
+                ("bad", 1.0),
+            ] {
+                let text = format!("[untested]\nlod_scale = {pick}\ngrass_lod = 0.5\n");
+                std::fs::write(file, &text).unwrap();
+                jaxe_hle::settings::load(file.to_owned());
+                WORLD_INIT.store(reset as *const () as usize, Ordering::Release);
+                world_initialized();
+                assert_eq!(world, [1.0; 4]);
+                let mut block = [0u8; jaxe_game::settings::BLOCK_SIZE];
+                block[0x524..0x528].copy_from_slice(&1.0f32.to_le_bytes());
+                // SAFETY: exclusive access to a complete settings block.
+                unsafe { jaxe_hle::settings::applying(block.as_mut_ptr()) };
+                assert_eq!(&block[0x524..0x528], &expected.to_le_bytes());
+                world_initialized();
+                assert_eq!(world, [expected, 1.0, 1.0, 1.0], "{pick}");
+                WORLD_INIT.store(custom as *const () as usize, Ordering::Release);
+                world_initialized();
+                assert_eq!(world[0], 0.875);
+                assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+            }
+        },
+    );
+}
+
 /// In place of `frame_settings_mgr_apply(manager, settings, flag)`: the
 /// layer's settings go into the block (`jaxe_hle::settings`), then the
 /// function applies it. Every reader of the settings reads them from the
@@ -3314,6 +3472,20 @@ pub fn settings(blake3_hex: &str, base: usize) {
             );
             return;
         }
+    }
+    let f = &m.world_init;
+    WORLD_DETAIL.store(base + m.world_detail_at, Ordering::Release);
+    // SAFETY: same checked image and startup order as apply above.
+    if let Err(e) = unsafe {
+        jaxe_loader::detour(
+            base + f.rva,
+            f.entry,
+            f.rip_relative,
+            world_initialized as *const () as usize,
+            &WORLD_INIT,
+        )
+    } {
+        tracing::warn!("settings: world init hook unavailable: {e}; object distance may reset");
     }
     let f = &m.needs_update;
     // SAFETY: as above.
