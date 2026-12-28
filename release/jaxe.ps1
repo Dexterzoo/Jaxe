@@ -4900,9 +4900,9 @@ function Get-Anr {
     Request-NeuralPackage 'anr'
 }
 
-# Custom Radio Station (a community VISE plugin by kunaiss, release v1.5.1 by repository and asset id): fetched from its author's release, not shipped.
-$RadioUrl = 'https://api.github.com/repositories/1488912107/releases/assets/861936190'
-$RadioSha = 'A2DE59A442A136E3664E187F35A8416FD2FD13E741DF7FC708A5EF56D2DA09CA'
+# Custom Radio Station by kunaiss. Download the v2.0.4 VISE plugin ZIP on demand.
+$RadioUrl = 'https://api.github.com/repositories/1488912107/releases/assets/936170734'
+$RadioSha = '6820D2230ACFD2649D3EE6687D415E18FB4AB9A56B3579170AAF3ED2AA0F1172'
 # Custom Radio Station into bin\plugins: the plugin and its indexes replaced, the player's radio.ini, youtube.txt and music kept.
 function Get-Radio {
     $dir = Invoke-Background (Get-Command Install-Radio).ScriptBlock @($RadioUrl, $RadioSha, $Bin) 660
@@ -12703,7 +12703,7 @@ Add-Tool 'Mods and add-ons' 'E896' 'Get AMD-NR Mochi' "Download and install the 
 Add-Tool 'Mods and add-ons' 'E896' 'Get AMD-NR Launcher' "Download the optional official AMD-NR Launcher ($AmdNrLauncherVer, 76 MB) into amdnr\ for local NR model extraction, Play Anywhere and Desktop NR." { [void](Invoke-AmdNrPackageDownload 'launcher') }
 Add-Tool 'Mods and add-ons' 'E8B7' 'Open AMD-NR Folder' "Open the amdnr\ folder holding your downloaded AMD-NR Suite, Mochi runtime and model tools." { New-Item -ItemType Directory -Force $AmdNrDir | Out-Null; Start-Process $AmdNrDir }
 Add-Tool 'Mods and add-ons' 'E896' 'Get ANR FG' "Download and set up Apex Neural Rendering FG (V.B20) from its GitHub release into bin\OptiScaler\custom. Also happens by itself the first time ANR is picked." { if (Get-Anr) { Show-Msg "Apex ANR FG (V.B20) is set up in bin\OptiScaler\custom. Pick ANR 2x/3x/4x (OptiScaler) under Graphics > Frame generation." | Out-Null } else { Show-Msg "Apex ANR FG could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
-Add-Tool 'Mods and add-ons' 'EC05' 'Get Custom Radio' "Download Custom Radio Station (a community mod by kunaiss) from its GitHub release: your own music on a radio station (play, pause, next, volume, your station's name). Needs the mod menu on (System > Mod menu). Music goes in the music folder it opens; run it again to update (your music and settings stay)." { if (Get-Radio) { Show-Msg "Custom Radio Station is installed.`n`nPut your music in the folder that opens now, then start the game with the mod menu on (System > Mod menu)." | Out-Null; Start-Process (Join-Path $script:radioDir 'music') } else { Show-Msg 'Custom Radio Station could not be downloaded (offline, or the download changed). Try again later.' 'OK' 'Warning' | Out-Null } }
+Add-Tool 'Mods and add-ons' 'EC05' 'Get Custom Radio' "Install or update Custom Radio v2.0.4 by kunaiss. Enable Mods > Mod menu (VISE) for single-player. Play local files, Spotify or YouTube links. The plugin downloads extra tools for YouTube. Your music and settings stay." { if (Get-Radio) { Show-Msg "Custom Radio Station is installed.`n`nEnable Mods > Mod menu (VISE) and start single-player. Add music in the folder that opens now, or choose a source under Pause > Custom Radio Settings > Sources." | Out-Null; Start-Process (Join-Path $script:radioDir 'music') } else { Show-Msg 'Custom Radio Station could not be downloaded (offline, or the download changed). Try again later.' 'OK' 'Warning' | Out-Null } }
 Add-Tool 'Mods and add-ons' 'E716' 'Update Multiplayer' "Get the newest FasterMP (online multiplayer, Mods > Multiplayer). It also updates by itself at every launch." { Update-Sixm }
 Add-Tool 'Mods and add-ons' 'E777' 'Update VISE' "Check for the newest VISE mod menu now (System > Mod menu) and repair it. It also checks by itself every 6 hours; a release known to break something is skipped." { Update-ViseNow }
 Add-Tool 'Mods and add-ons' 'E777' 'Update Kerosene' "Compare installed and available versions and reinstall the selected channel." { Update-Kerosene }
