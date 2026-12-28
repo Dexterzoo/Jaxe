@@ -11,7 +11,7 @@ foreach ($node in $ast.EndBlock.Statements) {
             'Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey','Set-StreamPolicy',
             'Set-LensEffects','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-ThemeHex','Remove-Star',
             'Get-UserSwitches','Load-Settings','Save-Settings','Get-RamNotice','Get-Hardware','Get-GpuGeneration',
-            'ConvertFrom-GpuProbe','Update-ProfileAdapter','Sync-FromGameNow','Initialize-ProfileHardware','Resolve-NativeFsrPath','Get-Sha256') {
+            'ConvertFrom-GpuProbe','Update-ProfileAdapter','Sync-FromGameNow','Initialize-ProfileHardware','Resolve-NativeFsrPath','Get-Sha256','Set-OptiScaler','Update-OptiFile','Test-OwnOptiFg') {
             . ([scriptblock]::Create($node.Extent.Text.Replace('[System.Windows.Forms.Screen]::PrimaryScreen.Bounds', '$script:screen')))
         }
         if ($node.Name -eq 'Start-Game') {
@@ -123,6 +123,63 @@ try {
     $s.FsrVersion = '3.1 (FSR 3)'
     $l = Get-Launch $hw $s -ForGame
     Assert-Route $stock 'FSR 3'
+    $s.Upscaler = 'FSR 4.1.2 Lite (Experimental)'
+    $s.UpscaleQuality = 'Balanced'
+    Save-Settings $s
+    $s = Load-Settings
+    $l = Get-Launch $hw $s -ForGame
+    if ($l.Opti.Mode -ne 'lite' -or $l.Env.JAXE_UPSCALER -ne 'fsr' -or $l.Game.fsr_version -ne '4.1') { throw 'Lite must request FSR 4 through OptiScaler' }
+    if ($l.Game.frame_gen -ne 'off' -or $l.Game.upscaler_mode -ne (Get-GameQuality 'Balanced')) { throw 'Lite changed FG or quality' }
+    Assert-Route $stock 'Lite bypasses Exact'
+    if (Set-OptiScaler $l.Opti) { throw 'Missing runtime accepted' }
+    [void][IO.Directory]::CreateDirectory("$Root\optiscaler")
+    [IO.File]::WriteAllText("$Root\optiscaler\OptiScaler.dll", 'inert')
+    [IO.File]::WriteAllText("$Root\optiscaler\OptiScaler.ini", '[FSR]')
+    if ((Set-OptiScaler $l.Opti) -or (Test-Path "$Bin\winmm.dll")) { throw 'Legacy template installed a proxy' }
+    [IO.File]::WriteAllText("$Bin\winmm.dll", 'manual')
+    Copy-Item -LiteralPath "$PSScriptRoot\..\release\optiscaler\OptiScaler.ini" -Destination "$Root\optiscaler"
+    if ((Set-OptiScaler $l.Opti) -or [IO.File]::ReadAllText("$Bin\winmm.dll") -ne 'manual') { throw 'Manual proxy replaced' }
+    Remove-Item -LiteralPath "$Bin\winmm.dll"
+    if (!(Set-OptiScaler $l.Opti)) { throw 'Lite setup failed' }
+    $lines = Get-Content "$Bin\OptiScaler.ini"
+    foreach ($line in 'Fsr4GpuSupport=4','Fsr4Model=3','Dx12Upscaler=ffx','UpscalerIndex=0','UseFfxInputs=true','EnableFfxInputs=true','FGInput=nofg','LoadAsiPlugins=false') {
+        if ($lines -notcontains $line) { throw "Missing $line" }
+    }
+    $s.FrameGen = 'FSR 2x'
+    $l = Get-Launch $hw $s -ForGame
+    if ($l.Game.frame_gen -ne 'fsr 3.1 2x' -or $l.Opti.Mode -ne 'lite') { throw 'Native FG lost' }
+    $s.FrameGen = 'XeSS 3x (OptiScaler)'
+    $l = Get-Launch $hw $s -ForGame
+    if ($l.Opti.Mode -ne 'xefg' -or $l.Opti.Fsr31 -or $l.Summary -notmatch 'Lite skipped') { throw 'OptiScaler FG conflict' }
+    $s.FrameGen = 'Off'
+    $s.AmdNrEnabled = 'On'
+    $l = Get-Launch $hw $s -ForGame
+    if (!$l.AmdNr -or $l.Opti) { throw 'Lite displaced AMD-NR' }
+    $s.AmdNrEnabled = 'Off'
+    $s.AmdNrQuickNr = 'Native Mochi'
+    $l = Get-Launch $hw $s -ForGame
+    if (!$l.Env.JAXE_NATIVE_NR -or $l.Opti) { throw 'Lite displaced Native Mochi' }
+    $s.AmdNrQuickNr = 'Off'
+    $s.Upscaler = 'FSR'
+    $l = Get-Launch $hw $s -ForGame
+    [void](Set-OptiScaler $l.Opti)
+    if ($l.Opti -or $l.Game.fsr_version -ne '3.1' -or (Test-Path "$Bin\OptiScaler.ini") -or (Test-Path "$Bin\winmm.dll")) { throw 'Switch back to FSR 3 failed' }
+    $DataRoot = $Root
+    $TitleId = 'fixture'
+    [void][IO.Directory]::CreateDirectory("$Root\$TitleId")
+    foreach ($version in '4.1','default','3.1','off') {
+        $s.Upscaler = 'FSR 4.1.2 Lite (Experimental)'
+        $s.FsrVersion = '3.1 (FSR 3)'
+        [IO.File]::WriteAllLines("$Root\$TitleId\launcher-wrote.ini", [string[]]@('fsr_version=4.1',"pick_Upscaler=$($s.Upscaler)","pick_FsrVersion=$($s.FsrVersion)"))
+        [IO.File]::WriteAllText("$Root\$TitleId\settings.ini", "fsr_version=$version")
+        [void](Sync-FromGameNow)
+        $next = Get-Launch $hw $s -ForGame
+        if (($version -eq '4.1') -ne ($next.Opti.Mode -eq 'lite')) { throw "F10 $version did not sync Lite" }
+        if ($version -eq 'default' -and $s.FsrVersion -ne 'Auto') { throw 'F10 default lost' }
+        if ($version -ne 'default' -and $next.Game.fsr_version -ne $version) { throw "F10 $version lost" }
+    }
+    $s.Upscaler = 'FSR'
+    'FSR Lite selection, configuration, F10 and switch back passed'
     $s.FsrVersion = '4.1 (FSR 4)'
     $l = Get-Launch $hw $s -ForGame
     Assert-Route $fast 'explicit 4.1'

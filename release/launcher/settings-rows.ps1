@@ -101,6 +101,7 @@ function Initialize-SettingRow($rec) {
     if ($rec.Kind -eq 'choice') { New-ChoiceControl $rec }
     elseif ($rec.Kind -eq 'slider') { New-SliderControl $rec }
     if ($ModCatalog.Contains($key)) { Add-AddonButton $rec }
+    if ($key -in 'FsrVersion','NativeFsrExact') { $rec.Ctl.IsEnabled = $s.Upscaler -ne 'FSR 4.1.2 Lite (Experimental)' }
     if ($key -eq 'UpscaleQuality') { $rec.Ctl.IsEnabled = $s.Upscaler -notin 'Off','Game' }
     if ($key -eq 'ShaderOptimizer') { Update-ShaderOptimizerView (Select-PlayEngine $hw $s) }
     if ($key -eq 'LensEffects') { Update-LensEffectsView }
