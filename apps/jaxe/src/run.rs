@@ -312,6 +312,7 @@ pub fn run(
     crate::hooks::reflex(&hash, image.base());
     crate::hooks::global_tables(&hash, image.base());
     crate::hooks::descriptor_tables(&hash, image.base());
+    crate::hooks::wait_events(&hash, image.base());
     crate::hooks::wcheap_final(&hash, image.base());
     // The moving benchmark (`JAXE_DRIVE_BENCH=1`; unset: nothing installed or started).
     // SAFETY: the image is mapped at its base and no title code runs yet.

@@ -193,6 +193,135 @@ pub fn constant_uploads(blake3_hex: &str, base: usize) {
     );
 }
 
+/// `mov edx, -2; rol edx, cl; movsxd rdx, edx`: every bit but that of event
+/// `cl`, made in 32 bits and widened with its sign.
+const EVENT_MASK_32: [u8; 10] = [0xBA, 0xFE, 0xFF, 0xFF, 0xFF, 0xD3, 0xC2, 0x48, 0x63, 0xD2];
+/// `mov rdx, -2; rol rdx, cl`: the same made in 64 bits.
+const EVENT_MASK_64: [u8; 10] = [0x48, 0xC7, 0xC2, 0xFE, 0xFF, 0xFF, 0xFF, 0x48, 0xD3, 0xC2];
+
+/// Keeps all 40 of the title's wait events in use
+/// (`jaxe_game::hooks::Hooks::wait_event_mask`), in the image at `base`.
+///
+/// For event 31 the title's mask is 0x7FFF_FFFF, which clears the bits of the
+/// free events 32 to 39 too. Nobody holds those, so nobody gives them back:
+/// 32 are left for the rest of the run, as many as the title has pooled
+/// batches. The next one to ask gets the address of place 64, which is one of
+/// the title's locks: its wait returns at once while its jobs still run, and
+/// giving it back frees event 0 under its holder.
+///
+/// Call before the title runs. The fault was found in larp #1403 (e87c0bd6,
+/// gamingwithhomie, GPL-3.0-or-later).
+pub fn wait_events(blake3_hex: &str, base: usize) -> bool {
+    let Some(rva) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.wait_event_mask) else {
+        tracing::debug!("hook: none for this build (wait events)");
+        return false;
+    };
+    // SAFETY: the table is for this exact image, mapped at `base`, and no
+    // title code runs yet; the bytes are compared first and both are whole
+    // instructions that set rdx from cl alone.
+    match unsafe { jaxe_loader::patch(base + rva, &EVENT_MASK_32, &EVENT_MASK_64) } {
+        Ok(()) => {
+            tracing::debug!("hook: all 40 of the title's wait events stay in use");
+            true
+        }
+        Err(e) => {
+            tracing::warn!("hook: the title can lose 8 of its 40 wait events: {e}");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod wait_event_tests {
+    use super::wait_events;
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, VirtualAlloc,
+        VirtualFree,
+    };
+
+    /// The title's `take() -> event` and `give(event)`, whole, at their places
+    /// in a stand-in image, and the word of free events and the first event
+    /// their own operands name.
+    const TAKE: (usize, [u8; 48]) = (
+        0x55D_43A0,
+        [
+            0x48, 0x8B, 0x05, 0x59, 0x1B, 0xA1, 0x04, 0xF3, 0x48, 0x0F, 0xBC, 0xC8, 0xBA, 0xFE,
+            0xFF, 0xFF, 0xFF, 0xD3, 0xC2, 0x48, 0x63, 0xD2, 0x48, 0x21, 0xC2, 0xF0, 0x48, 0x0F,
+            0xB1, 0x15, 0x3E, 0x1B, 0xA1, 0x04, 0x75, 0xE3, 0x48, 0x8D, 0x05, 0xF5, 0x17, 0xA1,
+            0x04, 0x48, 0x8D, 0x04, 0xC8, 0xC3,
+        ],
+    );
+    const GIVE: (usize, [u8; 31]) = (
+        0x503_0CD0,
+        [
+            0x48, 0x8D, 0x05, 0xE9, 0x4E, 0xFB, 0x04, 0x29, 0xC1, 0xB8, 0x01, 0x00, 0x00, 0x00,
+            0xC1, 0xE9, 0x03, 0xC4, 0xE2, 0xF1, 0xF7, 0xC0, 0xF0, 0x48, 0x09, 0x05, 0x12, 0x52,
+            0xFB, 0x04, 0xC3,
+        ],
+    );
+    const FREE: usize = 0x9FE_5F00;
+    const FIRST: usize = 0x9FE_5BC0;
+    const ALL: u64 = (1 << 40) - 1;
+
+    #[test]
+    fn taking_event_31_leaves_the_eight_after_it_free() {
+        let hash = jaxe_game::KNOWN_BUILDS[0].blake3;
+        // SAFETY: address space of the test's own with the title's code above
+        // in it, which touches the one word and returns addresses.
+        unsafe {
+            let base = VirtualAlloc(std::ptr::null(), 0x9FE_6000, MEM_RESERVE, PAGE_NOACCESS);
+            assert!(!base.is_null());
+            let base = base as usize;
+            for (at, code) in [
+                (TAKE.0, &TAKE.1[..]),
+                (GIVE.0, &GIVE.1[..]),
+                (FREE, &[0; 8]),
+            ] {
+                let page = VirtualAlloc(
+                    (base + at) as *const _,
+                    code.len(),
+                    MEM_COMMIT,
+                    PAGE_EXECUTE_READWRITE,
+                );
+                assert!(!page.is_null());
+                std::ptr::copy_nonoverlapping(code.as_ptr(), (base + at) as *mut u8, code.len());
+            }
+            let take: extern "system" fn() -> usize = std::mem::transmute(base + TAKE.0);
+            let give: extern "system" fn(usize) = std::mem::transmute(base + GIVE.0);
+            let free = (base + FREE) as *mut u64;
+            // The events `n` holders get with all free before, and what is free after.
+            let held = |n: usize| {
+                free.write_volatile(ALL);
+                let got: Vec<_> = (0..n).map(|_| (take() - base - FIRST) / 8).collect();
+                (got, free.read_volatile())
+            };
+            let places = |n: usize| (0..n).collect::<Vec<_>>();
+
+            let as_the_title = || {
+                assert_eq!(held(31), (places(31), ALL << 31 & ALL));
+                assert_eq!(held(32), (places(32), 0), "the eight after it are gone");
+                assert_eq!(held(33).0[32], 64, "the address of no event");
+            };
+            as_the_title();
+            assert!(!wait_events("another build", base));
+            as_the_title();
+
+            assert!(wait_events(hash, base));
+            assert_eq!(held(31), (places(31), ALL << 31 & ALL), "as before");
+            assert_eq!(held(32), (places(32), 0xFF << 32));
+            assert_eq!(held(40), (places(40), 0));
+            for place in 0..40 {
+                give(base + FIRST + place * 8);
+                assert_eq!(free.read_volatile(), 1 << place);
+                assert_eq!(take(), base + FIRST + place * 8);
+                assert_eq!(free.read_volatile(), 0);
+            }
+            assert!(!wait_events(hash, base), "the code is ours by now");
+            VirtualFree(base as *mut _, 0, MEM_RELEASE);
+        }
+    }
+}
+
 /// Computes the 2 MiB-aligned UI memory pool size for two 3840x2160 legacy UI
 /// surfaces plus two `w x h` RGBA8 64 KiB-tiled (`SW_64KB_D_X`, 128x128 px/tile)
 /// UI targets. The title asserts at `+0x247AF2D` that at most `0x1FFFFF` bytes
