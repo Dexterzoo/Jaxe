@@ -52,6 +52,8 @@ try {
     }
     Assert-Ui (!$script:uiRows['AddSpotify'] -and $script:uiRows['AddProne']) 'Unexpected community mod rows'
     $dict = $script:i18n[$LangTr]
+    Assert-Ui ($dict['help.AddLeonida'] -match 'Community License 1.0' -and $dict['help.AddLeonida'] -match 'Geovannisz/leonida-exchange') 'Outdated Leonida credits'
+    Assert-Ui (($dict['msg.restoreBundledMod'] -f 'AddProne').Contains('preinstalled\AddProne.zip')) 'Missing offline recovery path'
     foreach ($page in $pFx,$pNr,$pTo) {
         Select-Page $page.Index
         $expected = $dict["nav.$($page.Key)"]
