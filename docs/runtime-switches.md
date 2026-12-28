@@ -208,6 +208,8 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_FAST_DETILE` | [texture.rs](../crates/jaxe-formats/src/texture.rs) |
 | `JAXE_FAST_FP` | [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
 | `JAXE_FAST_HEAP_TABLES` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs) |
+| `JAXE_FAST_SIM` | [fast_sim.rs](../apps/jaxe/src/fast_sim.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_FAST_SIM_TRACE` | [profile.rs](../apps/jaxe/src/fast_sim/profile.rs) |
 | `JAXE_FED_HEAP_HIGH` | [residency.rs](../crates/jaxe-gpu/src/residency.rs) |
 | `JAXE_FEED_DIRECT` | [heapfeed.rs](../crates/jaxe-gpu/src/heapfeed.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_FG_HUDLESS` | [hudless.rs](../crates/jaxe-gpu/src/hudless.rs) |
@@ -260,7 +262,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_FSR_TARGET_FPS` | [frame_lab.rs](../crates/jaxe-gpu/src/frame_lab.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_FSR_VERSION` | [fsr.rs](../crates/jaxe-gpu/src/fsr.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_FULL_SIZE_REFLECTIONS` | [main.rs](../apps/jaxe/src/main.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_GAME_DIR` | [hooks.rs](../apps/jaxe/src/hooks.rs), [loading_stream.rs](../apps/jaxe/src/hooks/loading_stream.rs), [main.rs](../apps/jaxe/src/main.rs), [config.rs](../crates/jaxe-core/src/config.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_GAME_DIR` | [tests.rs](../apps/jaxe/src/fast_sim/tests.rs), [hooks.rs](../apps/jaxe/src/hooks.rs), [loading_stream.rs](../apps/jaxe/src/hooks/loading_stream.rs), [main.rs](../apps/jaxe/src/main.rs), [config.rs](../crates/jaxe-core/src/config.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_GAME_HZ` | [dxgi.rs](../crates/jaxe-gpu/src/dxgi.rs) |
 | `JAXE_GI_CLEAR` | [build.rs](../apps/jaxe/build.rs) |
 | `JAXE_GI_HALF_CLEAR` | [build.rs](../apps/jaxe/build.rs) |

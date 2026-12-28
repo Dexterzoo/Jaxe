@@ -1270,6 +1270,39 @@ pub struct LoadingStream {
     pub cleanup_code: [u8; 10],
 }
 
+/// Native object work queues and the final pass assigning update periods.
+/// The latter receives a fresh, writable priority list for this tick.
+#[derive(Clone, Copy)]
+pub struct Simulation {
+    pub drain: usize,
+    /// Globals loaded by the checked worker drain, before its first claim.
+    pub entries_ptr: usize,
+    pub worker_argument: usize,
+    pub entries: usize,
+    pub entry_count: u32,
+    pub text_start: usize,
+    pub text_end: usize,
+    pub workers: [CallSite; 2],
+    pub assign: usize,
+    pub assignment: CallSite,
+    /// Same component lookup and selector as the native assignment pass.
+    /// Only read by the optional diagnostic observer.
+    pub schedule_lookup: usize,
+    pub schedule_kind: usize,
+    pub player: usize,
+    pub real_step: usize,
+    pub clock: usize,
+    pub ped_data: usize,
+    /// Optional pedestrian components and the per-slot state used by the
+    /// native fallback. The scheduler only checks for absent components.
+    pub ped_pool: usize,
+    pub ped_states: usize,
+    pub ped_context: usize,
+    pub ped_checks: [usize; 5],
+    pub groups: usize,
+    pub group_lookup: usize,
+}
+
 pub struct Hooks {
     /// BLAKE3 of the original executable, hex.
     pub blake3: &'static str,
@@ -1364,6 +1397,7 @@ pub struct Hooks {
     pub first_person: Option<FirstPerson>,
     /// Crowd and traffic density getters (`apps/jaxe` `hooks::population`).
     pub population: Option<Population>,
+    pub simulation: Option<Simulation>,
     /// Limit on camera turn rate between frames; removing it keeps motion vectors accurate during fast turns.
     pub camera_turn_limit: Option<Load>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
@@ -2623,6 +2657,44 @@ const HOOKS: &[Hooks] = &[Hooks {
         cycle_distance: 0x422_45C0,
         distance_at: 0xac,
         hood_at: 0xd9,
+    }),
+    // Queue and entity layout references from PengVIn (868b0c82). The
+    // assignment call is *after* the title builds its own update bands.
+    simulation: Some(Simulation {
+        drain: 0x4ee_a9a0,
+        entries_ptr: 0x77a_e168,
+        worker_argument: 0x77a_e494,
+        entries: 0x940_bff0,
+        entry_count: 47_500,
+        text_start: 0x1000,
+        text_end: 0x5f4_0966,
+        workers: [
+            CallSite {
+                rva: 0x267_7814,
+                bytes: [0xe8, 0x87, 0x31, 0x87, 0x02],
+            },
+            CallSite {
+                rva: 0x267_7864,
+                bytes: [0xe8, 0x37, 0x31, 0x87, 0x02],
+            },
+        ],
+        assign: 0x500_8010,
+        schedule_lookup: 0x4d9_fa40,
+        schedule_kind: 0xabb_e8d0,
+        assignment: CallSite {
+            rva: 0x500_77bc,
+            bytes: [0xe8, 0x4f, 0x08, 0, 0],
+        },
+        player: 0xab5_6e38,
+        real_step: 0xa94_3774,
+        clock: 0xa95_5174,
+        ped_data: 0x4da_6540,
+        ped_pool: 0xabb_eeb8,
+        ped_states: 0x7c3_31c8,
+        ped_context: 0xa9e_c5b0,
+        ped_checks: [0x50a_0e20, 0x4fa_1860, 0x4da_10f0, 0x4da_28f0, 0x1e_7564],
+        groups: 0xab7_ef10,
+        group_lookup: 0x4ec_a8c0,
     }),
     // Population density getters, ported from larp-amd 4.7 (GPL-3.0-or-later).
     population: Some(Population {

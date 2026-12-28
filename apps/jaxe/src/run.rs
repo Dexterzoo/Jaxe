@@ -335,6 +335,9 @@ pub fn run(
     }
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::population(&hash, image.base());
+    // SAFETY: the mapped image is still single-threaded. A failed write
+    // must stop startup before a partly installed group can run.
+    unsafe { crate::fast_sim::install(&hash, image.base(), image.info().size_of_image as usize) }?;
     crate::hooks::camera_turn_limit(&hash, image.base());
     crate::hooks::name_sets(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());

@@ -1,4 +1,8 @@
 @'
+lbl.FastSimulation|Simulation rapide
+opt.Work batches|Lots de t\xe2ches
+opt.Background updates|Mises \xe0 jour en arri\xe8re-plan
+help.FastSimulation|Exp\xe9rimental, en solo uniquement. Regroupe les t\xe2ches du processeur, espace les mises \xe0 jour des personnes \xe9loign\xe9es hors champ ou combine les deux. D\xe9sactiver en cas de saccades. Red\xe9marrage requis.
 fix.nvidiaMesh.title|M\u00e9moire faible pendant la pr\u00e9paration des shaders (NVIDIA)
 fix.nvidiaMesh.desc|Exp\u00e9rimental. Quand Windows manque de m\u00e9moire, les mesh shaders facultatifs sont pr\u00e9par\u00e9s \u00e0 la demande. Des saccades ou des apparitions tardives d\u2019objets sont possibles. Red\u00e9marrez le jeu apr\u00e8s toute modification.
 ui.fixAuto|Auto (activ\u00e9)

@@ -65,7 +65,7 @@ try {
     $s.Engine = 'Newest'
     $s.LensEffects = 'Native'
     Update-LensEffectsView
-    foreach ($key in 'KeroseneChannel','NativeFsrExact','LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','Resolution','CameraFov','ShaderOptimizer','MemoryManagement') {
+    foreach ($key in 'FastSimulation','KeroseneChannel','NativeFsrExact','LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','Resolution','CameraFov','ShaderOptimizer','MemoryManagement') {
         $row = $script:uiRows[$key]
         Select-Page $row.Page.Index
         Assert-Ui ($row.Label.Text -eq $dict["lbl.$key"]) "Wrong label for $key"
@@ -74,7 +74,8 @@ try {
     }
     foreach ($language in $LangShow.Keys) {
         Initialize-LauncherLanguage $language
-        foreach ($k in 'lbl.NativeFsrExact','help.NativeFsrExact','help.KeroseneChannel','pkg.menuWarning','pkg.menuForce','tool.Restore managed Kerosene') {
+        foreach ($k in 'lbl.FastSimulation','help.FastSimulation','opt.Work batches','opt.Background updates','opt.Combined',
+            'lbl.NativeFsrExact','help.NativeFsrExact','help.KeroseneChannel','pkg.menuWarning','pkg.menuForce','tool.Restore managed Kerosene') {
             Assert-Ui ($language -eq 'English' -or $script:i18n[$language][$k]) "Missing $k in $language"
         }
         $guide = $script:i18n[$language]['help.Window']
