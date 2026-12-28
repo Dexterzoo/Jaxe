@@ -1,4 +1,4 @@
-# Community mods are off by default except the pinned Prone Firing package. Other mods are fetched
+# Community mods are off by default. Prone Firing uses the bundled archive. Other mods are fetched
 # from each author's own GitHub release, checked against the SHA-256 GitHub lists for the file, and kept in
 # addons\<key>\files. Its files are in mods\ or bin\ only while its toggle is on. Multiplayer takes them all out.
 #   Vise: 'Needed' (Mod menu must be on), 'Optional', or '' (loads by itself from the mods folder).
