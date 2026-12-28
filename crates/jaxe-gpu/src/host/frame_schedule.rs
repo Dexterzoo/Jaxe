@@ -3,6 +3,9 @@ use super::*;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::Instant;
 
+mod panel;
+pub(super) use panel::display_changed;
+
 struct Job {
     chain: IDXGISwapChain3,
     flags: DXGI_PRESENT,
@@ -22,13 +25,96 @@ pub(super) struct Schedule {
     submitted: u64,
     sender: Option<SyncSender<Job>>,
     pending: Option<Pending>,
+    auto_vrr: bool,
+    vrr: Option<std::time::Duration>,
+    last: Option<Instant>,
 }
 
 fn target(number: u64, depth: u64) -> u64 {
     number.saturating_sub(depth - 1)
 }
 
+// Tearing is a prerequisite. Automatic pacing also requires an advertised range.
+#[derive(Debug, PartialEq)]
+enum Pacing {
+    Off,
+    Auto,
+    Manual(std::time::Duration),
+}
+
+fn interval(hz: f64) -> std::time::Duration {
+    std::time::Duration::from_secs_f64(1.0 / (hz - 3.0))
+}
+
+fn pacing(
+    native: bool,
+    tearing: bool,
+    synced: bool,
+    measuring: bool,
+    ceiling: Option<&str>,
+) -> Pacing {
+    if !native || !tearing || synced || measuring {
+        return Pacing::Off;
+    }
+    let value = ceiling.unwrap_or("auto").trim();
+    if value.eq_ignore_ascii_case("auto") {
+        return Pacing::Auto;
+    }
+    match value.parse::<f64>() {
+        Ok(hz) if (48.0..=1000.).contains(&hz) => Pacing::Manual(interval(hz)),
+        _ => Pacing::Off,
+    }
+}
+
+#[test]
+fn vrr_defaults_to_auto_on_native_unsynced_play_only() {
+    for hz in [None, Some("auto")] {
+        assert_eq!(pacing(true, true, false, false, hz), Pacing::Auto);
+        assert_eq!(pacing(true, true, false, true, hz), Pacing::Off);
+    }
+    for hz in ["0", "off", "NaN", "47", "1001"] {
+        assert_eq!(pacing(true, true, false, false, Some(hz)), Pacing::Off);
+    }
+    for (native, tear, sync) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        for hz in [None, Some("144")] {
+            assert_eq!(pacing(native, tear, sync, false, hz), Pacing::Off);
+        }
+    }
+    assert_eq!(
+        pacing(true, true, false, false, Some("144")),
+        Pacing::Manual(std::time::Duration::from_secs_f64(1.0 / 141.0))
+    );
+    assert_eq!(pacing(true, true, false, true, Some("144")), Pacing::Off);
+}
+
 impl Schedule {
+    pub(super) fn pace(&mut self, generated: bool) {
+        if generated {
+            self.last = None;
+            return;
+        }
+        if self.auto_vrr && panel::changed() {
+            self.vrr = panel::ceiling().map(interval);
+            self.last = None;
+            tracing::info!(vrr = ?self.vrr, "display changed, updating automatic pacing");
+        }
+        let Some(interval) = self.vrr else {
+            return;
+        };
+        if let Some(last) = self.last {
+            let remaining = interval.saturating_sub(last.elapsed());
+            if !remaining.is_zero() {
+                std::thread::sleep(remaining);
+            }
+        }
+        // Never repay a slow frame with a burst of too-early presents.
+        self.last = Some(Instant::now());
+    }
+
     pub(super) fn new(host: &Host, native: bool) -> Self {
         let depth = frames_in_flight(std::env::var("JAXE_FRAMES_IN_FLIGHT").ok().as_deref()) as u64;
         let fence = (native && jaxe_core::config::frame_feature("JAXE_FRAME_FENCES"))
@@ -59,7 +145,23 @@ impl Schedule {
                 Some(tx)
             })
             .flatten();
+        let pacing = pacing(
+            native,
+            TEARING.load(Ordering::Relaxed),
+            vsync(),
+            std::env::var("JAXE_DRIVE_BENCH").is_ok_and(|s| s.trim() == "1")
+                || crate::frame_lab::rotating()
+                || (cfg!(feature = "bench") && std::env::var_os("JAXE_BENCH_DISPLAY_HZ").is_some()),
+            std::env::var("JAXE_VRR_HZ").ok().as_deref(),
+        );
+        let vrr = match pacing {
+            Pacing::Off => None,
+            Pacing::Manual(target) => Some(target),
+            Pacing::Auto => panel::ceiling().map(interval),
+        };
         tracing::info!(
+            ?pacing,
+            ?vrr,
             depth,
             fences = fence.is_some(),
             deferred = sender.is_some(),
@@ -71,6 +173,9 @@ impl Schedule {
             submitted: 0,
             sender,
             pending: None,
+            auto_vrr: pacing == Pacing::Auto,
+            vrr,
+            last: None,
         }
     }
 

@@ -23,6 +23,8 @@ Check [launcher settings](../../../../release/jaxe.ps1), [route markers](../../.
 
 **Never run the launcher benchmark alongside another session.** [The watcher](../../../../release/bench-watch.ps1) terminates matching Jaxe processes by name. It selects the newest CSV and summarizes one-second bins. Check the matching process, timestamps, route, successful exit and device health yourself. The lossy summary and rate-limited `frame spike` messages cannot supply raw tails or event counts.
 
+By default, skip the intro on benchmark runs. For direct CLI launches, put `-skipToIIS` first after `--` on every arm unless testing normal startup. Verify the recorded arguments.
+
 For an isolated CLI test with a prepared fixture, use the known working launch arguments and settings for that fixture. Set `JAXE_DRIVE_BENCH=1`, `JAXE_DRIVE_LAPS=1`, `JAXE_PERF_LOG=1`, `JAXE_DRIVE_DIR` to a unique run directory, and `JAXE_DRIVE_DONE` to its `done.txt`. A `logs` subdirectory of the working directory must exist before launch. Use the same real-time speed and height for each arm. The default 20 m/s and a faster 50 m/s stress run are separate comparisons. Use an isolated copy of the prepared data per run. Keep the engine alive until a full telemetry row after lap end. Only terminate your own test process when appropriate.
 
 ### Checker inputs

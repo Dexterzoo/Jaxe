@@ -260,6 +260,11 @@ fn replacements() {
         &repo.join("shaders").join("replace").join("vignette"),
         &repo.join("target").join("shader-replace").join("vignette"),
     );
+    // ReVIctory kernels use Jaxe table slots and the original shader layout.
+    replacements_in(
+        &repo.join("shaders").join("replace").join("shader-work"),
+        &repo.join("target").join("shader-replace").join("shader-work"),
+    );
     // Opt-in structured -O3 / native Wave32 compute replacements (`JAXE_FAST_COMPUTE_SHADERS=1`).
     // Ported from victory-bogdy V2.4 (`vb-engine`, GPL-3.0-or-later) and `larp-sousa` (upstream #6164,
     // GPL-3.0-or-later).
@@ -310,6 +315,18 @@ fn lighting_variants(src: &Path, root: &Path) {
         &root.join("ray-binning-guard").join(&key[..16]),
         &["JAXE_RAY_BINNING_GUARD=1"],
     );
+    for hash in include_str!("../../shaders/replace/volume-work.txt").lines() {
+        let base = std::fs::read(root.join(format!("{hash}.compute.dxil")))
+            .expect("water volume base DXIL");
+        let key = blake3::hash(&base).to_hex();
+        compile_variant(
+            &compiler,
+            "",
+            hash,
+            &root.join("volume-work").join(&key[..16]),
+            &["JAXE_VOLUME_WORK=1"],
+        );
+    }
     // Keep miss variants separate and tied to the exact bundled base. Their
     // resource interfaces deliberately omit the native .views sidecars.
     for hash in include_str!("../../shaders/replace/polaris-compute.txt").lines() {
@@ -323,6 +340,20 @@ fn lighting_variants(src: &Path, root: &Path) {
             &root.join("polaris").join(&key[..16]),
             &["JAXE_POLARIS_NO_RT=1"],
         );
+        if include_str!("../../shaders/replace/contact-programs.txt")
+            .lines()
+            .any(|id| id == hash)
+        {
+            for (tier, name) in [(1, "low"), (2, "medium"), (3, "high")] {
+                compile_variant(
+                    &compiler,
+                    "",
+                    hash,
+                    &root.join("contact").join(name).join(&key[..16]),
+                    &["JAXE_POLARIS_NO_RT=1", &format!("JAXE_CONTACT_TIER={tier}")],
+                );
+            }
+        }
     }
     let temporal = "34fb51b8a0312e82";
     let motion = "JAXE_MOTION_DENOISE=1";

@@ -3863,6 +3863,7 @@ const HELD_LATELY: usize = 8;
 pub(crate) struct HostList {
     legacy_buffers: Mutex<crate::barriers::legacy::Buffers>,
     pub(crate) stages: crate::barriers::Stages,
+    pub(crate) cable_batch: crate::barriers::CableBatch,
     pub(crate) local_shadow: crate::local_shadow::OnList,
     pub(crate) list: ID3D12GraphicsCommandList,
     /// Its allocator kind (`crate::allocators`): a compute list where host
@@ -6910,6 +6911,26 @@ fn across(
     (shared, (latest > 0).then_some((latest, found)))
 }
 
+// Combine only the case that could have issued two waits. Otherwise
+// order() already discards the weaker dependency without a fence query.
+fn combined_dependency(shared: u64, untold: u64) -> bool {
+    shared > 0 && untold > shared
+}
+
+#[test]
+fn compute_dependency_never_loses_the_stronger_wait() {
+    for shared in 0..8 {
+        for untold in 0..8 {
+            if combined_dependency(shared, untold) {
+                assert_eq!(untold, shared.max(untold));
+                assert!(shared > 0 && untold > shared);
+            } else {
+                assert!(shared == 0 || untold <= shared);
+            }
+        }
+    }
+}
+
 /// Whether `ranges` (sorted and joined, of one host copy) meet any of
 /// `other`'s.
 fn ranges_meet(ranges: &[(usize, usize)], other: &[(usize, usize)]) -> bool {
@@ -9314,6 +9335,7 @@ impl Host {
             Ok(HostList {
                 legacy_buffers: Mutex::default(),
                 stages: Default::default(),
+                cable_batch: Default::default(),
                 local_shadow: Default::default(),
                 list,
                 kind,
@@ -11085,14 +11107,13 @@ impl Host {
                                     destination.CopyTextureRegion(&to, 0, 0, 0, &from, None);
                                 }
                             }
-                            let defer = defer && d.uploads.iter().all(|u| {
-                                u.hosted.made().is_some_and(|texture| {
-                                    !stream_copy::consumes(readers, texture)
-                                })
-                            });
+                            let defer = defer && d.uploads.iter().all(|u| u.hosted.made().is_some());
                             if let Some((value, copy)) = stream.finish(self, bytes, defer)? {
                                 if defer {
                                     stream_copy::park(value, copy, d);
+                                    // The new upload itself is not a refill dependency. The
+                                    // earlier resolve already handled outstanding writes.
+                                    stream_copy::resolve(self, number, readers, &[], None)?;
                                     parked = true;
                                 } else {
                                     retire(copy);
@@ -13370,6 +13391,17 @@ impl Host {
         }) else {
             return;
         };
+        // The same monotonically increasing compute fence covers both
+        // dependencies. No graphics work is issued between these waits.
+        if crate::gpu_cost::schedule() && crate::queues::hw_compute()
+            && let Some((latest, found)) = untold
+            && combined_dependency(shared, latest)
+        {
+            let waited = self.order(GRAPHICS, latest, crate::queues::WHY_UNTOLD);
+            crate::queues::untold_textures(GRAPHICS, found, waited);
+            crate::gpu_cost::WAITS.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         self.order(GRAPHICS, shared, crate::queues::WHY_SHARED);
         if let Some((latest, found)) = untold {
             let waited = self.order(GRAPHICS, latest, crate::queues::WHY_UNTOLD);
@@ -14649,6 +14681,7 @@ impl Host {
         crate::cardzones::layers_unread();
         FINISHED.store(this_submission, Ordering::Release);
         let gpu = prepared.elapsed();
+        crate::frame_trace::span(started, prepared + gpu);
         SUBMISSION_US[0].fetch_add((prepared - started).as_micros() as u64, Ordering::Relaxed);
         SUBMISSION_US[1].fetch_add(gpu.as_micros() as u64, Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
@@ -15343,6 +15376,7 @@ impl HostList {
     /// it held before.
     pub(crate) fn open(&self) {
         self.stages.reset();
+        self.cable_batch.reset();
         if let Err(e) = self.open_side(LEASE_LIST, &self.list) {
             fail(format_args!("a host command list did not reset ({e})"));
         }
@@ -18706,6 +18740,8 @@ struct Presenter {
     /// present in the air, and the submission it last flew as (it is used
     /// again once that one has finished).
     ahead: Vec<(HostList, u64)>,
+    // Same retirement index as the base copy. Both lists execute on DIRECT.
+    panels: Vec<HostList>,
     hwnd: HWND,
     meter: Meter,
     /// The display the window is on, followed across presents.
@@ -18816,6 +18852,54 @@ impl Plots {
     }
 }
 
+#[test]
+fn game_window_keeps_jaxe_name_when_frame_stats_refresh() {
+    // SAFETY: this thread owns the hidden window and pumps the caption worker's messages.
+    unsafe {
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!("Guest"),
+            WS_POPUP,
+            0,
+            0,
+            100,
+            100,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let read = || {
+            let mut buf = [0u16; 128];
+            let n = GetWindowTextW(hwnd, &mut buf);
+            String::from_utf16_lossy(&buf[..n as usize])
+        };
+        let previous = TITLE_WINDOW.load(Ordering::Acquire);
+        note_title_window(hwnd.0);
+        let initial = read();
+        TITLE_WINDOW.store(previous, Ordering::Release);
+        SetWindowTextW(hwnd, w!("Changed")).unwrap();
+        let mut meter = Meter::new();
+        meter.since -= std::time::Duration::from_secs(2);
+        meter.frame(hwnd);
+        let start = std::time::Instant::now();
+        let mut msg = MSG::default();
+        while !read().contains(" fps ") && start.elapsed().as_secs() < 3 {
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let updated = read();
+        DestroyWindow(hwnd).unwrap();
+        assert_eq!(initial, "Jaxe", "after refresh: {updated}");
+        assert!(
+            updated.starts_with("Jaxe | ") && updated.ends_with(" draws/frame"),
+            "{updated}"
+        );
+    }
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
@@ -18834,8 +18918,6 @@ struct Meter {
     hitches: hitches::Tracker,
     last_hitches: Option<(u32, u32)>,
     sampled_gpu: bool,
-    /// The caption the window had, once read.
-    caption: Option<Vec<u16>>,
     plots: Plots,
 }
 
@@ -18860,7 +18942,6 @@ impl Meter {
             hitches: hitches::Tracker::default(),
             last_hitches: None,
             sampled_gpu: false,
-            caption: None,
             plots: Plots::new(),
         }
     }
@@ -18914,7 +18995,7 @@ impl Meter {
                 .hitches
                 .frame(us, SUBMISSION_US[1].load(Ordering::Relaxed), pipeline);
             if let Some(trace) = &mut self.trace {
-                trace.record(us, SUBMISSION_US[0].load(Ordering::Relaxed), gpu, pipeline, spike);
+                trace.record(us, now, SUBMISSION_US[0].load(Ordering::Relaxed), gpu, pipeline, spike);
             }
         } else {
             if let Some(trace) = &mut self.trace {
@@ -19473,17 +19554,8 @@ impl Meter {
                 }
             }
         }
-        if self.caption.is_none() {
-            // The window's own text, read without a message.
-            let mut buffer = vec![0u16; 512];
-            // SAFETY: a window handle and a buffer of that length.
-            let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
-            buffer.truncate(n.max(0) as usize);
-            self.caption = Some(buffer);
-        }
-        let Some(caption) = &self.caption else { return };
-        let text = format!(" | jaxe {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
-        let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
+        let text = format!("Jaxe | {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        let mut text: Vec<u16> = text.encode_utf16().collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
         // which may not pump for a while), so a thread of ours does it and
@@ -19849,7 +19921,7 @@ impl Host {
             } else {
                 None
             };
-            let prepared = if crate::stream_work::overlay()
+            let prepared = if crate::frame_lab::policy("overlay", crate::stream_work::overlay())
                 && slot.is_some()
                 && whole
                 && !read_now
@@ -19861,6 +19933,16 @@ impl Host {
             } else {
                 None
             };
+            if prepared.is_some() { crate::frame_lab::activated("overlay"); }
+            let panel = slot.filter(|_| prepared.is_some() && crate::stream_work::split_present())
+                .and_then(|i| {
+                    while p.panels.len() <= i {
+                        let panel = self.new_list().ok()?;
+                        panel.close();
+                        p.panels.push(panel);
+                    }
+                    p.panels.get(i)
+                });
             let copy = match slot {
                 Some(i) => &p.ahead[i].0,
                 None => &p.copy,
@@ -20102,6 +20184,31 @@ impl Host {
             } else {
                 None
             };
+            // Submit the copy before waiting for panel preparation. Only
+            // the final list transitions the back buffer to PRESENT. DIRECT
+            // FIFO ordering makes its fence cover both command allocators.
+            let (copy, list) = if let Some(panel) = panel {
+                if state != D3D12_RESOURCE_STATE_COPY_DEST {
+                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                }
+                crate::barriers::record_textures(list, &unread);
+                unread.clear();
+                crate::cardzones::layer_close(list);
+                copy.close();
+                if self.execute_own(copy) == 0 {
+                    fail(format_args!("present copy submission failed"));
+                }
+                crate::frame_lab::activated("present");
+                panel.reset();
+                crate::cardzones::layer(&panel.list, false, "layer: present overlay");
+                (panel, &panel.list)
+            } else {
+                (copy, list)
+            };
+            let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
+                list.ResourceBarrier(&[transition(&back, *state, next)]);
+                *state = next;
+            };
             drop(prepared);
             let show_overlay = crate::overlay::shown();
             if show_overlay && state != D3D12_RESOURCE_STATE_COPY_DEST {
@@ -20138,6 +20245,9 @@ impl Host {
             let flown = match slot {
                 Some(i) => {
                     let flown = self.execute_own(copy);
+                    if panel.is_some() && flown == 0 {
+                        fail(format_args!("present overlay submission failed"));
+                    }
                     LAST_PRESENT.store(flown, Ordering::Relaxed);
                     p.ahead[i].1 = flown;
                     flown
@@ -20174,6 +20284,8 @@ impl Host {
                 let _zone = jaxe_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
                 p.schedule.signal(self);
+                p.schedule
+                    .pace(warp || turn.is_some() || crate::xefg::presents());
                 crate::frame_lab::note(crate::frame_lab::Op::Present);
                 if !warp
                     && !read_now
@@ -20370,6 +20482,7 @@ impl Host {
                 format,
                 copy,
                 ahead: Vec::new(),
+                panels: Vec::new(),
                 hwnd,
                 meter: Meter::new(),
                 follow: crate::hdr::Follow::new(),
@@ -20385,6 +20498,11 @@ static TITLE_WINDOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 /// runs in front of. The picture is shown there: the map's and menus' mouse (the wheel's zoom, drags, hover,
 /// clicks) is handled by that procedure only, and a window of ours passes none of it on.
 pub fn note_title_window(hwnd: *mut std::ffi::c_void) {
+    // Set the caption on the creating thread before the presenter can show the window.
+    // SAFETY: the window hook just created this window on this thread.
+    unsafe {
+        let _ = SetWindowTextW(HWND(hwnd), w!("Jaxe"));
+    }
     TITLE_WINDOW.store(hwnd as usize, Ordering::Release);
 }
 
@@ -20431,6 +20549,9 @@ fn title_window() -> Option<HWND> {
     let _ = unsafe { EnumWindows(Some(visit), LPARAM(&raw mut found as isize)) };
     found
 }
+
+mod window_sample;
+pub(crate) use window_sample::{window_foreground, window_sample};
 
 /// The window the swap chain shows the picture in; 0 before there is one.
 static SHOWN_IN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -22030,6 +22151,13 @@ extern "system" fn window_proc(
 const WM_APP_BORDERLESS: u32 = 0x8000 + 0x4C;
 
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_MOVE};
+    if matches!(message, WM_DISPLAYCHANGE | WM_MOVE)
+        && !hwnd.is_null()
+        && hwnd as usize == SHOWN_IN.load(Ordering::Acquire)
+    {
+        frame_schedule::display_changed(HWND(hwnd), message == WM_DISPLAYCHANGE);
+    }
     if crate::display_awake::on_window_message(
         hwnd,
         message,
@@ -22292,7 +22420,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("jaxe"),
+            w!("Jaxe"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -22574,8 +22702,8 @@ fn share_prelude(
     group: bool,
 ) -> bool {
     (full && first.full())
-        || edge.zip(first.single()).is_some_and(|(a, b)| crate::barriers::Batch::compatible(a, b))
-        || (group && (full || edge.is_some()) && (first.full() || first.single().is_some()))
+        || edge.zip(first.first_edge()).is_some_and(|(a, b)| crate::barriers::Batch::compatible(a, b))
+        || (group && (full || edge.is_some()) && (first.full() || first.first_edge().is_some()))
 }
 
 // This is an inexpensive rejection test, never authorization to reorder.
@@ -22601,7 +22729,7 @@ fn has_foldable_boundary(runs: &[&HostList]) -> bool {
         {
             return true;
         }
-        previous = batches.last().map(|b| (list.kind, b.full(), b.single()));
+        previous = batches.last().map(|b| (list.kind, b.full(), b.first_edge()));
     }
     false
 }
@@ -22693,6 +22821,26 @@ mod fold_barrier_tests {
     }
 
     #[test]
+    #[ignore = "isolated D3D12 process with JAXE_EMPTY_GRIDS=1"]
+    fn zero_sized_commands_leave_a_skippable_list_but_preserve_write_marks() {
+        let h = host().unwrap();
+        let list = h.new_list().unwrap();
+        let mut state = crate::draw::State::default();
+        for [x, y, z] in [[0, 1, 1], [1, 0, 1], [1, 1, 0]] {
+            state.dispatch(&list, x, y, z, false);
+            state.dispatch(&list, x, y, z, true);
+        }
+        state.draw(&list, 3, 0, 0, 0);
+        state.draw_indexed(&list, 0, 1, 0, 0, 0);
+        state.dispatch_mesh(&list, 0, true);
+        list.close_title();
+        assert_eq!(crate::gpu_cost::GRIDS.load(Ordering::Relaxed), 6);
+        assert_eq!(crate::gpu_cost::DRAWS.load(Ordering::Relaxed), 3);
+        assert!(list.can_skip_empty(Repeat::default(), false));
+        assert!(!list.can_skip_empty(Repeat::default(), true));
+    }
+
+    #[test]
     #[ignore = "isolated D3D12 host with automatic barrier folding"]
     fn automatic_folding_keeps_ordinary_closes_and_requires_a_boundary() {
         assert!(folding() == Folding::Compatible);
@@ -22726,7 +22874,7 @@ mod fold_barrier_tests {
         // Check the automatic boundary decision without submitting a synthetic texture.
         let edge = crate::barriers::test_edge(1);
         let texture = host.new_list().unwrap();
-        texture.note_barriers(&[], &[edge.single().unwrap()]);
+        texture.note_barriers(&[], &[edge.first_edge().unwrap()]);
         let full = make();
         assert_eq!(has_foldable_boundary(&[&full, &texture]), grouping);
         assert!(!has_foldable_boundary(&[&full, &ordinary, &texture]));
@@ -22736,8 +22884,8 @@ mod fold_barrier_tests {
     fn grouping_keeps_unrelated_texture_barriers_in_order() {
         let a = crate::barriers::test_edge(1);
         let b = crate::barriers::test_edge(2);
-        assert!(!share_prelude(false, a.single(), &b, false));
-        assert!(share_prelude(false, a.single(), &b, true));
+        assert!(!share_prelude(false, a.first_edge(), &b, false));
+        assert!(share_prelude(false, a.first_edge(), &b, true));
         assert!(share_prelude(true, None, &b, true));
         let mut work: Vec<PreludeWork<u32>> = Vec::new();
         queue_barriers(&mut work, vec![a]);

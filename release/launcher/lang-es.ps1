@@ -104,6 +104,8 @@ lbl.FrameGen|Generaci\u00f3n de fotogramas
 lbl.AntiLag|Anti-Lag 2 (AMD)
 lbl.Hdr|HDR
 lbl.StreamBudget|Memoria de streaming
+lbl.MeshGuard|Protecci\u00f3n de llamadas de malla indirectas
+help.MeshGuard|En RX 7900 XT/XTX, Perfil verifica y sincroniza tres pares de sombreadores y agrupa los cables de ocho en ocho. Auto verifica todos los pares en RX 6700M, 6700 XT, 7900 XT y XTX. Activado comprueba todos los pares en cualquier GPU y puede reducir mucho los FPS. Desactivado anula el perfil.
 lbl.CrashFix|Correcci\u00f3n de fallos AMD
 lbl.D_texture_detail|Texturas
 lbl.D_texture_streaming_quality|Streaming de texturas
@@ -172,7 +174,7 @@ nr.nativePreset|Balanced se aplica antes del reescalado y Quality despu\u00e9s. 
 nr.managed|Elige {0} para ajustar los valores del preajuste. En instalaciones gestionadas por Jaxe, los cambios del men\u00fa del juego solo duran una sesi\u00f3n.
 nr.skip|Si omites este paso, se mantienen el reescalado y la generaci\u00f3n de fotogramas.
 help.Compile|Ambos modos usan la misma cach\u00e9 de shaders. Smooth limita la espera al dibujar objetos en cada fotograma, por lo que algunos pueden aparecer tarde. Los efectos de una sola vez siguen esperando. Complete espera a que el pipeline est\u00e9 listo y puede provocar tirones.
-help.Theme|Los colores de este launcher y del men\u00fa F10 y el panel F1 del juego.\nPurple: noche ne\u00f3n con siluetas de palmeras. Red: negro y rojo con un tenue tejido de carbono. Midnight: azul pizarra y cian el\u00e9ctrico con una cuadr\u00edcula de micropuntos. Santos: grafito y verde esmeralda con siluetas del horizonte de Los Santos a los lados. Gold: obsidiana y oro de lujo con un tenue patr\u00f3n dorado. Synth: ciruela medianoche y rosa ne\u00f3n con l\u00edneas de cuadr\u00edcula retro. Slate: gris de estudio neutro y limpio con acentos plateados fr\u00edos, sin patr\u00f3n. Red, Santos y Gold dan a los men\u00fas del juego el aspecto oscuro (JAXE_THEME red); los dem\u00e1s conservan los colores del juego. El launcher cambia de color al instante, sin reiniciar.
+help.Theme|Windows aplica el modo claro u oscuro del sistema al launcher. Los men\u00fas del juego siguen oscuros.\nLos colores de este launcher y del men\u00fa F10 y el panel F1 del juego.\nPurple: noche ne\u00f3n con siluetas de palmeras. Red: negro y rojo con un tenue tejido de carbono. Midnight: azul pizarra y cian el\u00e9ctrico con una cuadr\u00edcula de micropuntos. Santos: grafito y verde esmeralda con siluetas del horizonte de Los Santos a los lados. Gold: obsidiana y oro de lujo con un tenue patr\u00f3n dorado. Synth: ciruela medianoche y rosa ne\u00f3n con l\u00edneas de cuadr\u00edcula retro. Slate: gris de estudio neutro y limpio con acentos plateados fr\u00edos, sin patr\u00f3n. Red, Santos y Gold dan a los men\u00fas del juego el aspecto oscuro (JAXE_THEME red); los dem\u00e1s conservan los colores del juego. El launcher cambia de color al instante, sin reiniciar.
 help.AutoHideHelp|Off (predeterminado): mantiene visible la barra de ayuda inferior en las pesta\u00f1as de ajustes. On: la oculta hasta que el rat\u00f3n pasa directamente sobre una opci\u00f3n.
 help.Language|El idioma de los textos del propio launcher: pesta\u00f1as, t\u00edtulos, etiquetas, ayuda y botones. Cambia al instante, sin reiniciar. Los textos que a\u00fan no tienen traducci\u00f3n siguen en ingl\u00e9s.
 help.ModMenu|Men\u00fa de mods VISE y extensor de scripts (de terceros, MIT; se descarga una vez). Insert lo abre. Tus mods Luau van en bin\\scripts (Herramientas > Abrir scripts de VISE). Solo un jugador sin conexi\u00f3n.\nOff: no se carga en absoluto.
@@ -289,6 +291,7 @@ msg.shaderOffer|Han cambiado los ajustes de shaders. \u00bfQuieres preparar ahor
 msg.shaderReset|Se ha guardado toda la cach\u00e9 en {0}. El juego la reconstruir\u00e1 seg\u00fan sea necesario. El pr\u00f3ximo inicio puede tardar m\u00e1s.
 tool.Shader Cache Folder|Carpeta de cach\u00e9
 tooldesc.Shader Cache Folder|Mueve toda la cach\u00e9, incluidos los shaders y los datos del juego decodificados, a otra unidad sin recompilar. La carpeta predeterminada es %LOCALAPPDATA%\\jaxe\\cache.
+msg.cacheOverlap|Elige una carpeta separada. Ninguna de las dos carpetas de cach\u00e9 puede contener a la otra.
 msg.pickCache|Elige una carpeta para la cach\u00e9 de Jaxe. La actual es {0}.
 msg.cacheMoved|La cach\u00e9 de Jaxe ahora est\u00e1 en {0}.
 ui.cacheMeasuring|calculando...
@@ -448,7 +451,10 @@ sw.JAXE_LOAD_RESET|0 desactiva el reinicio autom\u00e1tico de fotogramas tras la
 sw.JAXE_HEAP_FIRST_LANE|Correcci\u00f3n de cierres en AMD, parte 1: los \u00edndices del heap de descriptores se leen como un solo valor por wave. 0 lo fuerza a off.
 sw.JAXE_TITLE_PRIO_CLAMP|Las prioridades de los hilos del juego se limitan a 'por encima de lo normal': los hilos que el juego eleva a la m\u00e1xima prioridad desplazan a los que espera (la inversi\u00f3n de prioridad; en el build de referencia, los frames de m\u00e1s de 50 ms bajaron del 13-28 % al 2 %). 0 lo desactiva.
 sw.JAXE_MESH_COUNTS|Correcci\u00f3n de cierres en AMD, parte 2: los programas de malla declaran los recuentos que realmente escriben.
-sw.JAXE_CABLE_BARRIER|Experimental. Sincroniza el renderizado de cables para investigar bloqueos de la GPU. Puede reducir los FPS. Desactivado por defecto.
+sw.JAXE_GUARD_MESH_INDIRECT|reported comprueba tres pares de sombreadores, 1 todos y 0 ninguno. Puede reducir los FPS u ocultar geometr\u00eda.
+sw.JAXE_MESH_GUARD_LITE|El perfil de RX 7900 XT/XTX comprueba registros individuales sin l\u00edmite de carga. Usa 0 para recuperar el l\u00edmite y los contadores de GPU.
+sw.JAXE_MESH_BARRIER|El perfil de RX 7900 XT/XTX sincroniza las llamadas indirectas individuales de tres pares de sombreadores. 0 desactiva la sincronizaci\u00f3n. Puede reducir los FPS.
+sw.JAXE_CABLE_BARRIER|En RX 7900 XT/XTX, el perfil usa full8 para l\u00edneas de grosor normal con hasta ocho llamadas directas por barrera. full usa una barrera por llamada, 1 solo sincroniza y 0 desactiva la funci\u00f3n. Puede reducir los FPS.
 sw.JAXE_OWNED_SLAB|Desactiva colocar copias propiedad de la GPU en heaps compartidos para evitar bloqueos de la GPU al cargar el mundo en tarjetas AMD RX 7000 (RDNA 3).
 sw.JAXE_D3D12_DRED|Datos de cierres: registra detalles de los cierres de la GPU. Cuesta fps (alrededor de un 13 % medido en otro lugar); \u00fasalo solo para captar un cierre.
 sw.JAXE_PERF_OVERLAY|Panel de rendimiento F1 activado al inicio.
@@ -464,4 +470,22 @@ msg.launchInfoCopied|\u00a1Informaci\u00f3n de inicio copiada al portapapeles!
 msg.image32|Jaxe requiere una imagen de juego compatible de 64 bits. Revisa la carpeta del juego seleccionada. El archivo es de 32 bits.
 msg.cacheFull|La unidad de la cach\u00e9 est\u00e1 llena (error 112 de Windows). Libera espacio en la unidad donde est\u00e1 la cach\u00e9 de Jaxe y vuelve a intentarlo.
 msg.rx6000Package|El paquete RX 6000 est\u00e1 incompleto. Jaxe usar\u00e1 el motor m\u00e1s reciente con los shaders est\u00e1ndar. Comprueba la conexi\u00f3n y el espacio disponible. La descarga se reintentar\u00e1 al iniciar el juego.
+lbl.Kerosene|Men\xfa de Kerosene
+help.Kerosene|Requiere Mods. La versi\xf3n de Jaxe se abre con F12 y permite navegar con el mando. Los atajos de la versi\xf3n original pueden variar.
+lbl.KeroseneChannel|Actualizaciones de Kerosene
+help.KeroseneChannel|Jaxe usa una versi\xf3n fija. La original busca actualizaciones al jugar cada seis horas. En Herramientas puedes actualizar al instante o volver a la versi\xf3n de Jaxe.
+opt.Jaxe managed|Gestionado por Jaxe
+opt.Latest upstream|\xdaltima original
+tool.Update Kerosene|Actualizar Kerosene
+tooldesc.Update Kerosene|Compara versiones y reinstala el canal elegido.
+tool.Restore managed Kerosene|Restaurar Kerosene de Jaxe
+tooldesc.Restore managed Kerosene|Vuelve a la versi\xf3n de Jaxe y det\xe9n las actualizaciones autom\xe1ticas sin perder tus ajustes.
+pkg.menuWarning|Al jugar se descargar\xe1n y ejecutar\xe1n autom\xe1ticamente versiones de Kerosene de terceros. Pueden ser incompatibles con Jaxe o cambiar los atajos del teclado y del mando. \xbfContinuar?
+pkg.menuRestore|\xbfVolver a Kerosene {0} de Jaxe y detener las actualizaciones autom\xe1ticas?
+pkg.menuVersions|Kerosene instalado: {0}\nVersi\xf3n de Jaxe: {1}\n\xdaltima original: {2}
+pkg.menuUnavailable|No se pudo verificar el paquete original. Int\xe9ntalo m\xe1s tarde o restaura la versi\xf3n de Jaxe.
+pkg.menuForce|\xbfDescargar y reinstalar {0} ({1}) ahora?
+pkg.menuBusy|Cierra el juego primero.
+pkg.unknown|No disponible
+pkg.inactive|Inactivo o desconocido
 '@

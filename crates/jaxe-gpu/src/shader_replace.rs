@@ -135,6 +135,7 @@ impl std::fmt::Display for Binding {
 
 /// A usable file of the folder.
 struct File {
+    volume_work: bool,
     measured: Option<Box<File>>,
     // Loaded on first use of a supported ray pass on Polaris only.
     polaris: OnceLock<Option<Box<File>>>,
@@ -192,9 +193,72 @@ struct Interface {
 
 pub(crate) const POLARIS_MISSES: &str = include_str!("../../../shaders/replace/polaris-compute.txt");
 
+const CONTACT: &str=include_str!("../../../shaders/replace/contact-programs.txt");
+
+fn quality(rt_off: bool, setting: Option<&str>) -> Option<&'static str> {
+    if !rt_off {
+        return None;
+    }
+    match setting.unwrap_or("auto").trim() {
+        "low" => Some("low"),
+        "auto" | "1" | "medium" => Some("medium"),
+        "high" => Some("high"),
+        _ => None,
+    }
+}
+
+pub(crate) fn contact_quality() -> Option<&'static str> {
+    static CHOICE: OnceLock<Option<&'static str>> = OnceLock::new();
+    *CHOICE.get_or_init(|| {
+        quality(
+            std::env::var("JAXE_RT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")),
+            std::env::var("JAXE_NO_RT_LIGHTING").ok().as_deref(),
+        )
+    })
+}
+
+#[test]
+fn directional_light_requires_a_permanent_no_rt_session() {
+    for mode in ["low", "medium", "high"] {
+        assert_eq!(quality(true, Some(mode)), Some(mode));
+        assert_eq!(quality(false, Some(mode)), None);
+    }
+    for default in [None, Some("auto"), Some("1")] {
+        assert_eq!(quality(true, default), Some("medium"));
+        assert_eq!(quality(false, default), None);
+    }
+    for disabled in ["off", "0", "invalid"] {
+        assert_eq!(quality(true, Some(disabled)), None);
+    }
+}
+
+pub(crate) fn contact_variant(hash: &str, bytes: &[u8]) -> bool {
+    CONTACT.lines().any(|s| s == hash)
+        && contact_quality().is_some_and(|tier| {
+            file(hash, "compute").is_some_and(|v| {
+                v.ray_miss
+                    && v.bytes == bytes
+                    && v.path
+                        .parent()
+                        .and_then(Path::parent)
+                        .and_then(Path::file_name)
+                        .is_some_and(|s| s == tier)
+            })
+        })
+}
+
 fn polaris_miss(base: &File) -> Option<File> {
+    miss_at(base, Path::new("polaris"))
+}
+
+fn miss_at(base: &File, folder: &Path) -> Option<File> {
     let key = blake3::hash(&base.bytes).to_hex();
-    let path = base.path.parent()?.join("polaris").join(&key[..16]).join(base.path.file_name()?);
+    let path = base
+        .path
+        .parent()?
+        .join(folder)
+        .join(&key[..16])
+        .join(base.path.file_name()?);
     let (_, mut variant) = load(&path).ok()?;
     // A miss can drop bindings, never add a new one. Do not copy native
     // structure declarations, counters or position buffers from the base.
@@ -214,6 +278,12 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
     // The Polaris translations already emulate mesh output and ray misses.
     // Gate both apply() and without_translation() before adding any bindings.
     let legacy = crate::barriers::legacy::enabled();
+    if stage == "compute"
+        && contact_quality().is_some()
+        && POLARIS_MISSES.lines().any(|s| s == hash)
+    {
+        return legacy_file(hash, stage, file, true);
+    }
     if !legacy && !jaxe_shader::emit::ray_misses() {
         return (!(stage == "mesh" && jaxe_shader::emit::emulate_mesh())).then_some(file);
     }
@@ -229,6 +299,13 @@ fn legacy_file<'a>(hash: &str, stage: &str, file: &'a File, wave32: bool) -> Opt
     {
         if stage == "compute" && POLARIS_MISSES.lines().any(|h| h == hash) {
             return file.polaris.get_or_init(|| {
+                if let Some(tier)=contact_quality() && CONTACT.lines().any(|id|id==hash) {
+                    if let Some(contact)=miss_at(file,&Path::new("contact").join(tier)){
+                        tracing::info!(hash,tier,"selected no-RT screen-space lighting");
+                        return Some(Box::new(contact));
+                    }
+                    tracing::warn!(hash,"no compatible contact lighting variant, retaining ordinary miss");
+                }
                 let variant = polaris_miss(file);
                 if variant.is_none() {
                     tracing::warn!(hash, "no matching Polaris miss variant, retaining guarded translation");
@@ -287,6 +364,60 @@ pub(crate) fn set_ray_binning_adapter(vendor: u32, device: u32) {
     let setting = std::env::var("JAXE_RAY_BINNING_GUARD").ok();
     let enabled = guard_binning(vendor, device, crate::host::on_wine(), setting.as_deref());
     GUARD_BINNING.store(enabled, Relaxed);
+}
+
+pub(crate) const VOLUME_PROGRAMS: &str = include_str!("../../../shaders/replace/volume-work.txt");
+
+pub(crate) fn reduced_volume(hash: &str, dxil: &[u8]) -> bool {
+    VOLUME_PROGRAMS.lines().any(|id| id == hash)
+        && file(hash, "compute").is_some_and(|f| f.volume_work && f.bytes == dxil)
+}
+
+fn volume_variant(base: &File) -> Option<File> {
+    if base.digest_set
+        || base.measured.is_some()
+        || base.interface.is_some()
+        || base.heap
+        || !base.views.is_empty()
+    {
+        return None;
+    }
+    let key = blake3::hash(&base.bytes).to_hex();
+    let path = base
+        .path
+        .parent()?
+        .join("volume-work")
+        .join(&key[..16])
+        .join(base.path.file_name()?);
+    let (_, variant) = load(&path).ok()?;
+    (!variant.digest_set
+        && variant.bindings == base.bindings
+        && variant.allows_wave64 == base.allows_wave64
+        && variant.bytes != base.bytes)
+        .then_some(variant)
+}
+
+#[test]
+#[ignore = "requires cargo build -p jaxe and JAXE_TEST_SHADER_PACK pointing to target"]
+fn volume_variants_match_only_the_bundled_shader_and_bindings() {
+    let dir = PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_PACK").unwrap()).join("shader-replace");
+    let (selected, _) = read(&dir).unwrap();
+    for hash in VOLUME_PROGRAMS.lines() {
+        let (_, mut base) = load(&dir.join(format!("{hash}.compute.dxil"))).unwrap();
+        let variant = volume_variant(&base).unwrap_or_else(|| panic!("missing variant {hash}"));
+        assert_ne!(variant.bytes, base.bytes);
+        assert_eq!(variant.bindings, base.bindings);
+        let file = &selected[&(hash.to_owned(), "compute")];
+        let active = crate::gpu_cost::volumes();
+        assert_eq!(file.volume_work, active);
+        assert_eq!(file.bytes == variant.bytes, active);
+        assert_eq!(file.bytes == base.bytes, !active);
+        base.bytes[20] ^= 1;
+        assert!(volume_variant(&base).is_none());
+        base.bytes[20] ^= 1;
+        base.bindings.clear();
+        assert!(volume_variant(&base).is_none());
+    }
 }
 
 fn guarded_binning(base: &File) -> Option<File> {
@@ -1156,6 +1287,23 @@ fn read_with_filter(dir: &Path, filter: Option<&str>) -> Result<(Files, bool), S
             }
         }
     }
+    if jaxe_shader::emit::shader_work() {
+        for hash in WORK_KERNELS {
+            let path = dir.join("shader-work").join(format!("{hash}.compute.dxil"));
+            if path.is_file() {
+                match load(&path) {
+                    Ok((key, file)) => {
+                        // Explicit user replacements take precedence.
+                        files.entry(key).or_insert(file);
+                    }
+                    Err(why) => {
+                        refused += 1;
+                        tracing::warn!(hash, %why, "shader work kernel refused, retaining translation");
+                    }
+                }
+            }
+        }
+    }
     for path in declarations {
         let name = path
             .file_name()
@@ -1287,6 +1435,19 @@ fn read_with_filter(dir: &Path, filter: Option<&str>) -> Result<(Files, bool), S
             .get(&(crate::lighting_probe::guard::TEMPORAL.to_owned(), "compute"))
             .is_some_and(|file| file.measured.is_some());
         tracing::info!(guarded, "Radeon lighting: loaded bundled variants");
+    }
+    if crate::gpu_cost::volumes() {
+        for hash in VOLUME_PROGRAMS.lines() {
+            if let Some(base) = files.get_mut(&(hash.to_owned(), "compute")) {
+                if let Some(variant) = volume_variant(base) {
+                    *base = variant;
+                    base.volume_work = true;
+                    tracing::info!(hash, "water volume reduction selected");
+                } else {
+                    tracing::warn!(hash, "no matching volume variant, keeping selected shader");
+                }
+            }
+        }
     }
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
@@ -1481,6 +1642,7 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         bytes[4..20].copy_from_slice(&digest);
     }
     let file = File {
+        volume_work: false,
         measured: None,
         polaris: OnceLock::new(),
         ray_miss: false,
@@ -1681,6 +1843,61 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
     Ok(with)
 }
 
+#[cfg(all(test, windows))]
+mod work_tests;
+
+const STRAND_SOLVER: &str = "1ea7e2dbf731c8dc";
+// Keep shader bin offsets on the normal translation even with an older pack.
+// The optimized replacement produced overlapping ray-tracing bins (#196).
+const WORK_KERNELS: [&str; 8] = [
+    STRAND_SOLVER, "27eda70a9b51b1b7", "2809db6c31de483d",
+    "4115dd63f99a09d7", "488b12f581b37bfc", "4a05640ec16718ad",
+    "889d32cc4e668148", "fd46520032208bed",
+];
+
+pub(crate) fn work_compute(hash: &str) -> bool {
+    WORK_KERNELS.contains(&hash)
+}
+
+fn work_kernel(path: &Path) -> bool {
+    path.parent()
+        .and_then(Path::file_name)
+        .is_some_and(|p| p == "shader-work")
+}
+
+pub(crate) fn packed_solver(hash: &str, applied: Option<&Path>) -> bool {
+    hash == STRAND_SOLVER && applied.is_some_and(work_kernel)
+}
+
+// Hardcoded user-data offsets in these kernels come from the original translation.
+// A changed root layout or heap partition must fall back before applying any code.
+fn work_layout(hash: &str, host: &HostShader) -> bool {
+    let table = RootType::Table;
+    let constant = RootType::Constants;
+    let base = RootType::Other(USER_GROUP_BASE);
+    let expected: &[(u32, u8, RootType, u32)] = match hash {
+        STRAND_SOLVER | "4a05640ec16718ad" | "889d32cc4e668148" => &[
+            (4, 0, table, 0),
+            (5, 1, constant, 0),
+            (8, 1, constant, 3),
+            (10, 0, base, 0),
+        ],
+        "4115dd63f99a09d7" => &[(4, 0, table, 0), (8, 1, constant, 3), (10, 0, base, 0)],
+        "2809db6c31de483d" => &[(5, 1, table, 0), (6, 0, base, 0)],
+        "27eda70a9b51b1b7" => &[(4, 0, table, 0), (5, 1, table, 0), (6, 0, base, 0)],
+        "488b12f581b37bfc" => &[(5, 1, table, 0)],
+        "fd46520032208bed" => &[(4, 0, table, 0), (5, 1, table, 0)],
+        _ => return false,
+    };
+    host.stage == HwStage::Cs
+        && host.user_data.len() == expected.len()
+        && expected.iter().all(|word| {
+            host.user_data
+                .iter()
+                .any(|u| (u.index, u.slot, u.root, u.dword) == *word)
+        })
+}
+
 /// Puts the replacement for program `hash` of `stage`, if the folder has a
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
@@ -1689,6 +1906,15 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
         return None;
     }
     let file = file(hash, stage)?;
+    if work_kernel(&file.path) && (!jaxe_shader::emit::shader_work()
+        || !jaxe_shader::emit::shader_work_adapter()
+        || jaxe_shader::emit::view_heap_limit() != 999_999
+        || jaxe_shader::emit::view_title_limit() != 606_782
+        || !work_layout(hash, host))
+    {
+        tracing::debug!(hash, "incompatible shader work layout or adapter, keeping translation");
+        return None;
+    }
     let file = if hash == RAY_BINNING && stage == "compute" && !file.ray_miss && GUARD_BINNING.load(Relaxed) {
         static GUARDED: OnceLock<Option<File>> = OnceLock::new();
         GUARDED
@@ -2158,5 +2384,73 @@ mod folder_tests {
         let err = read_candidates(choices).err().unwrap();
         assert!(err.contains(&dir.display().to_string()));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires isolated process with bundled shader replacement folder"]
+fn no_rt_contact_variants_load_only_with_matching_interfaces() {
+    open().unwrap();
+    let mut total = 0;
+    for hash in CONTACT.lines() {
+        let base = files().get(&(hash.to_owned(), "compute")).unwrap();
+        let fallback = polaris_miss(base).unwrap();
+        for tier in ["low", "medium", "high"] {
+            let variant = miss_at(base, &Path::new("contact").join(tier)).unwrap();
+            assert!(variant.ray_miss);
+            assert_ne!(variant.bytes, fallback.bytes);
+            total += 1;
+        }
+    }
+    assert_eq!(total, 12);
+}
+
+#[test]
+#[ignore = "requires the bundled JAXE_SHADER_REPLACE folder"]
+fn contact_defaults_reach_the_bundled_shader_loader() {
+    // The RT mode, replacement catalog and shader choice are all process-wide.
+    const CASE: &str = "TEST_CONTACT_TIER";
+    if let Ok(expected) = std::env::var(CASE) {
+        open().unwrap();
+        let mut count = 0;
+        for hash in CONTACT.lines() {
+            let selected = file(hash, "compute").unwrap();
+            let enabled = expected != "off";
+            assert_eq!(contact_variant(hash, &selected.bytes), enabled);
+            if enabled {
+                let base = files().get(&(hash.to_owned(), "compute")).unwrap();
+                let target = miss_at(base, &Path::new("contact").join(&expected)).unwrap();
+                assert_eq!(selected.path, target.path);
+                assert!(selected.bytes == target.bytes);
+            }
+            count += 1;
+        }
+        assert_eq!(count, 4);
+        return;
+    }
+    for (rt, setting, expected) in [
+        ("off", None, "medium"),
+        ("off", Some("0"), "off"),
+        ("off", Some("high"), "high"),
+        ("on", None, "off"),
+        ("on", Some("medium"), "off"),
+    ] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "shader_replace::contact_defaults_reach_the_bundled_shader_loader",
+                "--ignored",
+            ])
+            .env(CASE, expected)
+            .env("JAXE_RT", rt)
+            .env_remove("JAXE_NO_RT_LIGHTING");
+        if let Some(value) = setting {
+            child.env("JAXE_NO_RT_LIGHTING", value);
+        }
+        assert!(
+            child.status().unwrap().success(),
+            "RT {rt}, tier {setting:?}"
+        );
     }
 }

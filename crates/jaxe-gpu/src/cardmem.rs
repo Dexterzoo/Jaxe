@@ -495,25 +495,13 @@ mod placement_budget_tests {
     }
 }
 
-/// Whether the host copies of the title's alias pool share memory as the
-/// title's resources share pages (`crate::poolheap`): on a card whose
-/// budget is under [`SHARE_UNDER`]. Sharing saves memory and nothing else,
-/// so a card with room keeps a host copy of its own for each resource.
-/// `JAXE_ALIAS_SHARE=1` or `0` says it for the run, whatever the card.
+/// Share the alias pool on all adapters. The launcher can disable this
+/// for the lighting diagnostic or the water-tint workaround.
 pub(crate) fn share_pool() -> bool {
-    static ASKED: std::sync::LazyLock<Option<bool>> =
-        std::sync::LazyLock::new(|| match std::env::var("JAXE_ALIAS_SHARE").as_deref() {
-            Ok("1") => Some(true),
-            Ok("0") => Some(false),
-            _ => None,
-        });
-    // By the first figures there are, and then for the run: the budget
-    // moves while the title runs, and a pool laid out is not taken apart.
-    static BY_BUDGET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    ASKED.unwrap_or_else(|| match BY_BUDGET.get() {
-        Some(&share) => share,
-        None => figures().is_some_and(|f| *BY_BUDGET.get_or_init(|| f.budget < SHARE_UNDER)),
-    })
+    static SHARE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var("JAXE_ALIAS_SHARE").as_deref() != Ok("0")
+    });
+    *SHARE
 }
 
 /// Whether the small host copies are packed into heaps they share
@@ -545,11 +533,7 @@ fn packs_on(amd: bool, budget: u64) -> bool {
     amd && budget < SHARE_UNDER
 }
 
-/// The budget under which the alias pool's host copies share memory
-/// ([`share_pool`]): as a Series S, with a host copy each, the layer held
-/// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
-/// size: a card of 10 GB has about 9.) Up to 16 GB cards: on an RX 9070 XT sharing held 650 MB less on the card and
-/// 760 MB less in RAM at the same frame rate (37.6 -> 38.4 fps, no fault).
+/// Budget threshold for small AMD copy heaps, independent of the alias pool.
 const SHARE_UNDER: u64 = 17 << 30;
 
 /// The bytes [`may_place`] allowed since the last look at the system.

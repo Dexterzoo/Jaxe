@@ -4,6 +4,32 @@ use crate::mips::Op;
 use crate::texevents::{Hosted, Maker, bc7_handle_shape, legacy_bc7_tail};
 
 #[test]
+fn new_reservations_cannot_accumulate_credit_across_idle_frames() {
+    let next = AtomicU64::new(0);
+    assert!(take_turn(&next, 0));
+    for frame in 0..4 {
+        assert!(!take_turn(&next, frame));
+    }
+    assert!(take_turn(&next, 4));
+    assert!(take_turn(&next, 200));
+    assert!(!take_turn(&next, 200));
+    assert!(!take_turn(&next, 199));
+}
+
+#[test]
+fn preflight_counts_bc_blocks_and_one_packed_tail_without_driver_padding() {
+    let mut d = image();
+    d.Width = 2048;
+    d.Height = 2048;
+    d.MipLevels = 12;
+    assert_eq!(minimum_tiles(&d, 1), Some(22));
+    assert_eq!(minimum_tiles(&d, 10), Some(1));
+    d.Format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_BC1_UNORM;
+    assert_eq!(minimum_tiles(&d, 1), Some(11));
+    assert_eq!(minimum_tiles(&d, 12), None);
+}
+
+#[test]
 fn arrays_multisampling_small_and_complete_textures_are_ineligible() {
     let d = image();
     assert!(eligible(&d, 1));
@@ -86,6 +112,11 @@ fn exhaustion_falls_back_before_publishing_a_texture() {
 // Each call is a whole graphics submission in this isolated test. The
 // preceding texture sends and this readback share the graphics timeline.
 fn read_mips(h: &Host, items: &[(&Hosted, u32, u8)]) {
+    let blocks: Vec<_> = items.iter().map(|&(t, level, byte)| (t, level, [byte; 16])).collect();
+    read_bc7_blocks(h, &blocks);
+}
+
+fn read_bc7_blocks(h: &Host, items: &[(&Hosted, u32, [u8; 16])]) {
     let (lease, list) = h.small_list().unwrap();
     let mut outputs = Vec::new();
     // SAFETY: all resources are held through the synchronous submission.
@@ -113,13 +144,13 @@ fn read_mips(h: &Host, items: &[(&Hosted, u32, u8)]) {
         }
         submit(h, &list);
         lease.closed();
-        for ((out, size), &(_, level, byte)) in outputs.iter().zip(items) {
+        for ((out, size), &(_, level, expected)) in outputs.iter().zip(items) {
             let mut address = std::ptr::null_mut();
             out.Map(0, None, Some(&mut address)).unwrap();
             let block = std::slice::from_raw_parts(address.cast::<u8>(), 16);
-            assert_eq!(block, &[byte; 16], "BC7 level {level}");
+            assert_eq!(block, &expected, "BC7 level {level}");
             let end = std::slice::from_raw_parts(address.cast::<u8>().add(*size as usize - 16), 16);
-            assert_eq!(end, &[byte; 16], "BC7 last block at level {level}");
+            assert_eq!(end, &expected, "BC7 last block at level {level}");
             out.Unmap(0, None);
         }
     }
@@ -433,4 +464,127 @@ fn unrelated_submission_leaves_copy_pending_until_a_reader() {
     read_mips(h, &[(&fallback, 0, 0x55), (&fallback, 11, 0x55)]);
     FINISHED.store(sent, Ordering::Release);
     bury(sent);
+}
+
+#[test]
+#[ignore = "isolated D3D12 host with JAXE_MIP_TILES=1"]
+fn adds_a_physical_level_on_the_same_resource_and_preserves_tail() {
+    let h = host().unwrap();
+    let key = crate::texevents::BC7_HANDLE_KEY;
+    // The suffix of a 4096-square BC7 image from level 1 exceeds the
+    // maximum single lease. It must keep its original compact layout.
+    let mut large = key;
+    large[4] = 4096;
+    large[6] = 4096;
+    large[7] = 1 | (13 << 16);
+    let mut compact = crate::texevents::handle_shape(&large, 1).unwrap();
+    assert!(Hosted::promote(&large, &mut compact).is_none());
+    assert_eq!(super::NO_ROOM.load(Relaxed), 1);
+    assert_eq!(super::FALLBACK.load(Relaxed), 0);
+    let fallback = Hosted::for_handle(&compact).unwrap();
+    assert_eq!(compact.levels(), (1, 1));
+    assert_eq!(fallback.desc().Width, 2048);
+    assert!(!fallback.test_tiled());
+
+    let mut shape = crate::texevents::handle_shape(&key, 2).unwrap();
+    assert_eq!(shape.levels(), (2, 2));
+    let t = Hosted::promote(&key, &mut shape).unwrap();
+    assert!(t.test_tiled());
+    assert_eq!(shape.levels(), (0, 2));
+    let n = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+    crate::mips::test_queue([upload(h, &t, 2, 0x22), upload(h, &t, 11, 0x11)]);
+    h.texture_send(n, None);
+    read_mips(h, &[(&t, 2, 0x22), (&t, 11, 0x11)]);
+    let resource = t.made().unwrap().clone();
+    let before = t.bytes().unwrap();
+    t.grow(2, 1).unwrap();
+    assert!(t.grow(2, 1).is_none());
+    assert!(t.bytes().unwrap() > before);
+    let n = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+    crate::mips::test_queue([upload(h, &t, 1, 0x44)]);
+    h.texture_send(n, None);
+    assert_eq!(t.made().unwrap(), &resource);
+    read_mips(h, &[(&t, 1, 0x44), (&t, 2, 0x22), (&t, 11, 0x11)]);
+}
+
+#[test]
+#[ignore = "isolated D3D12 process with JAXE_MIP_TILES=1"]
+fn override_clear_preserves_streamed_detail_after_growth() {
+    check_override_restore(true, true);
+}
+
+#[test]
+#[ignore = "isolated D3D12 process with JAXE_MIP_TILES=1"]
+fn override_clear_preserves_the_unchanged_suffix() {
+    check_override_restore(false, true);
+}
+
+#[test]
+#[ignore = "isolated D3D12 process with JAXE_MIP_TILES=1"]
+fn override_waits_until_in_place_growth_has_published() {
+    check_override_restore(true, false);
+}
+
+fn check_override_restore(grow: bool, painted: bool) {
+    use crate::mips;
+    let h = host().unwrap();
+    let content = mips::Content { path: 3, index: 7 };
+    let handle = mips::hand_out(&mips::Range {
+        kind: mips::Kind::InPlace,
+        texinfo: 0,
+        class: 0,
+        desc: crate::texevents::BC7_HANDLE_KEY,
+        first: 2,
+        size: 1 << 20,
+        cpu_read: false,
+        shifted: false,
+        content: Some(content),
+    });
+    let send = || {
+        let n = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+        h.texture_send(n, None);
+    };
+    let (t, base) = mips::publish_test_levels(handle, |t, a, b| {
+        assert_eq!(a, 2);
+        mips::test_queue((a..b).map(|s| upload(h, t, s, 0x22)));
+    });
+    send();
+    assert_eq!(base, 0);
+    assert!(t.test_tiled());
+    read_mips(h, &[(&t, 2, 0x22), (&t, 11, 0x22)]);
+    let (paint, green) = crate::texture_override::solid_green_bc7();
+    let paints = [(content, paint)];
+    if painted {
+        assert_eq!(mips::repaint_many(&paints), 1);
+        send();
+        read_bc7_blocks(h, &[(&t, 2, green)]);
+        let backup = mips::source_of(&t);
+        read_mips(h, &[(&backup, 2, 0x22), (&backup, 11, 0x22)]);
+    }
+    let (active, base) = if grow {
+        mips::set_levels(handle, 1);
+        if !painted {
+            assert_eq!(mips::repaint_new(&paints), 0);
+        }
+        let (after, base) = mips::publish_test_levels(handle, |t, a, b| {
+            assert_eq!(b, a + 1);
+            mips::test_queue([upload(h, t, a, 0x44)]);
+        });
+        send();
+        read_mips(h, &[(&after, 1 - base, 0x44)]);
+        assert_eq!(mips::repaint_new(&paints), 1);
+        send();
+        read_bc7_blocks(h, &[(&after, 1 - base, green), (&after, 2 - base, green)]);
+        (after, base)
+    } else {
+        (t.clone(), base)
+    };
+    assert!(mips::restore_many(&[content]) > 0);
+    send();
+    read_mips(h, &[(&active, 2 - base, 0x22), (&active, 11 - base, 0x22)]);
+    if grow {
+        read_mips(h, &[(&active, 1 - base, 0x44)]);
+        assert_eq!(std::sync::Arc::ptr_eq(&t, &active), !painted);
+    }
+    mips::release(handle);
 }

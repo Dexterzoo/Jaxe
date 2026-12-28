@@ -269,6 +269,14 @@ fn topology() -> Option<&'static Topology> {
     }).as_ref()
 }
 
+/// Count physical cores in the fastest class visible to the process.
+/// SMT siblings share a record, including when affinity hides a sibling.
+pub(super) fn fast_core_count() -> Option<usize> {
+    let host = topology()?;
+    let fast = host.fastest();
+    Some(host.cores.iter().filter(|(_, mask)| mask & fast != 0).count())
+}
+
 /// The mode, read when first asked (by [`start`]).
 fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();

@@ -30,6 +30,34 @@ fn disabled(bench: Option<&str>, camera: Option<&str>, dof: Option<&str>) -> boo
     })
 }
 
+static REVERSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn affects(hash: &str) -> bool {
+    PROGRAMS.contains(&hash) || hash == COMPOSITE
+}
+
+pub(crate) fn reversed() -> bool {
+    REVERSED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn depth_of_field() -> Option<bool> {
+    static DRIVE: OnceLock<bool> = OnceLock::new();
+    let locked = *DRIVE.get_or_init(|| {
+        disabled(
+            std::env::var("JAXE_DRIVE_BENCH").ok().as_deref(),
+            std::env::var("JAXE_DRIVE_CAMERA").ok().as_deref(),
+            None,
+        )
+    });
+    (!locked).then(|| off() == reversed())
+}
+
+pub fn toggle_depth_of_field() {
+    if depth_of_field().is_some() {
+        REVERSED.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn off() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
     *OFF.get_or_init(|| {
@@ -92,19 +120,30 @@ fn composite_kept(value: Option<&str>) -> bool {
 /// Whether a pipeline of `hashes` is the composite of a depth of field that
 /// is off: the reason to leave it out, if so.
 pub(crate) fn composite_left_out<'a>(
+    hashes: impl Iterator<Item = &'a str>,
+) -> Option<&'static str> {
+    composite_variant(hashes, false)
+}
+
+pub(crate) fn composite_variant<'a>(
     mut hashes: impl Iterator<Item = &'a str>,
+    opposite: bool,
 ) -> Option<&'static str> {
     static KEEP: OnceLock<bool> = OnceLock::new();
     let keep =
         *KEEP.get_or_init(|| composite_kept(std::env::var("JAXE_DOF_COMPOSITE").ok().as_deref()));
-    (!keep && off() && hashes.any(|h| h.eq_ignore_ascii_case(COMPOSITE)))
+    (!keep && (off() != opposite) && hashes.any(|h| h.eq_ignore_ascii_case(COMPOSITE)))
         .then_some("depth of field off: its composite left out (JAXE_DOF_COMPOSITE=1 draws it)")
 }
 
 /// Borrow the original for ordinary shaders. Only copy depth-of-field programs
 /// when this process requests the variant.
 pub(crate) fn container<'a>(bytes: &'a [u8], hash: &str) -> Cow<'a, [u8]> {
-    if !off() || !PROGRAMS.contains(&hash) {
+    variant(bytes, hash, false)
+}
+
+pub(crate) fn variant<'a>(bytes: &'a [u8], hash: &str, opposite: bool) -> Cow<'a, [u8]> {
+    if off() == opposite || !PROGRAMS.contains(&hash) {
         return Cow::Borrowed(bytes);
     }
     let mut out = bytes.to_vec();

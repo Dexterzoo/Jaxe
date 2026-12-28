@@ -153,9 +153,16 @@ try {
         '2026-12-19T15:00:00.002Z  INFO jaxe_gpu::overlay::drives: storage device role="game" info=bus=SATA media_hint=SSD model="Example SSD"'
         '2026-12-19T15:00:00.003Z  INFO jaxe_gpu::overlay::drives: storage device role="decoded_cache" same_disk_as_game=true'
         '2026-12-19T15:00:00.004Z  INFO jaxe_gpu::overlay::threads: host processor cpu="Example CPU" logical_threads=Some(12)'
+        '2026-12-19T15:00:00.005Z  INFO jaxe_gpu::overlay::threads: host GPU pcie_current=Gen3x8 pcie_max=Gen5x16'
     )
-    $sample = 'hardware sample process_cpu_pct=45 process_private_mib=7500 game_disk_ms_per_read=0.45'
-    $head = ($startup -join "`n") + "`nPrivate startup note`n"
+    $sample = 'hardware sample process_cpu_pct=45 process_private_mib=7500 game_disk_busy_pct=92.4 game_disk_ms_per_read=0.45 cache_disk_busy_pct=92.4 disk_interval_ms=1038'
+    $drive = 'drive sample game_disk_busy_pct=99.0 game_disk_read_MBps=12.50 game_disk_ms_per_read=24.50 game_disk_read_queue=2.00 cache_disk_busy_pct=99.0 disk_interval_ms=1050'
+    $invalidGpu = $startup[-1] + ' Private startup note'
+    $head = $invalidGpu + "`n" + ($startup -join "`n") + "`nPrivate startup note`n"
+    $partialGpu = $startup[-1].Replace('Gen3x8','unknown')
+    [IO.File]::WriteAllText($run, "$partialGpu`n" + ('a' * 16KB))
+    if (!(Read-ReportTail $run 8192 -KeepHardware).Contains($partialGpu)) { throw 'Lost GPU maximum without a current link' }
+    if ((Read-ReportTail $run 8192).Contains('host GPU')) { throw 'Unexpected hardware header without KeepHardware' }
     $events = @(
         '2026-12-19T15:00:04.000Z  INFO jaxe_gpu::perflog: perf log: mark mark=2 frame=37 pipelines_pending=3 dropped_since_reset=8 shader_misses=11 errors=1 warnings=4 category=audio'
         '2026-12-19T15:00:04.800Z  INFO jaxe_gpu::overlay::threads: frame spike 168.1 ms (recent median 16.7 ms), GPU waits 10.1 ms, longest pipeline wait 125.0 ms. Nearby sample CPU 43% busiest "Private Name" 45% frame=35'
@@ -172,7 +179,7 @@ try {
     $esc = [char]27
     $early = "2026-12-19T15:00:01.100Z  INFO jaxe_gpu::perflog: perf log: mark ${esc}[3mmark${esc}[0m=1"
     $boot = '2026-12-19T15:00:00.909Z  INFO jaxe_gpu::session: boot stage=mapped elapsed_ms=909'
-    [IO.File]::WriteAllText($run, $head + "$boot`n$early`n" + ('a' * 2MB) + "`n$events`n$sample`n$end")
+    [IO.File]::WriteAllText($run, $head + "$boot`n$early`n" + ('a' * 2MB) + "`n$events`n$sample`n$drive`n$end")
     $older = "$Root\logs\run-20261218-154200.log.err"
     [IO.File]::SetLastWriteTimeUtc($run,[DateTime]::UtcNow.AddSeconds(1))
     $sessionStats = Get-LastSession $Root
@@ -293,7 +300,7 @@ try {
             if ($text.Length -gt 1MB + 64 -or $text -notlike '*earlier text left out*device removed user <ip> pc') {
                 throw 'Missing or unredacted crash detail'
             }
-            foreach ($line in ($startup + $sample)) {
+            foreach ($line in ($startup + $sample + $drive)) {
                 if (!$text.Contains($line)) { throw "Compact ZIP lost $line" }
             }
             if ($text.Contains('Private startup note')) { throw 'Unrelated startup text in compact ZIP' }

@@ -356,7 +356,11 @@ void views_init()
 // which every thread passes after its reads: no barrier after the reads. Every meeting is called by every
 // thread of the group, in the same order.
 groupshared uint g_lds[2];
+#if JAXE_VOLUME_WORK
+static const uint MAX_WAVES = 2u;  // [WaveSize(32)] and 64 threads per group
+#else
 static const uint MAX_WAVES = 16u;                                // 64 threads, waves of 4 lanes or more
+#endif
 groupshared uint g_meet[2][MAX_WAVES][8];
 groupshared uint g_count;
 static uint wave_id;          // the host wave's index in the group
@@ -1990,6 +1994,15 @@ void store_slices(int lo, int top, float3 sumS, float3 sumT, float count, uint f
 // group calls it, `inc` says whether the thread is one of the copy's lanes.
 void run_copy(bool inc, uint lx, uint ly)
 {
+#if JAXE_VOLUME_WORK
+    // Each low half is a pixel key in [0, 0x0707]. Even a half-float
+    // with all bits set cannot collide with the empty minimum sentinel.
+    uint key = (ly << 8u) | lx;
+    uint2 bounds = group_min_max(inc, (f16_bits(K.z21) << 16u) | key,
+                                 (f16_bits(K.dist) << 16u) | key);
+    if (bounds.x == 0xffffffffu) return;
+    uint kmin = bounds.x, kmax = bounds.y;
+#else
     if (!group_any(inc)) return;                                  // s_cbranch_execz before each copy
 
     // 0x1c0-0x1d4, 0x3f8-0x410: LDS dword 1 keeps the least (f16 near distance, y, x) of the copy's lanes,
@@ -2004,6 +2017,7 @@ void run_copy(bool inc, uint lx, uint ly)
     GroupMemoryBarrierWithGroupSync();
     uint kmax = g_lds[0], kmin = g_lds[1];                        // 0x40c
     // LDS is written again only by the next copy, after that copy's first meeting.
+#endif
     bool go = inc && K.go;                                        // the lanes that march
     bool chosen = go && lx == (kmax & 0xffu) && ly == ((kmax >> 8u) & 0xffu);   // 0x448, 0x450, 0x480
     bool first = go && lx == (kmin & 0xffu) && ly == ((kmin >> 8u) & 0xffu);   // 0x458, 0x460, 0x484

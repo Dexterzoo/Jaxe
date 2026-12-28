@@ -20,6 +20,8 @@ mod drives;
 pub use drives::probe_drives;
 mod font;
 mod glass;
+mod pcie;
+pub(crate) use pcie::interface_node;
 pub mod perf;
 mod sensors;
 mod temperature;
@@ -367,10 +369,16 @@ fn camera_notice_centers_proportional_text_without_moving_right_aligned_values()
     }
 }
 
+// Keep each test's top panel until its asynchronous draw or expiry has finished.
+#[cfg(test)]
+static TOP_PANEL_TEST: Mutex<()> = Mutex::new(());
+
 #[test]
 fn latest_flash_replaces_the_previous_notice_and_expires() {
+    let _top = TOP_PANEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let old = notice("Screenshot saved");
     let label = jaxe_core::i18n::text("menu.camera.auto");
+    let start = std::time::Instant::now();
     flash(label);
     hide_top_if(old);
     let top = &SLOTS[Place::Top as usize];
@@ -391,6 +399,9 @@ fn latest_flash_replaces_the_previous_notice_and_expires() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    // Catch immediate removal even if the label assertions won the race.
+    // Leave room for timer granularity around the two-second expiry.
+    assert!(start.elapsed() >= std::time::Duration::from_millis(1900));
 }
 
 /// Whether a panel is to be drawn.
@@ -1869,6 +1880,7 @@ mod copy {
     #[ignore = "isolated D3D12 host, JAXE_OVERLAP_OVERLAY=1"]
     fn overlay_worker_prepares_the_current_visible_panel_and_joins() {
         use super::{Band, Row, Span, Tone};
+        let _top = super::TOP_PANEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
         assert!(crate::stream_work::overlay());
         let key = [3, 0, 0, 0, 1280, 0, 720, 1 | (1 << 16), 28, 1, 0, 0, 0, 0];
         let id = crate::resource::texture_at(0x10000, &key).unwrap();
@@ -2205,6 +2217,7 @@ fn wide_menu_fits_small_outputs_and_keeps_whole_scales_on_large_outputs() {
 #[cfg(test)]
 #[test]
 fn a_picture_is_drawn_off_the_present_and_the_one_before_stays_meanwhile() {
+    let _top = TOP_PANEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let panel = Panel {
         columns: 20,
         rows: vec![Row {

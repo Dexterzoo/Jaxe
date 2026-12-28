@@ -174,7 +174,7 @@ nr.nativePreset|Dengeli y\u00fckseltmeden \u00f6nce, Kalite ise sonra \u00e7al\u
 nr.managed|\u00d6n ayar\u0131n belirledi\u011fi de\u011ferleri de\u011fi\u015ftirmek i\u00e7in {0} se\u00e7ene\u011fini kullan\u0131n. AMD-NR\u2019\u0131 Jaxe y\u00f6netiyorsa oyun i\u00e7i men\u00fcdeki de\u011fi\u015fiklikler yaln\u0131zca bu oturum i\u00e7in ge\u00e7erlidir.
 nr.skip|Atlamak, y\u00fckseltme ve kare olu\u015fturma ayarlar\u0131n\u0131z\u0131 korur.
 help.Compile|\u0130ki mod da ayn\u0131 shader \u00f6nbelle\u011fini kullan\u0131r. Ak\u0131c\u0131, tekrarlanan \u00e7izimlerde beklemeyi s\u0131n\u0131rlar. Baz\u0131 nesneler ge\u00e7 g\u00f6r\u00fcnebilir. Tek seferlik efektler yine bekler. Tam, i\u015flem hatt\u0131 haz\u0131r olana kadar bekledi\u011finden k\u0131sa tak\u0131lmalar olabilir.
-help.Theme|Bu ba\u015flat\u0131c\u0131n\u0131n, oyunun F10 men\u00fcs\u00fcn\u00fcn ve F1 panelinin renkleri.\nPurple: palmiye sil\u00fcetli neon gece. Red: siyah ve k\u0131rm\u0131z\u0131, hafif karbon dokulu. Midnight: arduvaz lacivert ve elektrik camg\u00f6be\u011fi, mikro nokta \u0131zgaral\u0131. Santos: grafit ve z\u00fcmr\u00fct ye\u015fili, yanlarda Los Santos siluetli. Gold: obsidyen ve l\u00fcks alt\u0131n, hafif alt\u0131n desenli. Synth: gece eri\u011fi ve neon g\u00fcl, retro \u0131zgara \u00e7izgili. Slate: temiz, n\u00f6tr st\u00fcdyo grisi ve so\u011fuk g\u00fcm\u00fc\u015f vurgular, desensiz. Red, Santos ve Gold oyunun men\u00fclerine koyu g\u00f6r\u00fcn\u00fcm verir (JAXE_THEME red); di\u011ferleri oyunun kendi renklerini korur. Ba\u015flat\u0131c\u0131 yeniden ba\u015flatmadan an\u0131nda renk de\u011fi\u015ftirir.
+help.Theme|Windows se\u00e7ene\u011fi ba\u015flat\u0131c\u0131da sistemin a\u00e7\u0131k veya koyu uygulama temas\u0131n\u0131 kullan\u0131r. Oyun men\u00fcleri koyu kal\u0131r.\nBu ba\u015flat\u0131c\u0131n\u0131n, oyunun F10 men\u00fcs\u00fcn\u00fcn ve F1 panelinin renkleri.\nPurple: palmiye sil\u00fcetli neon gece. Red: siyah ve k\u0131rm\u0131z\u0131, hafif karbon dokulu. Midnight: arduvaz lacivert ve elektrik camg\u00f6be\u011fi, mikro nokta \u0131zgaral\u0131. Santos: grafit ve z\u00fcmr\u00fct ye\u015fili, yanlarda Los Santos siluetli. Gold: obsidyen ve l\u00fcks alt\u0131n, hafif alt\u0131n desenli. Synth: gece eri\u011fi ve neon g\u00fcl, retro \u0131zgara \u00e7izgili. Slate: temiz, n\u00f6tr st\u00fcdyo grisi ve so\u011fuk g\u00fcm\u00fc\u015f vurgular, desensiz. Red, Santos ve Gold oyunun men\u00fclerine koyu g\u00f6r\u00fcn\u00fcm verir (JAXE_THEME red); di\u011ferleri oyunun kendi renklerini korur. Ba\u015flat\u0131c\u0131 yeniden ba\u015flatmadan an\u0131nda renk de\u011fi\u015ftirir.
 help.AutoHideHelp|Off (varsay\u0131lan): alttaki yard\u0131m \u00e7ubu\u011funu ayar sekmelerinde g\u00f6r\u00fcn\u00fcr tutar. On: fare do\u011frudan bir ayar se\u00e7ene\u011finin \u00fczerine gelene kadar alttaki yard\u0131m \u00e7ubu\u011funu gizler.
 help.Language|Ba\u015flat\u0131c\u0131n\u0131n kendi metinlerinin dili: sekmeler, ba\u015fl\u0131klar, etiketler, yard\u0131m ve d\u00fc\u011fmeler. Yeniden ba\u015flatmadan an\u0131nda de\u011fi\u015fir. Hen\u00fcz \u00e7evirisi olmayan metinler \u0130ngilizce kal\u0131r.
 help.ModMenu|VISE mod men\u00fcs\u00fc ve betik geni\u015fleticisi (\u00fc\u00e7\u00fcnc\u00fc taraf, MIT; bir kez indirilir). Insert a\u00e7ar. Kendi Luau modlar\u0131n\u0131z bin\\scripts klas\u00f6r\u00fcne gider (Ara\u00e7lar > VISE Betik Klas\u00f6r\u00fc). Yaln\u0131zca \u00e7evrimd\u0131\u015f\u0131 tek oyunculu.\nOff: hi\u00e7 y\u00fcklenmez.
@@ -318,6 +318,7 @@ msg.shaderOffer|Shader ayarlar\u0131 de\u011fi\u015fti. Tak\u0131lmalar\u0131 az
 msg.shaderReset|T\u00fcm \u00f6nbellek {0} konumuna yedeklendi. Oyun gerekti\u011finde \u00f6nbelle\u011fi yeniden olu\u015fturacak. Bir sonraki a\u00e7\u0131l\u0131\u015f daha uzun s\u00fcrebilir.
 tool.Shader Cache Folder|Shader \u00d6nbelle\u011fi
 tooldesc.Shader Cache Folder|Shader'lar ve kodu \u00e7\u00f6z\u00fclm\u00fc\u015f oyun verileri dahil t\u00fcm \u00f6nbelle\u011fi yeniden derlemeden ba\u015fka bir s\u00fcr\u00fcc\u00fcye ta\u015f\u0131r. Varsay\u0131lan klas\u00f6r %LOCALAPPDATA%\\jaxe\\cache.
+msg.cacheOverlap|Ayr\u0131 bir klas\u00f6r se\u00e7in. \u00d6nbellek klas\u00f6rleri birbirinin i\u00e7inde olamaz.
 msg.pickCache|Jaxe \u00f6nbelle\u011fi i\u00e7in bir klas\u00f6r se\u00e7. Ge\u00e7erli klas\u00f6r {0}.
 msg.cacheMoved|Jaxe \u00f6nbelle\u011fi art\u0131k {0} konumunda.
 ui.cacheTotal|Toplam \u00f6nbellek  {0}
@@ -473,7 +474,9 @@ sw.JAXE_PRELOAD_THREADS|Shader derleme i\u015f par\u00e7ac\u0131klar\u0131: low,
 sw.JAXE_LOAD_RESET|0 y\u00fcklemelerden sonraki otomatik kare s\u0131f\u0131rlamay\u0131 kapat\u0131r (ba\u015flat\u0131c\u0131 bunu 12 GB alt\u0131 kartlarda a\u00e7ar).
 sw.JAXE_HEAP_FIRST_LANE|AMD \u00e7\u00f6kme d\u00fczeltmesi, 1. k\u0131s\u0131m: descriptor heap indeksleri dalga ba\u015f\u0131na tek de\u011fer olarak okunur. 0 kapatmay\u0131 zorlar.
 sw.JAXE_MESH_COUNTS|AMD \u00e7\u00f6kme d\u00fczeltmesi, 2. k\u0131s\u0131m: mesh programlar\u0131 ger\u00e7ekten yazd\u0131klar\u0131 say\u0131lar\u0131 bildirir.
-sw.JAXE_CABLE_BARRIER|Deneysel. GPU kilitlenmelerini ara\u015ft\u0131rmak i\u00e7in kablo \u00e7izimini e\u015fzamanlar. FPS d\u00fc\u015febilir. Varsay\u0131lan olarak kapal\u0131d\u0131r.
+sw.JAXE_MESH_GUARD_LITE|RX 7900 XT/XTX profili tek kay\u0131tlar\u0131 y\u00fck s\u0131n\u0131r\u0131 olmadan denetler. 0, s\u0131n\u0131r\u0131 ve GPU saya\u00e7lar\u0131n\u0131 geri getirir.
+sw.JAXE_MESH_BARRIER|RX 7900 XT/XTX profili \u00fc\u00e7 g\u00f6lgelendirici \u00e7iftinin tekli dolayl\u0131 \u00e7a\u011fr\u0131lar\u0131n\u0131 e\u015fitler. 0 e\u015fitlemeyi kapat\u0131r. FPS d\u00fc\u015febilir.
+sw.JAXE_CABLE_BARRIER|RX 7900 XT/XTX profili, kablolar\u0131 tam kal\u0131nl\u0131kta \u00e7izmek i\u00e7in full8 ile her sekiz do\u011frudan \u00e7a\u011fr\u0131da bir bariyer uygular. full her \u00e7a\u011fr\u0131da bariyer uygular, 1 yaln\u0131zca e\u015fitler, 0 kapat\u0131r. FPS d\u00fc\u015febilir.
 sw.JAXE_OWNED_SLAB|AMD RX 7000 (RDNA 3) kartlarda d\u00fcnya y\u00fcklenirken GPU tak\u0131lmalar\u0131n\u0131 \u00f6nlemek i\u00e7in GPU'ya ait kopyalar\u0131n payla\u015f\u0131ml\u0131 heap'lere yerle\u015ftirilmesini kapat\u0131r.
 sw.JAXE_D3D12_DRED|\u00c7\u00f6kme verisi: GPU \u00e7\u00f6kme ayr\u0131nt\u0131lar\u0131n\u0131 kaydeder. Kare h\u0131z\u0131na mal olur (ba\u015fka yerde \u00f6l\u00e7\u00fclen yakla\u015f\u0131k 13 %); yaln\u0131zca bir \u00e7\u00f6kmeyi yakalamak i\u00e7in kullan.
 sw.JAXE_PERF_OVERLAY|Ba\u015flang\u0131\u00e7ta F1 performans paneli a\u00e7\u0131k.
@@ -573,7 +576,6 @@ help.FwSmooth|B\u00fck\u00fclen g\u00f6r\u00fcnt\u00fcn\u00fcn titremesini sakin
 help.FwStrength|Bekleyen d\u00f6n\u00fc\u015f\u00fcn ne kadar\u0131n\u0131n g\u00f6sterilece\u011fi. %100: tamam\u0131. Daha d\u00fc\u015f\u00fck: daha sakin kenarlar, daha az h\u0131zlanma. %100 \u00fczeri: biraz ilerisini \u00e7izer (durdu\u011funda fazla savrulabilir).
 help.FwWithFg|Kare \u00fcretimiyle (XeSS 2x-6x veya FSR 2x) frame warp'\u0131 a\u00e7\u0131k tutar. \u00dcretilen kareler b\u00fck\u00fclm\u00fc\u015f g\u00f6r\u00fcnt\u00fclerden olu\u015fturulur: Kapal\u0131 haliyle kar\u015f\u0131la\u015ft\u0131r.
 help.HdrPaperWhite|HDR a\u00e7\u0131kken men\u00fclerin, HUD'un ve beyaz ka\u011f\u0131t benzeri y\u00fczeylerin nit cinsinden parlakl\u0131\u011f\u0131. G\u00f6r\u00fcnt\u00fc Windows'a g\u00f6re s\u00f6n\u00fck g\u00f6r\u00fcn\u00fcyorsa art\u0131r; karanl\u0131k odada d\u00fc\u015f\u00fcr.
-help.Kerosene|Kerosene mod men\u00fcs\u00fc (\u00fc\u00e7\u00fcnc\u00fc taraf, MIT; bir kez indirilir). F12 a\u00e7ar; kumandada a\u00e7\u0131ld\u0131ktan sonra gezinilir (kumanda k\u0131sayolu yoktur). Kendi ayarlar\u0131ndan tu\u015f se\u00e7medik\u00e7e h\u0131zl\u0131 eylemlerde tu\u015f atanmaz. Modlar > Modlar A\u00e7\u0131k gerektirir; \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131 kal\u0131r.
 help.Multiplayer|FasterMP \u00e7evrimi\u00e7i \u00e7ok oyunculu (\u00fc\u00e7\u00fcnc\u00fc taraf, GPL-3.0; bir kez indirilir). A\u00e7\u0131k: serbest dola\u015f\u0131mda sunucu taray\u0131c\u0131s\u0131 kendili\u011finden a\u00e7\u0131l\u0131r veya F7'ye bas (kumanda: RB + y\u00f6n yukar\u0131). Yukar\u0131/A\u015fa\u011f\u0131 se\u00e7er, Enter kat\u0131l\u0131r, R yeniler. F8 konsolunu a\u00e7ar (ara\u00e7 kameras\u0131 otomatik ortalamay\u0131 da a\u00e7\u0131p kapat\u0131r). A\u00e7\u0131kken hikaye g\u00f6revleri kapal\u0131d\u0131r (konsol: story on). Mod men\u00fcs\u00fc (VISE) bununla birlikte y\u00fcklenmez (ikisi birden a\u00e7\u0131l\u0131\u015fta \u00e7\u00f6ker).\nAra\u00e7lar > \u00c7ok Oyunculuyu G\u00fcncelle en yeni s\u00fcr\u00fcm\u00fc al\u0131r. Modlar > Modlar A\u00e7\u0131k gerektirir. Kapal\u0131: y\u00fcklenmez.
 help.OverlayCorner|F1 performans katman\u0131n\u0131n ekran\u0131n hangi k\u00f6\u015fesinde duraca\u011f\u0131.
 help.RainFix|1.0.2.1 s\u00fcr\u00fcm\u00fcnde serbest dola\u015f\u0131mda eksik olan ya\u011fmuru geri getirir. G\u00f6revler ve ara sahneler kendi hava durumunu korur (VODKA'dan uyarland\u0131). Varsay\u0131lan olarak a\u00e7\u0131k; oyunda F10 > G\u00f6r\u00fcnt\u00fc alt\u0131ndan canl\u0131 de\u011fi\u015ftirilebilir.
@@ -637,7 +639,6 @@ lbl.FwSmooth|Yumu\u015fatma
 lbl.FwStrength|G\u00fc\u00e7
 lbl.FwWithFg|Kare \u00fcretimi ile
 lbl.HdrPaperWhite|HDR ka\u011f\u0131t beyaz\u0131 (nit)
-lbl.Kerosene|Kerosene men\u00fcs\u00fc (F12)
 lbl.Multiplayer|\u00c7ok oyunculu (FasterMP, F7)
 lbl.OverlayCorner|F1 katman konumu
 lbl.RainFix|Ya\u011fmur D\u00fczeltmesi (Deneysel)
@@ -861,7 +862,7 @@ sw.JAXE_FINAL_GATHER_0|Deneysel AMD FinalGather shader 2dc364df5d3278b8.
 sw.JAXE_FINAL_GATHER_1|Deneysel AMD FinalGather shader 940c2635dc1312f4.
 sw.JAXE_FINAL_GATHER_SYNC|AMD testi: yaln\u0131zca iki FinalGather g\u00f6nderimi \u00f6ncesi ve sonras\u0131nda GPU i\u015fini s\u0131ralar.
 sw.JAXE_FIXED_PARITY|Se\u00e7ili FinalGather yedeklerinde sabit dama tahtas\u0131 e\u015fli\u011fini test eder. Kareye g\u00f6re de\u011fi\u015fen g\u00fcr\u00fclt\u00fcy\u00fc korur.
-sw.JAXE_GUARD_MESH_INDIRECT|\u00dc\u00e7 g\u00f6lgelendirici \u00e7ifti i\u00e7in reported (RX 7900 XT ve XTX varsay\u0131lan\u0131), tam denetim i\u00e7in 1, kapatmak i\u00e7in 0 kullan\u0131n. FPS d\u00fc\u015febilir veya geometri gizlenebilir.
+sw.JAXE_GUARD_MESH_INDIRECT|reported \u00fc\u00e7 g\u00f6lgelendirici \u00e7iftini, 1 t\u00fcm \u00e7iftleri denetler. 0 denetimi kapat\u0131r. FPS d\u00fc\u015febilir veya geometri gizlenebilir.
 sw.JAXE_KEEP_READBACK|AMD testi: haz\u0131rland\u0131k\u00e7a g\u00f6nderim a\u00e7\u0131kken bekleyen doku geri okumalar\u0131 i\u00e7eren g\u00f6nderimlerin b\u00f6l\u00fcnmesine izin verir.
 sw.JAXE_KILLS_GO_ON|Shader \u00e7evirisi: \u00f6ld\u00fcr\u00fclen \u015feritlerin d\u0131\u015fa aktar\u0131ma kadar devam etti\u011fi piksel programlar\u0131. Ayars\u0131z: Windows'ta AMD kartta konsol bi\u00e7imi cihaz\u0131 kald\u0131rd\u0131\u011f\u0131nda (0x887A0006) ye\u015fillik kenarlar\u0131n\u0131 temiz tutar. 0: hi\u00e7biri. all: t\u00fcm programlar. Veya hash listesi.
 sw.JAXE_LIGHTING_DEEP|Aday atlas yazarlar\u0131n\u0131 belirler ve biti\u015fik g\u00f6lge g\u00fcncellemelerini \u00f6l\u00e7er. Ayd\u0131nlatma yoklamalar\u0131 gerektirir.
@@ -917,7 +918,6 @@ tool.Send Feedback|Geri Bildirim G\u00f6nder
 tool.Start Benchmark Preset|K\u0131yaslama \u00d6n Ayar\u0131n\u0131 Ba\u015flat
 tool.Tester Key|Test Anahtar\u0131
 tool.Update DirectX|DirectX'i G\u00fcncelle
-tool.Update Kerosene|Kerosene'i G\u00fcncelle
 tool.Update Multiplayer|\u00c7ok Oyunculuyu G\u00fcncelle
 tool.Update VISE|VISE'\u0131 G\u00fcncelle
 tooldesc.Create Desktop Shortcut|Simgesiyle birlikte masa\u00fcst\u00fcnde jaxe ba\u015flat\u0131c\u0131 k\u0131sayolunu (jaxe.lnk) olu\u015fturur veya onar\u0131r.
@@ -930,7 +930,6 @@ tooldesc.Send Feedback|Bu jaxe derlemesinin geli\u015ftiricilerine yaz: bir soru
 tooldesc.Start Benchmark Preset|Derlemeleri ve PC'leri kar\u015f\u0131la\u015ft\u0131rmak i\u00e7in oyunu sabit k\u0131yaslama ayarlar\u0131yla (Series X, 1080p, yerel FSR, 60 fps, kare \u00fcretimi yok, mod men\u00fcs\u00fc yok) bir kez ba\u015flat\u0131r. Kendi ayarlar\u0131n de\u011fi\u015fmez. K\u0131sayol: jaxe.ps1 -NoGui -Benchmark.
 tooldesc.Tester Key|Yaln\u0131zca geli\u015ftiricilerden test anahtar\u0131 alan test\u00e7iler, y\u00f6neticiler ve moderat\u00f6rler i\u00e7indir: bu PC daha fazla raporu tam ayr\u0131nt\u0131 ve test\u00e7i ad\u0131yla g\u00f6nderebilir. Aksi halde bo\u015f b\u0131rak.
 tooldesc.Update DirectX|bin\\D3D12 i\u00e7indeki DirectX 12 Agility SDK'y\u0131 denetler ve onar\u0131r (her a\u00e7\u0131l\u0131\u015fta da denetlenir).
-tooldesc.Update Kerosene|Kerosene'i (Modlar > Kerosene men\u00fcs\u00fc) denetler ve onar\u0131r; yeni s\u00fcr\u00fcm \u00e7\u0131kt\u0131\u011f\u0131nda haber verir.
 tooldesc.Update Multiplayer|En yeni FasterMP s\u00fcr\u00fcm\u00fcn\u00fc al\u0131r (\u00e7evrimi\u00e7i \u00e7ok oyunculu, Modlar > \u00c7ok oyunculu). Her a\u00e7\u0131l\u0131\u015fta kendili\u011finden de g\u00fcncellenir.
 tooldesc.Update VISE|En yeni VISE mod men\u00fcs\u00fcn\u00fc \u015fimdi denetler (Modlar > Mod men\u00fcs\u00fc) ve onar\u0131r. Ayr\u0131ca 6 saatte bir kendili\u011finden denetler; sorunlu oldu\u011fu bilinen s\u00fcr\u00fcmler atlan\u0131r.
 ui.apply|Uygula
@@ -1043,7 +1042,7 @@ help.LensPrecision|Parlama veya \u0131\u015f\u0131k yay\u0131lmas\u0131 i\u00e7i
 lbl.MemoryManagement|Bellek y\u00f6netimi
 help.MemoryManagement|Otomatik, etkin harici GPU'nun kapasitesini ve Windows'un anl\u0131k bellek b\u00fct\u00e7esini kullan\u0131r. Bellek darald\u0131\u011f\u0131nda bo\u015fta kalan kaynaklar\u0131 serbest b\u0131rak\u0131r ve doku ayr\u0131nt\u0131s\u0131n\u0131 azalt\u0131r. Kapal\u0131, bu profili devre d\u0131\u015f\u0131 b\u0131rak\u0131r. Bir sonraki ba\u015flatmada uygulan\u0131r.
 lbl.MeshGuard|Dolayl\u0131 mesh dispatch denetimi
-help.MeshGuard|Profil, RX 7900 XT ve XTX kartlar\u0131nda bildirilen \u00fc\u00e7 g\u00f6lgelendirici \u00e7iftini denetler. Otomatik, RX 6700M, 6700 XT, 7900 XT ve XTX kartlar\u0131nda t\u00fcm \u00e7iftleri denetler. A\u00e7\u0131k, t\u00fcm kartlarda tam denetim yapar. Tam denetim FPS de\u011ferini ciddi \u00f6l\u00e7\u00fcde d\u00fc\u015f\u00fcrebilir. Devre d\u0131\u015f\u0131 b\u0131rakmak i\u00e7in Kapal\u0131 se\u00e7in.
+help.MeshGuard|Profil, RX 7900 XT/XTX kartlar\u0131nda \u00fc\u00e7 g\u00f6lgelendirici \u00e7iftini denetleyip e\u015fitler ve kablo \u00e7izimlerini sekizli gruplar h\u00e2linde i\u015fler. Otomatik, RX 6700M, 6700 XT, 7900 XT ve XTX kartlar\u0131nda t\u00fcm \u00e7iftleri denetler. A\u00e7\u0131k, t\u00fcm kartlarda t\u00fcm \u00e7iftleri denetler ve FPS de\u011ferini ciddi \u00f6l\u00e7\u00fcde d\u00fc\u015f\u00fcrebilir. Kapal\u0131 profili devre d\u0131\u015f\u0131 b\u0131rak\u0131r.
 lbl.StarburstStrength|I\u015f\u0131k \u00e7izgilerinin \u015fiddeti
 help.StarburstStrength|Parlak \u0131\u015f\u0131klar\u0131n \u00e7evresindeki \u00e7izgileri ayarlar. Her parlama ge\u00e7i\u015fi bu \u015fiddeti kullan\u0131r. %0 \u00e7izgileri kald\u0131r\u0131r, %100 \u00f6zg\u00fcn g\u00f6r\u00fcn\u00fcm\u00fc korur.
 lbl.UploadMode|GPU'ya veri aktar\u0131m\u0131
@@ -1097,4 +1096,22 @@ pkg.sdkFailed|DirectX 12 Agility SDK {0} indirilemedi veya y\u00fcklenemedi. Ba\
 msg.image32|Jaxe desteklenen bir 64 bit oyun g\u00f6r\u00fcnt\u00fcs\u00fc gerektirir. Se\u00e7ilen oyun klas\u00f6r\u00fcn\u00fc kontrol edin. Dosya 32 bit.
 msg.cacheFull|\u00d6nbellek diski dolu (Windows hatas\u0131 112). Jaxe \u00f6nbelle\u011finin bulundu\u011fu diskte yer a\u00e7\u0131p tekrar deneyin.
 msg.rx6000Package|RX 6000 paketi eksik. Jaxe en yeni motoru standart g\u00f6lgelendiricilerle kullanacak. Ba\u011flant\u0131y\u0131 ve bo\u015f disk alan\u0131n\u0131 kontrol edin. Oyun tekrar ba\u015flat\u0131ld\u0131\u011f\u0131nda indirme yeniden denenecek.
+lbl.Kerosene|Kerosene men\xfcs\xfc
+help.Kerosene|Modlar a\xe7\u0131k olmal\u0131. Jaxe s\xfcr\xfcm\xfcnde F12 ile a\xe7\u0131l\u0131r, kumandayla gezinilir. Orijinal s\xfcr\xfcmde tu\u015flar de\u011fi\u015febilir.
+lbl.KeroseneChannel|Kerosene g\xfcncellemeleri
+help.KeroseneChannel|Jaxe s\xfcr\xfcm\xfc sabittir. Orijinal s\xfcr\xfcm, men\xfc etkinse oyunu ba\u015flat\u0131rken alt\u0131 saatte bir g\xfcncelleme arar. Ara\xe7lar'dan hemen g\xfcncelleyebilir veya geri d\xf6nebilirsin.
+opt.Jaxe managed|Jaxe y\xf6netiminde
+opt.Latest upstream|Son orijinal s\xfcr\xfcm
+tool.Update Kerosene|Kerosene'i g\xfcncelle
+tooldesc.Update Kerosene|S\xfcr\xfcmleri kar\u015f\u0131la\u015ft\u0131r ve se\xe7ili kanal\u0131 yeniden y\xfckle.
+tool.Restore managed Kerosene|Jaxe Kerosene'e geri d\xf6n
+tooldesc.Restore managed Kerosene|Ayarlar\u0131n\u0131 koruyarak Jaxe s\xfcr\xfcm\xfcne d\xf6n ve otomatik g\xfcncellemeleri durdur.
+pkg.menuWarning|Oyun ba\u015flat\u0131ld\u0131\u011f\u0131nda \xfc\xe7\xfcnc\xfc taraf Kerosene s\xfcr\xfcmleri otomatik indirilip \xe7al\u0131\u015ft\u0131r\u0131lacak. Jaxe ile uyumsuz olabilirler. Klavye ve kumanda k\u0131sayollar\u0131 farkl\u0131 olabilir. Devam edilsin mi?
+pkg.menuRestore|Jaxe y\xf6netimindeki Kerosene {0} s\xfcr\xfcm\xfcne d\xf6n\xfcls\xfcn ve otomatik g\xfcncellemeler durdurulsun mu?
+pkg.menuVersions|Y\xfckl\xfc Kerosene: {0}\nJaxe s\xfcr\xfcm\xfc: {1}\nSon orijinal s\xfcr\xfcm: {2}
+pkg.menuUnavailable|Orijinal paket do\u011frulanamad\u0131. Daha sonra tekrar dene veya Jaxe s\xfcr\xfcm\xfcne d\xf6n.
+pkg.menuForce|{0} ({1}) \u015fimdi indirilip yeniden y\xfcklensin mi?
+pkg.menuBusy|\xd6nce oyunu kapat.
+pkg.unknown|Kullan\u0131lam\u0131yor
+pkg.inactive|Etkin de\u011fil veya bilinmiyor
 '@

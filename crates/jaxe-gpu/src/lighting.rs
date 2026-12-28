@@ -114,6 +114,8 @@ fn sync_role(role: &str) -> bool {
 // contain unrelated dispatches, so the queue type alone is not a rejection.
 pub(crate) fn recognized(hash: &str, reflection: bool) -> bool {
     chain_role(hash).is_some() || reflection || pass(hash).is_some()
+        || matches!(hash, "6f225b641c5b0708" | "5dc3b25986622949")
+        || crate::shader_replace::VOLUME_PROGRAMS.lines().any(|id| id == hash)
 }
 
 fn activity(known: bool, compute: bool, queue: impl FnOnce() -> bool) -> &'static AtomicU64 {
@@ -133,6 +135,9 @@ fn lighting_counters_require_a_recognized_pass_and_matching_queue() {
     use crate::work::*;
     assert!(recognized("34fb51b8a0312e82", false));
     assert!(!recognized("unrelated", false));
+    assert!(recognized("6f225b641c5b0708", false));
+    assert!(recognized("1aa247ed3653b616", false));
+    assert_eq!(chain_role("6f225b641c5b0708"), None);
     assert!(recognized("reflection", true));
     assert!(std::ptr::eq(activity(false, false, || unreachable!()), &OTHER_COMPUTE));
     assert!(std::ptr::eq(activity(true, false, || unreachable!()), &DIRECT_LIST));
@@ -141,7 +146,18 @@ fn lighting_counters_require_a_recognized_pass_and_matching_queue() {
 }
 
 pub(crate) fn after_dispatch(list: &HostList, p: &crate::pipeline::host::HostPipeline) {
-    activity(p.lighting, list.kind == crate::allocators::COMPUTE, crate::queues::hw_compute)
+    if p.contact_light {
+        static COUNTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+        let asynchronous = list.kind == crate::allocators::COMPUTE && crate::queues::hw_compute();
+        let count = COUNTS[usize::from(asynchronous)].fetch_add(1, Relaxed) + 1;
+        if count.is_power_of_two() {
+            tracing::info!(count, asynchronous, "replacement lighting dispatches");
+        }
+    }
+    if p.reduced_volume {
+        crate::gpu_cost::VOLUMES.fetch_add(1, Relaxed);
+    }
+    activity(p.lighting || p.contact_light, list.kind == crate::allocators::COMPUTE, crate::queues::hw_compute)
         .fetch_add(1, Relaxed);
     if (gather_sync() || reflection_sync() || chain_sync())
         && jaxe_shader::emit::host_is_amd_vendor()

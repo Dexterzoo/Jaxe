@@ -122,7 +122,12 @@ fn run(rx: mpsc::Receiver<Option<Hitch>>) {
             logical_threads = ?std::thread::available_parallelism().ok(),
             "host processor"
         );
+        if !crate::host::on_wine() {
+            let (current, maximum) = super::pcie::gpu();
+            tracing::info!(pcie_current = %current, pcie_max = %maximum, "host GPU");
+        }
     }
+    let mut last_window = None;
     let mut last_report = None;
     for hitch in rx {
         let at = Instant::now();
@@ -140,11 +145,28 @@ fn run(rx: mpsc::Receiver<Option<Hitch>>) {
         let readings = sensors::sample(counters.as_ref(), mask);
         if snapshot {
             last_report = Some(at);
+            let window = crate::host::window_sample();
+            if window != last_window {
+                if let Some(sample) = &window {
+                    tracing::info!("presentation window: {sample}");
+                }
+                last_window = window;
+            }
             let line = hardware_sample(figures.as_ref(), &readings, commit_mib());
             tracing::info!(
                 foreground = crate::frame::foreground(),
                 "hardware sample {line}"
             );
+        } else if log {
+            // A read stall can begin and end between full hardware reports.
+            let mut line = String::new();
+            append_drives(&mut line, &readings);
+            if !line.is_empty() {
+                tracing::info!(
+                    foreground = crate::frame::foreground(),
+                    "drive sample {line}"
+                );
+            }
         }
         if let Some(h) = hitch {
             report(h, figures.as_ref(), readings);
@@ -221,7 +243,17 @@ fn hardware_sample(cpu: Option<&Figures>, s: &Readings, commit: Option<(usize, u
     if let Some(v) = extra.page_reads {
         let _ = write!(line, "page_reads_per_s={v:.1} ");
     }
-    for (role, d) in ["game", "cache"].into_iter().zip(extra.drives) {
+    append_drives(&mut line, s);
+    line
+}
+
+fn append_drives(line: &mut String, s: &Readings) {
+    use std::fmt::Write;
+    let start = line.len();
+    for (role, d) in ["game", "cache"].into_iter().zip(s.drives) {
+        if let Some(v) = d.busy_pct {
+            let _ = write!(line, "{role}_disk_busy_pct={v:.1} ");
+        }
         if let Some(v) = d.mbps {
             let _ = write!(line, "{role}_disk_read_MBps={v:.2} ");
         }
@@ -232,7 +264,11 @@ fn hardware_sample(cpu: Option<&Figures>, s: &Readings, commit: Option<(usize, u
             let _ = write!(line, "{role}_disk_read_queue={v:.2} ");
         }
     }
-    line
+    if line.len() > start
+        && let Some(interval) = s.disk_interval
+    {
+        let _ = write!(line, "disk_interval_ms={} ", interval.as_millis());
+    }
 }
 
 #[test]
@@ -246,6 +282,25 @@ fn hardware_log_only_includes_a_cpu_temperature_when_available() {
 }
 
 #[test]
+fn drive_samples_keep_idle_distinct_from_unknown_and_keep_the_measured_interval() {
+    let mut s = Readings {
+        disk_interval: Some(Duration::from_millis(2337)),
+        ..Default::default()
+    };
+    assert!(!hardware_sample(None, &s, Some((1, 2))).contains("disk_"));
+    s.drives[0].busy_pct = Some(0.0);
+    s.drives[1].busy_pct = Some(98.2);
+    s.drives[1].ms = Some(28.0);
+    s.drives[1].queue = Some(2.5);
+    let text = hardware_sample(None, &s, None);
+    assert!(text.contains("game_disk_busy_pct=0.0 "));
+    assert!(!text.contains("game_disk_ms_per_read"));
+    assert!(text.contains("cache_disk_busy_pct=98.2 "));
+    assert!(text.contains("cache_disk_ms_per_read=28.00 cache_disk_read_queue=2.50"));
+    assert!(text.contains("disk_interval_ms=2337"));
+}
+
+#[test]
 fn hardware_sample_separates_process_pressure_from_other_activity() {
     let mut s = Readings::default();
     assert!(hardware_sample(None, &s, None).is_empty());
@@ -253,7 +308,7 @@ fn hardware_sample_separates_process_pressure_from_other_activity() {
     s.total = 16384 << 20;
     s.resident = Some(4096 << 20);
     s.extra.page_reads = Some(42.0);
-    s.extra.drives[1].ms = Some(2.5);
+    s.drives[1].ms = Some(2.5);
     let cpu = Figures {
         process: 42.0,
         ..Default::default()
@@ -626,16 +681,51 @@ fn full_panel_avoids_guessing_at_the_cap_or_under_mixed_load() {
 #[test]
 #[ignore = "Windows integration check with actual storage and performance counters"]
 fn local_hardware_report() {
+    use super::{Place, SLOTS, perf};
     // Use child processes to give each setting a clean logger and OnceLocks.
     const CHILD: &str = "JAXE_TEST_HARDWARE_CHILD";
     if std::env::var_os(CHILD).is_some() {
         jaxe_core::logging::init();
         let same = std::env::current_dir().unwrap();
         super::probe_drives(&same, &same);
+        // With logging on, leave the panel hidden throughout collection.
+        // With logging off, only the full HUD requests the drive load.
+        perf::set_state(0);
+        perf::set_items(perf::DRIVES);
+        if !super::hardware_log() {
+            perf::toggle();
+        }
         let (tx, rx) = mpsc::sync_channel(1);
         let sampler = std::thread::spawn(move || run(rx));
         tx.send(None).unwrap();
+        let start = Instant::now();
+        while LAST.lock().unwrap().is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "no initial sample"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         std::thread::sleep(Duration::from_secs(1));
+        tx.send(None).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        let busy = readings().drives[0].busy_pct.unwrap();
+        assert_eq!(readings().drives[1].busy_pct, Some(busy));
+        if perf::state() == 0 {
+            perf::toggle();
+        }
+        perf::frame();
+        {
+            let held = SLOTS[Place::Corner as usize].panel.lock().unwrap();
+            let rows = &held.as_ref().unwrap().1.rows;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                rows[0].spans[0].text,
+                jaxe_core::i18n::text("perf.disk_shared")
+            );
+            assert_eq!(rows[0].spans.last().unwrap().text, format!("{busy:.0}%"));
+        }
+        perf::set_state(0);
         tx.send(Some(Hitch {
             frame: 99,
             interval_us: 200_000,
@@ -646,6 +736,7 @@ fn local_hardware_report() {
         .unwrap();
         drop(tx);
         sampler.join().unwrap();
+        jaxe_core::logging::flush();
         return;
     }
     for enabled in [false, true] {
@@ -661,18 +752,24 @@ fn local_hardware_report() {
             .env("JAXE_LOG", "info")
             .output()
             .unwrap();
-        assert!(run.status.success());
         let err = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{err}");
         assert!(err.contains("frame spike"));
         for field in [
             "hardware sample",
+            "drive sample",
             "host processor",
+            "host GPU pcie_current=",
+            "pcie_max=",
             "storage device",
             "same_disk_as_game",
             "model=",
             "commit_limit_mib=",
             "game_disk_read_MBps=",
             "cache_disk_read_MBps=",
+            "game_disk_busy_pct=",
+            "cache_disk_busy_pct=",
+            "disk_interval_ms=",
         ] {
             assert_eq!(
                 err.contains(field),
@@ -680,10 +777,27 @@ fn local_hardware_report() {
                 "unexpected presence of {field}"
             );
         }
-        for line in err
-            .lines()
-            .filter(|l| l.contains("hardware sample") || l.contains("storage device"))
-        {
+        if enabled {
+            let mut gpu = err
+                .lines()
+                .filter(|line| line.contains("host GPU pcie_current="));
+            let line = gpu.next().unwrap();
+            assert!(line.contains(" pcie_max=") && gpu.next().is_none());
+            eprintln!("{line}");
+        }
+        for kind in ["hardware sample", "drive sample"] {
+            assert_eq!(
+                err.lines()
+                    .any(|line| line.contains(kind) && line.contains("game_disk_busy_pct=")),
+                enabled
+            );
+        }
+        for line in err.lines().filter(|l| {
+            l.contains("hardware sample")
+                || l.contains("drive sample")
+                || l.contains("storage device")
+                || l.contains("host GPU pcie_current=")
+        }) {
             for forbidden in [
                 "SerialNumber",
                 "PhysicalDrive",

@@ -45,8 +45,9 @@ impl Pose {
         } else {
             fallback
         };
-        let [right, horizontal, _] = yaw_rows(yaw);
-        let (sin, cos) = PITCH.to_radians().sin_cos();
+        let stop = route.stops.iter().find(|p| (p.along - along).abs() < 1e-6);
+        let [right, horizontal, _] = yaw_rows(stop.map_or(yaw, |p| p.yaw));
+        let (sin, cos) = stop.map_or(PITCH, |p| p.pitch).to_radians().sin_cos();
         Self {
             position,
             right,
@@ -158,6 +159,15 @@ static CAMERA: Mutex<Camera> = Mutex::new(Camera::new());
 static BASE: OnceLock<usize> = OnceLock::new();
 fn lock() -> std::sync::MutexGuard<'static, Camera> {
     CAMERA.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn at_stop(
+    route: &Route,
+    stop: super::Checkpoint,
+    lift: f32,
+    view: &jaxe_gpu::dlssfg::DriveCamera,
+) -> bool {
+    Pose::at(route, stop.along, lift).accepts(view.position, view.forward, view.fov_degrees)
 }
 
 pub(super) fn matches(view: &jaxe_gpu::dlssfg::DriveCamera) -> bool {
@@ -306,6 +316,20 @@ pub(super) unsafe fn install(image: &Image, hash: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::benchfly::{ROUTE, basis_plausible, decode, world};
+
+    #[test]
+    fn stop_angles_reach_the_presented_view_check_without_changing_adjacent_poses() {
+        let mut route = Route::new(&[[0.,0.,0.], [50.,0.,0.], [50.,50.,0.]],true).unwrap();
+        let normal = Pose::at(&route,50.,6.);
+        let control = Pose::at(&route,51.,6.);
+        route.stops = super::super::checkpoints("2 90 30 500", &route).unwrap();
+        let stop = Pose::at(&route,50.,6.);
+        assert!((stop.forward[2] - 0.5).abs() < 1e-5);
+        assert_eq!(normal.position,stop.position);
+        assert!(stop.accepts(stop.position,stop.forward,FOV));
+        assert!(!stop.accepts(stop.position,normal.forward,FOV));
+        assert_eq!(control.forward,Pose::at(&route,51.,6.).forward);
+    }
 
     #[test]
     fn driven_frame_replaces_idle_orbit_and_preserves_lens_and_clip_fields() {

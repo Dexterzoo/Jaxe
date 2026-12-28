@@ -128,6 +128,7 @@ pub(crate) fn fsr(render: u32, output: u32) {
     }
 }
 pub(crate) fn frame(us: u32) {
+    rotate(us);
     static SET: OnceLock<Option<f64>> = OnceLock::new();
     let Some(&target) = SET
         .get_or_init(|| {
@@ -165,12 +166,15 @@ pub(crate) fn frame(us: u32) {
             "FSR scale recommendation for next launch"
         );
         if let Some(dir) = std::env::var_os("JAXE_LAUNCHER_DIR") {
-            let _ = std::fs::write(
-                std::path::Path::new(&dir).join("fsr-recommendation.txt"),
-                format!(
+            let _ = std::fs::write(std::path::Path::new(&dir).join("fsr-recommendation.txt"), {
+                let mut line = format!(
                     "Recommended FSR scale {scale:.2} (current {base:.2}, target {target} FPS)"
-                ),
-            );
+                );
+                if let Ok(profile) = std::env::var("JAXE_FSR_LEARN_PROFILE") {
+                    line.push_str(&format!("\n{profile}"));
+                }
+                line
+            });
         }
     }
 }
@@ -240,4 +244,153 @@ fn watchdog_reports_operation_and_worker_transitions() {
     assert!(snapshot().contains("waiting 0, translating 0, creating 1"));
     drop(worker);
     assert!(snapshot().contains("waiting 0, translating 0, creating 0"));
+}
+
+// Timed phase rotation adapted from ReVIctory ab.rs (97a29c8).
+// Only stateless, per-operation choices may change between presents.
+const OPTIONS: [&str; 5] = ["overlay", "present", "wc", "empty", "barriers"];
+struct Rotation {
+    seconds: u64,
+    bit: [u32; OPTIONS.len()],
+    phases: u32,
+}
+
+fn parse_rotation(value: &str) -> Option<Rotation> {
+    let mut args = value.split(',').map(str::trim);
+    let seconds = args.next()?.parse().ok()?;
+    if !(2..=3600).contains(&seconds) {
+        return None;
+    }
+    let mut bit = [0; OPTIONS.len()];
+    let mut phases = 1;
+    for name in args {
+        let i = OPTIONS.iter().position(|&s| s == name)?;
+        if bit[i] != 0 {
+            return None;
+        }
+        bit[i] = phases;
+        phases *= 2;
+    }
+    (phases > 1).then_some(Rotation {
+        seconds,
+        bit,
+        phases,
+    })
+}
+
+fn rotation() -> Option<&'static Rotation> {
+    static ASKED: OnceLock<Option<Rotation>> = OnceLock::new();
+    ASKED
+        .get_or_init(|| {
+            let value = std::env::var("JAXE_ROTATE").ok()?;
+            let plan = parse_rotation(&value);
+            if plan.is_none() {
+                tracing::warn!("invalid timed policy rotation");
+            }
+            plan
+        })
+        .as_ref()
+}
+
+static PHASE: AtomicU32 = AtomicU32::new(0);
+static HITS: [AtomicU64; OPTIONS.len()] = [const { AtomicU64::new(0) }; OPTIONS.len()];
+
+pub(crate) fn rotating() -> bool {
+    rotation().is_some()
+}
+
+pub(crate) fn policy(name: &str, fallback: bool) -> bool {
+    let Some(plan) = rotation() else {
+        return fallback;
+    };
+    let bit = plan.bit[OPTIONS.iter().position(|s| *s == name).unwrap()];
+    if bit == 0 {
+        fallback
+    } else {
+        PHASE.load(Relaxed) & bit != 0
+    }
+}
+
+pub(crate) fn activated(name: &str) {
+    if rotation().is_some() {
+        HITS[OPTIONS.iter().position(|s| *s == name).unwrap()].fetch_add(1, Relaxed);
+    }
+}
+
+fn rotate(us: u32) {
+    let Some(plan) = rotation() else { return };
+    static CLOCK: std::sync::Mutex<(u64, Vec<u32>)> = std::sync::Mutex::new((0, Vec::new()));
+    let mut clock = CLOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let current = PHASE.load(Relaxed);
+    if clock.0 == 0 {
+        tracing::info!(phase = current, bits = ?plan.bit, "timed A/B started [overlay,present,wc,empty,barriers]");
+        crate::perflog::mark();
+    }
+    if clock.0 >= 1_000_000 {
+        clock.1.push(us);
+    }
+    clock.0 += u64::from(us);
+    if clock.0 < plan.seconds * 1_000_000 {
+        return;
+    }
+    let hits = HITS.each_ref().map(|n| n.swap(0, Relaxed));
+    clock.1.sort_unstable();
+    let n = clock.1.len();
+    let p99 = clock.1.get(n * 99 / 100).copied();
+    let mean = clock
+        .1
+        .iter()
+        .map(|&v| u64::from(v))
+        .sum::<u64>()
+        .checked_div(n as u64);
+    tracing::info!(phase=current, frames=n, mean_us=?mean, p99_us=?p99, activations=?hits,
+        "timed A/B finished [overlay,present,wc,empty,barriers]");
+    PHASE.store((current + 1) % plan.phases, Relaxed);
+    clock.1.clear();
+    clock.0 = 0;
+}
+
+#[test]
+fn rotation_refuses_unsafe_or_duplicate_switches() {
+    let p = parse_rotation("10,wc,overlay").unwrap();
+    assert_eq!((p.bit, p.phases), ([2, 0, 1, 0, 0], 4));
+    let p = parse_rotation("10,empty,barriers").unwrap();
+    assert_eq!((p.bit, p.phases), ([0, 0, 0, 1, 2], 4));
+    for text in ["1,wc", "4", "3,rt", "5,overlay,overlay"] {
+        assert!(parse_rotation(text).is_none());
+    }
+}
+
+#[test]
+fn timed_frames_change_only_selected_policies_and_wrap() {
+    if std::env::var_os("JAXE_TEST_ROTATION_CHILD").is_none() {
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "frame_lab::timed_frames_change_only_selected_policies_and_wrap"])
+            .env("JAXE_TEST_ROTATION_CHILD", "1")
+            .env("JAXE_ROTATE", "2,present,wc,empty,barriers")
+            .env("JAXE_DRIVE_BENCH", "1")
+            .output().unwrap();
+        assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+            "{}", String::from_utf8_lossy(&result.stdout));
+        return;
+    }
+    for (present, wc) in [(false, false), (true, false), (false, true), (true, true)] {
+        assert_eq!(policy("present", !present), present);
+        assert_eq!(policy("wc", !wc), wc);
+        assert!(policy("overlay", true));
+        assert!(!policy("overlay", false));
+        for _ in 0..99 {
+            frame(20_000);
+        }
+        assert_eq!(policy("present", !present), present);
+        frame(20_000);
+    }
+    for phase in 4..16 {
+        assert_eq!(crate::gpu_cost::empty(), phase & 4 != 0);
+        assert_eq!(crate::gpu_cost::barriers(), phase & 8 != 0);
+        for _ in 0..100 {
+            frame(20_000);
+        }
+    }
+    assert_eq!(PHASE.load(Relaxed), 0);
 }

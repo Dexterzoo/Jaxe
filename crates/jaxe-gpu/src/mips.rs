@@ -590,8 +590,14 @@ fn record_in(slots: &mut [Slot], handle: u64) -> Result<&mut Record, usize> {
 /// Opens a change of `r` to the levels from `first` on, bringing `new`:
 /// with the store's texture of its name if it has one (no read), else a
 /// texture of its own.
-fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
-    let shape = crate::texevents::handle_shape(&r.key, first);
+fn open_change(
+    store: &mut Store,
+    r: &mut Record,
+    first: u32,
+    new: (u32, u32),
+    prepared: Option<(&Arc<Hosted>, &mut crate::host::mip_tiles::PreparedGrowth)>,
+) {
+    let mut shape = crate::texevents::handle_shape(&r.key, first);
     let name = r.range.content.filter(|_| !r.range.cpu_read).map(|c| Name {
         path: c.path,
         index: c.index,
@@ -602,8 +608,52 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         _ => None,
     };
     let (hosted, found, found_hashes) = match found {
-        Some((hosted, hashes)) => (Some(hosted), true, hashes),
-        None => (shape.as_deref().and_then(Hosted::for_handle), false, None),
+        Some((hosted, hashes)) => {
+            if let Some(next) = shape.as_ref()
+                && hosted.desc().MipLevels as u32 == next.layout().desc.mips
+                && let Some(full) = Hosted::expandable(&r.key, next)
+            {
+                shape = Some(full);
+            }
+            (Some(hosted), true, hashes)
+        }
+        None => {
+            let hosted = shape.as_mut().and_then(|next| {
+                if let Some((expected, plan)) = prepared
+                    && r.changes.is_empty()
+                    && r.shown_whole
+                    && !r.range.cpu_read
+                    && let Some((old, previous, texture)) = &r.shown
+                    && Arc::ptr_eq(texture, expected)
+                    && first < *old
+                    && new == (first, *old)
+                    && previous.levels().0 == 0
+                    && r.shown_name.is_none_or(|key| {
+                        store
+                            .by_name
+                            .get(&key)
+                            .is_some_and(|s| s.users == 1 && Arc::ptr_eq(texture, &s.hosted))
+                    })
+                    && crate::host::mip_tiles::enabled()
+                {
+                    let full = Hosted::expandable(&r.key, next);
+                    if (next.levels().0 == 0 || full.is_some())
+                        && texture.commit_growth(*old, first, plan).is_some()
+                    {
+                        if let Some(full) = full {
+                            *next = full;
+                        }
+                        // A second handle must never find this texture under the old name.
+                        if let Some(key) = r.shown_name.take() {
+                            store.by_name.remove(&key);
+                        }
+                        return Some(texture.clone());
+                    }
+                }
+                Hosted::for_handle(next)
+            });
+            (hosted, false, None)
+        }
     };
     if shape.is_none() {
         premise(PLACE, || {
@@ -671,15 +721,96 @@ pub fn hand_out(range: &Range) -> u64 {
         loaded: None,
     };
     let mips = levels_of(&record);
-    with_mips(|m| {
+    // Keep the normal path to one critical section. A whole range never
+    // grows in place. CPU readback, pending changes and store hits must
+    // keep their original backing. Only a fresh handle can be prepared
+    // privately before its first publication.
+    let open = |m: &mut Mips, r: &mut Record| {
         open_change(
             &mut m.store,
-            &mut record,
+            r,
             range.first,
             (range.first, mips.max(range.first)),
+            None,
         );
-        insert(m, record)
-    })
+    };
+    if range.kind != Kind::InPlace
+        || range.cpu_read
+        || range.first == 0
+        || !crate::host::mip_tiles::enabled()
+    {
+        return with_mips(|m| {
+            open(m, &mut record);
+            insert(m, record)
+        });
+    }
+
+    use std::ops::ControlFlow;
+    let mut record = match with_mips(|m| {
+        open(m, &mut record);
+        if let Some(change) = record.changes.front()
+            && !change.found
+            && change.hosted.is_some()
+            && change.shape.as_ref().is_some_and(|s| s.can_expand())
+            && crate::host::mip_tiles::admit_stream()
+        {
+            ControlFlow::Continue(record)
+        } else {
+            ControlFlow::Break(insert(m, record))
+        }
+    }) {
+        ControlFlow::Continue(record) => record,
+        ControlFlow::Break(handle) => return handle,
+    };
+
+    // No store entry was acquired. The record is still private, so a
+    // failed reservation simply leaves the original lazy texture intact.
+    if let Some(change) = record.changes.front_mut()
+        && let Some(shape) = change.shape.as_mut()
+        && let Some(hosted) = Hosted::promote(&key, shape)
+    {
+        change.hosted = Some(hosted);
+    }
+    with_mips(|m| insert(m, record))
+}
+
+#[test]
+#[ignore = "isolated D3D12 host with JAXE_MIP_TILES=1"]
+fn only_growable_handles_can_spend_the_frame_reservation() {
+    assert!(crate::host::mip_tiles::enabled());
+    let _host = crate::host::host().unwrap();
+    let inspect = |kind, cpu_read| {
+        let handle = hand_out(&Range {
+            kind,
+            texinfo: 0,
+            class: 0,
+            desc: crate::texevents::BC7_HANDLE_KEY,
+            first: 2,
+            size: 1 << 20,
+            cpu_read,
+            shifted: false,
+            content: Some(Content { path: 1, index: 2 }),
+        });
+        let result = with_mips(|m| {
+            let change = record(m, handle).unwrap().changes.front().unwrap();
+            let texture = change.hosted.as_ref().unwrap();
+            (
+                change.shape.as_ref().unwrap().levels(),
+                texture.test_tiled(),
+                texture.made().is_some(),
+            )
+        });
+        release(handle);
+        result
+    };
+    let compact = ((2, 2), false, false);
+    assert_eq!(inspect(Kind::Whole, false), compact);
+    assert_eq!(inspect(Kind::InPlace, true), compact);
+    assert_eq!(inspect(Kind::InPlace, false), ((0, 2), true, true));
+    // No present in this burst. Further handles should stay lazy.
+    for _ in 0..64 {
+        assert_eq!(inspect(Kind::InPlace, false), compact);
+    }
 }
 
 /// `record` under a handle of its own: [`HANDLE`] (no record's) when every
@@ -744,7 +875,9 @@ fn free(m: &mut Mips, handle: u64) {
 /// opened while an earlier one of the handle still waits for its reads: they
 /// complete in the order they were opened.
 pub fn set_levels(handle: u64, first: u32) {
-    with_mips(|m| {
+    // Only release the handles lock for a real candidate. The reservation
+    // is private until open_change repeats the store and identity checks.
+    let open = |m: &mut Mips, prepared: Option<&mut (Arc<Hosted>, crate::host::mip_tiles::PreparedGrowth)>| {
         if let Err(kind) = mip_record(m, handle).map(|_| ()) {
             return premise(kind, || format!("set_levels({handle:#x}, {first})"));
         }
@@ -753,8 +886,34 @@ pub fn set_levels(handle: u64, first: u32) {
         };
         let before = r.target;
         add(if first < before { GROWN } else { SHRUNK }, 1);
-        open_change(&mut m.store, r, first, (first, before.max(first)));
+        open_change(
+            &mut m.store,
+            r,
+            first,
+            (first, before.max(first)),
+            prepared.map(|(texture, plan)| (&*texture, plan)),
+        );
+    };
+    let candidate = with_mips(|m| {
+        if crate::host::mip_tiles::enabled()
+            && let Ok(r) = mip_record(m, handle)
+            && r.changes.is_empty()
+            && r.shown_whole
+            && !r.range.cpu_read
+            && let Some((old, previous, texture)) = &r.shown
+            && first < *old
+            && previous.levels().0 == 0
+            && texture.can_grow()
+        {
+            return Some((texture.clone(), *old));
+        }
+        open(m, None);
+        None
     });
+    if let Some((texture, old)) = candidate {
+        let mut prepared = texture.prepare_growth(old, first).map(|plan| (texture.clone(), plan));
+        with_mips(|m| open(m, prepared.as_mut()));
+    }
 }
 
 /// Whether the front end makes the storage reads of the handle's open
@@ -1732,6 +1891,8 @@ fn on_card(wanted: &HashSet<Content>) -> HashMap<Content, Vec<Arc<Hosted>>> {
         let mut add = |c: Content, h: &Arc<Hosted>| {
             let v = out.entry(c).or_default();
             if h.ready() && !v.iter().any(|o| Arc::ptr_eq(o, h)) {
+                // Selection and growth commit both run under the handles lock.
+                h.select_for_paint();
                 v.push(h.clone());
             }
         };
@@ -1741,6 +1902,11 @@ fn on_card(wanted: &HashSet<Content>) -> HashMap<Content, Vec<Arc<Hosted>>> {
             if let Some(c) = r.range.content
                 && wanted.contains(&c)
                 && let Some((_, _, hosted)) = &r.shown
+                // An in-place upload is incomplete. Let the next repaint
+                // pass snapshot the new suffix once it has been published.
+                && !r.changes.iter().any(|change| {
+                    change.hosted.as_ref().is_some_and(|h| Arc::ptr_eq(h, hosted))
+                })
             {
                 add(c, hosted);
             }
@@ -2175,8 +2341,10 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                             subresource(&shape, &hosted, level, slice),
                         ) {
                             (Some(from), Some(to)) => {
-                                subresources.push((from, to));
-                                bytes += footprint(hosted.desc(), to).map_or(0, |f| f.3);
+                                if !Arc::ptr_eq(old, &hosted) {
+                                    subresources.push((from, to));
+                                    bytes += footprint(hosted.desc(), to).map_or(0, |f| f.3);
+                                }
                                 if let Some(&h) =
                                     r.shown_hashes.as_ref().and_then(|h| h.get(&(level, slice)))
                                 {
@@ -4279,4 +4447,27 @@ mod view_residency_tests {
             std::iter::from_fn(|| kept.pop_first().map(|(_, n)| n)).collect();
         assert_eq!(pressure_order, vec!["coarse_512", "cube_probe", "phone_ui"]);
     }
+}
+
+#[cfg(test)]
+pub(crate) fn publish_test_levels(
+    handle: u64,
+    upload: impl FnOnce(&Arc<Hosted>, u32, u32),
+) -> (Arc<Hosted>, u32) {
+    with_mips(|m| {
+        let r = record_in(&mut m.slots, handle).unwrap();
+        let mut c = r.changes.pop_front().unwrap();
+        assert!(!c.found);
+        let t = c.hosted.as_ref().unwrap().clone();
+        let base = c.shape.as_ref().unwrap().levels().0;
+        upload(&t, c.new.0 - base, c.new.1 - base);
+        for level in c.new.0..c.new.1 {
+            c.done.insert((level, 0));
+        }
+        c.issued = true;
+        complete(&mut m.store, handle, r, c);
+        assert!(r.shown_whole);
+        assert!(r.shown_name.is_some());
+        (t, base)
+    })
 }

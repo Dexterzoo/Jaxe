@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Launcher), [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$functions = 'Get-Kerosene','Test-KeroseneTree','Set-Kerosene','Update-Kerosene','Install-PackageFiles',
+$functions = 'Get-Kerosene','Test-KeroseneTree','Set-Kerosene','Update-Kerosene','Get-KeroseneRelease','Install-PackageFiles',
     'Get-Agility','Test-Agility','Update-Agility','Get-Sha256'
 foreach ($node in $ast.FindAll({param($n)
     ($n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions) -or
@@ -15,15 +15,36 @@ function Write-Fixture($file, $text) {
     [void][IO.Directory]::CreateDirectory((Split-Path $file))
     [IO.File]::WriteAllText($file, $text)
 }
-function Get-Process {}
+function Get-Process { if ($running) { return $true } }
 function TL($key,$fallback) { $fallback }
-function Show-Msg($text,$buttons,$icon) { $script:notice = "$icon $text" }
+function Show-Msg($text,$buttons,$icon) {
+    if ($buttons -eq 'YesNo') { $script:prompt = $text; return $answer }
+    $script:notice = "$icon $text"
+}
+function Get-KeroseneVersion($path) {
+    if (![IO.File]::Exists($path)) { return }
+    if ($path -like '*\kerosene-patched\*') { return $patchVersion }
+    if ($path -like '*\download\upstream\*') { return $latest.tag_name }
+    if ($path -like '*\kerosene\mods\*') { return $KeroseneTag }
+    return 'v0.13.5-alpha'
+}
+function Save-Settings($settings) { $script:savedChannel = $settings.KeroseneChannel }
+function Set-Val($key) { $script:updatedRow = $key }
+$answer = 'Yes'
+$patchVersion = $KeroseneTag
+$latest = @{tag_name='v0.16.0-alpha'; assets=@(
+    @{name='Kerosene-0.16.0-alpha-victory-darner.zip'; id=42; digest='sha256:' + ('b' * 64)}
+    @{name='Kerosene-0.16.0-alpha-larp.zip'; id=123; digest='sha256:' + ('a' * 64)}
+)}
+$checks = 0
 function Invoke-Background($work, $workArgs, $seconds) {
-    if (!$workArgs.Count) { return } # Latest tag check
+    if (!$workArgs.Count) { $script:checks++; if (!$offline) { return $latest }; return }
     $script:fetches++
     if ($offline) { return }
     if ($workArgs[1] -eq $KeroseneSha) { return "$Root\download\kerosene" }
     if ($workArgs[1] -eq $AgilitySha) { return "$Root\download\agility" }
+    if ($workArgs[0] -eq 'https://api.github.com/repos/ACDevkit/Kerosene/releases/assets/123' -and
+        $workArgs[1] -eq ('a' * 64)) { return "$Root\download\upstream" }
     throw 'Unexpected download'
 }
 $failures = [Collections.Generic.List[string]]::new()
@@ -103,8 +124,63 @@ try {
     Update-Kerosene
     Assert-Package ([IO.File]::ReadAllText("$Root\mods\Kerosene.asi") -eq 'patched') 'prefer patched menu after retry'
     Assert-Package ([IO.File]::ReadAllText("$Root\mods\Kerosene\settings.ini") -eq 'personal') 'settings retained'
+    $patchVersion = 'v0.10.1-alpha'
+    Assert-Package ((Set-Kerosene $true) -and (Get-Sha256 "$Root\mods\Kerosene.asi") -eq (Get-Sha256 "$menu\Kerosene.asi")) 'never mix an old patch with a new host'
+    $patchVersion = $KeroseneTag
+    $s.KeroseneChannel = 'Latest upstream'
+    Write-Fixture "$Root\download\upstream\mods\Kerosene.asi" 'official'
+    Write-Fixture "$Root\download\upstream\mods\ViceHook.dll" 'official host'
+    Write-Fixture "$Root\download\upstream\mods\Kerosene\data.txt" 'updated'
+    $answer = 'No'
+    $before = $fetches
+    Update-Kerosene
+    Assert-Package ($fetches -eq $before -and $prompt.Contains($latest.tag_name) -and $prompt.Contains('v0.13.5-alpha')) 'cancel after seeing installed and available versions'
+    $answer = 'Yes'
+    Assert-Package ((Set-Kerosene $true) -and [IO.File]::ReadAllText("$Root\mods\Kerosene.asi") -eq 'official' -and
+        [IO.File]::ReadAllText("$Root\mods\ViceHook.dll") -eq 'official host') 'Play installs latest matching upstream pair'
+    $before = $checks
+    $count = $fetches
+    Assert-Package ((Set-Kerosene $true) -and $checks -eq $before -and $fetches -eq $count) 'throttle upstream checks'
+    Update-Kerosene
+    Assert-Package ($checks -eq $before + 1 -and $fetches -eq $count + 1) 'force bypasses throttle and re-downloads'
+    $count = $fetches
+    if ([IO.File]::Exists("$KeroseneDir.upstream\checked.txt")) {
+        [IO.File]::SetLastWriteTimeUtc("$KeroseneDir.upstream\checked.txt", [datetime]::UtcNow.AddHours(-7))
+    }
+    $latest.tag_name = 'v0.16.1-alpha'
+    $latest.assets[1].name = 'Kerosene-0.16.1-alpha-larp.zip'
+    Write-Fixture "$Root\download\upstream\mods\Kerosene.asi" 'new official'
+    Assert-Package ((Set-Kerosene $true) -and $fetches -eq $count + 1 -and
+        [IO.File]::ReadAllText("$Root\mods\Kerosene.asi") -eq 'new official') 'expired Play check installs a new upstream release'
+    $count = $fetches
+    $latest.assets[1].digest = 'sha256:broken'
+    Update-Kerosene
+    Assert-Package ($notice -match 'Warning' -and $fetches -eq $count) 'reject unverified or wrong-host release'
+    $offline = $true
+    if ([IO.File]::Exists("$KeroseneDir.upstream\checked.txt")) {
+        [IO.File]::SetLastWriteTimeUtc("$KeroseneDir.upstream\checked.txt", [datetime]::UtcNow.AddHours(-7))
+    }
+    $before = $checks
+    Assert-Package ((Set-Kerosene $true) -and $checks -eq $before + 1 -and [IO.File]::ReadAllText("$Root\mods\Kerosene.asi") -eq 'new official') 'upstream stays upstream offline'
+    $running = $true
+    Update-Kerosene -Rollback
+    Assert-Package ($s.KeroseneChannel -eq 'Latest upstream' -and $notice -match 'Close the game') 'block rollback during play'
+    $running = $false
+    $lock = [IO.File]::Open("$Root\mods\Kerosene.asi", 'Open','ReadWrite','None')
+    try { Update-Kerosene -Rollback } finally { $lock.Dispose() }
+    Assert-Package ($s.KeroseneChannel -eq 'Latest upstream' -and !$savedChannel -and
+        [IO.File]::ReadAllText("$Root\mods\ViceHook.dll") -eq 'official host') 'failed restore keeps channel and live host'
+    Update-Kerosene -Rollback
+    Assert-Package ($savedChannel -eq 'Jaxe managed' -and $updatedRow -eq 'KeroseneChannel' -and
+        [IO.File]::ReadAllText("$Root\mods\Kerosene.asi") -eq 'patched' -and
+        [IO.File]::ReadAllText("$Root\mods\Kerosene\settings.ini") -eq 'personal') 'rollback restores managed pair and preference offline'
+    $offline = $false
     [void](Set-Kerosene $false)
     Assert-Package (![IO.File]::Exists("$Root\mods\Kerosene.asi") -and ![IO.File]::Exists("$Root\mods\ViceHook.dll")) 'Off removes both files'
+
+    $s.Mods = 'Off'
+    Update-Kerosene
+    Assert-Package (![IO.File]::Exists("$Root\mods\Kerosene.asi")) 'manual update respects Mods off'
 
     [IO.File]::Delete("$Bin\D3D12\d3d12SDKLayers.dll")
     Assert-Package (!(Test-Agility) -and (Get-Agility) -and (Test-Agility)) 'repair missing SDK layer on Play'

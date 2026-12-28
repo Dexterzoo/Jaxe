@@ -63,7 +63,7 @@ try {
     $s.Engine = 'Newest'
     $s.LensEffects = 'Native'
     Update-LensEffectsView
-    foreach ($key in 'LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','Resolution','CameraFov','ShaderOptimizer','MemoryManagement') {
+    foreach ($key in 'KeroseneChannel','LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','Resolution','CameraFov','ShaderOptimizer','MemoryManagement') {
         $row = $script:uiRows[$key]
         Select-Page $row.Page.Index
         Assert-Ui ($row.Label.Text -eq $dict["lbl.$key"]) "Wrong label for $key"
@@ -72,11 +72,40 @@ try {
     }
     foreach ($language in $LangShow.Keys) {
         Initialize-LauncherLanguage $language
+        foreach ($k in 'help.KeroseneChannel','pkg.menuWarning','pkg.menuForce','tool.Restore managed Kerosene') {
+            Assert-Ui ($language -eq 'English' -or $script:i18n[$language][$k]) "Missing $k in $language"
+        }
         $guide = $script:i18n[$language]['help.Window']
         $hint = ($guide -split "`n")[0]
         Assert-Ui ($hint -match 'Fullscreen' -and $hint -match 'Borderless') "Missing fullscreen alias in $language"
         Assert-Ui ($guide -match 'Windowed' -and $guide -match 'Alt\+Enter') "Missing window toggle in $language"
     }
+    Select-Page $pMo.Index
+    $channel = $boxes.KeroseneChannel
+    $expected = if ($Mode -eq 'restart') { 'Latest upstream' } else { 'Jaxe managed' }
+    Assert-Ui ($s.KeroseneChannel -eq $expected -and (Get-Val $channel) -eq $expected) 'Kerosene channel on load'
+    function Show-Msg($text, $buttons, $icon, [switch]$DefaultNo) {
+        Assert-Ui ($text -eq $dict['pkg.menuWarning'] -and $DefaultNo) 'Missing upstream warning'
+        return $answer
+    }
+    $channel.SelectedIndex = 0
+    $answer = 'No'
+    $channel.SelectedIndex = 1
+    Read-Form
+    Assert-Ui ($s.KeroseneChannel -eq 'Jaxe managed' -and $channel.SelectedIndex -eq 0) 'Declined upstream channel'
+    $answer = 'Yes'
+    $channel.SelectedIndex = 1
+    Read-Form
+    Assert-Ui ($s.KeroseneChannel -eq 'Latest upstream') 'Accepted upstream channel'
+    function Update-Kerosene([switch]$Rollback) { $script:restoring = [bool]$Rollback }
+    foreach ($caption in 'Update Kerosene','Restore managed Kerosene') {
+        $script:restoring = $null
+        $cards = @($script:uiToolCards | Where-Object { $_.Title.Text -eq $dict["tool.$caption"] })
+        Assert-Ui ($cards.Count -eq 1) "Missing tool $caption"
+        $cards[0].Card.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent)))
+        Assert-Ui ($script:restoring -eq ($caption -eq 'Restore managed Kerosene')) "Wrong action for $caption"
+    }
+    function Show-Msg { throw "Unexpected message $args" }
     $resolution = $boxes.Resolution
     Assert-Ui ($resolution.Items.Count -eq 15) 'Resolution choices missing'
     foreach ($size in @('2560x1080 (21:9)', '5120x1440 (32:9)', 'Auto (this monitor)', '1080p')) {

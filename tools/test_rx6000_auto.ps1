@@ -7,7 +7,7 @@ if ($errors) { throw $errors[0] }
 foreach ($helper in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
     $n.Name -in 'Test-WantOldEngine','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Test-Rx6000Package','Test-OldEngine','Select-PlayEngine','Set-StreamPolicy','Test-MeshGuardGpu',
-        'Get-LinkedFrameGen','Set-UploadPolicy','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
+        'Get-LinkedFrameGen','Set-UploadPolicy','Set-LearnedFsrScale','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
         'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
         'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-GameSettings','Reset-GameSettings','Use-Engine',
         'Load-Settings','Save-Settings','Get-UserSwitches','Update-ProfileAdapter','Get-GpuGeneration'
@@ -604,6 +604,14 @@ try {
     $map = (Get-Launch $hw $Defaults -ForGame).Env
     if ($map.JAXE_PROBE_OPT -cne 'place' -or $map.JAXE_SPLIT_JOINS -ne '1') { throw 'Probe overrides lost priority' }
     $Defaults.Extra = ''
+    function Assert-MeshProfile($values, $enabled, $case) {
+        if ($enabled) {
+            if ($values.JAXE_GUARD_MESH_INDIRECT -cne 'reported' -or
+                $values.JAXE_MESH_GUARD_LITE -ne '1' -or $values.JAXE_MESH_BARRIER -cne 'reported' -or
+                $values.JAXE_CABLE_BARRIER -cne 'full8') { throw "Missing RX 7900 mesh profile on $case" }
+        } elseif ($values.Contains('JAXE_MESH_GUARD_LITE') -or $values.Contains('JAXE_MESH_BARRIER') -or
+                  $values.Contains('JAXE_CABLE_BARRIER')) { throw "Unexpected mesh profile on $case" }
+    }
     & {
         $script:Ini = Join-Path $Bin 'guard.ini'
         function Set-Title { $true }
@@ -617,21 +625,80 @@ try {
             $prefs.MeshGuard = $case[0]
             Save-Settings $prefs
             $saved = Load-Settings
-            $actual = (Get-Launch $device $saved -ForGame).Env.JAXE_GUARD_MESH_INDIRECT
+            $envMap = (Get-Launch $device $saved -ForGame).Env
+            Assert-MeshProfile $envMap ($saved.MeshGuard -eq 'Profile') "saved $($case[0])"
+            $actual = $envMap.JAXE_GUARD_MESH_INDIRECT
             if ($saved.MeshGuard -ne $case[0] -or "$actual" -cne $case[1]) { throw "Saved mesh guard failed for $case" }
         }
-        $saved.Extra = 'JAXE_GUARD_MESH_INDIRECT=0'
-        if ((Get-Launch $device $saved -ForGame).Env.JAXE_GUARD_MESH_INDIRECT -ne '0') { throw 'Profile overrode Extra' }
+        foreach ($mode in 'full','full8','1','0') {
+            $saved.Extra = "JAXE_MESH_GUARD_LITE=1;JAXE_MESH_BARRIER=reported;JAXE_CABLE_BARRIER=$mode"
+            Save-Settings $saved
+            $trial = Load-Settings
+            foreach ($game in $false, $true) {
+                $values = (Get-Launch $device $trial -ForGame:$game).Env
+                if ($values.JAXE_GUARD_MESH_INDIRECT -cne 'reported' -or
+                    $values.JAXE_MESH_BARRIER -cne 'reported' -or
+                    $values.JAXE_MESH_GUARD_LITE -ne '1' -or $values.JAXE_CABLE_BARRIER -cne $mode) {
+                    throw "Mesh and cable trial settings lost for $mode, ForGame=$game"
+                }
+            }
+        }
+        $saved.Extra = 'JAXE_MESH_GUARD_LITE=0;JAXE_MESH_BARRIER=0;JAXE_CABLE_BARRIER=0'
+        Save-Settings $saved
+        $old = (Get-Launch $device (Load-Settings) -ForGame).Env
+        if ($old.JAXE_GUARD_MESH_INDIRECT -cne 'reported' -or $old.JAXE_MESH_GUARD_LITE -ne '0' -or
+            $old.JAXE_MESH_BARRIER -ne '0' -or $old.JAXE_CABLE_BARRIER -ne '0') { throw 'Profile rollback failed' }
+        $saved.Extra = 'JAXE_MESH_GUARD_LITE=0'
+        $counted = (Get-Launch $device $saved).Env
+        if ($counted.JAXE_MESH_GUARD_LITE -ne '0' -or $counted.JAXE_MESH_BARRIER -cne 'reported' -or
+            $counted.JAXE_CABLE_BARRIER -cne 'full8') { throw 'Independent counter override failed' }
+        $saved.Extra = ''
+        Save-Settings $saved
+        Assert-MeshProfile (Get-Launch $device (Load-Settings) -ForGame).Env $true 'reset'
+        foreach ($mode in '0','1') {
+            $saved.Extra = "JAXE_GUARD_MESH_INDIRECT=$mode"
+            $manual = (Get-Launch $device $saved -ForGame).Env
+            if ($manual.JAXE_GUARD_MESH_INDIRECT -ne $mode) { throw 'Profile overrode Extra' }
+            Assert-MeshProfile $manual $false "manual guard $mode"
+        }
+        $saved.Extra = ''
+        $saved.Engine = 'RX 6000 build'
+        $legacy = (Get-Launch $device $saved -ForGame).Env
+        Assert-MeshProfile $legacy $false 'older engine on XT'
+        $saved.Engine = 'Auto'
+        $priorClassic = $script:classicHardware
+        $priorUpdated = $script:updatedHardware
+        try {
+            $script:classicHardware = $device
+            $script:updatedHardware = $device.Clone()
+            $script:updatedHardware.Gpu = 'AMD Radeon RX 9070 XT'
+            $script:updatedHardware.Gen = 'RDNA4'
+            $probed = (Get-Launch $device $saved -ForGame).Env
+            Assert-MeshProfile $probed $false 'Classic XT with a different probed GPU'
+            if ($probed.JAXE_GUARD_MESH_INDIRECT -ne 0) { throw 'Classic leaked XT guard to RDNA4' }
+        } finally {
+            $script:classicHardware = $priorClassic
+            $script:updatedHardware = $priorUpdated
+        }
+        $before = $script:MeshGuardTest
+        try {
+            $script:MeshGuardTest = $true
+            $diagnostic = (Get-Launch $device $saved -ForGame).Env
+            if ($diagnostic.JAXE_GUARD_MESH_INDIRECT -ne 1) { throw 'Full diagnostic guard lost' }
+            Assert-MeshProfile $diagnostic $false 'full diagnostic'
+        } finally { $script:MeshGuardTest = $before }
     }
 
     # Exercise the shipped profile before the explicit full-guard cases below.
-    foreach ($card in '7900 XT','7900 XTX','7900XT','7900 GRE','7800 XT','9070 XT','6700 XT') {
+    foreach ($card in '7900 XT','7900 XTX','7900XT','7900XTX','7900 GRE','7900 XTXM','7800 XT','9070 XT','6700 XT') {
         $device = $hw.Clone()
         $device.Gpu = "AMD Radeon RX $card"
         $device.Gen = Get-GpuGeneration $device.Gpu
-        $expected = if ($card -in '7900 XT','7900 XTX','7900XT') { 'reported' } else { '0' }
+        $expected = if ($card -in '7900 XT','7900 XTX','7900XT','7900XTX') { 'reported' } else { '0' }
         foreach ($game in $false, $true) {
-            $selected = (Get-Launch $device $Defaults -ForGame:$game).Env.JAXE_GUARD_MESH_INDIRECT
+            $values = (Get-Launch $device $Defaults -ForGame:$game).Env
+            Assert-MeshProfile $values ($expected -eq 'reported') "$card ForGame=$game"
+            $selected = $values.JAXE_GUARD_MESH_INDIRECT
             if ("$selected" -cne $expected) { throw "Mesh guard on $card expected $expected got $selected" }
         }
     }

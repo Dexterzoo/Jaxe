@@ -1,0 +1,4 @@
+interface:
+  display_name: "Jaxe Security Review"
+  short_description: "Screen incoming Jaxe changes before any build or test"
+  default_prompt: "Use $jaxe-security to review this Jaxe change before running any code."

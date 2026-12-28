@@ -16,9 +16,8 @@
 //! that group's two channels into a ring; a thread of ours plays the ring on
 //! channels 3 and 4 (the actuators) of the controller's 4-channel USB audio
 //! endpoint, "Speakers (DualSense Wireless Controller)", through WASAPI in
-//! shared mode. Channels 1 and 2 (the pad's speaker) stay silent. When the
-//! group has nothing to play the title skips it, and the endpoint plays
-//! silence.
+//! shared mode. The pad speaker mirrors the available scanner and Pad
+//! buses on channel 2 unless JAXE_DUALSENSE_SPEAKER=0 is set.
 //!
 //! Gain: the title's audio settings give haptics +14 dB on PC with a PS5
 //! controller (`Haptics_PC_With_PS5_Controller_Gain`, our case: Windows
@@ -30,6 +29,7 @@
 //! seconds.
 
 #[cfg(windows)]
+mod pad_route;
 use std::sync::Condvar;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -177,6 +177,79 @@ impl Ring {
     }
 }
 
+// ReVIctory mixer routing (GPL-3.0-or-later). Keep each bus on its own timeline.
+static SPEAKER: Mutex<Option<[Ring; 3]>> = Mutex::new(None);
+static SPEAKER_ON: AtomicBool = AtomicBool::new(false);
+
+fn speaker_requested(channels: usize, setting: Option<&str>) -> bool {
+    channels == 4 && (setting.is_none() || super::playstation::parse_flag(setting))
+}
+
+// Only capture speaker buses while a compatible USB endpoint is playing.
+// Drop the old audio on disconnect, including WASAPI error exits.
+#[cfg(windows)]
+struct SpeakerSession;
+
+#[cfg(windows)]
+impl SpeakerSession {
+    fn open(channels: usize, setting: Option<&str>) -> Option<Self> {
+        if !speaker_requested(channels, setting) {
+            return None;
+        }
+        *SPEAKER.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(std::array::from_fn(|_| Ring::new(RING)));
+        SPEAKER_ON.store(true, Ordering::Release);
+        Some(Self)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SpeakerSession {
+    fn drop(&mut self) {
+        SPEAKER_ON.store(false, Ordering::Release);
+        *SPEAKER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+#[test]
+fn speaker_defaults_to_four_channel_usb_and_respects_opt_out() {
+    assert!(speaker_requested(4, None));
+    assert!(speaker_requested(4, Some("on")));
+    assert!(!speaker_requested(4, Some("0")));
+    assert!(!speaker_requested(2, None));
+    assert!(!speaker_requested(2, Some("1")));
+}
+
+fn speaker_mix(rings: &mut [Ring; 3], tmp: &mut [[f32; 2]], mono: &mut [f32]) -> usize {
+    mono.fill(0.0);
+    let mut count = 0;
+    for ring in rings {
+        ring.trim(BACKLOG);
+        let got = ring.pop_into(tmp);
+        count = count.max(got);
+        for (frame, sample) in tmp[..got].iter().zip(mono.iter_mut()) {
+            let value = (frame[0] + frame[1]) * 0.25;
+            if value.is_finite() {
+                *sample = (*sample + value).clamp(-1.0, 1.0);
+            }
+        }
+    }
+    count
+}
+
+#[test]
+fn speaker_mixes_concurrent_buses_without_serializing_or_replaying_samples() {
+    let mut rings = std::array::from_fn(|_| Ring::new(8));
+    rings[1].push(&[0.5], &[0.5]);
+    rings[2].push(&[1.0, 0.0], &[1.0, f32::NAN]);
+    let mut mono = [0.0; 2];
+    let mut tmp = [[0.0; 2]; 2];
+    assert_eq!(speaker_mix(&mut rings, &mut tmp, &mut mono), 2);
+    assert_eq!(mono, [0.75, 0.0]);
+    assert_eq!(speaker_mix(&mut rings, &mut tmp, &mut mono), 0);
+    assert_eq!(mono, [0.0; 2]);
+}
+
 static RING_STATE: Mutex<Option<Ring>> = Mutex::new(None);
 
 fn lock() -> std::sync::MutexGuard<'static, Option<Ring>> {
@@ -229,7 +302,7 @@ fn gain_from_env() -> f32 {
 ///
 /// # Safety
 /// The title's image is mapped at `base`.
-unsafe fn pad_haptics_group(base: usize) -> Option<usize> {
+unsafe fn group_by_id(base: usize, offset: usize) -> Option<usize> {
     // SAFETY: globals of the mapped image; the manager and its groups are the
     // title's, alive while its mixer runs.
     unsafe {
@@ -237,7 +310,7 @@ unsafe fn pad_haptics_group(base: usize) -> Option<usize> {
         if manager == 0 {
             return None;
         }
-        let id = std::ptr::read_volatile((base + PAD_HAPTICS_ID) as *const u16);
+        let id = std::ptr::read_volatile((base + offset) as *const u16);
         let count = std::ptr::read_volatile((manager + GROUP_COUNT) as *const u32);
         let groups = std::ptr::read_volatile((manager + GROUPS) as *const usize);
         (id != 0xffff && u32::from(id) < count && groups != 0)
@@ -251,8 +324,20 @@ unsafe extern "system" fn output_step(group: usize) -> usize {
         let base = IMAGE.load(Ordering::Relaxed);
         // SAFETY: the title's group, on its mixer thread, after the frame's mix and effects.
         unsafe {
-            if pad_haptics_group(base) == Some(group) {
-                take(group);
+            if group_by_id(base, PAD_HAPTICS_ID) == Some(group) {
+                take(group, None);
+            } else if SPEAKER_ON.load(Ordering::Acquire) {
+                // Capture an existing Pad bus, plus the two scanner sends once
+                // their parent is ready. Never remove sound from the main mix.
+                if std::ptr::read_volatile((group + 0x810) as *const u32) == 0x4a0c_ad48 {
+                    take(group, Some(0));
+                } else if group_by_id(base, 0xaa3_6932) == Some(group) {
+                    for (id, slot) in [(0xaa3_692e, 1), (0xaa3_6930, 2)] {
+                        if let Some(bus) = group_by_id(base, id) {
+                            take(bus, Some(slot));
+                        }
+                    }
+                }
             }
         }
     }
@@ -266,13 +351,14 @@ unsafe extern "system" fn output_step(group: usize) -> usize {
 /// Copies the group's frame into the ring.
 ///
 /// # Safety
-/// `group` is the title's `PadHaptics` group, during its output step.
-unsafe fn take(group: usize) {
+/// The group must own completed buffers for the current mixer frame.
+unsafe fn take(group: usize, slot: Option<usize>) {
     // SAFETY: fields of the title's group; its buffers hold FRAME floats each.
     unsafe {
         let channels = std::ptr::read_volatile((group + GROUP_CHANNELS) as *const u32) as usize;
         let buffers = (group + GROUP_BUFFERS) as *const *const f32;
-        if LOG.load(Ordering::Relaxed) && !DESCRIBED.swap(true, Ordering::Relaxed) {
+        if slot.is_none() && LOG.load(Ordering::Relaxed) && !DESCRIBED.swap(true, Ordering::Relaxed)
+        {
             tracing::info!(
                 group = format_args!("{group:#x}"),
                 channels,
@@ -294,7 +380,13 @@ unsafe fn take(group: usize) {
         }
         let left = std::slice::from_raw_parts(left, FRAME);
         let right = std::slice::from_raw_parts(right, FRAME);
-        if let Some(ring) = lock().as_mut() {
+        if let Some(slot) = slot {
+            if let Ok(mut rings) = SPEAKER.try_lock()
+                && let Some(rings) = rings.as_mut()
+            {
+                rings[slot].push(left, right);
+            }
+        } else if let Some(ring) = lock().as_mut() {
             ring.push(left, right);
         }
     }
@@ -482,7 +574,7 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
         super::playstation::env_flag("JAXE_HAPTICS_LOG"),
         Ordering::Relaxed,
     );
-    if OUTPUT_STEP + OUTPUT_PROLOGUE.len() > size {
+    if OUTPUT_STEP + OUTPUT_PROLOGUE.len() > size || size < PAD_HAPTICS_ID + 2 {
         return;
     }
     let at = base + OUTPUT_STEP;
@@ -544,6 +636,14 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
         }
         std::ptr::copy_nonoverlapping(patch.as_ptr(), at as *mut u8, patch.len());
         VirtualProtect(at as *const _, patch.len(), old, &mut old);
+    }
+    if std::env::var("JAXE_PAD_ROUTE").as_deref() == Ok("1")
+        && speaker_requested(4, std::env::var("JAXE_DUALSENSE_SPEAKER").ok().as_deref())
+    {
+        // SAFETY: verified output hook, mapped image, before mixer startup.
+        if !unsafe { pad_route::install(base, size) } {
+            tracing::warn!("Controller effect routing unavailable, retaining the normal mix");
+        }
     }
     HOOKED.store(true, Ordering::Release);
     if setting == HapticsSetting::ForceOn || super::playstation::present() {
@@ -765,6 +865,13 @@ mod player {
             );
             let target = TARGET_FRAMES.min(size);
             let mut frames = vec![[0f32; 2]; size as usize];
+            let session = super::SpeakerSession::open(
+                channels,
+                std::env::var("JAXE_DUALSENSE_SPEAKER").ok().as_deref(),
+            );
+            let speaker = session.is_some();
+            let mut mono = vec![0.0; if speaker { size as usize } else { 0 }];
+            let mut tmp = vec![[0.0; 2]; mono.len()];
             let mut mixed = vec![0f32; size as usize * channels];
             let mut logged = Instant::now();
             let (mut played, mut starved) = (0u64, 0u64);
@@ -793,6 +900,19 @@ mod player {
                     }
                     (got, stats)
                 };
+                let spoken = if speaker && super::speaker_enabled() {
+                    super::SPEAKER
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_mut()
+                        .map_or(0, |slots| {
+                            super::speaker_mix(slots, &mut tmp[..want], &mut mono[..want])
+                        })
+                } else {
+                    0
+                };
+                frames[got..got.max(spoken)].fill([0.0; 2]);
+                let got = got.max(spoken);
                 // Nothing to play: let the endpoint run dry (it plays silence)
                 // rather than add latency ahead of the next haptic sound.
                 if got > 0 {
@@ -800,6 +920,9 @@ mod player {
                     let gain = f32::from_bits(GAIN.load(Ordering::Relaxed));
                     let out = &mut mixed[..got * channels];
                     interleave(&frames[..got], gain, channels, out);
+                    for (frame, value) in out.chunks_exact_mut(channels).zip(&mono[..spoken]) {
+                        frame[1] = *value;
+                    }
                     if float {
                         std::ptr::copy_nonoverlapping(out.as_ptr(), data.cast::<f32>(), out.len());
                     } else {
@@ -992,4 +1115,8 @@ mod tests {
             assert!(close(gain_from_text(junk), db(DEFAULT_GAIN_DB)), "{junk:?}");
         }
     }
+}
+
+pub(super) fn speaker_enabled() -> bool {
+    SPEAKER_ON.load(Ordering::Acquire) && ACTIVE.load(Ordering::Relaxed)
 }

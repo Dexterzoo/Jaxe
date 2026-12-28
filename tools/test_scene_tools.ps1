@@ -1,10 +1,10 @@
 # Windows PowerShell 5 or PowerShell 7. Only synthetic configuration and shader records.
-param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1")
+param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [string]$Engine)
 $ErrorActionPreference = 'Stop'
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($Launcher,[ref]$null,[ref]$errors)
 if ($errors) { throw $errors[0] }
-foreach ($name in 'Get-RamNotice','Initialize-ShaderTransfer','Write-ProfileRecord','Get-PortablePaths',
+foreach ($name in 'Invoke-ShaderArchive','Set-LearnedFsrScale','Get-RamNotice','Initialize-ShaderTransfer','Write-ProfileRecord','Get-PortablePaths',
     'Get-PortableSlots','Get-ProfileSlots','Export-PortableProfile','Import-PortableProfile',
     'Write-LauncherSettings','Import-LauncherSettings','Remove-Star') {
     $def = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
@@ -42,6 +42,47 @@ try {
     $failed = $false
     try { Import-PortableProfile $profile $settings } catch { $failed = $true }
     if (!$failed) { throw 'Unknown path accepted' }
+    $oldScale = $env:JAXE_UPSCALER_SCALE
+    $oldAdaptive = $env:JAXE_ADAPTIVE_FSR
+    $oldTarget = $env:JAXE_FSR_TARGET_FPS
+    $oldRate = $env:JAXE_FRAME_RATE
+    try {
+        $env:JAXE_UPSCALER_SCALE = $null
+        $env:JAXE_ADAPTIVE_FSR = $null
+        $env:JAXE_FSR_TARGET_FPS = $null
+        $env:JAXE_FRAME_RATE = $null
+        $hw = @{Gpu='test';DriverVersion='a'}
+        $e = @{JAXE_UPSCALER='fsr'}
+        Set-LearnedFsrScale $e $settings $hw 1080 'Quality' 60 $false $Root
+        if (!$e.JAXE_FSR_LEARN_PROFILE -or $e.Contains('JAXE_UPSCALER_SCALE')) { throw 'First launch must learn without overriding scale' }
+        $advice = Join-Path $Root 'fsr-recommendation.txt'
+        [IO.File]::WriteAllLines($advice,@('Recommended FSR scale 0.62 (current 0.67, target 60 FPS)',$e.JAXE_FSR_LEARN_PROFILE))
+        Set-LearnedFsrScale $e $settings $hw 1080 'Quality' 60 $false $Root
+        if ($e.JAXE_UPSCALER_SCALE -cne '0.62') { throw 'Advice was not applied' }
+        $off = @{JAXE_UPSCALER='fsr';JAXE_ADAPTIVE_FSR='0'}
+        Set-LearnedFsrScale $off $settings $hw 1080 'Quality' 60 $false $Root
+        if ($off.Contains('JAXE_UPSCALER_SCALE') -or $off.Contains('JAXE_FSR_LEARN_PROFILE')) { throw 'FSR opt-out ignored' }
+        $capped = @{JAXE_UPSCALER='fsr'}
+        Set-LearnedFsrScale $capped $settings $hw 1080 'Quality' '30 game, 60 shown' $false $Root
+        if ($capped.JAXE_FSR_TARGET_FPS -ne '30') { throw 'Frame generation must use the base cap' }
+        $manual = @{JAXE_UPSCALER='fsr';JAXE_FSR_TARGET_FPS='45'}
+        Set-LearnedFsrScale $manual $settings $hw 1080 'Quality' 30 $false $Root
+        if ($manual.JAXE_FSR_TARGET_FPS -ne '45') { throw 'Explicit target lost' }
+        $e.JAXE_UPSCALER_SCALE = '0.85'
+        Set-LearnedFsrScale $e $settings $hw 1080 'Quality' 60 $false $Root
+        if ($e.JAXE_UPSCALER_SCALE -cne '0.85') { throw 'Manual scale lost' }
+        $e.Remove('JAXE_UPSCALER_SCALE')
+        Set-LearnedFsrScale $e $settings $hw 1440 'Quality' 60 $false $Root
+        if ($e.Contains('JAXE_UPSCALER_SCALE')) { throw 'Stale advice reused' }
+        $e.JAXE_DRIVE_BENCH = '1'
+        Set-LearnedFsrScale $e $settings $hw 1080 'Quality' 60 $false $Root
+        if ($e.Contains('JAXE_UPSCALER_SCALE')) { throw 'Benchmark inherited advice' }
+    } finally {
+        $env:JAXE_UPSCALER_SCALE = $oldScale
+        $env:JAXE_ADAPTIVE_FSR = $oldAdaptive
+        $env:JAXE_FSR_TARGET_FPS = $oldTarget
+        $env:JAXE_FRAME_RATE = $oldRate
+    }
     Initialize-ShaderTransfer
     $dir = "$Root\cache"
     $key = 'a' * 62
@@ -59,6 +100,22 @@ try {
     if (!$failed -or (Test-Path "$dest\00\$key")) { throw 'Incompatible archive accepted' }
     if ([JaxeShaderTransfer]::Transfer($dest,$out,'engine-a',$true) -ne 1 -or
         [JaxeShaderTransfer]::Transfer($dest,$out,'engine-a',$true) -ne 0) { throw 'Shader restore or existing shard changed' }
+    if ($Engine) {
+        Add-Type -AssemblyName System.Windows.Forms
+        $Engine = (Resolve-Path -LiteralPath $Engine).Path
+        if ((Invoke-ShaderArchive $Engine "$Root\legacy" $out 'engine-a' $true) -ne 1) { throw 'Legacy import' }
+        $folder = "$Root\new cache"
+        [void][IO.Directory]::CreateDirectory("$folder\pipelines")
+        [IO.File]::WriteAllText("$folder\pipelines\used-pipelines.txt", ('a' * 32))
+        $v2 = "$Root\verified snapshot.jaxeshaders"
+        if ((Invoke-ShaderArchive $Engine $folder $v2 'engine-a' $false) -ne 1) { throw 'New export' }
+        $failed = $false
+        try { Invoke-ShaderArchive $Engine "$Root\other" $v2 'engine-b' $true } catch { $failed = $true }
+        if (!$failed -or (Test-Path "$Root\other\pipelines\used-pipelines.txt")) { throw 'Foreign metadata' }
+        if ((Invoke-ShaderArchive $Engine "$Root\valid" $v2 'engine-a' $true) -ne 1 -or
+            (Invoke-ShaderArchive $Engine "$Root\valid" $v2 'engine-a' $true) -ne 0 -or
+            [IO.File]::ReadAllText("$Root\valid\pipelines\used-pipelines.txt") -cne ('a' * 32)) { throw 'Metadata restore' }
+    }
     $bad = [IO.File]::ReadAllBytes($out)
     $bad[-10] = $bad[-10] -bxor 1
     [IO.File]::WriteAllBytes($out,$bad)
