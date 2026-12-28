@@ -562,24 +562,36 @@ fn xma() -> RwLockReadGuard<'static, Xma> {
 struct Context(*mut u32);
 
 impl Context {
-    fn get(self, word: usize) -> u32 {
-        // SAFETY: inside the context array; the title reads and writes it
-        // concurrently, like the hardware's.
-        unsafe { self.0.add(word).read_volatile() }
+    /// A word, which the title reads and writes meanwhile, like the
+    /// hardware's: the slot's locks order our own threads only.
+    fn word(&self, word: usize) -> &AtomicU32 {
+        // SAFETY: inside the context array, which outlives its contexts and
+        // is aligned to 256 bytes; only accessed atomically here.
+        unsafe { AtomicU32::from_ptr(self.0.add(word)) }
     }
 
-    fn set(self, word: usize, value: u32) {
-        // SAFETY: as above.
-        unsafe { self.0.add(word).write_volatile(value) }
+    fn get(self, word: usize) -> u32 {
+        // Pairs with the title's store of the word, behind the input it names.
+        self.word(word).load(Ordering::Acquire)
     }
 
     fn field(self, word: usize, shift: u32, bits: u32) -> u32 {
         (self.get(word) >> shift) & ((1 << bits) - 1)
     }
 
+    /// Changes this field's bits and no others, in one step: the title marks
+    /// the input it has just filled in the same word (0) in which the decoder
+    /// moves its write block and takes the other input's mark away. Read and
+    /// written back in two steps, a mark set in between was lost and that
+    /// input never played.
     fn set_field(self, word: usize, shift: u32, bits: u32, value: u32) {
         let mask = ((1u32 << bits) - 1) << shift;
-        self.set(word, (self.get(word) & !mask) | ((value << shift) & mask));
+        // Release: the samples are in before the title sees the write block.
+        let _ = self
+            .word(word)
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |now| {
+                Some((now & !mask) | ((value << shift) & mask))
+            });
     }
 
     fn channels(self) -> usize {
@@ -1477,6 +1489,54 @@ fn pcm_block_matches_popping_across_wraps_and_tails() {
             assert_eq!(got, expected);
             assert_eq!(pcm, reference);
         }
+    }
+}
+
+#[cfg(test)]
+mod shared_word_tests {
+    use super::Context;
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+
+    /// The title marks an input ready and takes the mark back, over and over,
+    /// while the decoder moves its write block in the same word. Neither may
+    /// undo the other's bits. After larp #1429 by gamingwithhomie
+    /// (GPL-3.0-or-later).
+    #[test]
+    fn moving_the_write_block_keeps_the_input_the_title_just_marked() {
+        const READY: u32 = 1 << 21;
+        const TURNS: u32 = 400_000;
+        let words: [AtomicU32; 16] = Default::default();
+        let (done, both) = (AtomicBool::new(false), Barrier::new(2));
+        let lost = std::thread::scope(|threads| {
+            let title = threads.spawn(|| {
+                both.wait();
+                let lost = (0..TURNS)
+                    .filter(|turn| {
+                        (words[0].fetch_xor(READY, Relaxed) & READY != 0) != (turn % 2 == 1)
+                    })
+                    .count();
+                done.store(true, Relaxed);
+                lost
+            });
+            let context = Context(words[0].as_ptr());
+            both.wait();
+            let mut write = 0;
+            while !done.load(Relaxed) {
+                write = (write + 1) % 32;
+                context.set_field(0, 27, 5, write);
+                assert_eq!(
+                    context.field(0, 27, 5),
+                    write,
+                    "the title touches no bit of the decoder's"
+                );
+            }
+            title.join().unwrap()
+        });
+        assert_eq!(
+            lost, 0,
+            "of {TURNS} changes of the title's bit, so many were undone"
+        );
     }
 }
 
