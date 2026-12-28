@@ -44,6 +44,7 @@ macro_rules! title_role {
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;
+mod native_trials;
 pub mod antilag;
 mod askwhy;
 mod barriers;

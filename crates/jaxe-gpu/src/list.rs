@@ -281,6 +281,7 @@ pub(crate) fn with_recording<R>(
     if !ours.into_iter()
         .chain(noted::COMPACT.iter().flatten())
         .chain(noted::BATCHED.iter().flatten())
+        .chain(noted::packet::methods())
         .any(|f| table == f.0.as_ptr().cast())
     {
         return None;
@@ -1498,7 +1499,12 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
     if let Some(list) = host_list(this)
         && !barriers.is_null()
     {
-        crate::cardzones::title(list, crate::cardzones::TITLE_BARRIERS);
+        let zone = if crate::native_trials::profile() {
+            crate::cardzones::LEGACY_BARRIERS
+        } else {
+            crate::cardzones::TITLE_BARRIERS
+        };
+        crate::cardzones::title(list, zone);
         // SAFETY: the title passes `count` barriers.
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
         let mut host: Vec<Barrier> = barriers
@@ -3364,7 +3370,6 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     if count > 0
         && let Some(list) = host_list(this)
     {
-        crate::cardzones::title(list, crate::cardzones::TITLE_BARRIERS);
         let _orders = crate::barriers::title_groups(list, count, groups);
         #[cfg(feature = "diagnostics")]
         if _orders {

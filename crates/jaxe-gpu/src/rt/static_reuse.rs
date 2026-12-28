@@ -185,12 +185,13 @@ fn packed_index(job: &Job, slot: usize, gpu: u64) -> bool {
     false
 }
 
-// Only the pager offers records after removing their names. Rebuilds,
+// The pager and explicit frees offer records after unlinking them. Rebuilds,
 // compactions and replacements must never leave a writable alias.
 mod pool;
 mod history;
 
 use crate::gpu_cost::gates;
+use crate::native_trials as trials;
 use pool::{Pool, Removed};
 
 static RETIRED: Mutex<Option<Pool<Structure>>> = Mutex::new(None);
@@ -228,6 +229,15 @@ fn recover_enabled() -> bool {
 }
 
 pub(super) fn retire(s: Structure) -> Option<Structure> {
+    retire_inner(s, false)
+}
+
+pub(super) fn retire_explicit(s: Structure) -> Option<Structure> {
+    trials::RELEASED.fetch_add(1, Ordering::Relaxed);
+    retire_inner(s, true)
+}
+
+fn retire_inner(s: Structure, explicit: bool) -> Option<Structure> {
     let (Some(built), Some(lease), Some(range)) = (&s.retained, &s.lease, &s.range) else {
         return Some(s);
     };
@@ -245,9 +255,29 @@ pub(super) fn retire(s: Structure) -> Option<Structure> {
     {
         return Some(s);
     }
+    let room = crate::cardmem::room().1;
+    let mut pending = false;
+    if explicit {
+        if s.holds.is_some() || s.ranges.is_some() || s.span.is_some() || range.array || range.len == 0 {
+            return Some(s);
+        }
+        trials::CANDIDATES.fetch_add(1, Ordering::Relaxed);
+        if room.is_none_or(|n| n < 128 << 20) {
+            trials::ROOM_DENIED.fetch_add(1, Ordering::Relaxed);
+            trim_retired();
+            return Some(s);
+        }
+        pending = Arc::strong_count(built) != 1
+            || Arc::strong_count(lease) != 1
+            || Arc::weak_count(lease) != 0
+            || Arc::strong_count(range) != 1;
+        if pending && !trials::options().retire {
+            return Some(s);
+        }
+    }
     // Admission must not evict a valid slab for a known dead source.
     // The full recovery checks are still required if this snapshot races.
-    let limit = pool::budget(crate::cardmem::room().1);
+    let limit = pool::budget(room);
     if limit == 0 {
         gates::note(&gates::BLAS_RETIRE_PRESSURE);
         trim_retired();
@@ -285,6 +315,12 @@ pub(super) fn retire(s: Structure) -> Option<Structure> {
         }
         if old.len() > evicted {
             gates::BLAS_CAPACITY.fetch_add((old.len() - evicted) as u64, Ordering::Relaxed);
+        }
+    }
+    if explicit {
+        trials::SAVED.fetch_add(1, Ordering::Relaxed);
+        if pending {
+            trials::PENDING.fetch_add(1, Ordering::Relaxed);
         }
     }
     SAVED.fetch_add(1, Ordering::Relaxed);
@@ -329,8 +365,14 @@ fn recover(m: &mut BTreeMap<u64, Structure>, dest: u64, next: &Recipe) -> bool {
         history::lookup(next, record.is_some(), matched_recipe, matched_sources);
     }
     let Some(record) = record else {
+        if matched_recipe && trials::retention() {
+            trials::IN_USE.fetch_add(1, Ordering::Relaxed);
+        }
         return false;
     };
+    if trials::retention() {
+        trials::RECOVERED.fetch_add(1, Ordering::Relaxed);
+    }
     // put also invalidates the address table built by live().
     put(m, dest, record);
     RECOVERED.fetch_add(1, Ordering::Relaxed);
@@ -344,6 +386,7 @@ pub(crate) fn recovery_counts() -> (u64, u64) {
 pub(super) fn reuse_or_track(job: &mut Job, first: usize, since: u64) -> bool {
     #[cfg(feature = "bench")]
     let mut proven = false;
+    let mut grouped = false;
     let next = COPIES.with_borrow(|copies| {
         let src = &copies[first..];
         let placed = src.first().is_some_and(|(s, _, _)| s.pieces_buffer());
@@ -370,11 +413,21 @@ pub(super) fn reuse_or_track(job: &mut Job, first: usize, since: u64) -> bool {
         // Most misses here are source rejections. Don't allocate a recipe's
         // source list before the first copy has a usable allocation identity.
         let mut sources = Vec::new();
+        let mut inline = [(0u64, 0u64, 0u64); 8];
+        let small = placed && src.len() <= inline.len() && trials::options().geometry;
+        let group = if small && pair.is_none() {
+            crate::pieces::StaticInputs::acquire()
+        } else {
+            None
+        };
+        grouped = small && (pair.is_some() || group.is_some());
         for (slot, (s, at, n)) in src.iter().enumerate() {
             let id = if placed != s.pieces_buffer() {
                 Err(SourceMiss::Mixed)
             } else if let Some(proof) = &pair {
                 proof[slot]
+            } else if let Some(inputs) = &group {
+                inputs.check(*at, *n, || packed_index(job, slot, s.gpu(*at)))
             } else if placed {
                 crate::pieces::static_input(*at, *n, || packed_index(job, slot, s.gpu(*at)))
             } else {
@@ -395,7 +448,7 @@ pub(super) fn reuse_or_track(job: &mut Job, first: usize, since: u64) -> bool {
                         if _reason == SourceMiss::PieceRange && packed_index(job, slot, s.gpu(*at)) {
                             PACKED_REJECTED.fetch_add(1, Ordering::Relaxed);
                         }
-                        if !sources.is_empty() {
+                        if slot != 0 {
                             REJECTED_AFTER_FIRST.fetch_add(1, Ordering::Relaxed);
                         }
                     }
@@ -403,10 +456,18 @@ pub(super) fn reuse_or_track(job: &mut Job, first: usize, since: u64) -> bool {
                     return None;
                 }
             };
-            if sources.is_empty() {
-                sources.reserve_exact(src.len());
+            if grouped {
+                inline[slot] = (id, *at, *n);
+            } else {
+                if sources.is_empty() {
+                    sources.reserve_exact(src.len());
+                }
+                sources.push((id, *at, *n));
             }
-            sources.push((id, *at, *n));
+        }
+        drop(group);
+        if grouped {
+            sources.extend_from_slice(&inline[..src.len()]);
         }
         let mut next = Recipe::capture(job, sources);
         if let Some(r) = &mut next {
@@ -424,7 +485,7 @@ pub(super) fn reuse_or_track(job: &mut Job, first: usize, since: u64) -> bool {
         PACKED_CHECKS.fetch_add(1, Ordering::Relaxed);
     }
     // Check under the destination map lock. Guard and journal contention fail
-    // closed. Only streaming release can offer a record for later recovery.
+    // closed. Only a released record is eligible for recovery.
     let hit = {
         let mut guard = map();
         let retained = guard.as_ref()
@@ -448,6 +509,12 @@ pub(super) fn reuse_or_track(job: &mut Job, first: usize, since: u64) -> bool {
             false
         }
     };
+    if grouped {
+        trials::PROVEN.fetch_add(1, Ordering::Relaxed);
+        if hit {
+            trials::REUSED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
     if hit {
         COPIES.with_borrow_mut(|copies| copies.truncate(first));
         crate::work::STATIC_HITS.fetch_add(1, Ordering::Relaxed);
@@ -533,6 +600,7 @@ fn retained_recipe_excludes_updates_posts_and_incomplete_inputs() {
 #[test]
 #[ignore = "isolated D3D12 ray tracing device with default frame settings"]
 fn packed_blas_needs_a_proven_index_slot_and_completed_build() {
+    trials::start();
     let host = host().unwrap();
     let ready = make_ready().unwrap();
     let (buffer, data) = host
@@ -607,6 +675,10 @@ fn packed_blas_needs_a_proven_index_slot_and_completed_build() {
     assert!(!attempt(false).0);
     crate::pieces::gpu_written(ib, 4);
     assert!(attempt(false).1.retained.is_none());
+    if trials::options().geometry {
+        assert_eq!(trials::PROVEN.load(Ordering::Relaxed), 5);
+        assert_eq!(trials::REUSED.load(Ordering::Relaxed), 1);
+    }
     #[cfg(feature = "bench")]
     {
         assert_eq!(PACKED_CHECKS.load(Ordering::Relaxed), 5);
@@ -639,8 +711,16 @@ fn small_position_ranges_survive_a_burst_of_other_builds() {
     check_completed_blas(ReleaseCase::Burst);
 }
 
+#[test]
+#[ignore = "isolated D3D12 ray tracing device with default static BLAS settings"]
+fn explicit_free_requires_a_completed_unshared_record_for_recovery() {
+    trials::start();
+    check_completed_blas(ReleaseCase::Explicit);
+}
+
 #[cfg(test)]
 enum ReleaseCase {
+    Explicit,
     Ordinary,
     FreeInput,
     Interleave,
@@ -649,6 +729,7 @@ enum ReleaseCase {
 
 #[cfg(test)]
 fn check_completed_blas(case: ReleaseCase) {
+    let explicit = matches!(case, ReleaseCase::Explicit);
     let release_input = matches!(case, ReleaseCase::FreeInput);
     let interleave = matches!(case, ReleaseCase::Interleave);
     let burst = matches!(case, ReleaseCase::Burst);
@@ -668,6 +749,9 @@ fn check_completed_blas(case: ReleaseCase) {
     assert_eq!(crate::pieces::static_input(address, 37, || false), Err(SourceMiss::PieceRange));
     let make = |opaque: bool| {
         let mut job = static_job();
+        if explicit {
+            job.flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD.0 as u32;
+        }
         if opaque {
             job.geometries[0].Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
         }
@@ -698,6 +782,34 @@ fn check_completed_blas(case: ReleaseCase) {
     unsafe { ready.device.GetDeviceRemovedReason() }.unwrap();
     assert!(attempt().0);
     drop(list);
+    if explicit {
+        let fixed = trials::options().fixed
+            && std::env::var("JAXE_RT_FAST_TRACE").as_deref() == Ok("1");
+        assert_eq!(trials::FIXED.load(Ordering::Relaxed), u64::from(fixed));
+        let retire = trials::options().retire;
+        let held = retire.then(|| map().as_ref().unwrap()[&dest].range.clone().unwrap());
+        crate::cardmem::set_room(Some(512 << 20));
+        end_at(dest);
+        assert!(map().as_ref().is_none_or(|m| !m.contains_key(&dest)));
+        assert_eq!(trials::SAVED.load(Ordering::Relaxed), u64::from(trials::retention()));
+        if !trials::retention() {
+            assert!(!attempt().0);
+            return;
+        }
+        if retire {
+            assert!(!attempt().0);
+            assert_eq!(trials::PENDING.load(Ordering::Relaxed), 1);
+            assert_eq!(trials::IN_USE.load(Ordering::Relaxed), 1);
+        }
+        drop(held);
+        assert!(attempt().0);
+        assert_eq!(trials::RECOVERED.load(Ordering::Relaxed), 1);
+        end_at(dest);
+        crate::cardmem::set_room(Some(0));
+        trim_retired();
+        assert!(!attempt().0);
+        return;
+    }
     let (gpu, held) = {
         let m = map();
         let live = &m.as_ref().unwrap()[&dest];

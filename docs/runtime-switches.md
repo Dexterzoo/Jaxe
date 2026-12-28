@@ -383,14 +383,35 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_MOUSE_INVERT_Y` | [mnk.rs](../crates/jaxe-hle/src/modules/gameinput/mnk.rs), [mouse.rs](../crates/jaxe-hle/src/modules/gameinput/mouse.rs) |
 | `JAXE_MOUSE_SENS` | [mnk.rs](../crates/jaxe-hle/src/modules/gameinput/mnk.rs), [mouse.rs](../crates/jaxe-hle/src/modules/gameinput/mouse.rs) |
 | `JAXE_NAME_OBJECTS` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
+| `JAXE_NATIVE_BARRIERS` | [tests.rs](../apps/jaxe/src/native_render/commands/tests.rs), [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_BINDINGS` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_COMMANDS` | [tests.rs](../apps/jaxe/src/native_render/commands/tests.rs), [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_COMMAND_GROUP` | [commands.rs](../apps/jaxe/src/native_render/commands.rs), [tests.rs](../apps/jaxe/src/native_render/commands/tests.rs) |
+| `JAXE_NATIVE_DRAWS` | [coverage_tests.rs](../apps/jaxe/src/native_render/coverage_tests.rs), [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_DYNAMIC` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_FIXED` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_GEOMETRY` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_GPU_PROFILE` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
 | `JAXE_NATIVE_MOUSE` | [mnk.rs](../crates/jaxe-hle/src/modules/gameinput/mnk.rs), [lifecycle.rs](../crates/jaxe-hle/src/modules/lifecycle.rs), [mousehook.rs](../crates/jaxe-hle/src/mousehook.rs) |
 | `JAXE_NATIVE_NR` | [nr.rs](../crates/jaxe-gpu/src/nr.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_NATIVE_OUTPUT` | [settings.rs](../crates/jaxe-hle/src/settings.rs) |
+| `JAXE_NATIVE_RECOVER` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
 | `JAXE_NATIVE_RENDER` | [native_render.rs](../apps/jaxe/src/native_render.rs) |
+| `JAXE_NATIVE_RETIRE` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_ROOTS` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
 | `JAXE_NATIVE_SAVE_LABELS` | [native_labels.rs](../crates/jaxe-hle/src/settings/menu/native_labels.rs) |
 | `JAXE_NATIVE_SIZE` | [settings.rs](../crates/jaxe-hle/src/settings.rs) |
+| `JAXE_NATIVE_SLOTS` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs), [slotfree.rs](../crates/jaxe-gpu/src/slotfree.rs) |
+| `JAXE_NATIVE_STATE` | [noted.rs](../crates/jaxe-gpu/src/list/noted.rs), [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_SUBMIT` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_SYNC` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_TEXTURES` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_TILES` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_TRANSFERS` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_TRIALS` | [coverage_tests.rs](../apps/jaxe/src/native_render/coverage_tests.rs), [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_UPLOADS` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
 | `JAXE_NOOP_TEX_DROP` | [barriers.rs](../crates/jaxe-gpu/src/barriers.rs) |
-| `JAXE_NOTED_LISTS` | [noted.rs](../crates/jaxe-gpu/src/list/noted.rs) |
+| `JAXE_NOTED_LISTS` | [tests.rs](../apps/jaxe/src/native_render/commands/tests.rs), [noted.rs](../crates/jaxe-gpu/src/list/noted.rs) |
 | `JAXE_NOTED_PROFILE` | [noted.rs](../crates/jaxe-gpu/src/list/noted.rs), [profile.rs](../crates/jaxe-gpu/src/list/noted/profile.rs) |
 | `JAXE_NOTED_THREADS` | [noted.rs](../crates/jaxe-gpu/src/list/noted.rs) |
 | `JAXE_NOTE_BUFFERS` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
@@ -530,7 +551,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_RT_CURRENT_FRAME` | [current.rs](../crates/jaxe-gpu/src/rt/current.rs) |
 | `JAXE_RT_EXACT_PACKED_REUSE` | [radeon.rs](../crates/jaxe-gpu/src/cardmem/radeon.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RT_FAST_BUILD` | [rt.rs](../crates/jaxe-gpu/src/rt.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_RT_FAST_TRACE` | [rtfast.rs](../crates/jaxe-gpu/src/rtfast.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_RT_FAST_TRACE` | [static_reuse.rs](../crates/jaxe-gpu/src/rt/static_reuse.rs), [rtfast.rs](../crates/jaxe-gpu/src/rtfast.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RT_FULL_TLAS` | [rt.rs](../crates/jaxe-gpu/src/rt.rs) |
 | `JAXE_RT_MIN_T` | [lighting.rs](../crates/jaxe-gpu/src/lighting.rs), [rayquery.rs](../crates/jaxe-shader/src/emit/rayquery.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RT_NO_UPDATE` | [rt.rs](../crates/jaxe-gpu/src/rt.rs), [jaxe.ps1](../release/jaxe.ps1) |

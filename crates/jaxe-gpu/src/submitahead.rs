@@ -90,12 +90,33 @@ struct Line {
     queue: VecDeque<(Work, Instant)>,
     pushed: u64,
     done: u64,
+    // Drain snapshots are monotonic under LINE. Equal targets share a wake.
+    drains: VecDeque<u64>,
+    room: usize,
+}
+
+impl Line {
+    fn drain_target(&mut self, target: u64) {
+        if self.drains.back() != Some(&target) {
+            self.drains.push_back(target);
+        }
+    }
+
+    fn should_wake(&mut self) -> bool {
+        let reached = self.drains.front().is_some_and(|&n| n <= self.done);
+        if reached {
+            self.drains.pop_front();
+        }
+        reached || (self.room != 0 && self.queue.len() < MOST_QUEUED)
+    }
 }
 
 static LINE: Mutex<Line> = Mutex::new(Line {
     queue: VecDeque::new(),
     pushed: 0,
     done: 0,
+    drains: VecDeque::new(),
+    room: 0,
 });
 /// Signalled when work is pushed to [`LINE`].
 static GIVEN: Condvar = Condvar::new();
@@ -176,9 +197,11 @@ fn push(work: Work) {
     let mut line = lock();
     if line.queue.len() >= MOST_QUEUED {
         let began = Instant::now();
+        line.room += 1;
         while line.queue.len() >= MOST_QUEUED {
             line = RAN.wait(line).unwrap_or_else(|e| e.into_inner());
         }
+        line.room -= 1;
         add(FULL, 1);
         add(FULL_US, began.elapsed().as_micros() as u64);
     }
@@ -188,12 +211,13 @@ fn push(work: Work) {
     } else {
         None
     };
+    let signal = line.queue.is_empty() || !crate::native_trials::options().submit;
     line.queue.push_back((work, Instant::now()));
     line.pushed += 1;
     PUSHED.store(line.pushed, SeqCst);
     STATS[QUEUED_MOST].fetch_max(line.queue.len() as u64, Relaxed);
     drop(line);
-    GIVEN.notify_one();
+    if signal { GIVEN.notify_one(); }
 }
 
 /// Enqueues a detached title submission (taken starting at `began`).
@@ -227,6 +251,8 @@ fn wait_all(why: Drain) {
     if line.done >= target {
         return;
     }
+    // Always track a waiting target, even during startup before trial selection.
+    line.drain_target(target);
     BLOCKED.fetch_add(1, Relaxed);
     while line.done < target {
         line = RAN.wait(line).unwrap_or_else(|e| e.into_inner());
@@ -319,12 +345,17 @@ fn worker() {
             }
         }
         add(RUN_US, began.elapsed().as_micros() as u64);
-        {
+        let wake = {
             let mut line = lock();
             line.done += 1;
             DONE.store(line.done, SeqCst);
+            line.should_wake() || !crate::native_trials::options().submit
+        };
+        if wake {
+            RAN.notify_all();
+        } else if BLOCKED.load(Relaxed) != 0 {
+            crate::native_trials::WAKE_SAVED.fetch_add(1, Relaxed);
         }
-        RAN.notify_all();
     }
 }
 
@@ -394,6 +425,55 @@ mod tests {
         assert!(!opted_value("false"));
         assert!(!opted_value(""));
         assert!(!opted_value("2"));
+    }
+
+    #[test]
+    fn wake_at_each_distinct_snapshot_and_when_a_full_queue_has_space() {
+        let mut line = super::Line {
+            queue: Default::default(), pushed: 9, done: 0,
+            drains: Default::default(), room: 0,
+        };
+        for target in [4, 4, 7] { line.drain_target(target); }
+        for n in 1..=9 {
+            line.done = n;
+            assert_eq!(line.should_wake(), matches!(n, 4 | 7));
+        }
+        line.room = 1;
+        assert!(line.should_wake());
+        line.queue.extend((0..super::MOST_QUEUED).map(|_| {
+            (Work::Call(Box::new(|| {})), std::time::Instant::now())
+        }));
+        assert!(!line.should_wake());
+        line.queue.pop_front();
+        assert!(line.should_wake());
+    }
+
+    #[test]
+    #[ignore = "isolated native submission worker"]
+    fn native_submission_drains_wait_for_their_own_snapshot() {
+        crate::native_trials::start();
+        assert!(crate::native_trials::options().submit);
+        let (release, stalled) = std::sync::mpsc::channel();
+        push(Work::Call(Box::new(move || stalled.recv().unwrap())));
+        let (release2, stalled2) = std::sync::mpsc::channel();
+        let before = super::lock().pushed;
+        let (ack, done) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            wait_all(Drain::Other);
+            ack.send(()).unwrap();
+        });
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while super::lock().drains.front() != Some(&before) {
+            assert!(std::time::Instant::now() < until);
+            std::thread::yield_now();
+        }
+        push(Work::Call(Box::new(move || stalled2.recv().unwrap())));
+        release.send(()).unwrap();
+        done.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        release2.send(()).unwrap();
+        waiter.join().unwrap();
+        wait_all(Drain::Other);
+        calls_run_in_order_and_a_drain_waits_for_them();
     }
 
     /// Calls run in strict FIFO order even past a full line, and `wait_all` waits for completion.

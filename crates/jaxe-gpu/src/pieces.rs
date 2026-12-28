@@ -304,6 +304,33 @@ pub(crate) fn static_pair(
     result
 }
 
+// Keep all source identities for a small static geometry under a single
+// registry read. Never wait for a streaming thread or take the RT map lock
+// here. The guard must be dropped before constructing or comparing a recipe.
+pub(crate) struct StaticInputs(std::sync::MutexGuard<'static, Option<State>>);
+
+impl StaticInputs {
+    pub(crate) fn acquire() -> Option<Self> {
+        for _ in 0..3 {
+            match STATE.try_lock() {
+                Ok(g) => return Some(Self(g)),
+                Err(std::sync::TryLockError::WouldBlock) => std::hint::spin_loop(),
+                Err(std::sync::TryLockError::Poisoned(_)) => break,
+            }
+        }
+        None
+    }
+
+    pub(crate) fn check(
+        &self,
+        at: u64,
+        len: u64,
+        packed_index: impl FnOnce() -> bool,
+    ) -> InputProof {
+        checked_input(self.0.as_ref(), at, len, packed_index)
+    }
+}
+
 fn checked_input(
     state: Option<&State>,
     at: u64,
