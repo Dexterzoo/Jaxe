@@ -69,6 +69,7 @@ mod fog_fix;
 pub(super) mod gather_opt;
 pub(super) mod glass_opt;
 pub(super) mod quad_edges;
+mod sun_tiles;
 pub use fog_fix::fog_coordinate;
 
 fn fog_enabled() -> bool {
@@ -406,6 +407,7 @@ fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
         .chain(lod_fades().map(|(_, code)| code))
         .chain(if fog_enabled() { FOG_CODE } else { &[] })
         .chain(fog_fix::history(len, fnv))
+        .chain(sun_tiles::rules(len, fnv))
         .chain(if reflection_rule_enabled(len, fnv) {
             REFLECTION_CODE
         } else {

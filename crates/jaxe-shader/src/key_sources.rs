@@ -71,15 +71,16 @@ const KEPT: &[Kept] = &[
     // Tag 20 includes those offsets when enabled. The original RX pack keeps its old keys.
     Kept {
         path: "native.rs",
-        ours: 0xcd7841d329db3287,
+        ours: 0x47afa656ba029abb,
         upstream: include_str!("../key-sources/v2026.12.18.7/native.rs.txt"),
         upstream_fnv: 0xb95622a16e5d0c34,
     },
     // RX 6000 quad edges and glass optimization: rules_for includes each
     // trial's source only for selected programs.
     Kept {
+        // feed_code keys both sun tile edits when JAXE_SUN_TILE_PACK is active.
         path: "emit/by_hash.rs",
-        ours: 0x387d5a6063d06356,
+        ours: 0x8dfc08ea31f37fa2,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
