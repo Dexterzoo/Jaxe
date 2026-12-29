@@ -682,7 +682,7 @@ fn act_on(s: &mut State, act: u32) {
     s.menu.note = None;
     if let Some(e) = s.menu.edit {
         let opt = &s.opts[o];
-        if opt.def.target.is_lens() {
+        if opt.def.target.is_lens() || opt.def.target == Target::FOG_RESOLUTION {
             camera_slider::edit(s, o, e, act);
             return;
         }
@@ -1987,6 +1987,7 @@ fn group_of(def: &jaxe_game::settings::Setting) -> Option<&'static str> {
             "menu.group.smoothness"
         }
         "Texture detail"
+        | "Fog resolution"
         | "Full-size reflections"
         | "Full-size glass reflections"
         | "Full-size water reflections"
@@ -2050,14 +2051,16 @@ fn at_right(columns: u16, text: impl Into<String>, tone: Tone) -> Span {
 fn value_spans(opt: &super::Opt, shown: Pick, editing: bool) -> Vec<Span> {
     let choices = opt.def.choices;
     // During editing, distinguish the default from the same explicit value.
-    if editing && shown.is_none() && !opt.def.target.is_lens() {
+    let fog = opt.def.target == Target::FOG_RESOLUTION;
+    if editing && shown.is_none() && !opt.def.target.is_lens() && !fog {
         return field(opt.display_text(None), Tone::Value, true);
     }
     let index = shown.or_else(|| {
         if opt.def.target.is_lens() { default_lens(opt.def) } else { default_choice(opt.def) }
     });
     let switch = choices.len() == 2 && choices[0].text == "off" && choices[1].text == "on";
-    let figures = choices.len() >= 8 && choices.windows(2).all(|w| w[0].value < w[1].value);
+    let figures = fog
+        || (choices.len() >= 8 && choices.windows(2).all(|w| w[0].value < w[1].value));
     if switch && let Some(i) = index {
         return vec![span(FIELD_AT + FIELD_W - 4, "   ", Tone::Switch(i == 1))];
     }
@@ -3932,7 +3935,62 @@ mod display_tests {
             assert!(saved.lines().any(|line| line == entry));
             apply(2, value);
         }
+        fog_grid_in_f10(&path);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Start from the old Untested entry. The Picture slider saves the same
+    // key and leaves the running grid unchanged until settings are reloaded.
+    fn fog_grid_in_f10(path: &std::path::Path) {
+        const GRID: &str = "volumetrics_raymarch_resolution_unclamped";
+        assert_eq!(crate::settings::fine_fog_grid(), None);
+        for (action, next, percent, flag) in [
+            (RIGHT, "75%", Some(75), 1),
+            (RIGHT, "100%", Some(100), 1),
+            (LEFT, "75%", Some(75), 1),
+            (LEFT, "on", None, 1),
+            (LEFT, "off", None, 0),
+        ] {
+            {
+                let mut locked = state();
+                let s = locked.as_mut().unwrap();
+                s.live = true;
+                s.menu.page = TAB_PICTURE;
+                let rows = on_page(s, TAB_PICTURE);
+                let row = rows.iter().position(|&i| s.opts[i].def.key == GRID).unwrap();
+                s.menu.cursor[TAB_PICTURE] = row;
+                keep_cursor_in_view(s);
+                let opt = rows[row];
+                let before = s.opts[opt].running;
+                for action in [CONFIRM, action, CONFIRM] {
+                    act_on(s, action);
+                }
+                let o = &s.opts[opt];
+                assert_eq!(o.wanted, parse(o.def, next).unwrap());
+                assert_eq!(o.running, before);
+                assert!(matches!(o.when(true), When::Start(_)));
+                assert!(o.queued.is_none());
+            }
+            let saved = std::fs::read_to_string(path).unwrap();
+            assert!(saved.lines().any(|line| line == format!("{GRID} = {next}")));
+            load(path.to_path_buf());
+            assert_eq!(crate::settings::fine_fog_grid(), percent);
+            let mut block = [0u8; jaxe_game::settings::BLOCK_SIZE];
+            block[0x5e4] = 2;
+            block[0x5ec] = 3;
+            // SAFETY: the test owns this whole writable settings block.
+            unsafe { crate::settings::applying(block.as_mut_ptr()) };
+            assert_eq!(&block[0x5e4..=0x5ec], &[2, 0, 0, 0, flag, 0, 0, 0, 3]);
+        }
+        for content in ["[picture]\n", "[picture]\nvolumetrics_raymarch_resolution_unclamped = default\n"] {
+            std::fs::write(path, content).unwrap();
+            load(path.to_path_buf());
+            assert_eq!(crate::settings::fine_fog_grid(), Some(100));
+            let mut block = [0u8; jaxe_game::settings::BLOCK_SIZE];
+            // SAFETY: the test owns this whole writable settings block.
+            unsafe { crate::settings::applying(block.as_mut_ptr()) };
+            assert_eq!(block[0x5e8], 1);
+        }
     }
 
     #[test]

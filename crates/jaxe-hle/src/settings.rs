@@ -74,6 +74,8 @@ impl Opt {
             .as_ref()
             .map(|e| e.1)
             .or_else(|| self.running.map(|i| self.def.choices[i].value))
+            // Both the title flag and the grid hook must see the same default.
+            .or_else(|| (self.def.target == Target::FOG_RESOLUTION).then_some(100.0))
     }
 
     /// When a change takes effect in this run. One of the layer's own
@@ -235,6 +237,11 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
     if value.eq_ignore_ascii_case("default") {
         return Some(None);
     }
+    let value = match (s.target, value) {
+        (Target::FOG_RESOLUTION, "37.5%" | "37.5") => "off",
+        (Target::FOG_RESOLUTION, "50%" | "50") => "on",
+        _ => value,
+    };
     if let Some(i) = s
         .choices
         .iter()
@@ -542,6 +549,8 @@ fn display_choice(target: Target, text: &str) -> String {
             },
             "0",
         ) => return jaxe_core::i18n::text("menu.choice.uncapped").to_owned(),
+        (Target::FOG_RESOLUTION, "off") => return "37.5%".to_owned(),
+        (Target::FOG_RESOLUTION, "on") => return "50%".to_owned(),
         (Target::FsrVersion, version @ ("3.1" | "4.1")) => return format!("FSR {version}"),
         (Target::FrameGen, "xess 2x") => return "XeSS 2x".to_owned(),
         (Target::FrameGen, "fsr 3.1 2x") => return "FSR 3.1 2x".to_owned(),
@@ -751,6 +760,21 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
         }
     }
     None
+}
+
+/// Read the same running choice that writes the boolean at 0x5e8. The
+/// percentages are layer settings and never go into the title as raw bytes.
+pub fn fine_fog_grid() -> Option<u32> {
+    let guard = state();
+    let pick = guard
+        .as_ref()?
+        .opts
+        .iter()
+        .find(|o| o.def.target == Target::FOG_RESOLUTION)?;
+    match pick.written()? as u32 {
+        percent @ (75 | 100) => Some(percent),
+        _ => None,
+    }
 }
 
 // Direct launches can read an Ultra pick that F10 saved after the launcher

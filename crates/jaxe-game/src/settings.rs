@@ -107,15 +107,18 @@ pub enum Target {
 }
 
 impl Target {
+    /// The title stores one flag. The startup hook selects finer grids separately.
+    pub const FOG_RESOLUTION: Self = Self::Field { at: 0x5e8, kind: Kind::Bool };
+
     pub const fn is_lens(self) -> bool {
         matches!(self, Self::FovScale | Self::FootFov | Self::VehicleFov | Self::FirstPersonFov)
     }
 
     /// The text of what the layer does with one of its own options left
-    /// at default; `None` for a field of the title's, whose default is the
-    /// title's value.
+    /// at default. Most fields inherit the title's value.
     pub const fn layer_default(self) -> Option<&'static str> {
         match self {
+            Self::FOG_RESOLUTION => Some("100%"),
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
@@ -761,6 +764,17 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Now,
         env: Some("JAXE_TEXTURE_DETAIL"),
+    },
+    Setting {
+        key: "volumetrics_raymarch_resolution_unclamped",
+        page: Page::Picture,
+        label: "Fog resolution",
+        about: "Fog uses 100% of the render resolution by default. Lower it to reduce GPU load. The 75% and 100% settings also smooth fog edges. Restart to apply.",
+        target: Target::FOG_RESOLUTION,
+        // Keep the existing file values for the two original grid sizes.
+        choices: &[c("off", 0.0), c("on", 1.0), c("75%", 75.0), c("100%", 100.0)],
+        when: When::Start("fog grid size is selected at startup"),
+        env: None,
     },
     Setting {
         key: "full_size_reflections",
@@ -1839,15 +1853,6 @@ pub const SETTINGS: &[Setting] = &[
         0x5e4,
         Kind::I32,
         QUALITY,
-        When::Reset,
-    ),
-    untested(
-        "volumetrics_raymarch_resolution_unclamped",
-        "Volumetric full resolution",
-        "Ray marching of volumetric effects at an unclamped resolution.",
-        0x5e8,
-        Kind::Bool,
-        SWITCH,
         When::Reset,
     ),
     untested(
