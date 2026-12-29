@@ -50,7 +50,13 @@ pub(crate) static VOLUMES: AtomicU64 = AtomicU64::new(0);
 /// Only the title's native recording layout submits its async lighting
 /// lists. Keep explicit queue and compatibility choices authoritative.
 pub fn prefer_native_compute() -> bool {
-    schedule()
+    // Retain native compute submissions for the no-RT replacement even
+    // when the unrelated wait-folding experiment is disabled. Never split
+    // a graphics command list or bypass title queue fences.
+    (schedule()
+        || (std::env::var_os("JAXE_LIGHTING_SCHEDULE").is_some_and(|v| v == "0")
+            && selected(None, std::env::var_os("JAXE_GPU_WORK_REDUCTION").as_deref())
+            && crate::shader_replace::contact_quality().is_some()))
         && !crate::barriers::legacy::enabled()
         && std::env::var_os("JAXE_IRRADIANCE_GUARD").is_none_or(|v| v != "1")
         && std::env::var_os("JAXE_CPU_BALANCED").is_none_or(|v| v != "0")
