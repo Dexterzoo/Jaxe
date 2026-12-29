@@ -935,6 +935,59 @@ fn rx6000_package_3_uses_only_the_ray_and_shadow_fixes_from_the_main_pack() {
     assert_eq!(borrowed, 19);
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "D3D12, JAXE_TEST_SHADER_CACHE, RX 6000 package 3 in JAXE_SHADER_REPLACE and matching JAXE_DXIL"]
+fn local_shadow_tracers_bind_rx6000_updates_and_create_compute_pipelines() {
+    use jaxe_shader::emit::{host::Host, validator::Validator};
+    use jaxe_shader::{Container, FourCC, HwStage};
+
+    let rx = PathBuf::from(std::env::var_os("JAXE_SHADER_REPLACE").unwrap());
+    assert_eq!(rx.file_name().unwrap(), "shader-replace-rx6000");
+    let main = rx.with_file_name("shader-replace");
+    let cache = std::fs::read(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap()).unwrap();
+    let mut records = cache.strip_prefix(b"VICPSHD1").unwrap();
+    let device = Host::new().unwrap();
+    let mut validator = Validator::load(Validator::default_path().as_deref()).unwrap();
+    open().unwrap();
+    let mut wanted: Vec<_> = RX6000_SHADOWS
+        .iter()
+        .filter_map(|&(hash, _, tracer)| tracer.then_some(hash))
+        .collect();
+    assert_eq!(wanted.len(), 5);
+    while let Some((size, rest)) = records.split_first_chunk::<4>() {
+        let (input, next) = rest.split_at(u32::from_le_bytes(*size) as usize);
+        records = next;
+        let digest = blake3::hash(input).to_hex();
+        let Some(index) = wanted.iter().position(|&id| id == &digest[..16]) else {
+            continue;
+        };
+        // These programs use the original layout and the pack's interface sidecar.
+        let hash = wanted.remove(index);
+        let container = Container::parse(input).unwrap();
+        let part = container.part(FourCC::DXIL).unwrap();
+        let programs = jaxe_shader::native_programs(part.data).unwrap();
+        let native = programs
+            .iter()
+            .find(|p| matches!(p.stage, HwStage::Cs))
+            .unwrap();
+        let mut host = without_translation(hash, "compute", native).unwrap();
+        let path = apply(hash, "compute", &mut host).unwrap();
+        assert_eq!(path, main.join(format!("{hash}.compute.dxil")));
+        assert!(host.dxil == std::fs::read(path).unwrap(), "{hash}");
+        validator
+            .validate(&mut host.dxil)
+            .unwrap_or_else(|e| panic!("{hash}: {e}"));
+        device
+            .compute_pipeline(&host)
+            .unwrap_or_else(|e| panic!("{hash}: {e}"));
+        if wanted.is_empty() {
+            break;
+        }
+    }
+    assert!(wanted.is_empty(), "missing shadow tracers {wanted:?}");
+}
+
 #[test]
 #[ignore = "requires JAXE_TEST_SHADER_PACK with sibling standard and original RX 6000 package 3 folders"]
 fn rx6000_incomplete_or_custom_shadows_keep_the_entire_original_set() {

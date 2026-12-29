@@ -3,6 +3,47 @@
 use std::path::Path;
 
 #[test]
+fn multi_tile_tracers_reduce_visibility_class_and_moments_without_shared_scratch() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+    let mut failures = Vec::new();
+    for (hash, tile, count, visibility, class, square, sum) in [
+        (
+            "0e64f14fae060d04",
+            "_261",
+            2,
+            "_19262",
+            "_19264",
+            "_19240",
+            "_19265",
+        ),
+        (
+            "96ccb14ef981fd85",
+            "_237",
+            4,
+            "_22317",
+            "_22319",
+            "_22295",
+            "_22320",
+        ),
+    ] {
+        let src = std::fs::read_to_string(dir.join(format!("{hash}.compute.hlsl"))).unwrap();
+        if src.contains("groupshared")
+            || !src.contains(&format!("shadow_tile_reduce({tile}, {count}u,"))
+            || !src.contains(&format!("{visibility} = stats.low.x == stats.high.x;"))
+            || !src.contains(&format!("{class} = stats.low.y == stats.high.y;"))
+            || !src.contains(&format!("{square} = stats.moments.x;"))
+            || !src.contains(&format!("{sum} = float(stats.moments.y);"))
+        {
+            failures.push(hash);
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "unsafe shadow tile statistics: {failures:?}"
+    );
+}
+
+#[test]
 fn single_wave_tracers_consume_only_their_own_atlas_slot() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
     let mut failures = Vec::new();
