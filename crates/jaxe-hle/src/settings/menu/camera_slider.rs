@@ -53,7 +53,7 @@ pub(super) fn cancel(s: &mut State) {
 fn preview(s: &mut State, o: usize, next: usize) {
     let opt = &s.opts[o];
     s.menu.edit = Some(next);
-    if crate::fov::available() {
+    if opt.def.target.is_lens() && crate::fov::available() {
         s.menu
             .camera
             .original
@@ -72,14 +72,17 @@ pub(super) fn edit(s: &mut State, o: usize, current: usize, act: u32) {
         s.menu.edit = None;
         change(s, o, pick(current));
     } else if act & DIRECTIONS != 0 {
-        // From Default step relative to the stock multiplier, not the minimum.
-        let current = if current == 0 {
+        // Start an automatic fog selection at the current GPU default.
+        let fog = s.opts[o].def.target == Target::FOG_RESOLUTION;
+        let current = if current == 0 && fog {
+            index(default_choice(s.opts[o].def))
+        } else if current == 0 {
             index(default_lens(s.opts[o].def))
         } else {
             current
         };
         let next = if act & (UP | LEFT) != 0 {
-            current.saturating_sub(1)
+            current.saturating_sub(1).max(usize::from(fog))
         } else {
             (current + 1).min(s.opts[o].def.choices.len())
         };
@@ -100,7 +103,7 @@ pub(super) fn track(
             let at = slot?;
             let o = list[at];
             let opt = &s.opts[o];
-            if !opt.def.target.is_lens()
+            if (!opt.def.target.is_lens() && opt.def.target != Target::FOG_RESOLUTION)
                 || opt.env.is_some()
                 || (s.menu.edit.is_some() && s.menu.cursor[TAB_PICTURE] != at)
             {

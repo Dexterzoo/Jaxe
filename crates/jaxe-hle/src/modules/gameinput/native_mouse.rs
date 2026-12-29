@@ -185,6 +185,7 @@ static MAP_DRAG_DY: AtomicI32 = AtomicI32::new(0);
 static MAP_DRAG_STEP: Mutex<Option<MapDragStep>> = Mutex::new(None);
 static MAP_ZOOM_WHEEL_DELTA: AtomicI32 = AtomicI32::new(0);
 static MAP_MOUSE_CURSOR_ACTIVE: AtomicBool = AtomicBool::new(false);
+static MAP_RETICLE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static UI_CURSOR_NX_BITS: AtomicU32 = AtomicU32::new(HALF_F32_BITS);
 static UI_CURSOR_NY_BITS: AtomicU32 = AtomicU32::new(HALF_F32_BITS);
 static LAST_CLIENT_XY: Mutex<Option<(i32, i32)>> = Mutex::new(None);
@@ -910,6 +911,23 @@ pub fn map_mouse_cursor_active() -> bool {
 
 pub fn set_map_mouse_cursor_active(active: bool) {
     MAP_MOUSE_CURSOR_ACTIVE.store(active, Ordering::Relaxed);
+    if !active {
+        set_map_reticle_active(false);
+    }
+}
+
+pub(crate) fn map_reticle_active() -> bool {
+    MAP_RETICLE_ACTIVE.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_map_reticle_active(active: bool) {
+    // The map can take over or close without another mouse move. Ask the window
+    // thread to choose the cursor again only when that ownership changes.
+    if map_reticle_active() != active
+        && MAP_RETICLE_ACTIVE.swap(active, Ordering::Relaxed) != active
+    {
+        notify_window_cursor(GAME_HWND.load(Ordering::Relaxed) as _);
+    }
 }
 
 fn raw_ui_norm(x: i32, y: i32, client_size: Option<(i32, i32)>) -> [f32; 2] {
@@ -1972,7 +1990,7 @@ pub fn on_window_unfocused(destroyed_hwnd: windows_sys::Win32::Foundation::HWND)
             Ordering::Relaxed,
         );
     }
-    MAP_MOUSE_CURSOR_ACTIVE.store(false, Ordering::Relaxed);
+    set_map_mouse_cursor_active(false);
     clear_map_inputs();
     mnk::clear_wheel();
     *lock(&RADIO) = None;
@@ -2863,6 +2881,12 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
             }
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_map_confirm() -> bool {
+    TEST_FOCUS.store(true, Ordering::Relaxed);
+    sample_overlay(&[None; PADS], &[]).pad.buttons & A != 0
 }
 
 #[cfg(test)]

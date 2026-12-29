@@ -1,4 +1,9 @@
 @'
+lbl.NoExcuseMode|NoExcuse-SR modu
+btn.getNoExcuse|NoExcuse-SR edin
+help.NoExcuseMode|Yaln\u0131zca RX 6000/7000. Resm\u00ee y\u00fckleyicide OptiScaler eklentisini se\u00e7in. Ayarlar i\u00e7in Home tu\u015funa bas\u0131n.
+help.Fp8Exact|Yaln\u0131zca RX 9000. Do\u011frulanm\u0131\u015f FP8 Exact paketi yoksa standart FSR 4 kullan\u0131l\u0131r.
+msg.noExcuseUnavailable|NoExcuse-SR kullan\u0131lam\u0131yor. Eklentiyi ve g\u00f6lgelendirici \u00f6nbelle\u011fini kontrol edin.
 lbl.FastSimulation|H\u0131zl\u0131 sim\xfclasyon
 opt.Work batches|G\xf6rev gruplar\u0131
 opt.Background updates|Arka plan g\xfcncellemeleri
@@ -127,7 +132,6 @@ page.Changelog.sub|\u00d6zelle\u015ftirilmi\u015f ba\u015flat\u0131c\u0131n\u013
 lbl.Console|Konsol profili
 lbl.Resolution|\u00c7\u00f6z\u00fcn\u00fcrl\u00fck
 lbl.Upscaler|\u00d6l\u00e7ekleyici
-lbl.NativeFsrExact|Yerel FSR 4 Exact (RX 6000/7000)
 lbl.FsrVersion|FSR s\u00fcr\u00fcm\u00fc
 lbl.UpscaleQuality|\u00d6l\u00e7ekleme kalitesi
 lbl.Ultrawide|Ultra geni\u015f
@@ -185,13 +189,13 @@ help.Console|Profil, Series X kullan\u0131r. Ekran kart\u0131 belle\u011fi yeter
 help.Resolution|Klasik profil monit\u00f6re uyar. G\u00fcncel profil ekran ve belle\u011fe g\u00f6re \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc en fazla 1440p olacak \u015fekilde ayarlar. Oyun se\u00e7ene\u011fi oyunun kendi \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fcn\u00fc kullan\u0131r. Otomatik mod son standart y\u00fckseklik s\u0131n\u0131r\u0131n\u0131 korur.
 lbl.CameraFov|G\u00f6r\u00fc\u015f alan\u0131
 help.CameraFov|F10 ile ayarlamak i\u00e7in yeniden ba\u015flat\u0131n. 1.0 \u00f6zg\u00fcn \u00f6l\u00e7e\u011fi geri y\u00fckler.
-help.Upscaler|Profil FSR kullan\u0131r. XeSS veya oyunun \u00f6l\u00e7eklemesini se\u00e7ebilir ya da \u00f6l\u00e7eklemeyi kapatabilirsiniz. Kare \u00fcretimi i\u00e7in FSR veya XeSS gerekir. Lite, OptiScaler \xfczerinden daha k\xfc\xe7\xfck bir model ister. Ayr\u0131nt\u0131lar azalabilir. Home ile kontrol edin. Di\u011fer proxy modlar\u0131 \xf6nceliklidir.
+help.Upscaler|Profil ve FSR standart FSR kullan\u0131r. XeSS veya oyunun \u00f6l\u00e7eklemesini se\u00e7ebilir ya da \u00f6l\u00e7eklemeyi kapatabilirsiniz. Kare \u00fcretimi i\u00e7in FSR veya XeSS gerekir. Lite, OptiScaler \xfczerinden daha k\xfc\xe7\xfck bir model ister. Ayr\u0131nt\u0131lar azalabilir. Home ile kontrol edin. Di\u011fer proxy modlar\u0131 \xf6nceliklidir.
 help.DittoSR|DittoSR i\u00e7in ayr\u0131 0.7.1 DLL dosyas\u0131 gerekir. Yaln\u0131zca \u00e7evrimd\u0131\u015f\u0131 oynarken kullan\u0131labilir.
 opt.FSR 4.1.2 Lite (Experimental)|FSR 4.1.2 Lite (Deneysel)
 opt.DittoSR (Experimental)|DittoSR (Deneysel)
 msg.dittoUnavailable|DittoSR kullan\u0131lam\u0131yor. 0.7.1 DLL dosyas\u0131n\u0131 ve elle kurdu\u011funuz OptiScaler ayarlar\u0131n\u0131 kontrol edin.
 help.UpscaleQuality|FSR veya XeSS \u00f6l\u00e7eklemesinden \u00f6nceki i\u00e7 \u00e7izim \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc \u00f6l\u00e7e\u011fi:\n- Native (1.0x): Tam \u00e7\u0131k\u0131\u015f \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc (yaln\u0131zca anti-aliasing \u2014 en keskin g\u00f6r\u00fcnt\u00fc, en y\u00fcksek GPU maliyeti)\n- Ultra Quality (0.77x / 1.3x \u00f6l\u00e7ek): Yerele yak\u0131n netlik, hafif FPS art\u0131\u015f\u0131\n- Quality (0.67x / 1.5x \u00f6l\u00e7ek): Eksen ba\u015f\u0131na 2/3 (1440p -> 960p, 4K -> 1440p) \u2014 en iyi denge\n- Balanced (0.58x / 1.72x \u00f6l\u00e7ek): Zorlu sahneler i\u00e7in iyi bir orta yol\n- Performance (0.50x / 2.0x \u00f6l\u00e7ek): Eksen ba\u015f\u0131na yar\u0131 \u00e7\u00f6z\u00fcn\u00fcrl\u00fck (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / 3.0x \u00f6l\u00e7ek): Eksen ba\u015f\u0131na \u00fc\u00e7te bir \u2014 maksimum FPS, en yumu\u015fak g\u00f6r\u00fcnt\u00fc\nFSR veya XeSS ile profil, \u00f6l\u00e7e\u011fi ekran kart\u0131na ve monit\u00f6re g\u00f6re belirler.
-help.NativeFsrExact|Cyboman Exact (bin/fsr-exact/rx6000, rx7000). Otomatik, ayr\u0131 y\u00fcklenmi\u015f uyumlu paketi kullan\u0131r. A\u00e7\u0131k se\u00e7ene\u011fi eksik paketi de bildirir. Kapal\u0131 se\u00e7ene\u011fi orijinal s\u00fcr\u00fcm\u00fc kullan\u0131r. AMD-NR ve OptiScaler \u00f6nceliklidir. Dosyalar eksik veya uyumsuzsa orijinal s\u00fcr\u00fcm kullan\u0131l\u0131r.
+help.NativeFsrExact|Yaln\u0131zca RX 6000/7000. INT8 Exact paketi ayr\u0131ca kurulmal\u0131d\u0131r. Eksik veya de\u011fi\u015ftirilmi\u015f dosya varsa standart FSR 4 kullan\u0131l\u0131r. Oyunu yeniden ba\u015flat\u0131n.
 help.FsrVersion|Otomatik mod \u00f6l\u00e7ekleme i\u00e7in FSR 4.1 ister. Kullan\u0131labilen s\u00fcr\u00fcm s\u00fcr\u00fcc\u00fcye ba\u011fl\u0131d\u0131r. RX 9000 serisi d\u0131\u015f\u0131nda FSR 2x kare \u00fcretimi 3.1 s\u00fcr\u00fcm\u00fcn\u00fc kullan\u0131r.
 help.FrameRate|Klasik profil 60 FPS s\u0131n\u0131r\u0131 uygular. G\u00fcncel profil 12\u2019den az mant\u0131ksal i\u015flemcide 40 FPS, di\u011fer durumlarda 60 FPS s\u0131n\u0131r\u0131 uygular.
 help.FrameGen|Oyunun kendi kareleri aras\u0131na \u00fcretilen ek kareler: daha ak\u0131c\u0131 hareket sa\u011flar, oyun h\u0131z\u0131n\u0131 veya girdiyi h\u0131zland\u0131rmaz. Yaln\u0131zca ~40 ger\u00e7ek fps'ten itibaren kullan; alt\u0131nda g\u00f6r\u00fcnt\u00fc bulan\u0131kla\u015f\u0131r.\nFSR 2x / XeSS 2x: her kart. XeSS 3x / 4x: yaln\u0131zca Intel Arc (di\u011fer kartlar 2x al\u0131r). XeSS 3x / 4x (OptiScaler): XeLL d\u00fc\u015f\u00fck gecikmesiyle OptiFG -> XeFG \u00fczerinden her kart (Home men\u00fcy\u00fc a\u00e7ar). XeSS 5x / 6x (AMD-NR): AMD-NR ile 6x'e kadar \u00c7oklu Kare \u00dcretimi (gerekti\u011finde indirilir). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, her kart.\n\u00d6l\u00e7ekleyici Oyun ise FSR'yi a\u00e7ar. Anti-Lag 2'yi kapat\u0131r.

@@ -640,7 +640,7 @@ try {
     & {
         foreach ($fn in $ast.EndBlock.Statements) {
             if ($fn -is [Management.Automation.Language.FunctionDefinitionAst] -and
-                $fn.Name -in 'Set-OptiScaler','Test-DittoSrProvider','Update-OptiFile','Test-OwnOptiFg') {
+                $fn.Name -in 'Set-OptiScaler','Test-CustomFsrProvider','Test-NoExcuseFiles','Get-Fp8Pin','Update-OptiFile','Test-OwnOptiFg') {
                 . ([scriptblock]::Create($fn.Extent.Text))
             }
         }
@@ -676,6 +676,71 @@ try {
         if ($env:JAXE_UPSCALER_VARIANT -or $env:JAXE_UPSCALER_MODULE) { throw 'Stale upscaler on return to stock' }
         if ('game: fsr_version = 4.1' -notin $runs[-1] -or (Test-Path -LiteralPath "$Bin\winmm.dll") -or
             (Test-Path -LiteralPath "$Bin\OptiScaler.ini") -or !(Test-Path -LiteralPath $provider)) { throw 'Play did not restore saved FSR' }
+        $hw = $hw.Clone()
+        $hw.Gen = 'RDNA3'
+        $hw.Gpu = 'RX 7800 XT'
+        $hw.IsAMD = $true
+        $s.Upscaler = 'NoExcuse-SR'
+        $s.NoExcuseMode = 'Quality'
+        [void](Start-Game $s $hw)
+        if (!($runs[-1] -match 'NoExcuse-SR unavailable') -or ($runs[-1] -match 'NoExcuse-SR requested') -or
+            $env:JAXE_UPSCALER_VARIANT -or (Test-Path "$Bin\winmm.dll")) { throw 'Play did not fall back without NoExcuse-SR' }
+        $stock = "$Bin\fsr"
+        $nx = "$Bin\OptiScaler\custom\NoExcuse-SR\ffx"
+        $fp8 = "$Bin\fsr-exact\rx9000"
+        foreach ($folder in $nx,$stock,$fp8) { [void][IO.Directory]::CreateDirectory($folder) }
+        foreach ($part in 'loader','framegeneration','upscaler') {
+            $file = "amd_fidelityfx_$($part)_dx12.dll"
+            [IO.File]::WriteAllText("$stock\$file", $part)
+            [IO.File]::WriteAllText("$fp8\$file", $part)
+        }
+        $StockFsr412Hash = Get-Sha256 "$stock\$file"
+        [IO.File]::WriteAllText("$nx\$file", 'external provider')
+        $NoExcuseHash = Get-Sha256 "$nx\$file"
+        Copy-Item -LiteralPath "$stock\$file" -Destination "$nx\amd_fidelityfx_upscaler_dx12_orig.dll"
+        $data = [byte[]]::new(105)
+        [Buffer]::BlockCopy([int[]]@(0x33523446,2,1,0,0,0,0,1,104),0,$data,0,36)
+        [IO.File]::WriteAllBytes("$nx\fsr412_rdna3_opt.bin",$data)
+        [void](Start-Game $s $hw)
+        if ($env:JAXE_UPSCALER_VARIANT -ne 'noexcuse' -or $env:JAXE_UPSCALER_MODULE -ne "$nx\$file" -or
+            $env:JAXE_FSR_PATH -ne $stock -or 'Dx12Upscaler=NoExcuse-SR' -cnotin [IO.File]::ReadAllLines("$Bin\OptiScaler.ini")) {
+            throw 'Play lost NoExcuse-SR'
+        }
+        $int8 = "$Bin\fsr-exact\rx7000"
+        [void][IO.Directory]::CreateDirectory($int8)
+        foreach ($part in 'loader','framegeneration') {
+            Copy-Item -LiteralPath "$stock\amd_fidelityfx_$($part)_dx12.dll" -Destination $int8
+        }
+        [IO.File]::WriteAllText("$int8\$file", 'verified INT8')
+        $NativeFsrHashes.rx7000 = Get-Sha256 "$int8\$file"
+        foreach ($pick in 'Profile','FSR 4 INT8 Exact (RX 6000/7000)','FSR') {
+            $s.Upscaler = $pick
+            [void](Start-Game $s $hw)
+            if ($pick -like '*INT8*') {
+                if ($env:JAXE_FSR_PATH -ne $int8 -or $env:JAXE_UPSCALER_VARIANT -ne 'exact' -or
+                    $env:JAXE_UPSCALER_MODULE -ne "$int8\$file" -or 'game: fsr_version = 4.1' -notin $runs[-1]) { throw 'Play lost INT8 Exact' }
+            } elseif ($env:JAXE_FSR_PATH -ne $stock -or $env:JAXE_UPSCALER_VARIANT -or $env:JAXE_UPSCALER_MODULE) {
+                throw "Play leaked a modified provider into $pick"
+            }
+        }
+        $s.Upscaler = 'NoExcuse-SR'
+        [void](Start-Game $s $hw)
+        $hw.Gen = 'RDNA4'
+        $hw.Gpu = 'RX 9070 XT'
+        $s.Upscaler = 'FSR 4 FP8 Exact (RX 9000)'
+        [IO.File]::WriteAllText("$fp8\$file", 'verified FP8')
+        [IO.File]::WriteAllText("$Root\fp8-exact.sha256", (Get-Sha256 "$fp8\$file"))
+        [void](Start-Game $s $hw)
+        if ($env:JAXE_UPSCALER_VARIANT -ne 'fp8-exact' -or $env:JAXE_UPSCALER_MODULE -ne "$fp8\$file" -or
+            $env:JAXE_FSR_PATH -ne $fp8 -or (Test-Path "$Bin\winmm.dll")) { throw 'Play did not switch from NoExcuse-SR to native FP8' }
+        [IO.File]::AppendAllText("$fp8\$file", 'changed')
+        [void](Start-Game $s $hw)
+        if ($env:JAXE_UPSCALER_VARIANT -or $env:JAXE_UPSCALER_MODULE -or $env:JAXE_FSR_PATH -ne $stock -or
+            !($runs[-1] -match 'FP8 Exact missing or unverified')) { throw 'Play kept a stale FP8 path or overlay' }
+        'PASS Play with a separate NoExcuse-SR installation, native FP8 and fallback to stock'
+        $s.Upscaler = 'FSR'
+        $hw.Gen = 'RDNA3'
+        $hw.Gpu = 'RX 7800 XT'
         foreach ($fg in 'XeSS 3x (OptiScaler)','ANR 2x (OptiScaler)','XeSS 2x','FSR 2x','Off') {
             $s.FrameGen = $fg
             [void](Start-Game $s $hw)

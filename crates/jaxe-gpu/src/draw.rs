@@ -593,6 +593,7 @@ pub(crate) struct State {
     // Live RET-B scratch bytes in this recording. Nonzero retains dynamic leases until reset.
     ret_b_bytes: u64,
     reflection: Option<Box<(u64, crate::reflection::Pair)>>,
+    fog: crate::fog::Pending,
     pipeline: usize,
     /// View heap, sampler heap.
     heaps: [usize; 2],
@@ -3397,8 +3398,10 @@ impl State {
     ) {
         use crate::host::Reuse;
         self.reflection = None;
+        self.fog = Default::default();
         let State {
             reflection: _,
+            fog: _,
             ret_b_bytes,
             pipeline,
             heaps,
@@ -5994,6 +5997,26 @@ impl State {
         true
     }
 
+    // Take the first half up front. A dropped or failed second dispatch
+    // must not leave the pair armed for a later use of the same table.
+    fn pending_fog(&mut self) -> Option<crate::fog::Pending> {
+        crate::fog::enabled().then(|| std::mem::take(&mut self.fog))
+    }
+
+    fn smooth_fog(&mut self, list: &HostList, p: &HostPipeline, mut prior: crate::fog::Pending) {
+        let Some(stage) = p.stages.first() else { return };
+        let hash = stage.shader.hash.as_str();
+        if crate::fog::layout(hash).is_none() {
+            return;
+        }
+        let Some(&Root::Table(table)) = self.compute.get(1) else { return };
+        let t = stage.translated();
+        if prior.after(list, hash, table, t.replaced, &t.used) {
+            self.after_foreign(list);
+        }
+        self.fog = prior;
+    }
+
     fn phone_light(&mut self, list: &HostList, p: &HostPipeline) {
         let Some(stage) = p.stages.first() else {
             return;
@@ -6035,6 +6058,7 @@ impl State {
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, threads: bool) {
+        let fog = self.pending_fog();
         if crate::perf_flags::stage_barriers() {
             list.stages.shader(true);
         }
@@ -6180,6 +6204,9 @@ impl State {
             }
         }
         if x != 0 && y != 0 && z != 0 {
+            if let Some(prior) = fog {
+                self.smooth_fog(list, p, prior);
+            }
             self.phone_light(list, p);
         }
         note_rt_source(p, "direct");
@@ -9878,6 +9905,7 @@ impl State {
         arguments: u64,
         count: Option<u64>,
     ) -> Result<(), &'static str> {
+        let fog = self.pending_fog();
         if crate::perf_flags::stage_barriers() {
             list.stages.shader(kind == 2);
         }
@@ -10499,6 +10527,9 @@ impl State {
             }
         };
         if kind == DISPATCH {
+            if let Some(prior) = fog && max == 1 && count.is_none() && stride == 12 {
+                self.smooth_fog(list, p, prior);
+            }
             self.phone_light(list, p);
             note_rt_source(p, "indirect");
             crate::lighting::after_dispatch(list, p);

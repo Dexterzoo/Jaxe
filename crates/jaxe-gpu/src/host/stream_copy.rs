@@ -116,7 +116,7 @@ impl Batch {
     }
 }
 
-const FRAME_BYTES: u64 = 32 << 20;
+pub(super) const FRAME_BYTES: u64 = 32 << 20;
 const BUSY_BYTES: u64 = 64 << 20;
 
 #[derive(Default)]
@@ -134,6 +134,16 @@ impl Budget {
         }
         let used = if frame == self.frame { self.used } else { 0 };
         bytes <= FRAME_BYTES.saturating_sub(used) && bytes <= BUSY_BYTES.saturating_sub(self.busy)
+    }
+
+    // Mandatory work keeps its original queue and fence. Account it
+    // against this frame only, never against the texture queue's fence.
+    fn reserve(&mut self, frame: u64, bytes: u64) {
+        if self.frame != frame {
+            self.frame = frame;
+            self.used = 0;
+        }
+        self.used = self.used.saturating_add(bytes).min(FRAME_BYTES);
     }
 
     fn charge(&mut self, frame: u64, fence: u64, bytes: u64) {
@@ -162,6 +172,29 @@ pub(super) fn admits(bytes: u64) -> bool {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .fits(crate::frame::current(), completed, bytes)
+}
+
+pub(super) fn account(traffic: impl FnOnce() -> u64) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if crate::perf_flags::trial(&ON, "JAXE_COPY_SHARED_BUDGET") && crate::stream_work::budget() {
+        let bytes = traffic();
+        if bytes != 0 {
+            BUDGET.lock().unwrap_or_else(|e| e.into_inner()).reserve(crate::frame::current(), bytes);
+        }
+    }
+}
+
+#[test]
+fn required_buffers_and_planned_readbacks_limit_only_this_frame() {
+    let mut budget = Budget::default();
+    budget.reserve(7, FRAME_BYTES - 1024);
+    budget.reserve(7, 1000);
+    assert!(budget.fits(7, 0, 24));
+    assert!(!budget.fits(7, 0, 25));
+    budget.reserve(7, u64::MAX);
+    assert!(!budget.fits(7, 0, 1));
+    assert!(budget.fits(8, 0, FRAME_BYTES));
+    assert_eq!(budget.busy, 0);
 }
 
 struct Pending {

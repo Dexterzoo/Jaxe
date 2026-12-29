@@ -1669,6 +1669,8 @@ impl ReadyKey {
         }
     }
 }
+mod disk_rows;
+
 fn cached_rows(
     key: ReadyKey,
     layout: &jaxe_formats::texture::Layout,
@@ -1685,8 +1687,26 @@ fn cached_rows(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
     };
-    let hit = lock().lookup(&key, total as usize);
+    let mut hit = lock().lookup(&key, total as usize);
+    let disk = if hit.is_none() {
+        disk_rows::cache(&key, total)
+    } else {
+        None
+    };
+    if let Some((worker, id)) = &disk {
+        if let Some((bytes, from_startup)) = worker.get(id, total as usize) {
+            if from_startup {
+                crate::work::ROW_RESTART_HITS.fetch_add(1, Relaxed);
+            }
+            hit = Some(bytes);
+        }
+    }
     let bytes = if let Some(b) = hit {
+        if disk.is_some() {
+            // The worker slot is direct-mapped. Keep this hit in the same
+            // bounded RAM cache as a detile before a collision replaces it.
+            lock().insert(key, Arc::clone(&b));
+        }
         if mip {
             crate::frame_work::note(crate::frame_work::RowsHit);
         }
@@ -1702,6 +1722,9 @@ fn cached_rows(
             return false;
         }
         let b = Arc::new(b);
+        if let Some((worker, id)) = disk {
+            worker.store(id, b.clone());
+        }
         lock().insert(key, b.clone());
         b
     };
@@ -6684,8 +6707,7 @@ mod tests {
     use super::*;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_BC5_UNORM;
 
-    #[test]
-    fn bc7_upload_rows_reuse_bytes_and_reject_a_changed_source() {
+    fn bc7_rows_fixture() -> (Shape, Footprints) {
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_BC7_UNORM;
         let mut key = [0; 14];
         key[0] = D3D12_RESOURCE_DIMENSION_TEXTURE2D.0 as u32;
@@ -6715,6 +6737,54 @@ mod tests {
             subresources: vec![0],
             total: 65536,
         };
+        (shape, f)
+    }
+
+    #[test]
+    #[ignore = "isolated process and empty private cache with JAXE_BC7_DISK=1"]
+    fn disk_hit_survives_replacement_of_the_worker_slot() {
+        let (shape, f) = bc7_rows_fixture();
+        let src = vec![31; shape.size];
+        let key = ReadyKey::new(
+            hash_runs(&src, &shape.runs),
+            &shape.layout,
+            shape.desc,
+            shape.base,
+            shape.held,
+            shape.levels,
+            shape.runs.clone(),
+            &f.parts,
+        );
+        disk_rows::seed_restart_row(&key, vec![31; f.total as usize]);
+        let (worker, id) = disk_rows::cache(&key, f.total).unwrap();
+        let wait_for = |key| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while worker.get(&key, f.total as usize).is_none() {
+                assert!(std::time::Instant::now() < deadline, "row was never published");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        wait_for(id);
+        let mut other = id;
+        other[0] ^= 64;
+        for expected in 1..=2 {
+            let mut out = vec![0; f.total as usize];
+            assert!(ready_rows(&shape, &f, &src, out.as_mut_ptr(), &mut None));
+            assert!(out.iter().all(|&b| b == 31));
+            assert_eq!(crate::work::ROW_HITS.load(Relaxed), expected);
+            assert_eq!(crate::work::ROW_RESTART_HITS.load(Relaxed), 1);
+            if expected == 1 {
+                worker.store(other, Arc::new(vec![77; f.total as usize]));
+                wait_for(other);
+                assert!(worker.get(&id, f.total as usize).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn bc7_upload_rows_reuse_bytes_and_reject_a_changed_source() {
+        let (shape, f) = bc7_rows_fixture();
+        let key = shape.desc;
         // Same digest and layout but different first mips must never alias.
         let make = |base| ReadyKey::new(
             blake3::hash(&[8; 8]), &shape.layout, key, base, 0, 1, vec![], &f.parts,
@@ -6981,6 +7051,11 @@ pub(crate) fn check_stream_publication(mut submit: impl FnMut(&[(u64, Arc<Hosted
 
 #[cfg(test)]
 pub(crate) fn queued_bc7_fixture(byte: u8) -> Arc<Hosted> {
+    queued_bc7_with_size(byte).0
+}
+
+#[cfg(test)]
+pub(crate) fn queued_bc7_with_size(byte: u8) -> (Arc<Hosted>, u64) {
     let shape = Arc::new(bc7_handle_shape(0, 0));
     let image = Arc::new(Hosted::make(&shape, NEW).unwrap());
     let bytes = shape.footprints(image.desc()).unwrap().total;
@@ -7003,5 +7078,5 @@ pub(crate) fn queued_bc7_fixture(byte: u8) -> Arc<Hosted> {
             frame: crate::frame::current(),
         });
     });
-    image
+    (image, bytes)
 }

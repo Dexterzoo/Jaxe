@@ -101,7 +101,17 @@ function Initialize-SettingRow($rec) {
     if ($rec.Kind -eq 'choice') { New-ChoiceControl $rec }
     elseif ($rec.Kind -eq 'slider') { New-SliderControl $rec }
     if ($ModCatalog.Contains($key)) { Add-AddonButton $rec }
-    if ($key -in 'FsrVersion','NativeFsrExact') { $rec.Ctl.IsEnabled = $s.Upscaler -notin 'FSR 4.1.2 Lite (Experimental)','DittoSR (Experimental)' }
+    if ($key -eq 'NoExcuseMode') {
+        $button = New-Btn '' 'Btn' 'E8A7'
+        Reg-T $button.Label 'btn.getNoExcuse' 'Get NoExcuse-SR'
+        $button.HorizontalAlignment = 'Left'
+        $button.Margin = '0,6,0,0'
+        $button.Add_Click({ Open-NoExcuseSetup })
+        [void]$hint.Parent.Children.Add($button)
+        $script:getNoExcuseButton = $button
+        Update-NoExcuseView
+    }
+    if ($key -eq 'FsrVersion') { $rec.Ctl.IsEnabled = $s.Upscaler -notin 'FSR 4.1.2 Lite (Experimental)','DittoSR (Experimental)','NoExcuse-SR','FSR 4 INT8 Exact (RX 6000/7000)','FSR 4 FP8 Exact (RX 9000)' }
     if ($key -eq 'UpscaleQuality') { $rec.Ctl.IsEnabled = $s.Upscaler -notin 'Off','Game' }
     if ($key -eq 'ShaderOptimizer') { Update-ShaderOptimizerView (Select-PlayEngine $hw $s) }
     if ($key -eq 'LensEffects') { Update-LensEffectsView }

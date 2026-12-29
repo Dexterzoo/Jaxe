@@ -113,6 +113,74 @@ fn shared_upload_timeline_on_graphics() {
     }
 }
 
+#[test]
+#[ignore = "requires an isolated D3D12 host with hardware compute"]
+fn mixed_upload_prefix_reaches_compute_at_first_title_mark() {
+    use crate::queues::{COMPUTE, GRAPHICS};
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    let h = host().expect("D3D12");
+    assert!(dynamic_async() && !batch_signals());
+    const SIZE: u64 = 32768;
+    let (src, ptr) = h.upload_buffer(Pool::Upload, SIZE).unwrap();
+    let middle = h.uav_buffer(Pool::Copies, SIZE).unwrap();
+    let result = h.uav_buffer(Pool::Copies, SIZE).unwrap();
+    let back = h.read_back_buffer(Pool::ReadBack, SIZE).unwrap();
+    let tail = h.read_back_buffer(Pool::ReadBack, SIZE).unwrap();
+    let expected: Vec<_> = (0..SIZE).map(|i| (i ^ (i >> 7)) as u8).collect();
+    let mut submitted = h.submitted.lock().unwrap();
+    let before = submitted[GRAPHICS];
+    let (prefix_lease, prefix) = h.small_list().unwrap();
+    let (title_lease, title) = h.small_list().unwrap();
+    let (last_lease, last) = h.small_list().unwrap();
+    let (read_lease, read) = h.small_list_of(crate::queues::allocator_kind(COMPUTE)).unwrap();
+    // SAFETY: disjoint destinations. The prefix writes a buffer that
+    // needs a separate execute to decay before the first title read.
+    // The final title group is independent of the compute readback.
+    unsafe {
+        std::ptr::copy_nonoverlapping(expected.as_ptr(), ptr, expected.len());
+        src.Unmap(0, None);
+        prefix.CopyBufferRegion(&middle, 0, &src, 0, SIZE);
+        title.CopyBufferRegion(&result, 0, &middle, 0, SIZE);
+        last.CopyBufferRegion(&tail, 0, &src, 0, SIZE);
+        read.CopyBufferRegion(&back, 0, &result, 0, SIZE);
+        for list in [&prefix, &title, &last, &read] {
+            list.Close().unwrap();
+        }
+    }
+    prefix_lease.closed();
+    title_lease.closed();
+    last_lease.closed();
+    read_lease.closed();
+    let lists = [&prefix, &title, &last].map(|list| Some(list.cast().unwrap()));
+    let (marks, fence) = h.send_groups(&mut submitted, GRAPHICS, &lists, &[2], 1).unwrap();
+    h.publish_uploads(&marks, fence, true, false);
+    h.compute_lists(&Touch::default(), 0, 0, false);
+    h.send_lists(&mut submitted, COMPUTE, &[Some(read.cast().unwrap())]).unwrap();
+    // SAFETY: hold all leases and resources through both queue completions.
+    unsafe {
+        let event = CreateEventW(None, false, false, None).unwrap();
+        for q in [COMPUTE, GRAPHICS] {
+            h.fences[q].SetEventOnCompletion(submitted[q], event).unwrap();
+            assert_eq!(WaitForSingleObject(event, 10000), WAIT_OBJECT_0);
+        }
+        CloseHandle(event).unwrap();
+        h.device.GetDeviceRemovedReason().unwrap();
+        for buffer in [&back, &tail] {
+            let mut mapped = std::ptr::null_mut();
+            buffer.Map(0, None, Some(&mut mapped)).unwrap();
+            let bytes = std::slice::from_raw_parts(mapped.cast::<u8>(), expected.len());
+            let mismatch = bytes.iter().zip(&expected).position(|(a, b)| a != b);
+            buffer.Unmap(0, None);
+            assert_eq!(mismatch, None);
+        }
+    }
+    assert_eq!(marks, [before + 1]);
+    assert_eq!(fence, before + 2);
+    assert_eq!(h.sends_at.load(Ordering::Acquire), before + 1);
+    h.publish_uploads(&[], fence, true, false);
+    assert_eq!(h.sends_at.load(Ordering::Acquire), fence);
+}
+
 /// Check the upload and paging paths on one isolated host, without a title.
 #[test]
 #[ignore = "requires a D3D12 device with asynchronous residency and an isolated host"]
@@ -267,6 +335,7 @@ pub(crate) struct Host {
     /// The graphics queue's fence value signalled behind the layer's last
     /// sends ([`Host::sends_signal`]).
     sends_at: std::sync::atomic::AtomicU64,
+    upload_pressure: UploadPressure,
     /// Uploads use either a dedicated SDMA queue or the graphics timeline.
     /// Immutable over the lifetime of the copy list pool.
     direct_uploads: bool,
@@ -387,6 +456,13 @@ static COPY_STATS: [std::sync::atomic::AtomicU64; 9] =
 /// `(ops, created, barriers, find_us, rec_us, exec_us, post_us)`
 static MIPS_STATS: [std::sync::atomic::AtomicU64; 7] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+
+// Use each recorder's retained byte total once. Earlier input ranges can
+// be fully overwritten before recording, even within a single batch.
+fn record_upload_bytes(bytes: u64) {
+    COPY_STATS[8].fetch_add(bytes, Ordering::Relaxed);
+    stream_copy::account(|| bytes);
+}
 
 /// Keeps `small`, closed and sent ahead of submission `number`, with the
 /// copies it names ([`SMALL_LISTS`]).
@@ -619,6 +695,135 @@ fn folding_uploads() -> bool {
 /// Keep the original fence boundary for mixed batches and separate card checks.
 fn fold_prefix(all_uploads: bool, has_title: bool, card_check: bool) -> bool {
     all_uploads && has_title && !card_check && fold_sends()
+}
+
+// Share only a fence, never a resource-state boundary. Once async compute
+// starts, buffer uploads usually move off graphics, but texture, tile and
+// card sends can still use the first graphics mark. Back off only when a
+// compute wait actually targets such a mark.
+fn dynamic_async() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "JAXE_DYNAMIC_ASYNC", "adaptive upload signals")
+        && crate::gpu_cost::schedule()
+        && crate::queues::hw_compute()
+        && coalesce_layer()
+        && fold_sends()
+        && !batch_signals()
+}
+
+#[test]
+fn adaptive_upload_default_respects_queue_and_signal_overrides() {
+    // The switches and queue policy are read once per process.
+    const CHILD: &str = "GPU_UPLOAD_DEFAULT_TEST";
+    if let Ok(expected) = std::env::var(CHILD) {
+        assert_eq!(dynamic_async(), expected == "1");
+        return;
+    }
+    let cases = [
+        ("JAXE_DYNAMIC_ASYNC", "0"),
+        ("JAXE_DYNAMIC_ASYNC", " off "),
+        ("JAXE_ONE_QUEUE", "1"),
+        ("JAXE_ASYNC_COMPUTE", "0"),
+        ("JAXE_LIGHTING_SCHEDULE", "0"),
+        ("JAXE_GPU_WORK_REDUCTION", "0"),
+        ("JAXE_COALESCE_LAYER", "0"),
+        ("JAXE_FOLD_SENDS", "0"),
+        ("JAXE_COALESCE_SENDS", "0"),
+        ("JAXE_BATCH_SIGNALS", "1"),
+    ];
+    for case in std::iter::once(None).chain(cases.into_iter().map(Some)) {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "host::adaptive_upload_default_respects_queue_and_signal_overrides"]);
+        for (name, _) in cases {
+            cmd.env_remove(name);
+        }
+        if let Some((name, value)) = case {
+            cmd.env(name, value);
+        }
+        let out = cmd.env(CHILD, if case.is_none() { "1" } else { "0" }).output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{case:?} {stdout} {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[derive(Default)]
+struct UploadPressure {
+    shared: std::sync::atomic::AtomicU64,
+    remaining: std::sync::atomic::AtomicU8,
+}
+
+impl UploadPressure {
+    fn shared(&self, fence: u64) {
+        self.shared.store(fence, Ordering::Relaxed);
+    }
+
+    fn blocked(&self, fence: u64) -> bool {
+        if fence == 0 || self.shared.load(Ordering::Relaxed) != fence {
+            return false;
+        }
+        self.remaining.store(8, Ordering::Relaxed);
+        true
+    }
+
+    fn split(&self) -> bool {
+        self.remaining
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .is_ok()
+    }
+}
+
+// A mixed prefix needs its own ExecuteCommandLists even if compute can
+// wait for a later signal. A flushed prefix is already on graphics.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum UploadMark {
+    BeforeTitle,
+    WithTitle,
+    SeparateExecute(usize),
+}
+
+fn upload_mark(prefix: usize, fold: bool, adaptive: bool, early: bool) -> UploadMark {
+    if early || (!fold && !adaptive) {
+        UploadMark::BeforeTitle
+    } else if fold || prefix == 0 {
+        UploadMark::WithTitle
+    } else {
+        UploadMark::SeparateExecute(prefix)
+    }
+}
+
+#[test]
+fn adaptive_fences_preserve_mixed_upload_execution_boundaries() {
+    use UploadMark::*;
+    assert_eq!(upload_mark(0, false, false, false), BeforeTitle);
+    assert_eq!(upload_mark(2, false, false, false), BeforeTitle);
+    assert_eq!(upload_mark(2, true, false, false), WithTitle);
+    assert_eq!(upload_mark(2, false, true, false), SeparateExecute(2));
+    assert_eq!(upload_mark(0, false, true, false), WithTitle);
+    for (n, fold) in [(0, false), (2, false), (2, true)] {
+        assert_eq!(upload_mark(n, fold, true, true), BeforeTitle);
+    }
+}
+
+#[test]
+fn compute_upload_pressure_decays_and_refreshes() {
+    let policy = UploadPressure::default();
+    assert!(!policy.blocked(0));
+    policy.shared(5);
+    assert!(!policy.blocked(6));
+    assert!(!policy.split());
+    assert!(policy.blocked(5));
+    assert!(policy.split());
+    policy.shared(15);
+    assert!(!policy.blocked(5));
+    assert!(policy.blocked(15));
+    for _ in 0..8 {
+        assert!(policy.split());
+    }
+    assert!(!policy.split());
 }
 
 #[test]
@@ -2997,7 +3202,7 @@ pub(crate) fn host() -> Option<&'static Host> {
 /// Play must stop before starting a title thread if all adapters failed.
 /// An optional upscaler may already have tried to initialize the same host.
 pub fn require_gameplay_device() -> Result<(), &'static str> {
-    host_result().map(|_| ())
+    host_result().map(crate::fog::select_default)
 }
 
 fn host_result() -> Result<&'static Host, &'static str> {
@@ -3407,6 +3612,7 @@ fn create() -> windows::core::Result<Host> {
             ordered: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
             sends_made: std::sync::atomic::AtomicBool::new(false),
             sends_at: std::sync::atomic::AtomicU64::new(0),
+            upload_pressure: UploadPressure::default(),
             direct_uploads,
             copy_queue,
             copy_fence,
@@ -10257,7 +10463,7 @@ impl Host {
                         }
                         COPY_STATS[3].fetch_add(rs.runs_data.len() as u64, Ordering::Relaxed);
                         COPY_STATS[4].fetch_add(num_runs as u64, Ordering::Relaxed);
-                        COPY_STATS[8].fetch_add(total_bytes, Ordering::Relaxed);
+                        record_upload_bytes(total_bytes);
                         COPY_COUNTS[COPY_LIST_COUNT].fetch_add(num_runs as u64, Ordering::Relaxed);
                     });
                 });
@@ -10385,7 +10591,7 @@ impl Host {
             COPY_STATS[4].fetch_add(1, Ordering::Relaxed);
             COPY_STATS[6].fetch_add(rec_us, Ordering::Relaxed);
             COPY_STATS[7].fetch_add(exec_us, Ordering::Relaxed);
-            COPY_STATS[8].fetch_add(len, Ordering::Relaxed);
+            record_upload_bytes(len);
             COPY_COUNTS[2 * class as usize].fetch_add(1, Ordering::Relaxed);
             COPY_COUNTS[2 * class as usize + 1].fetch_add(len, Ordering::Relaxed);
             COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
@@ -10571,7 +10777,7 @@ impl Host {
                                     t_exec.elapsed().as_micros() as u64,
                                     Ordering::Relaxed,
                                 );
-                                COPY_STATS[8].fetch_add(total_bytes, Ordering::Relaxed);
+                                record_upload_bytes(total_bytes);
                                 COPY_COUNTS[COPY_LIST_COUNT]
                                     .fetch_add(num_runs as u64, Ordering::Relaxed);
                                 self.uploaded();
@@ -13176,6 +13382,7 @@ impl Host {
         queue: usize,
         lists: &[Option<ID3D12CommandList>],
         ends: &[usize],
+        separate_prefix: usize,
     ) -> windows::core::Result<(Vec<u64>, u64)> {
         // JAXE_BATCH_SIGNALS: one ECL over all lists, one signal at the end.
         // Every mark names that final value â€” conservative for `late_met`
@@ -13189,7 +13396,17 @@ impl Host {
             return Ok((vec![value; ends.len()], value));
         }
         let mut marks = Vec::with_capacity(ends.len());
-        let mut start = 0;
+        let mut start = separate_prefix;
+        if start != 0 {
+            debug_assert_eq!(queue, crate::queues::GRAPHICS);
+            debug_assert!(start < lists.len() && ends.first().is_none_or(|&end| end >= start));
+            HOST_ECL_CALLS.fetch_add(1, Ordering::Relaxed);
+            crate::cardzones::sending(self, queue);
+            let _timed = crate::framewaits::host_execute(start);
+            // SAFETY: exactly the same closed graphics lists as a marked
+            // prefix. Their resources stay held through the final fence.
+            unsafe { crate::paging::execute(&self.queues[queue], &lists[..start]) };
+        }
         for &end in ends {
             HOST_ECL_CALLS.fetch_add(1, Ordering::Relaxed);
             crate::cardzones::sending(self, queue);
@@ -13288,6 +13505,19 @@ impl Host {
                 }
             }
         }
+    }
+
+    // A standalone prefix owns the first mark. When sharing, the first
+    // title mark (or the final fence for one group) also covers the sends.
+    fn publish_uploads(&self, marks: &[u64], fence: u64, shared: bool, fold: bool) {
+        let value = marks.first().copied().unwrap_or(fence);
+        if shared {
+            self.upload_pressure.shared(value);
+            if !fold {
+                crate::gpu_cost::UPLOAD_SIGNALS_SAVED.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        self.sends_at.store(value, Ordering::Release);
     }
 
     /// After a submission's sends to the graphics queue (if it made any):
@@ -13616,7 +13846,14 @@ impl Host {
             }
         }
         let (value, why) = need;
-        let waited = self.order(COMPUTE, value, why) && why == crate::queues::WHY_UNTOLD;
+        let issued = self.order(COMPUTE, value, why);
+        if issued && why == crate::queues::WHY_SEND && dynamic_async() {
+            crate::gpu_cost::UPLOAD_WAITS.fetch_add(1, Ordering::Relaxed);
+            if self.upload_pressure.blocked(value) {
+                crate::gpu_cost::SHARED_UPLOAD_WAITS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let waited = issued && why == crate::queues::WHY_UNTOLD;
         if found != [0; 2] {
             crate::queues::untold_textures(COMPUTE, found, waited);
         }
@@ -13902,6 +14139,16 @@ impl Host {
         crate::submitzones::to(crate::submitzones::Place::Plan);
         let was_working = working(true);
         submitting(1, runs.len());
+        stream_copy::account(|| {
+            runs.iter().fold(0u64, |bytes, l| {
+                l.deferred().backs.iter().fold(bytes, |sum, &(_, _, [row, rows, pitch])| {
+                    let bytes = if rows == 0 || row == 0 { 0 } else {
+                        (rows - 1).saturating_mul(pitch).saturating_add(row)
+                    };
+                    sum.saturating_add(bytes as u64)
+                })
+            })
+        });
         // Flights in the air ([`late`]): a submission that is waited for
         // settles them first, one sent ahead only if preparing it reads
         // what they write.
@@ -14562,10 +14809,31 @@ impl Host {
             }
             lists.splice(0..0, layer_lists);
         }
-        let mark_uploads = layer_count != 0
+        let adaptive = late
+            && queue == crate::queues::GRAPHICS
+            && lists.len() > layer_count
+            && dynamic_async()
+            && !card.as_ref().is_some_and(|c| c.check.is_some())
+            && self.signalled[crate::queues::COMPUTE].load(Ordering::Acquire) != 0
+            && self.sends_made.load(Ordering::Relaxed);
+        let early = if adaptive {
+            crate::gpu_cost::FOLDED_UPLOADS.fetch_add(1, Ordering::Relaxed);
+            self.upload_pressure.split()
+        } else {
+            false
+        };
+        if early {
+            crate::gpu_cost::EARLY_UPLOADS.fetch_add(1, Ordering::Relaxed);
+        }
+        let mark = upload_mark(layer_count, fold, adaptive, early);
+        let mark_uploads = (layer_count != 0 || (adaptive && !early))
             && late
             && self.sends_made.swap(false, Ordering::Relaxed);
-        let coalesced_signal = mark_uploads && !fold;
+        let coalesced_signal = mark_uploads && mark == UploadMark::BeforeTitle;
+        let separate_prefix = match mark {
+            UploadMark::SeparateExecute(n) => n,
+            _ => 0,
+        };
         if coalesced_signal {
             ends.insert(0, layer_count);
             for group in &mut groups_of {
@@ -14610,7 +14878,7 @@ impl Host {
                 // thread queued it: the lists may read what any of them
                 // copies.
                 self.behind_copies(queue);
-                self.send_groups(&mut submitted, queue, &lists, &ends)
+                self.send_groups(&mut submitted, queue, &lists, &ends, separate_prefix)
             });
             self.card_sent(queue);
             objdirect_cut.fire();
@@ -14622,10 +14890,7 @@ impl Host {
                 )),
             };
             if mark_uploads {
-                // With a folded prefix the first title mark covers the uploads.
-                // A submission without an intermediate mark uses its final fence.
-                self.sends_at
-                    .store(marks.first().copied().unwrap_or(fence), Ordering::Release);
+                self.publish_uploads(&marks, fence, adaptive && !early, fold);
             }
             drop(card_order);
             sendprep::sent(queue, fence, runs);

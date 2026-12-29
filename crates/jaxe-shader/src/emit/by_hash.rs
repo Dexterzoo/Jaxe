@@ -999,13 +999,6 @@ pub(super) fn rule(c: &Container) -> Option<Rule> {
 }
 
 fn rule_of(h: u64) -> Option<Rule> {
-    // Larp #4059 via VGLALALA/vodka-rdna 0a516e6 (GPL-3.0). Both SSR ray
-    // prepasses need the console wave's full mask to avoid 4x4 blocks.
-    if matches!(h, 0x7168_dd78_1ca7_efb9 | 0xd2b1_69b8_2f67_ec5b)
-        && crate::native::full_size_reflections_enabled()
-    {
-        return Some(Rule::WaveWide);
-    }
     WHOLE.iter().find(|e| e.0 == h).map(|e| e.1)
 }
 

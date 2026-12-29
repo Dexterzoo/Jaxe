@@ -151,9 +151,14 @@ fn legacy_staging_combines_safe_copies_and_reads_back_both_buffers() {
 #[test]
 #[ignore = "requires an isolated graphics upload queue and D3D12"]
 fn graphics_batch_counts_each_retained_range_before_coalescing() {
+    overlapping_uploads(true);
+}
+
+pub(super) fn overlapping_uploads(graphics: bool) {
     use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     let h = host().expect("D3D12");
-    assert!(!h.direct_uploads && h.uploads_on_graphics());
+    assert!(!h.direct_uploads);
+    assert_eq!(h.uploads_on_graphics(), graphics);
     let mut submitted = h.submitted.lock().unwrap();
     let _scope = LayerSendScope::new(true);
     assert!(folding_uploads() && copy_ecl_batch());
@@ -199,6 +204,7 @@ fn graphics_batch_counts_each_retained_range_before_coalescing() {
     h.copy_send(1, &[write(CopyClass::Object, &b, 400, 16)]);
     expected[400..416].copy_from_slice(&other[400..416]);
     h.flush_layer_lists();
+    h.behind_copies(GRAPHICS);
     let (lease, list) = h.small_list().unwrap();
     // SAFETY: all allocations are kept through graphics completion.
     unsafe {
@@ -457,4 +463,36 @@ fn null_blend_reset_restores_white_after_an_explicit_factor() {
         assert_eq!(pixels, [0, 255, 0, 255, 255, 255, 255, 255]);
     }
     assert_eq!(h.log_messages(), None);
+}
+
+#[test]
+#[ignore = "isolated D3D12 adapter"]
+fn device_sends_two_lists_and_returns_the_last_write() {
+    let h = host().unwrap();
+    let (src, ptr) = h.upload_buffer(crate::hostmem::Pool::Upload, 8).unwrap();
+    let dst = h
+        .read_back_buffer(crate::hostmem::Pool::ReadBack, 4)
+        .unwrap();
+    // SAFETY: two disjoint upload regions and two ordered writes. The
+    // synchronous list drains previous host submissions before mapping.
+    unsafe {
+        ptr.cast::<u32>().write(123);
+        ptr.cast::<u32>().add(1).write(456);
+        let mut keep = Vec::new();
+        for offset in [0, 4] {
+            let item = h.new_list().unwrap();
+            item.list.CopyBufferRegion(&dst, 0, &src, offset, 4);
+            item.close();
+            assert_ne!(h.execute_own(&item), 0);
+            keep.push(item);
+        }
+        let wait = h.new_list().unwrap();
+        wait.close();
+        h.execute(&[&wait]);
+        let mut p = std::ptr::null_mut();
+        dst.Map(0, None, Some(&mut p)).unwrap();
+        assert_eq!(p.cast::<u32>().read(), 456);
+        dst.Unmap(0, Some(&D3D12_RANGE::default()));
+        src.Unmap(0, None);
+    }
 }

@@ -80,7 +80,8 @@ const KEPT: &[Kept] = &[
     Kept {
         // feed_code keys both sun tile edits when JAXE_SUN_TILE_PACK is active.
         path: "emit/by_hash.rs",
-        ours: 0x8dfc08ea31f37fa2,
+        // rules_for tags WaveWide for both SSR prepasses at every quality.
+        ours: 0xd662e5fa3fafbffd,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },

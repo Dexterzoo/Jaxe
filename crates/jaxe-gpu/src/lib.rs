@@ -160,6 +160,8 @@ pub mod overlay;
 #[cfg(feature = "diagnostics")]
 mod pickwatch;
 mod paging;
+mod fog;
+pub use fog::{default_fog_percent, enable_fine_fog};
 mod phone;
 pub mod pipeline;
 pub mod framewarp;

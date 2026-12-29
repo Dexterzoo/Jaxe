@@ -232,9 +232,6 @@ pub(super) fn camera_key_down(vk: u8, lparam: isize) {
     }
 }
 
-pub(crate) use native_mouse::on_foot_held;
-#[cfg(test)]
-pub(crate) use native_mouse::{test_driver_motion, user_wants_capture_for_tests};
 pub use native_mouse::{
     MapDragStep, adjust_mouse_sensitivity, apply_effective_capture, cached_radial_wheel_active,
     has_pending_menu_hover, is_map_dragging, is_ui_map_button_held, map_drag_invert,
@@ -248,6 +245,9 @@ pub use native_mouse::{
     pending_mouse_delta, take_menu_hover_cursor_if_moved, take_mouse_delta_for_block, toggle_user_mouse_capture,
     ui_cursor_norm,
 };
+pub(crate) use native_mouse::{map_reticle_active, on_foot_held, set_map_reticle_active};
+#[cfg(test)]
+pub(crate) use native_mouse::{test_driver_motion, test_map_confirm, user_wants_capture_for_tests};
 
 pub fn monotonic_us() -> u64 {
     now()

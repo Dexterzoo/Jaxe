@@ -471,6 +471,42 @@ fn unrelated_submission_leaves_copy_pending_until_a_reader() {
     bury(sent);
 }
 
+// Use a fresh process for each case. The host, counters and budget are global.
+fn shared_copy_boundary(extra: u64) {
+    use crate::host::{diagnostic_tests, stream_copy};
+    let h = host().unwrap();
+    assert!(crate::stream_work::copy_waits() && stream_copy::enabled());
+    assert_eq!(std::env::var("JAXE_COPY_SHARED_BUDGET").as_deref(), Ok("1"));
+    let graphics = std::env::var("JAXE_COPY_ON_GRAPHICS").as_deref() == Ok("1");
+    diagnostic_tests::overlapping_uploads(graphics);
+    // 592 bytes supplied, 64 fully overwritten. Includes a single write
+    // and an ordered heap batch. Both recorders must charge exactly 528.
+    let (image, bytes) = crate::texevents::queued_bc7_with_size(0x71);
+    stream_copy::account(|| stream_copy::FRAME_BYTES - 528 - bytes + extra);
+    let next = || STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+    h.texture_send(next(), Some(&[]));
+    let fell_back = image.ready();
+    let sent = next();
+    h.texture_send(sent, None);
+    assert!(image.ready());
+    read_mips(h, &[(&image, 0, 0x71), (&image, 11, 0x71)]);
+    FINISHED.store(sent, Ordering::Release);
+    bury(sent);
+    assert_eq!(fell_back, extra > 0, "graphics uploads={graphics}, excess={extra}");
+}
+
+#[test]
+#[ignore = "isolated D3D12 host with shared COPY budget and texture queue"]
+fn retained_uploads_allow_an_exact_fit_on_copy() {
+    shared_copy_boundary(0);
+}
+
+#[test]
+#[ignore = "isolated D3D12 host with shared COPY budget and texture queue"]
+fn one_byte_over_the_shared_budget_falls_back_to_graphics() {
+    shared_copy_boundary(1);
+}
+
 #[test]
 #[ignore = "isolated D3D12 host with JAXE_MIP_TILES=1"]
 fn adds_a_physical_level_on_the_same_resource_and_preserves_tail() {
