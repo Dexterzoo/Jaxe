@@ -227,6 +227,9 @@ fn ready() -> Option<&'static Ready> {
     READY
         .get_or_init(|| {
             let r = make_ready();
+            if r.is_some() {
+                start_standby();
+            }
             if r.is_none() {
                 tracing::warn!(
                     "host ray tracing: off, the title's build, rehydrate and copy calls make no structures, and the \
@@ -4161,6 +4164,23 @@ fn suspendible(top: bool, flags: u32, posts: bool) -> bool {
         && (top || flags & (PERFORM_UPDATE | ALLOW_UPDATE) == (PERFORM_UPDATE | ALLOW_UPDATE))
 }
 
+fn start_paused() -> bool {
+    static PAUSED: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::trial(&PAUSED, "JAXE_RT_START_PAUSED")
+}
+
+pub(crate) fn standby_trial() -> bool {
+    static MIXED: OnceLock<bool> = OnceLock::new();
+    start_paused() || crate::perf_flags::trial(&MIXED, "JAXE_RT_STANDBY_MIXED")
+}
+
+pub(crate) fn start_standby() {
+    if start_paused() && standby_enabled() {
+        crate::frame_work::PAUSE_RAYS.store(true, Ordering::Release);
+        tracing::info!("ray tracing armed in standby");
+    }
+}
+
 fn standby_enabled() -> bool {
     static ENABLE: OnceLock<bool> = OnceLock::new();
     *ENABLE.get_or_init(|| jaxe_core::config::frame_feature("JAXE_RT_STANDBY"))
@@ -4281,8 +4301,7 @@ fn suspend_dynamic(jobs: &mut Vec<Job>) {
     }
     let eligible = |job: &Job| suspendible(job.top, job.flags, !job.posts.is_empty());
     if !jobs.iter().all(eligible) {
-        static MIXED: OnceLock<bool> = OnceLock::new();
-        if !crate::perf_flags::trial(&MIXED, "JAXE_RT_STANDBY_MIXED")
+        if !standby_trial()
             || !independent_batch(jobs.iter().map(|j| (j.dest, j.top, eligible(j))))
         {
             return;

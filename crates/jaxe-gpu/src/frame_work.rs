@@ -10,6 +10,18 @@ pub(crate) fn enabled() -> bool {
 }
 
 pub(crate) static PAUSE_RAYS: AtomicBool = AtomicBool::new(false);
+static RAY_HISTORY: AtomicBool = AtomicBool::new(false);
+
+/// A history discontinuity is consumed once by the active upscaler.
+pub(crate) fn take_ray_reset() -> bool {
+    RAY_HISTORY.load(Relaxed) && RAY_HISTORY.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
+fn changed_rays() {
+    if crate::rt::standby_trial() {
+        RAY_HISTORY.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
 pub(crate) static WIREFRAME: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
@@ -93,12 +105,15 @@ pub fn toggle_wire() {
 pub fn toggle_rays() {
     if crate::rt::armed() {
         PAUSE_RAYS.fetch_xor(true, Relaxed);
+        changed_rays();
     }
 }
 
 /// Discard only the session overrides. The launch settings and RT capability still apply.
 pub fn reset_inspection() {
-    PAUSE_RAYS.store(false, Relaxed);
+    if PAUSE_RAYS.swap(false, Relaxed) {
+        changed_rays();
+    }
     WIREFRAME.store(false, Relaxed);
     crate::nodof::reset_depth_of_field();
 }
@@ -110,6 +125,16 @@ pub(crate) fn feedback() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "isolated process with JAXE_RT_START_PAUSED=1"]
+    fn starting_paused_and_resetting_requests_one_fresh_history() {
+        crate::rt::start_standby();
+        assert!(super::PAUSE_RAYS.load(super::Relaxed));
+        super::reset_inspection();
+        assert!(!super::PAUSE_RAYS.load(super::Relaxed));
+        assert!(super::take_ray_reset());
+        assert!(!super::take_ray_reset());
+    }
     #[test]
     fn inspection_is_available_without_changing_normal_rendering() {
         assert_eq!(

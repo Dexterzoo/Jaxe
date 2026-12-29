@@ -813,6 +813,9 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         held(viewport).pending = sample;
     }
     if generated_each() == 0 && !crate::xefg::on() {
+        if crate::host::screen_light::enabled() {
+            let _ = crate::host::screen_light::record(list, title_list as usize, d);
+        }
         return;
     }
     let _zone = jaxe_tracy::zone!("frame generation: copy the frame's inputs");
@@ -882,6 +885,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
 /// on the card's queue now, or held by their queue and run by the next
 /// present at the latest (`crate::queue::release_held`).
 pub(crate) fn submitted(lists: &[This]) {
+    crate::host::screen_light::submitted(lists);
     if !PENDING_ANY.load(Relaxed) {
         return;
     }

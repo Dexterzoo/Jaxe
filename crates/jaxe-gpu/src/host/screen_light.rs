@@ -12,55 +12,220 @@ use windows::{
     core::Interface,
 };
 
-const SOURCE: &str = r#"
-cbuffer Shape : register(b0) { uint width, height, pitch, tier; };
-ByteAddressBuffer src : register(t0);
-RWByteAddressBuffer dst : register(u0);
-uint at(int2 p) {
-    p=clamp(p,int2(0,0),int2(width-1,height-1));
-    return src.Load(p.y*pitch+p.x*4);
+const SOURCE: &str = include_str!("screen_light.hlsl");
+
+// Capture the depth subresource while the upscaler owns it. A submitted
+// copy is consumed at most once. Never borrow the frame generator's queue.
+const HEADER: u64 = 512;
+struct Plane {
+    data: ID3D12Resource,
+    bytes: u64,
+    render: [u32; 2],
 }
-float3 light(int2 p) {
-    uint c=at(p);
-    float3 rgb=float3(c&255,(c>>8)&255,(c>>16)&255)/255.0;
-    return rgb*rgb;
+static POOL: std::sync::Mutex<Vec<Arc<Plane>>> = std::sync::Mutex::new(Vec::new());
+#[derive(Default)]
+struct Pending {
+    recorded: Vec<(usize, Arc<Plane>)>,
+    ready: Option<Arc<Plane>>,
 }
-[numthreads(8,8,1)]
-void main(uint3 id:SV_DispatchThreadID) {
-    if(id.x>=width||id.y>=height) return;
-    int2 p=int2(id.xy);
-    float3 c=light(p);
-    // Gather sparse local radiance probes. Reduce bleeding across edges.
-    float3 bounce=0;
-    float weights=0;
-    float3 haze=0;
-    uint steps=1u<<tier;
-    [loop] for(uint j=1;j<=steps;j++) {
-        int d=int(j*3);
-        float3 a=light(p+int2(d,0)), b=light(p-int2(d,0));
-        float3 up=light(p-int2(0,d));
-        float3 down=light(p+int2(0,d));
-        float3 probe=(a+b+up+down)*0.25;
-        float w=saturate(1.0-2.0*length(probe-c));
-        bounce+=probe*w;
-        weights+=w;
-        haze+=light(p+int2(0,-d*3));
-    }
-    float3 result=c+0.07*bounce/max(weights,1.0)*(1.0-c);
-    float y=(p.y+0.5)/height;
-    if(tier>=2 && y>0.55) {
-        float3 mirror=light(int2(p.x,int(1.1*height)-p.y));
-        float mask=saturate(1.0-6.0*length(light(p+int2(1,0))-c));
-        result+=0.04*mask*saturate((y-0.55)*5.0)*mirror*(1.0-c);
-    }
-    if(tier>=3) {
-        float density=0.025*saturate(1.0-abs(y-0.5)*3.0);
-        result=lerp(result,haze/steps,density);
-    }
-    uint3 col=uint3(sqrt(saturate(result))*255.0+0.5);
-    dst.Store(id.y*pitch+id.x*4,(at(p)&0xff000000)|col.x|(col.y<<8)|(col.z<<16));
+fn pending() -> std::sync::MutexGuard<'static, Pending> {
+    static STATE: OnceLock<std::sync::Mutex<Pending>> = OnceLock::new();
+    STATE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
-"#;
+
+pub(crate) fn enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("JAXE_SCREEN_LIGHT").as_deref() == Ok("1")
+            && std::env::var("JAXE_RT").is_ok_and(|s| s.eq_ignore_ascii_case("off"))
+            && !crate::queues::one()
+            && crate::queues::hw_compute()
+    })
+}
+
+fn parameters(render: [u32; 2], planes: [f32; 2], fov: f32, inverse: bool) -> Option<[u32; 8]> {
+    let [w, h] = render;
+    let near = planes[0].min(planes[1]);
+    let far = planes[0].max(planes[1]);
+    if !(1..=4096).contains(&w)
+        || !(1..=2160).contains(&h)
+        || !(0.01..3.1).contains(&fov)
+        || near <= 0.0
+        || far <= near
+        || !far.is_finite()
+        || !near.is_finite()
+    {
+        return None;
+    }
+    Some([
+        w,
+        h,
+        (w * 4).next_multiple_of(256),
+        u32::from(inverse),
+        near.to_bits(),
+        far.to_bits(),
+        (0.5 * fov).tan().to_bits(),
+        0,
+    ])
+}
+
+fn acquire(h: &Host, render: [u32; 2], size: u64) -> Option<Arc<Plane>> {
+    let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+    pool.retain(|p| p.render == render || Arc::strong_count(p) != 1);
+    if let Some(p) = pool
+        .iter()
+        .find(|p| p.render == render && Arc::strong_count(p) == 1)
+    {
+        return Some(p.clone());
+    }
+    if pool.len() >= 4 {
+        return None;
+    }
+    let p = Arc::new(Plane {
+        data: h.uav_buffer(Pool::Copies, size)?,
+        bytes: size,
+        render,
+    });
+    pool.push(p.clone());
+    Some(p)
+}
+
+// Depth/stencil textures expose separate copy planes. Query subresource 0
+// only. The shader consumes one 32-bit depth per pixel, never stencil.
+fn depth_footprint(
+    device: &ID3D12Device,
+    desc: &D3D12_RESOURCE_DESC,
+    params: [u32; 8],
+) -> Option<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> {
+    let [w, height, pitch, ..] = params;
+    if desc.Width != u64::from(w)
+        || desc.Height != height
+        || desc.SampleDesc.Count != 1
+        || desc.DepthOrArraySize != 1
+        || desc.MipLevels != 1
+        || desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        || !matches!(
+            desc.Format,
+            DXGI_FORMAT_R32_FLOAT
+                | DXGI_FORMAT_R32_TYPELESS
+                | DXGI_FORMAT_D32_FLOAT
+                | DXGI_FORMAT_R32G8X24_TYPELESS
+                | DXGI_FORMAT_D32_FLOAT_S8X24_UINT
+        )
+    {
+        return None;
+    }
+    let mut placed = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+    let (mut rows, mut row_bytes) = (0, 0);
+    // SAFETY: a single output for plane zero of this live texture.
+    unsafe {
+        device.GetCopyableFootprints(
+            desc,
+            0,
+            1,
+            HEADER,
+            Some(&mut placed),
+            Some(&mut rows),
+            Some(&mut row_bytes),
+            None,
+        );
+    }
+    let fp = placed.Footprint;
+    (placed.Offset == HEADER
+        && fp.Width == w
+        && fp.Height == height
+        && fp.Depth == 1
+        && fp.RowPitch == pitch
+        && rows == height
+        && row_bytes == u64::from(w) * 4
+        && matches!(
+            fp.Format,
+            DXGI_FORMAT_R32_FLOAT | DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_D32_FLOAT
+        ))
+    .then_some(placed)
+}
+
+pub(crate) fn record(
+    list: &super::HostList,
+    key: usize,
+    d: &crate::dlssfg::Dispatched,
+) -> Option<()> {
+    // Drop a recording that was reset and never submitted.
+    pending().recorded.retain(|(k, _)| *k != key);
+    let source = crate::resource::host_resource(d.depth)?;
+    // SAFETY: the title owns the depth named by this dispatch.
+    let desc = unsafe { source.GetDesc() };
+    static FIRST: std::sync::Once = std::sync::Once::new();
+    FIRST.call_once(|| {
+        tracing::info!(
+            width=desc.Width, height=desc.Height, format=desc.Format.0,
+            render=?d.render, planes=?d.planes, fov=d.fov, inverse=d.depth_inverted,
+            "screen lighting depth input"
+        )
+    });
+    let params = parameters(d.render, d.planes, d.fov, d.depth_inverted)?;
+    let h = super::host()?;
+    let footprint = depth_footprint(&h.device, &desc, params)?;
+    let pitch = params[2];
+    let size = HEADER + u64::from(pitch) * u64::from(params[1]);
+    let plane = acquire(h, d.render, size)?;
+    let (meta, ptr) = h.upload_buffer(Pool::Upload, 32)?;
+    crate::list::uses(list, d.depth, 0x800);
+    list.note_gpu_work();
+    // SAFETY: metadata and full depth occupy disjoint, aligned ranges.
+    // The title grants copy-source access here, just as for frame generation.
+    unsafe {
+        std::ptr::copy_nonoverlapping(params.as_ptr().cast::<u8>(), ptr, 32);
+        meta.Unmap(0, None);
+        list.list.CopyBufferRegion(&plane.data, 0, &meta, 0, 32);
+        let to = D3D12_TEXTURE_COPY_LOCATION {
+            pResource: std::mem::transmute_copy(&plane.data),
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                PlacedFootprint: footprint,
+            },
+        };
+        list.list
+            .CopyTextureRegion(&to, 0, 0, 0, &Work::texture(source), None);
+    }
+    list.keep(&meta);
+    list.hold(Box::new(plane.clone()));
+    let mut state = pending();
+    // Reserve room for a new frame if lists are discarded.
+    if state.recorded.len() >= 3 {
+        state.recorded.remove(0);
+    }
+    state.recorded.push((key, plane));
+    Some(())
+}
+
+pub(crate) fn submitted(lists: &[crate::object::This]) {
+    if !enabled() {
+        return;
+    }
+    let mut state = pending();
+    for &list in lists {
+        if let Some(i) = state
+            .recorded
+            .iter()
+            .position(|(key, _)| *key == list as usize)
+        {
+            state.ready = Some(state.recorded.remove(i).1);
+        }
+    }
+}
+
+pub(super) struct Depth(Arc<Plane>);
+pub(super) fn take() -> Option<Depth> {
+    if !enabled() {
+        return None;
+    }
+    pending().ready.take().map(Depth)
+}
+
 struct Device {
     pass: rt::Pass,
     queue: ID3D12CommandQueue,
@@ -95,7 +260,7 @@ impl Work {
     fn new(h: &Host, device: Arc<Device>, format: DXGI_FORMAT, shape: [u32; 4]) -> Option<Self> {
         let [w, height, pitch, _] = shape;
         let size = pitch as u64 * height as u64;
-        let src = h.uav_buffer(Pool::Copies, size)?;
+        let src = h.uav_buffer(Pool::Copies, size * 2 + HEADER)?;
         let dst = h.uav_buffer(Pool::Copies, size)?;
         let kind = D3D12_COMMAND_LIST_TYPE_COMPUTE;
         // SAFETY: immutable list, both buffers retained through the final direct fence.
@@ -154,7 +319,14 @@ impl Work {
             },
         }
     }
-    pub(super) fn input(&self, list: &ID3D12GraphicsCommandList, texture: &ID3D12Resource) {
+    pub(super) fn input(&self, owner: &super::HostList, texture: &ID3D12Resource, depth: Depth) {
+        let list = &owner.list;
+        let offset = u64::from(self.shape[1]) * u64::from(self.shape[2]);
+        // SAFETY: depth dimensions were checked against this slot by prepare.
+        unsafe {
+            list.CopyBufferRegion(&self.src, offset, &depth.0.data, 0, depth.0.bytes);
+        }
+        owner.hold(Box::new(depth.0));
         // SAFETY: same size and format family as the ordinary whole copy, source bracket active.
         unsafe {
             list.CopyTextureRegion(
@@ -174,6 +346,7 @@ impl Work {
         }
     }
     pub(super) fn send(&self, h: &Host) {
+        static SENT: AtomicU64 = AtomicU64::new(0);
         let gfx = &h.queues[crate::queues::GRAPHICS];
         let q = &self.device.queue;
         let next = self.tick.fetch_add(2, Ordering::Relaxed) + 1;
@@ -186,6 +359,10 @@ impl Work {
             q.Signal(&self.fence, next + 1)
                 .and_then(|_| gfx.Wait(&self.fence, next + 1))
                 .unwrap_or_else(|e| fail(format_args!("lighting output fence {e}")));
+        }
+        let count = SENT.fetch_add(1, Ordering::Relaxed) + 1;
+        if count.is_power_of_two() {
+            tracing::info!(count, tier = self.shape[3], "screen lighting submissions");
         }
     }
 }
@@ -208,23 +385,24 @@ fn shape(format: DXGI_FORMAT, w: u32, h: u32, quality: &str) -> Option<[u32; 4]>
     };
     Some([w, h, (w * 4).next_multiple_of(256), tier])
 }
+// Render grids can be padded to the next dispatch tile. Account for
+// alignment on either axis without admitting a different display aspect.
+fn fits([dw, dh]: [u32; 2], [w, h]: [u32; 2]) -> bool {
+    dw > 0 && dh > 0 && dw <= w && dh <= h && (dw * h).abs_diff(dh * w) <= w.max(h) * 15
+}
+
 pub(super) fn prepare(
     h: &Host,
     slot: &mut Option<Arc<Work>>,
     format: DXGI_FORMAT,
     w: u32,
     height: u32,
+    depth: Option<&Depth>,
 ) -> Option<Arc<Work>> {
-    static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| {
-        std::env::var("JAXE_SCREEN_LIGHT").as_deref() == Ok("1")
-            && std::env::var("JAXE_RT").is_ok_and(|s| s.eq_ignore_ascii_case("off"))
-            && !crate::queues::one()
-            && crate::queues::hw_compute()
-    }) {
+    let dims = shape(format, w, height, crate::shader_replace::contact_quality()?)?;
+    if !fits(depth?.0.render, [w, height]) {
         return None;
     }
-    let dims = shape(format, w, height, crate::shader_replace::contact_quality()?)?;
     static DEVICE: OnceLock<Option<Arc<Device>>> = OnceLock::new();
     let device = DEVICE
         .get_or_init(|| Device::new(h).map(Arc::new))
@@ -246,6 +424,15 @@ pub(super) fn prepare(
 }
 #[test]
 fn restrict_to_supported_sdr_and_align_odd_rows() {
+    assert!(fits([1920, 1088], [2560, 1440]));
+    assert!(!fits([1920, 1200], [2560, 1440]));
+    assert!(!fits([2560, 1441], [2560, 1440]));
+    assert!(parameters([0, 5], [0.2, 100.], 1.2, false).is_none());
+    assert!(parameters([8, 5], [0.2, 100.], f32::NAN, false).is_none());
+    assert!(parameters([8, 5], [0.2, 0.2], 1.2, false).is_none());
+    let inverse = parameters([8, 5], [100., 0.2], 1.2, true).unwrap();
+    assert_eq!(inverse[3], 1);
+    assert_eq!(f32::from_bits(inverse[4]), 0.2);
     assert_eq!(
         shape(DXGI_FORMAT_R8G8B8A8_UNORM, 65, 91, "high"),
         Some([65, 91, 512, 3])
@@ -259,20 +446,65 @@ fn restrict_to_supported_sdr_and_align_odd_rows() {
 fn compute_between_two_direct_submissions_preserves_alpha_and_black() {
     let h = super::host().unwrap();
     let device = Arc::new(Device::new(h).unwrap());
+    let params = parameters([1920, 1088], [10000., 0.15], 0.55858, true).unwrap();
+    let mut desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: 1920,
+        Height: 1088,
+        MipLevels: 1,
+        DepthOrArraySize: 1,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+        ..Default::default()
+    };
+    for fmt in [
+        DXGI_FORMAT_R32G8X24_TYPELESS,
+        DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+        DXGI_FORMAT_D32_FLOAT,
+    ] {
+        desc.Format = fmt;
+        let plane = depth_footprint(&h.device, &desc, params).unwrap();
+        assert_eq!(plane.Offset, HEADER);
+        assert_eq!(plane.Footprint.RowPitch, 7680);
+    }
+    desc.Format = DXGI_FORMAT_R24G8_TYPELESS;
+    assert!(depth_footprint(&h.device, &desc, params).is_none());
     for quality in ["low", "medium", "high"] {
         let fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
         let dims = shape(fmt, 9, 7, quality).unwrap();
         let size = (dims[2] * dims[1]) as u64;
         let work = Work::new(h, device.clone(), fmt, dims).unwrap();
-        let (upload, ptr) = h.upload_buffer(Pool::Upload, size).unwrap();
+        let (upload, ptr) = h.upload_buffer(Pool::Upload, 2 * size + HEADER).unwrap();
         let result = h.read_back_buffer(Pool::ReadBack, size).unwrap();
-        for input in [0x81000000u32, 0x81808080] {
+        for (input, depth, inverse, sky) in [
+            (0x81000000u32, 0.25, true, false),
+            (0x81808080, 0.25, true, false),
+            (0x81808080, 0.75, false, false),
+            (0x81808080, 0.0, true, true),
+            (0x81808080, 1.0, false, true),
+        ] {
             // SAFETY: mapped upload spans all padded rows. Both lists
             // complete before the next write or CPU read.
             unsafe {
                 std::slice::from_raw_parts_mut(ptr.cast::<u32>(), size as usize / 4).fill(input);
+                let params = parameters([9, 7], [0.1, 1000.0], 1.2, inverse).unwrap();
+                std::ptr::copy_nonoverlapping(
+                    params.as_ptr().cast::<u8>(),
+                    ptr.add(size as usize),
+                    32,
+                );
+                std::slice::from_raw_parts_mut(
+                    ptr.add((size + HEADER) as usize).cast::<f32>(),
+                    size as usize / 4,
+                )
+                .fill(depth);
                 let before = h.new_list().unwrap();
-                before.list.CopyBufferRegion(&work.src, 0, &upload, 0, size);
+                before
+                    .list
+                    .CopyBufferRegion(&work.src, 0, &upload, 0, 2 * size + HEADER);
                 before.close();
                 h.execute(&[&before]);
                 work.send(h);
@@ -285,7 +517,7 @@ fn compute_between_two_direct_submissions_preserves_alpha_and_black() {
                 let pixel = mapped.cast::<u32>().add(6 * 64 + 8).read();
                 result.Unmap(0, Some(&D3D12_RANGE::default()));
                 assert_eq!(pixel >> 24, 0x81);
-                if input == 0x81000000 {
+                if input == 0x81000000 || sky {
                     assert_eq!(pixel, input)
                 } else {
                     assert!(pixel & 255 > 128);

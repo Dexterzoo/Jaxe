@@ -1,10 +1,25 @@
 # Experimental ray standby and screen lighting
 
-All three switches default off. Remove them to return to the existing paths.
+Leave all switches unset for the usual paths. Test one at a time with a restart.
 
-- With RT on, enable `JAXE_RT_STANDBY_MIXED=1` and leave standby enabled. Toggle ray queries in F10 → Quick. Eligible rebuildable work can pause inside a mixed batch. Repeated destinations and retained top-level dependencies keep the batch intact. One-shot geometry, post-build writes and compaction stay live. The next compatible request rebuilds a retired destination from fresh inputs. No stale geometry pointers are replayed.
-- With `JAXE_RT=off`, `JAXE_EMPTY_GATHER=1` skips known indirect probe gathers only when the maximum command count is zero. Check the log for actual skips. Nonzero maxima, unknown shaders and GPU-provided counts alone cannot justify a skip.
-- With `JAXE_RT=off`, try `JAXE_SCREEN_LIGHT=1` and set `JAXE_NO_RT_LIGHTING` to low, medium or high. Low gathers nearby colors, medium adds a mirrored screen sample and high adds a haze approximation. These are screen effects. There is no material, geometry or offscreen visibility information. Watch for halos and effects on the HUD.
-- The pass uses a separate compute queue between two graphics submissions. Only private buffers cross queues. Requires a native presentation slot, hardware compute, a single unscaled 8-bit SDR plane and at most 4096 × 2160. Up to three slots each use two aligned four-byte-per-pixel buffers. Unsupported frames retain ordinary presentation. Check the log for slot creation.
+## Pause ray tracing
 
-Validate pause and resume across streaming, compare captures during motion and check memory and frame times. No speed or visual improvement has been established.
+Use `JAXE_RT_START_PAUSED=1` with RT enabled to arm the device in standby. Use F10 → Quick to resume. To begin normally and test the same behavior on a manual pause, set `JAXE_RT_STANDBY_MIXED=1`. Leave standby enabled in both cases.
+
+Both options permit independent, rebuildable jobs to pause inside a mixed batch. Repeated destinations and retained top-level dependencies keep mixed batches intact. A one-shot geometry build may have no further inputs, and compaction and queries have observable outputs. Those stay live. The next fresh update reconstructs a retired destination. A stale completion cannot publish a retired view. A transition requests a fresh history on the next FSR, DLSS or XeSS dispatch.
+
+## Gather eligibility
+
+With `JAXE_RT=off`, set `JAXE_EMPTY_GATHER=1` to skip known indirect gathers with a zero maximum command count. Check the log for actual skips. Both gathers write diffuse lighting, metadata and specular results, including clears on early exits. Disabling rays alone does not remove these consumers. A positive maximum can still execute. Do not elide such work based on an unobserved GPU counter.
+
+## Depth-based screen lighting
+
+Use `JAXE_RT=off` and `JAXE_SCREEN_LIGHT=1` with an active upscaler and no frame generation. Select `JAXE_NO_RT_LIGHTING`.
+
+- **Low** gathers four radiance probes per 8 × 8 tile, weighting by scene depth.
+- **Medium** reconstructs surface normals from depth and marches a reflected ray up to eight steps.
+- **High** uses 16 reflection steps and integrates eight scattering samples along the viewing ray.
+
+Only visible screen data is available. These probes are local to the frame. Check for halos, missing offscreen reflections, edge shimmer and changes to embedded HUD elements. Validate sky, silhouettes, moving vehicles, resizing, camera changes and pause/resume during streaming.
+
+A separate compute queue runs between two graphics submissions. It needs a submitted R32 depth plane (including plane zero of a 32-bit float depth and stencil texture) with valid camera data, hardware compute, a native presentation slot, an unscaled 8-bit SDR scene plane and at most 4096 × 2160. The title’s separate interface planes are drawn after lighting. Missing or unsupported inputs keep ordinary presentation. Look for `screen lighting compute slot`. Budget up to four depth buffers and three sets of aligned color, depth and result buffers. Measure queue waits, frame times and memory separately. No speed or visual improvement has been established.
