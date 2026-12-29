@@ -114,8 +114,8 @@ pub(super) fn act(s: &mut State, act: u32) {
             .to_owned()
         } else if at <= PROFILE_SLOTS {
             load_profile(s, at)
-        } else if at >= first_scene && at - first_scene < activity::scene_count() {
-            text(if activity::replay(at - first_scene) {
+        } else if at >= first_scene && activity::can_pick(at - first_scene) {
+            text(if activity::pick(at - first_scene) {
                 "quick.queued"
             } else {
                 "quick.failed"

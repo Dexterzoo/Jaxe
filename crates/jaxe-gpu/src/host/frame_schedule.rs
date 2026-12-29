@@ -7,6 +7,7 @@ mod panel;
 pub(super) use panel::display_changed;
 
 struct Job {
+    frame: u64,
     chain: IDXGISwapChain3,
     flags: DXGI_PRESENT,
     done: SyncSender<(windows::core::HRESULT, Instant, Instant)>,
@@ -143,6 +144,7 @@ impl Schedule {
                             let finished = Instant::now();
                             #[cfg(feature = "diagnostics")]
                             drop(timing);
+                            present_csv::record(job.frame, true, true, finished.saturating_duration_since(at), hr.0);
                             let _ = job.done.send((hr, at, finished));
                         }
                     })
@@ -249,6 +251,7 @@ impl Schedule {
         let called = Instant::now();
         if sender
             .send(Job {
+                frame: crate::frame::current(),
                 chain: chain.clone(),
                 flags: present_flags(),
                 done,

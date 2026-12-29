@@ -69,6 +69,15 @@ struct Cli {
 enum Command {
     /// Report CPU-visible VRAM and D3D12 upload support for the selected GPU.
     GpuProbe,
+    /// Replay one local BC1 dispatch capture on D3D12 and compare its output.
+    ReplayBc1 { file: PathBuf },
+    /// Rebuild the recorded frame composition on D3D12 and compare every output.
+    ReplayFrame {
+        file: PathBuf,
+        /// Inspect an output pixel at each command, formatted as x,y.
+        #[arg(long)]
+        pixel: Option<String>,
+    },
     /// Report usable CPU features without opening or starting a title.
     CpuProbe,
     /// Snapshot verified translated shaders for memory-mapped cache reads.
@@ -271,6 +280,24 @@ fn main() -> Result<()> {
     }
     match cli.command {
         Command::GpuProbe => Ok(jaxe_gpu::rebar::probe()?),
+        Command::ReplayFrame { file, pixel } => {
+            let at = pixel
+                .as_deref()
+                .map(|s| -> Result<[u32; 2]> {
+                    let (x, y) = s.split_once(',').ok_or_else(|| anyhow::anyhow!("expected x,y"))?;
+                    Ok([x.parse()?, y.parse()?])
+                })
+                .transpose()?;
+            for line in jaxe_gpu::planes::replay::run(&file, at).map_err(anyhow::Error::msg)? {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        Command::ReplayBc1 { file } => {
+            let blocks = jaxe_gpu::gpu_decode::replay_file(&file).map_err(anyhow::Error::msg)?;
+            println!("BC1 replay matched {blocks} blocks");
+            Ok(())
+        }
         Command::CpuProbe => {
             // Use runtime detection, including OS vector state. This is an
             // inventory, not authorization to run unsupported instructions.
