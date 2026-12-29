@@ -12,6 +12,8 @@ mod diagnostic_tests;
 mod feedback_probe;
 pub(crate) mod screen_light;
 mod frame_schedule;
+#[cfg(test)]
+mod geometry_tests;
 pub(crate) mod hitches;
 pub(crate) mod mip_tiles;
 mod print_screen;
@@ -347,8 +349,8 @@ pub(crate) struct Host {
     /// Per host queue, the value of `copy_fence` it was told to wait for
     /// last, or found reached ([`Host::behind_copies`]).
     copy_waited: Mutex<[u64; 2]>,
-    /// Signalled on the graphics queue behind each send that maps chunks
-    /// of the pieces' buffers ([`Host::geometry_tiles_sent`]): the last
+    /// Signalled on graphics after mapping pieces or joining the readers
+    /// of pages about to retire on copy ([`Host::geometry_tiles_sent`]): the last
     /// value signalled, and the value the copy queue was told to wait for
     /// last ([`Host::copies_behind_tiles`]). Both under the submission lock.
     tiles_fence: ID3D12Fence,
@@ -10553,7 +10555,12 @@ impl Host {
         }
         COPY_STATS[0].fetch_add(1, Ordering::Relaxed);
         COPY_STATS[if count == 1 { 1 } else { 2 }].fetch_add(count as u64, Ordering::Relaxed);
-        if !self.direct_uploads && self.uploads_on_graphics() {
+        // Pieces arrive in their own homogeneous batch. Keep their writes on
+        // the mapping queue even before the first compute submission (#739).
+        if !self.direct_uploads
+            && self.uploads_on_graphics()
+            && !(matches!(get(0).0, CopyClass::Pieces) && self.geometry_on_copy())
+        {
             COPIES_ON_GRAPHICS.store(true, Ordering::Relaxed);
             self.copy_send_on_graphics(number, count, same_dest, get, to_res);
             return;
@@ -10952,28 +10959,30 @@ impl Host {
     /// submission from this one on goes behind them
     /// ([`Host::behind_copies`]).
     ///
-    /// A piece's memory is a chunk of a reserved buffer, mapped on the
-    /// graphics queue (`crate::sparse`): the mappings of every chunk taken
-    /// so far go out first here, which holds those of every copy taken (a
-    /// piece takes its chunks before its bytes are queued), and the copy
-    /// queue goes behind them ([`Host::copies_behind_tiles`]).
+    /// A piece takes its chunks before queueing its bytes. Publish the
+    /// mappings before those bytes on the same queue or via the tiles fence.
     fn pieces_send(&self, number: u64) {
         let _zone = jaxe_tracy::zone!("pieces_send");
         let copies = crate::pieces::take();
         if copies.is_empty() {
             return;
         }
-        crate::sparse::send(self);
-        if !self.uploads_on_graphics() {
-            self.copies_behind_tiles();
-        }
-        self.copy_send(number, &copies);
+        self.send_piece_copies(number, &copies);
         crate::pieces::sent(&copies);
         // Until this submission has finished (it is counted started), whose
         // queue runs behind the copies: the upload memory, and the buffer
         // written (a piece's own buffer is let go when its piece's release
         // has settled, which can be before the copy has run).
         retire_vec(copies);
+    }
+
+    /// Publish pending tile changes before writing the pieces under the submission lock.
+    fn send_piece_copies(&self, number: u64, copies: &[CopyUp]) {
+        crate::sparse::send(self);
+        if !self.geometry_on_copy() && !self.uploads_on_graphics() {
+            self.copies_behind_tiles();
+        }
+        self.copy_send(number, copies);
     }
 
     /// Ahead of submission `number`'s lists: what waits in
@@ -13564,6 +13573,31 @@ impl Host {
         crate::submitzones::host(|| send(&self.queues[crate::queues::GRAPHICS]));
     }
 
+    /// One queue owns writes and tile edits to the entire reserved buffer.
+    /// Only the RX 9000 family with an independent copy queue changes route.
+    pub(crate) fn geometry_on_copy(&self) -> bool {
+        static RDNA4: OnceLock<bool> = OnceLock::new();
+        !self.direct_uploads && *RDNA4.get_or_init(|| self.is_rdna4())
+    }
+
+    /// Called under the submission lock. Before retiring pages, join the
+    /// prior readers on graphics as in tiles_send, then hand off to copy.
+    /// New pages have no prior readers. Later graphics and compute submissions
+    /// consume the ordinary copy fence even if no piece bytes follow the edits.
+    pub(crate) fn geometry_copy_tiles(
+        &self,
+        unmaps: bool,
+        send: impl FnOnce(&ID3D12CommandQueue),
+    ) {
+        debug_assert!(self.geometry_on_copy());
+        if unmaps {
+            self.tiles_send(true, |_| self.geometry_tiles_sent());
+            self.copies_behind_tiles();
+        }
+        crate::submitzones::host(|| send(&self.copy_queue));
+        self.uploaded();
+    }
+
     /// The graphics queue goes behind every copy sent to the copy queue so far, before tile
     /// mappings of the pieces' buffers, which the copy queue writes (`crate::sparse::send`,
     /// under the submission lock).
@@ -13571,11 +13605,8 @@ impl Host {
         self.behind_copies(crate::queues::GRAPHICS);
     }
 
-    /// A send mapped chunks of the pieces' buffers on the graphics queue
-    /// (`crate::sparse::send`, under the submission lock): a fence of
-    /// their own is signalled behind them there, for the copy queue
-    /// ([`Host::copies_behind_tiles`]). The queues' own fences are left to
-    /// the submissions.
+    /// Publish graphics work to [`Host::copies_behind_tiles`] under the
+    /// submission lock. Keep the queues' own fences for submissions.
     pub(crate) fn geometry_tiles_sent(&self) {
         if self.direct_uploads {
             return;
@@ -13593,8 +13624,8 @@ impl Host {
     }
 
     /// The copy queue runs nothing sent to it from here on before the
-    /// graphics queue has mapped every chunk of the pieces' buffers whose
-    /// mapping was sent to it so far: a wait on the copy queue for the mappings' fence,
+    /// graphics queue has finished its mappings or the readers of retired
+    /// pages: a wait on the copy queue for the tiles fence,
     /// unless it waits for that much already or the fence has reached it.
     /// Under the submission lock, as the sends are. No queue waits for
     /// what is sent after its own wait: the fence's signal is on the
@@ -14768,7 +14799,7 @@ impl Host {
         SMALL_PARTS[1].fetch_add(ts1.elapsed().as_micros() as u64, Ordering::Relaxed);
         // Tile mappings of reserved buffers (`crate::sparse`): the memory of
         // what the lists of this submission and later ones use, on the
-        // graphics queue ahead of them.
+        // mapping queue ahead of them.
         let ts2 = std::time::Instant::now();
         crate::sparse::send(self);
         SMALL_PARTS[2].fetch_add(ts2.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -23575,10 +23606,17 @@ fn rdna4_idle_geometry_unmap_orders_the_next_copy() {
     let geo = Sparse::new(131072, 65536, D3D12_RESOURCE_STATE_COMMON, Class::Geometry).unwrap();
     let retired = geo.span(0, 65536).unwrap();
     let _live = geo.span(65536, 65536).unwrap();
-    crate::sparse::send(gpu);
-    gpu.copies_behind_tiles();
+    // New pages are mapped on copy. Graphics consumes the copy fence,
+    // but no prior readers need to signal the tiles fence yet.
+    assert!(gpu.geometry_on_copy());
     let before = gpu.tiles_sent.load(Ordering::Acquire);
-    assert!(before > 0);
+    let copy_before = gpu.copy_sent.load(Ordering::Acquire);
+    crate::sparse::send(gpu);
+    gpu.behind_copies(GRAPHICS);
+    let mapped = gpu.copy_sent.load(Ordering::Acquire);
+    assert_eq!(mapped, copy_before + 1);
+    assert_eq!(gpu.copy_waited.lock().unwrap()[GRAPHICS], mapped);
+    assert_eq!(gpu.tiles_sent.load(Ordering::Acquire), before);
     drop(retired);
     std::thread::sleep(std::time::Duration::from_millis(2100));
     crate::cardmem::set_room(Some(8 << 30));
@@ -23587,7 +23625,7 @@ fn rdna4_idle_geometry_unmap_orders_the_next_copy() {
     std::thread::sleep(std::time::Duration::from_millis(1100));
     crate::cardmem::set_room(Some(0));
     crate::sparse::send(gpu);
-    gpu.copies_behind_tiles();
+    // The unmap must order copy behind prior readers without help from the test.
     let after = gpu.tiles_sent.load(Ordering::Acquire);
     assert_eq!(after, before + 1);
     assert_eq!(gpu.tiles_waited.load(Ordering::Acquire), after);
