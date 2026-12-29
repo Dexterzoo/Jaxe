@@ -96,24 +96,30 @@ void main(uint3 id:SV_DispatchThreadID, uint lane:SV_GroupIndex, uint3 tile:SV_G
         }
     }
     if (tier>=3) {
-        // Screen colour belongs to the surface behind each tap. Reject sky,
-        // disjoint surfaces and out-of-frame taps before integrating light.
-        // Use the probe depth range so silhouettes keep their own lighting.
-        float stepLength = min(200.0,length(pos))/8.0;
-        float transmittance = 1;
+        // A camera ray stays at one image coordinate. Marching vertically in
+        // screen space stamped copies of lamps onto the rows below them.
+        // Estimate local radiance from a symmetric, contiguous footprint.
+        // Reject unrelated depths and give missing samples zero optical depth.
+        static const int2 neighbors[8] = {
+            int2(-1, -1), int2(0, -1), int2(1, -1), int2(-1, 0),
+            int2(1, 0), int2(-1, 1), int2(0, 1), int2(1, 1)
+        };
         float3 scatter = 0;
-        [unroll] for (uint k=0;k<8;k++) {
-            float t = (k+0.5)/8.0;
-            int2 q = p - int2(0, int(t*height*0.12));
-            float density = 0.0015*exp(-abs(pos.y*t)*0.02);
-            float depth = distanceAt(q,grid,planes);
-            float weightAtTap = q.y >= 0 && depth < planes.y*0.999 && depth > z*t
-                ? saturate(1.0-abs(depth-z)*8.0/z) : 0.0;
-            float extinction = exp(-stepLength*density*weightAtTap);
-            scatter += transmittance*(1.0-extinction)*light(q);
-            transmittance *= extinction;
+        float coverage = 0;
+        [unroll] for (uint k = 0; k < 8; ++k) {
+            int2 q = p + neighbors[k];
+            float depth = distanceAt(q, grid, planes);
+            float w = all(q >= 0) && all(q < int2(width, height)) && depth < planes.y*0.999
+                ? saturate(1.0 - abs(depth-z)*8.0/z) : 0.0;
+            scatter += w*light(q);
+            coverage += w;
         }
-        result = result*transmittance + scatter;
+        // Integrate exp(-falloff*t) over the ray. Its mean tends to one
+        // near the horizon. Keep the existing distance and density limits.
+        float falloff = abs(pos.y)*0.02;
+        float mean = falloff < 0.001 ? 1.0 : (1.0-exp(-falloff))/falloff;
+        float tau = min(200.0, length(pos))*0.0015*mean*(coverage/8.0);
+        result = lerp(result, scatter/max(coverage, 1e-5), 1.0-exp(-tau));
     }
     uint3 col = uint3(sqrt(saturate(result))*255.0+0.5);
     dst.Store(address,(at(p)&0xff000000)|col.x|(col.y<<8)|(col.z<<16));

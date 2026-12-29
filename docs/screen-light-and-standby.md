@@ -28,7 +28,7 @@ Advanced switches take precedence. An explicit RT-on setting or `JAXE_SCREEN_LIG
 
 - **Low** interpolates the nearest four radiance probes on a grid spaced four pixels apart. Adjacent tiles share a border and weight incoming light by scene depth.
 - **Medium** reconstructs surface normals from depth and marches a reflected ray up to eight steps.
-- **High** uses 16 reflection steps and integrates eight scattering samples along the viewing ray.
+- **High** uses 16 reflection steps. It estimates scattered light from the eight neighboring pixels at similar depths and integrates the density along the viewing ray.
 
 Only visible screen data is available. These probes are local to the frame. Check for halos, missing offscreen reflections, edge shimmer and changes to embedded HUD elements. Validate sky, silhouettes, moving vehicles, resizing, camera changes and pause/resume during streaming.
 
