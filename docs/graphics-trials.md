@@ -73,6 +73,14 @@ All five GPU work reductions run by default when eligible. Set `JAXE_GPU_WORK_RE
 | `JAXE_EMPTY_GRIDS` | Skip direct compute and mesh grids with zero work and draws with no vertices, indices or instances before binding. | Preserve graphics queries and capture boundaries. Never infer GPU-generated indirect counts. |
 | `JAXE_LIGHTING_SCHEDULE` | Keep the native five recording threads when Auto would expand the pool and hardware compute is enabled. Combine two dependencies on the same compute fence at the stronger value. | Manual recording counts and queue restrictions win. Pipeline compilation workers are separate. A profile already using native recording may see no scheduling change. |
 
+### Adaptive upload signals
+
+Hardware compute uses adaptive upload signals by default once the compute queue has started. Eligible uploads share the next graphics signal. Mixed uploads still execute separately. When compute actually waits on a shared signal, the next eight eligible submissions signal their uploads earlier. Title waits, copy dependencies and resource checks still apply.
+
+Set `JAXE_DYNAMIC_ASYNC=0` and restart to restore the previous signal policy. Remove the override and restart to restore the default. This policy requires `JAXE_LIGHTING_SCHEDULE`, folded uploads and layer coalescing. A single queue, legacy barriers or explicit signal batching disables it. Dedicated card checks retain their original ordering.
+
+Compare `fold_candidates`, `upload_signals_saved`, `shared_upload_waits` and `early_uploads` over the same interval. Only `shared_upload_waits` triggers the eight-submission response. The broader `upload_waits` count includes waits on dedicated upload signals. Fewer signals alone do not establish lower GPU load.
+
 Search the info log for **GPU work reduction totals**. Counters are cumulative. Compare deltas over the same gameplay interval. `packed_inputs` reports policy. `volume_dispatches` counts recorded dispatches using the selected variant. `coalesced_waits` counts combined dependency requests, including fences that might already have completed. A zero delta gives no evidence that the route exercised that change.
 
 For a performance comparison keep both arms uncapped, match RT and resolution, and collect GPU time per frame with valid clock coverage. Check moving reflections, water, shadows and missing geometry separately. A reduction in sustained utilization requires comparing at the same delivered frame rate. A higher uncapped frame rate alone cannot establish that reduction.
