@@ -8,6 +8,7 @@ mod agility;
 mod census;
 mod copyback;
 mod fast_sim;
+mod fog;
 mod heap_events;
 mod hooks;
 mod inspect;
