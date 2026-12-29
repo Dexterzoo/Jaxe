@@ -765,6 +765,13 @@ unsafe extern "C" fn map_update_entered(regs: *mut Regs) {
         if is_map_handler_bound(base, handler) {
             LIVE_MAP_HANDLER.store(handler as usize, Ordering::Release);
             LAST_MAP_UPDATE_US.store(gameinput::monotonic_us(), Ordering::Release);
+            // Mouse movement requests a cursor even in the preview. Wait for the
+            // bound handler's active byte (also used by ensure_map_cursor_ready).
+            gameinput::set_map_reticle_active(
+                MAP_HELPERS_OK.load(Ordering::Relaxed)
+                    && gameinput::map_mouse_cursor_active()
+                    && ((handler + 0x159) as *const u8).read() != 0,
+            );
         } else if LIVE_MAP_HANDLER.load(Ordering::Relaxed) == handler as usize {
             LIVE_MAP_HANDLER.store(0, Ordering::Release);
             LIVE_MAP_CAM.store(0, Ordering::Release);
@@ -2161,6 +2168,42 @@ pub(crate) fn test_pause(paused: bool) {
         *((base + USER_PAUSE) as *mut u8) = u8::from(paused);
     }
     BASE.store(base, Ordering::Release);
+}
+
+/// Run the real map update and unbind hooks against a paused, synthetic map in a child test.
+#[cfg(test)]
+pub(crate) fn with_test_map(run: impl FnOnce(&mut dyn FnMut(bool, bool))) {
+    // Zero is the sentinel for a map that has never updated.
+    while gameinput::monotonic_us() == 0 {
+        std::hint::spin_loop();
+    }
+    test_pause(true);
+    let base = BASE.load(Ordering::Acquire);
+    #[repr(align(16))]
+    struct Buf([u8; 0x500]);
+    let mut handler = Buf([0; 0x500]);
+    let mut cam = Buf([0; 0x500]);
+    let ptr = handler.0.as_mut_ptr() as u64;
+    handler.0[..8].copy_from_slice(&((base + MAP_INPUT_HANDLER_VTABLE) as u64).to_le_bytes());
+    handler.0[0x3c] = 1;
+    handler.0[0x48..0x50].copy_from_slice(&ptr.to_le_bytes());
+    cam.0[..8].copy_from_slice(&ptr.to_le_bytes());
+    cam.0[0x153] = 1;
+    cam.0[0x155] = 1;
+    cam.0[0x1c0..0x1c8].copy_from_slice(&ptr.to_le_bytes());
+    LIVE_MAP_CAM.store(cam.0.as_ptr() as usize, Ordering::Release);
+    MAP_ZOOM_HOOK_ACTIVE.store(true, Ordering::Release);
+    // SAFETY: Regs contains only integers. The buffers outlive the hooks and their readers.
+    unsafe {
+        let mut regs: Regs = std::mem::zeroed();
+        regs.rcx = ptr;
+        run(&mut |helpers, active| {
+            MAP_HELPERS_OK.store(helpers, Ordering::Release);
+            ((ptr + 0x159) as *mut u8).write(u8::from(active));
+            map_update_entered(&mut regs);
+        });
+        map_unbind_or_dtor_entered(&mut regs);
+    }
 }
 
 /// Fast path for the 8 ms poll loop when `map_active` was already checked.
