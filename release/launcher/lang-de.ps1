@@ -154,6 +154,7 @@ lbl.D_small_cull_threshold|Kleine Objekte
 lbl.D_directional_shadow_quality|Schatten
 lbl.D_reflection_quality|Reflexionen
 lbl.D_full_size_glass|Glas in voller Aufl\u00f6sung
+lbl.D_screen_lighting|Experimentelle Beleuchtung
 lbl.D_full_size_water|Wasser in voller Aufl\u00f6sung
 lbl.D_global_illumination_quality|Globale Beleuchtung
 lbl.D_volumetrics_quality|Nebel und Wolken
@@ -246,6 +247,7 @@ help.D_small_cull_threshold|Bei h\u00f6heren Zahlen verschwinden kleine ferne Ob
 help.D_directional_shadow_quality|Detail der Sonnenschatten. Hohe GPU-Last bei ultra.
 help.D_reflection_quality|Ultra setzt die globale Beleuchtung auf Hoch und aktiviert die Filter f\u00fcr Autolackreflexionen in voller Aufl\u00f6sung. Glas und Wasser sind getrennt einstellbar.
 help.D_full_size_glass|In Glasreflexionen fehlen Schatten und es k\u00f6nnen Bl\u00f6cke auftreten. Erfordert Reflexionen auf Ultra und globale Beleuchtung auf Hoch. Standardm\u00e4\u00dfig aus. Kann die FPS senken. Spiel neu starten. Nur f\u00fcr 1.0.2.1.
+help.D_screen_lighting|Aus beh\u00e4lt die normale Beleuchtung bei. Jede andere Stufe deaktiviert Raytracing. Upscaler und SDR verwenden, Frame-Generierung ausschalten. Mittel erg\u00e4nzt Reflexionen, Hoch auch Lichtstreuung. Neustart erforderlich.
 help.D_full_size_water|Erfordert Reflexionen auf Ultra und globale Beleuchtung auf Hoch. Standardm\u00e4\u00dfig aus. Kann die FPS senken. Spiel neu starten. Nur f\u00fcr 1.0.2.1.
 help.D_global_illumination_quality|Bei Reflexionen auf Ultra ist die globale Beleuchtung auf Hoch festgelegt. Qualit\u00e4t des Streulichts. Low ist schneller, flackert aber; medium (das von Low end) nicht. Ultra wird nicht angeboten: Es sprenkelt Reflexionen mit bunten Punkten.
 help.D_volumetrics_quality|Nebel, Wolken und Lichtstrahlen. Hohe GPU-Last bei high und ultra.

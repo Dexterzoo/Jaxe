@@ -10,6 +10,7 @@
 mod diagnostic_tests;
 #[cfg(test)]
 mod feedback_probe;
+pub(crate) mod screen_light;
 mod frame_schedule;
 pub(crate) mod hitches;
 pub(crate) mod mip_tiles;
@@ -19172,6 +19173,7 @@ struct Presenter {
     ahead: Vec<(HostList, u64)>,
     // Same retirement index as the base copy. Both lists execute on DIRECT.
     panels: Vec<HostList>,
+    lights: [Option<std::sync::Arc<screen_light::Work>>; 3],
     hwnd: HWND,
     meter: Meter,
     /// The display the window is on, followed across presents.
@@ -20277,6 +20279,7 @@ impl Host {
         // whether FSR/DLSS FG or XeSS FG uses it (never carried to a later frame).
         let hudless = crate::hudless::presented(&base.0.texture);
         let plain = read_now || out == Some(crate::hdr::Out::Sdr);
+        let light_depth = screen_light::take();
         if crate::dlssfg::present(
             self,
             &p.swap_chain,
@@ -20364,7 +20367,10 @@ impl Host {
                 None
             };
             if prepared.is_some() { crate::frame_lab::activated("overlay"); }
-            let panel = slot.filter(|_| prepared.is_some() && crate::stream_work::split_present())
+            let light = slot.filter(|&i| i < 3 && whole && !read_now
+                    && !told_hdr && p.schedule.native() && !crate::xefg::presents())
+                .and_then(|i| screen_light::prepare(self, &mut p.lights[i], format, width, height, light_depth.as_ref()));
+            let panel = slot.filter(|_| light.is_some() || (prepared.is_some() && crate::stream_work::split_present()))
                 .and_then(|i| {
                     while p.panels.len() <= i {
                         let panel = self.new_list().ok()?;
@@ -20387,7 +20393,34 @@ impl Host {
             } else {
                 crate::barriers::ACCESS_SHADER_RESOURCE
             };
-            let (mut read, mut unread) = crate::barriers::bracket(base.0, reads);
+            // Run lighting on the scene before drawing the title's HUD. Close
+            // the input bracket before crossing submissions. The last direct
+            // list owns the output and all UI, readbacks and transitions.
+            let (copy, list, panel, lit) = if let (Some(next), Some(work), Some(depth)) =
+                (panel, light, light_depth)
+            {
+                let (before, after) = crate::barriers::bracket(base.0, reads);
+                crate::barriers::record_textures(list, &before);
+                work.input(copy, &base.0.texture, depth);
+                crate::barriers::record_textures(list, &after);
+                crate::cardzones::layer_close(list);
+                copy.close();
+                if self.execute_own(copy) == 0 {
+                    fail(format_args!("lighting input submission failed"));
+                }
+                next.reset();
+                crate::cardzones::layer(&next.list, false, "layer: lit scene and UI");
+                let completion = work.send(self);
+                (next, &next.list, None, Some((work, completion)))
+            } else {
+                (copy, list, panel, None)
+            };
+            // The input submission already closed its own scene transitions.
+            let (mut read, mut unread) = if lit.is_some() {
+                (Vec::new(), Vec::new())
+            } else {
+                crate::barriers::bracket(base.0, reads)
+            };
             for plane in &over {
                 let (there, from) =
                     crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
@@ -20473,8 +20506,16 @@ impl Host {
             };
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                list.CopyResource(&back, &base.0.texture);
+                if let Some((work, _)) = &lit {
+                    work.output(list, &back);
+                } else {
+                    list.CopyResource(&back, &base.0.texture);
+                }
             }
+            let lighting = lit.map(|(work, completion)| {
+                copy.hold(Box::new(work));
+                completion
+            });
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 if !whole {
@@ -20628,7 +20669,9 @@ impl Host {
                 if self.execute_own(copy) == 0 {
                     fail(format_args!("present copy submission failed"));
                 }
-                crate::frame_lab::activated("present");
+                if prepared.is_some() && crate::stream_work::split_present() {
+                    crate::frame_lab::activated("present");
+                }
                 panel.reset();
                 crate::cardzones::layer(&panel.list, false, "layer: present overlay");
                 (panel, &panel.list)
@@ -20673,9 +20716,13 @@ impl Host {
             copy.close();
             let flown = match slot {
                 Some(i) => {
+                    let needs_fence = panel.is_some() || lighting.is_some();
+                    if let Some(completion) = lighting {
+                        completion.wait(self);
+                    }
                     let flown = self.execute_own(copy);
-                    if panel.is_some() && flown == 0 {
-                        fail(format_args!("present overlay submission failed"));
+                    if needs_fence && flown == 0 {
+                        fail(format_args!("present output submission failed"));
                     }
                     LAST_PRESENT.store(flown, Ordering::Relaxed);
                     p.ahead[i].1 = flown;
@@ -20916,6 +20963,7 @@ impl Host {
                 copy,
                 ahead: Vec::new(),
                 panels: Vec::new(),
+                lights: Default::default(),
                 hwnd,
                 meter: Meter::new(),
                 follow: crate::hdr::Follow::new(),

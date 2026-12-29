@@ -1988,6 +1988,7 @@ fn group_of(def: &jaxe_game::settings::Setting) -> Option<&'static str> {
         }
         "Texture detail"
         | "Fog resolution"
+        | "Experimental lighting"
         | "Full-size reflections"
         | "Full-size glass reflections"
         | "Full-size water reflections"

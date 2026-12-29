@@ -149,6 +149,7 @@ lbl.D_small_cull_threshold|K\u00fc\u00e7\u00fck nesneler
 lbl.D_directional_shadow_quality|G\u00f6lgeler
 lbl.D_reflection_quality|Yans\u0131malar
 lbl.D_full_size_glass|Tam \u00e7\u00f6z\u00fcn\u00fcrl\u00fckte cam yans\u0131malar\u0131
+lbl.D_screen_lighting|Deneysel ayd\u0131nlatma
 lbl.D_full_size_water|Tam \u00e7\u00f6z\u00fcn\u00fcrl\u00fckte su yans\u0131malar\u0131
 lbl.D_global_illumination_quality|Global ayd\u0131nlatma
 lbl.D_volumetrics_quality|Sis ve bulutlar
@@ -254,6 +255,7 @@ help.D_small_cull_threshold|Y\u00fcksek de\u011ferlerde k\u00fc\u00e7\u00fck uza
 help.D_directional_shadow_quality|G\u00fcne\u015f g\u00f6lgesi ayr\u0131nt\u0131s\u0131. Ultra'da b\u00fcy\u00fck GPU maliyeti.
 help.D_reflection_quality|Ultra, genel ayd\u0131nlatmay\u0131 Y\u00fcksek olarak ayarlar ve ara\u00e7 boyas\u0131 i\u00e7in tam \u00e7\u00f6z\u00fcn\u00fcrl\u00fckl\u00fc yans\u0131ma filtrelerini etkinle\u015ftirir. Cam ve su ayr\u0131 ayarlan\u0131r.
 help.D_full_size_glass|Cam yans\u0131malar\u0131nda g\u00f6lgeler kaybolur ve kareler g\u00f6r\u00fclebilir. Yans\u0131malar Ultra ve genel ayd\u0131nlatma Y\u00fcksek olmal\u0131d\u0131r. Varsay\u0131lan olarak kapal\u0131d\u0131r. FPS d\u00fc\u015febilir. Oyunu yeniden ba\u015flat\u0131n. Yaln\u0131zca 1.0.2.1.
+help.D_screen_lighting|Kapal\u0131 se\u00e7ene\u011fi normal ayd\u0131nlatmay\u0131 korur. Di\u011fer d\u00fczeyler \u0131\u015f\u0131n izlemeyi kapat\u0131r. \u00d6l\u00e7ekleme ve SDR kullan\u0131n, kare \u00fcretimini kapat\u0131n. Orta d\u00fczey yans\u0131ma, y\u00fcksek d\u00fczey ayr\u0131ca \u0131\u015f\u0131k sa\u00e7\u0131lmas\u0131 ekler. Oyunu yeniden ba\u015flat\u0131n.
 help.D_full_size_water|Yans\u0131malar Ultra ve genel ayd\u0131nlatma Y\u00fcksek olmal\u0131d\u0131r. Varsay\u0131lan olarak kapal\u0131d\u0131r. FPS d\u00fc\u015febilir. Oyunu yeniden ba\u015flat\u0131n. Yaln\u0131zca 1.0.2.1.
 help.D_global_illumination_quality|Yans\u0131malar Ultra iken genel ayd\u0131nlatma Y\u00fcksek olarak sabitlenir. Sekmeli \u0131\u015f\u0131k kalitesi. Low daha h\u0131zl\u0131d\u0131r ama titrer; medium (Low end'in kendi ayar\u0131) titremez. Ultra sunulmuyor: yans\u0131malarda renkli noktalar olu\u015fturuyor.
 help.D_volumetrics_quality|Sis, bulutlar ve \u0131\u015f\u0131k h\u00fczmeleri. High ve ultra'da b\u00fcy\u00fck GPU maliyeti.

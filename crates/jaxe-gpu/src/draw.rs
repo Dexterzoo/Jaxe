@@ -6115,6 +6115,14 @@ impl State {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
         }
+        if [x, y, z].contains(&0)
+            && p.stages.first().is_some_and(|s| {
+                crate::lighting::prune(&s.shader.hash, true, || false).is_some()
+            })
+        {
+            crate::frame_work::note(crate::frame_work::Empty);
+            return;
+        }
         if crate::frame_work::enabled()
             && empty_pass([x, y, z], crate::rt::rays_found(), || {
                 p.stages
@@ -9936,6 +9944,21 @@ impl State {
             );
             return Err("no host pipeline");
         };
+        if kind == DISPATCH && p.compute
+            && let Some(stage) = p.stages.first()
+            && let Some(why) = crate::lighting::prune(&stage.shader.hash, max == 0, || {
+                !crate::rt::armed() && (stage.heap_structures || stage.root_srvs.iter()
+                    .any(|&(slot, _)| jaxe_shader::emit::sites::is_rtas_slot(slot)))
+            })
+        {
+            if why == crate::lighting::Prune::Unbound {
+                // Preserve the same bind failure and diagnostics as the late path.
+                crate::lighting::dispatch(list, &stage.shader, false);
+                crate::pipeline::attribute(source_pipeline, Miss::Bind);
+                return Err("compute bind failed");
+            }
+            return Ok(());
+        }
         // Indirect rectangles (the title's tiled lighting, 256
         // indirect draws a frame, makes their corners from the vertex
         // number) are completed by the pipeline's geometry stage: the

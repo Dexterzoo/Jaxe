@@ -890,7 +890,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             d.header.next = std::ptr::null_mut();
             d.command_list = list.list.as_raw();
             // The upscaler and frame generation need the same history boundary.
-            if runtime.reset_next.swap(false, Relaxed) {
+            if runtime.reset_next.swap(false, Relaxed) | crate::frame_work::take_ray_reset() {
                 d.reset = 1;
             }
             for (i, resource) in d.resources.iter_mut().enumerate() {

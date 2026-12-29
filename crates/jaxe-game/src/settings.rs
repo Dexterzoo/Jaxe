@@ -90,6 +90,8 @@ pub enum Target {
     FullSizeGlass,
     /// Trace water at full size with FullSizeReflections and High GI.
     FullSizeWater,
+    /// Optional screen-space lighting tier, selected once before device setup.
+    ScreenLighting,
     /// Live override of the launcher free-roam rain fix (ported from
     /// `skuza-oss/vodka`, GPL-3.0-or-later): default follows `JAXE_RAIN_FIX`.
     RainFix,
@@ -141,6 +143,7 @@ impl Target {
             Target::Language => Some("English"),
             Target::FirstPerson => Some("off"),
             Target::DualSense => Some("on"),
+            Target::ScreenLighting => Some("off"),
             Target::FullSizeReflections | Target::FullSizeGlass | Target::FullSizeWater => {
                 Some("off")
             }
@@ -179,6 +182,7 @@ impl Target {
             | Target::FullSizeReflections
             | Target::FullSizeGlass
             | Target::FullSizeWater
+            | Target::ScreenLighting
             | Target::RainFix
             | Target::Language => false,
         }
@@ -773,6 +777,16 @@ pub const SETTINGS: &[Setting] = &[
         // Keep the existing file values for the two original grid sizes.
         choices: &[c("off", 0.0), c("on", 1.0), c("75%", 75.0), c("100%", 100.0)],
         when: When::Start("fog grid size is selected at startup"),
+        env: None,
+    },
+    Setting {
+        key: "screen_lighting",
+        page: Page::Picture,
+        label: "Experimental lighting",
+        about: "Off keeps normal lighting. Low, Medium and High disable ray tracing. Use an upscaler, SDR and no frame generation. Medium adds reflections and High adds scattering. Restart to apply.",
+        target: Target::ScreenLighting,
+        choices: &[c("off", 0.0), c("low", 1.0), c("medium", 2.0), c("high", 3.0)],
+        when: When::Start("lighting and ray tracing are selected at startup"),
         env: None,
     },
     Setting {
