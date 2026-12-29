@@ -11,7 +11,7 @@ foreach ($node in $ast.EndBlock.Statements) {
             'Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey','Set-StreamPolicy',
             'Set-LensEffects','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-ThemeHex','Remove-Star',
             'Get-UserSwitches','Load-Settings','Save-Settings','Get-RamNotice','Get-Hardware','Get-GpuGeneration',
-            'ConvertFrom-GpuProbe','Update-ProfileAdapter','Sync-FromGameNow','Initialize-ProfileHardware','Resolve-NativeFsrPath','Get-Sha256','Set-OptiScaler','Update-OptiFile','Test-OwnOptiFg','Test-DittoSrProvider') {
+            'ConvertFrom-GpuProbe','Update-ProfileAdapter','Sync-FromGameNow','Initialize-ProfileHardware','Resolve-NativeFsrPath','Get-Sha256','Set-OptiScaler','Update-OptiFile','Test-OwnOptiFg','Test-CustomFsrProvider','Test-NoExcuseFiles','Get-Fp8Pin') {
             . ([scriptblock]::Create($node.Extent.Text.Replace('[System.Windows.Forms.Screen]::PrimaryScreen.Bounds', '$script:screen')))
         }
         if ($node.Name -eq 'Start-Game') {
@@ -21,7 +21,7 @@ foreach ($node in $ast.EndBlock.Statements) {
             }, $false)
         }
     }
-    if ($node.Extent.Text -match '^\$(Defaults|NativeFsrHashes|DittoSrHash|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles) = ') {
+    if ($node.Extent.Text -match '^\$(Defaults|NativeFsrHashes|StockFsr412Hash|NoExcuseHash|DittoSrHash|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles) = ') {
         . ([scriptblock]::Create($node.Extent.Text.Replace('[System.Windows.Forms.Screen]::PrimaryScreen.Bounds', '$script:screen')))
     }
 }
@@ -31,6 +31,7 @@ function Assert-Route($expected, $case) {
     if ($env:JAXE_FSR_PATH -ne $expected) { throw "$case got $env:JAXE_FSR_PATH" }
 }
 $original = $env:JAXE_FSR_PATH
+$originalLocal = $env:LOCALAPPDATA
 $Root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $Bin = "$Root\bin"
 $stock = "$Bin\fsr"
@@ -47,13 +48,24 @@ function TL($key,$fallback) { $fallback }
 $hw = @{Gen='RDNA3'; VramGB=8; RamGB=32; Threads=16; IsAMD=$true; Gpu='AMD Radeon RX 7600'}
 
 try {
+    $env:LOCALAPPDATA = $Root
     [void][IO.Directory]::CreateDirectory($stock)
+    $optiSrc = "$PSScriptRoot\..\release\optiscaler"
+    $version = [IO.File]::ReadAllText("$optiSrc\version.txt")
+    if ($version -notmatch 'OptiScaler.dll SHA256 ([a-f0-9]{64})' -or
+        (Get-Sha256 "$optiSrc\OptiScaler.dll") -ne $Matches[1] -or
+        'LoadAsiPlugins=false' -notin [IO.File]::ReadAllLines("$optiSrc\OptiScaler.ini")) { throw 'OptiScaler bundle mismatch or ASI enabled by default' }
+    if ($StockFsr412Hash -notmatch '^[a-f0-9]{64}$' -or
+        !([IO.File]::ReadAllText("$PSScriptRoot\confirm_fp8_exact.py").Contains($StockFsr412Hash))) { throw 'Stock FSR digest mismatch' }
     $Defaults.GameDir = $Root
     $s = Load-Settings
     if ($s.NativeFsrExact -ne 'Auto') { throw 'New installations must default to Auto' }
     [IO.File]::WriteAllText($Ini, "GameDir=$Root")
     $s = Load-Settings
     if ($s.NativeFsrExact -ne 'Auto') { throw 'Existing profiles must default to Auto' }
+    if ($s.NoExcuseMode -ne 'Quality') { throw 'Missing NoExcuse mode must request Quality' }
+    [IO.File]::AppendAllText($Ini, [Environment]::NewLine + 'NoExcuseMode=unknown')
+    if ((Load-Settings).NoExcuseMode -ne 'Quality') { throw 'Invalid NoExcuse mode must request Quality' }
     $s.Upscaler = 'FSR'
     $s.FrameGen = 'Off'
     Save-Settings $s
@@ -71,6 +83,7 @@ try {
         [IO.File]::WriteAllText("$stock\$file", $part)
         [IO.File]::WriteAllText("$fast\$file", $part)
     }
+    $StockFsr412Hash = Get-Sha256 "$stock\$file"
     $dll = "$fast\$file"
     [IO.File]::WriteAllText($dll, 'exact')
     Assert-Route $stock 'unknown DLL'
@@ -118,6 +131,48 @@ try {
     $hw.Gen = 'RDNA4'
     $hw.Gpu = 'AMD Radeon RX 9070 XT'
     Assert-Route $stock 'FP8'
+    $s.Upscaler = 'FSR 4 FP8 Exact (RX 9000)'
+    $s.FsrVersion = '3.1 (FSR 3)'
+    $s.NativeFsrExact = 'Off'
+    Save-Settings $s
+    $s = Load-Settings
+    $l = Get-Launch $hw $s -ForGame
+    if ($l.Opti -or $l.Game.fsr_version -ne '4.1') { throw 'FP8 must request native FSR 4' }
+    Assert-Route $stock 'missing FP8'
+    $r4 = "$Bin\fsr-exact\rx9000"
+    [void][IO.Directory]::CreateDirectory($r4)
+    Copy-Item "$stock\*" -Destination $r4
+    $r4Dll = "$r4\amd_fidelityfx_upscaler_dx12.dll"
+    [IO.File]::WriteAllText($r4Dll, 'fp8')
+    Assert-Route $stock 'unapproved FP8'
+    [IO.File]::WriteAllText("$Root\fp8-exact.sha256", $StockFsr412Hash)
+    Assert-Route $stock 'stock cannot be pinned as FP8'
+    [IO.File]::WriteAllText("$Root\fp8-exact.sha256", (Get-Sha256 $r4Dll))
+    Assert-Route $r4 'approved FP8'
+    if ($l.Env.JAXE_UPSCALER_VARIANT -ne 'fp8-exact' -or $l.Env.JAXE_UPSCALER_MODULE -ne $r4Dll) { throw 'FP8 overlay missing' }
+    $l = Get-Launch $hw $s -ForGame
+    $l.Env.JAXE_RECOVERY_SESSION = '1'
+    Assert-Route $stock 'recovery must skip FP8'
+    $l.Env.Remove('JAXE_RECOVERY_SESSION')
+    $hw.IsAMD = $false
+    Assert-Route $stock 'non-AMD FP8'
+    $hw.IsAMD = $true
+    $s.Multiplayer = 'On'
+    Assert-Route $stock 'FP8 offline only'
+    $s.Multiplayer = 'Off'
+    $hw.Gen = 'RDNA3'
+    $hw.Gpu = 'AMD Radeon RX 7600'
+    $s.NativeFsrExact = 'Auto'
+    Assert-Route $stock 'FP8 cannot activate another Exact pack'
+    $hw.Gen = 'RDNA4'
+    $hw.Gpu = 'AMD Radeon RX 9070 XT'
+    [IO.File]::AppendAllText($r4Dll, 'change')
+    Assert-Route $stock 'changed FP8'
+    $s.Upscaler = 'FSR'
+    $s.FsrVersion = '4.1 (FSR 4)'
+    $l = Get-Launch $hw $s -ForGame
+    Assert-Route $stock 'ordinary RX 9000 Auto'
+    'FP8 routing and guards passed'
     $hw.Gen = 'RDNA3'
     $hw.Gpu = 'AMD Radeon 780M'
     Assert-Route $stock 'integrated GPU'
@@ -246,6 +301,90 @@ try {
         if (($version -eq '3.1') -ne ((Get-Launch $hw $s).Opti.Mode -eq 'dittosr')) { throw "F10 $version did not sync DittoSR" }
     }
     'DittoSR routing, provider checks, fallback, conflicts and F10 passed'
+    $s.Upscaler = 'NoExcuse-SR'
+    $s.FsrVersion = '3.1 (FSR 3)'
+    $hw.Gpu = 'AMD Radeon RX 7600'
+    $s.FrameGen = 'Off'
+    $s.NoExcuseMode = 'Quality'
+    $extra = $s.Extra
+    $s.Extra = 'JAXE_FSR_VERSION=3.1'
+    if ((Get-Launch $hw $s).Opti) { throw 'NoExcuse-SR ignored the forced FSR 3 version' }
+    $s.Extra = $extra
+    $l = Get-Launch $hw $s -ForGame
+    if ($l.Opti.Mode -ne 'noexcuse' -or $l.Game.fsr_version -ne '4.1') { throw 'NoExcuse-SR needs FSR 4' }
+    if (Set-OptiScaler $l.Opti) { throw 'Missing NoExcuse-SR accepted' }
+    $nx = "$Bin\OptiScaler\custom\NoExcuse-SR\ffx"
+    [void][IO.Directory]::CreateDirectory($nx)
+    $nxDll = "$nx\amd_fidelityfx_upscaler_dx12.dll"
+    [IO.File]::WriteAllText($nxDll, 'inert provider')
+    Copy-Item "$stock\amd_fidelityfx_upscaler_dx12.dll" -Destination "$nx\amd_fidelityfx_upscaler_dx12_orig.dll"
+    $cache = "$nx\fsr412_rdna3_opt.bin"
+    if (Set-OptiScaler $l.Opti) { throw 'NoExcuse-SR accepted unverified files' }
+    $NoExcuseHash = Get-Sha256 $nxDll
+    if (Set-OptiScaler $l.Opti) { throw 'NoExcuse-SR accepted missing shaders' }
+    $data = [byte[]]::new(283)
+    [Buffer]::BlockCopy([int[]]@(0x33523446,2,3,0),0,$data,0,16)
+    foreach ($i in 0..2) {
+        [Buffer]::BlockCopy([int[]]@(1,(280+$i),@(0,8,128)[$i]),0,$data,(28+88*$i),12)
+    }
+    [IO.File]::WriteAllBytes($cache,$data)
+    $index = 0
+    foreach ($mode in 'Quality','Balanced','Performance') {
+        $s.NoExcuseMode = $mode
+        Save-Settings $s
+        $s = Load-Settings
+        $l = Get-Launch $hw $s -ForGame
+        if ($l.Game.frame_gen -ne 'off' -or !(Set-OptiScaler $l.Opti)) { throw "NoExcuse-SR setup failed for $mode" }
+        $lines = Get-Content "$Bin\OptiScaler.ini"
+        foreach ($line in 'Dx12Upscaler=NoExcuse-SR','OptiDllPath=OptiScaler','[Plugin.NoExcuse-SR]',"SrMode=$index",'LoadAsiPlugins=false','UseFfxInputs=true') {
+            if ($lines -cnotcontains $line) { throw "NoExcuse-SR missing $line" }
+        }
+        Assert-Route $stock 'NoExcuse-SR must bypass native Exact'
+        $index++
+    }
+    $shared = "$Root\FSR412_RDNA3_Opt"
+    [void][IO.Directory]::CreateDirectory($shared)
+    Move-Item -LiteralPath "$nx\amd_fidelityfx_upscaler_dx12_orig.dll" -Destination "$shared\fsr412_core.dll"
+    Move-Item -LiteralPath $cache -Destination $shared
+    if (!(Set-OptiScaler $l.Opti)) { throw 'Shared core and cache did not work' }
+    $data[212] = 0
+    [IO.File]::WriteAllBytes($cache,$data)
+    if (Set-OptiScaler $l.Opti) { throw 'Missing local Performance variant ignored' }
+    $data[212] = 128
+    $data[32] = 0
+    [IO.File]::WriteAllBytes($cache,$data)
+    if (Set-OptiScaler $l.Opti) { throw 'Invalid cache offset accepted' }
+    Remove-Item -LiteralPath $cache
+    if (!(Set-OptiScaler $l.Opti)) { throw 'Shared cache lost' }
+    [IO.File]::AppendAllText($nxDll,'changed')
+    if ((Set-OptiScaler $l.Opti) -or (Test-Path "$Bin\winmm.dll")) { throw 'Changed NoExcuse-SR survived' }
+    $hw.Gen = 'RDNA4'
+    $hw.Gpu = 'AMD Radeon RX 9070 XT'
+    if ((Get-Launch $hw $s).Opti) { throw 'NoExcuse-SR selected on RX 9000' }
+    $hw.Gen = 'RDNA2'
+    $hw.Gpu = 'AMD Radeon RX 6750 XT'
+    if ((Get-Launch $hw $s).Opti.Mode -ne 'noexcuse') { throw 'NoExcuse-SR missing on RX 6750 XT' }
+    $s.Multiplayer = 'On'
+    if ((Get-Launch $hw $s).Opti) { throw 'NoExcuse-SR selected for multiplayer' }
+    $s.Multiplayer = 'Off'
+    $hw.Gen = 'RDNA3'
+    $hw.Gpu = 'AMD Radeon RX 7600'
+    'NoExcuse-SR provider, modes and fallback passed'
+    foreach ($choice in 'NoExcuse-SR','FSR 4 FP8 Exact (RX 9000)') {
+        foreach ($version in '4.1','default','3.1','off') {
+            $s.Upscaler = $choice
+            $s.FsrVersion = '3.1 (FSR 3)'
+            [IO.File]::WriteAllLines("$Root\$TitleId\launcher-wrote.ini", [string[]]@('fsr_version=4.1',"pick_Upscaler=$choice","pick_FsrVersion=$($s.FsrVersion)"))
+            [IO.File]::WriteAllText("$Root\$TitleId\settings.ini", "fsr_version=$version")
+            [void](Sync-FromGameNow)
+            $expected = switch ($version) { '4.1' { $choice } 'off' { 'Game' } default { 'FSR' } }
+            if ($s.Upscaler -ne $expected -or ($version -eq 'default' -and $s.FsrVersion -ne 'Auto')) { throw "F10 $version did not sync $choice" }
+        }
+        $s.Upscaler = $choice
+        Reset-AutoSettings $s
+        if ($s.Upscaler -ne $Defaults.Upscaler -or (Get-Launch $hw $s).Opti.Mode -eq 'noexcuse') { throw "Auto left $choice enabled" }
+    }
+    'Radeon upscaler F10 and Auto reset passed'
     $s.Upscaler = 'FSR'
     $s.FsrVersion = '4.1 (FSR 4)'
     $l = Get-Launch $hw $s -ForGame
@@ -273,5 +412,6 @@ try {
     'Native FSR Exact routing passed'
 } finally {
     $env:JAXE_FSR_PATH = $original
+    $env:LOCALAPPDATA = $originalLocal
     [IO.Directory]::Delete($Root, $true)
 }

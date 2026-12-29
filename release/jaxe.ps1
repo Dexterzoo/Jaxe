@@ -495,6 +495,7 @@ function Get-Hardware {
 
 $Defaults = [ordered]@{
     NativeFsrExact = 'Auto'
+    NoExcuseMode = 'Quality'
     KeroseneChannel = 'Jaxe managed'
     ShaderOptimizer = 'Auto'
     FlickerProtection = 'Auto'; FlickerSaved = ''
@@ -601,6 +602,7 @@ function Load-Settings {
     if ($s.SupportPack -eq 'On') { $s.SupportPack = 'Custom' }
     if ($s.SupportPack -notin 'Auto','Custom','Off') { $s.SupportPack = 'Off' }
     if ($s.KeroseneChannel -ne 'Latest upstream') { $s.KeroseneChannel = 'Jaxe managed' }
+    if ($s.NoExcuseMode -notin 'Quality','Balanced','Performance') { $s.NoExcuseMode = 'Quality' }
     if ($s.FlickerProtection -notin 'Auto','Off','Aggressive') { $s.FlickerProtection = 'Auto' }
     if ($s.FastSimulation -notin 'Work batches','Background updates','Combined') { $s.FastSimulation = 'Off' }
     # Read profiles saved by the single-selector preview too. Keep the two
@@ -1819,9 +1821,11 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $up = & $pick $s.Upscaler 'FSR' 'FSR'
     $lite = $up -eq 'FSR 4.1.2 Lite (Experimental)'
     $ditto = $up -eq 'DittoSR (Experimental)'
+    $noExcuse = $up -eq 'NoExcuse-SR'
+    $fp8 = $up -eq 'FSR 4 FP8 Exact (RX 9000)'
     # Keep the saved version for when the player switches back.
-    $fsrVersion = if ($lite) { '4.1 (FSR 4)' } else { $s.FsrVersion }
-    if ($lite -or $ditto) { $up = 'FSR' }
+    $fsrVersion = if ($lite -or $noExcuse -or $fp8) { '4.1 (FSR 4)' } else { $s.FsrVersion }
+    if ($lite -or $ditto -or $noExcuse -or $fp8) { $up = 'FSR' }
     # 30 game, 60 shown: the game runs at its own 30 (its clock steps in 1/30 s, so above 30 everything runs fast),
     # FSR frame generation shows 60. Needs an upscaler of ours; frame generation set here unless one was picked.
     $fg30 = $rate -eq '30 game, 60 shown'
@@ -2453,7 +2457,20 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
             $sum += ", Native Mochi ($($s.AmdNrQuickPreset))"
         }
     }
-    if ($ditto) {
+    if ($noExcuse) {
+        $supported = $hw.IsAMD -and (($hw.Gen -eq 'RDNA2' -and $hw.Gpu -match '\bRX\s*6\d{3}') -or
+            ($hw.Gen -eq 'RDNA3' -and $hw.Gpu -match '\bRX\s*7\d{3}'))
+        if (!$supported -or $s.Multiplayer -eq 'On' -or $s.Contains('_Bench') -or $e.JAXE_DRIVE_BENCH -eq '1') {
+            $sum += ', NoExcuse-SR skipped (offline RX 6000/7000 only)'
+        } elseif ($opti -or $amdnr -or $e.JAXE_NATIVE_NR -or $e.JAXE_UPSCALER -ne 'fsr' -or
+            $s.AmdNrEnabled -eq 'On' -or $e.JAXE_FSR_VERSION -match '^3(\.|$)' -or $e.JAXE_FSR_PATH) {
+            $sum += ', NoExcuse-SR skipped (other backend)'
+        } else {
+            $mode = switch ($s.NoExcuseMode) { 'Balanced' { 1 } 'Performance' { 2 } default { 0 } }
+            $opti = [pscustomobject]@{ Mode = 'noexcuse'; Upscaler = 'fsr'; SrMode = $mode }
+            $sum += ", NoExcuse-SR requested ($($s.NoExcuseMode))"
+        }
+    } elseif ($ditto) {
         # Only the upscaler needs the 3.1 interface. Leave the native frame generator independent.
         if ($s.Multiplayer -eq 'On' -or $s.Contains('_Bench') -or $e.JAXE_DRIVE_BENCH -eq '1') {
             $sum += ', DittoSR skipped (offline Play only)'
@@ -2571,7 +2588,7 @@ function Get-GameFsrVersion($v) { if ($LinkedFsr.Contains("$v")) { $LinkedFsr["$
 # (XeSS 3x/4x, OptiScaler, ANR) are 'default', which F10 leaves as the launcher started it.
 function Set-FrameGenKey($l) {
     $xe = "$($l.Env.JAXE_XESS_FG)"
-    $l.Game['frame_gen'] = if (($l.Opti -and $l.Opti.Mode -notin 'lite','dittosr') -or $l.AmdNr) { 'default' }
+    $l.Game['frame_gen'] = if (($l.Opti -and $l.Opti.Mode -notin 'lite','dittosr','noexcuse') -or $l.AmdNr) { 'default' }
         elseif ($xe -eq '2') { 'xess 2x' }
         elseif ($xe) { 'default' }
         elseif ($l.Env.JAXE_FRAME_GENERATOR -eq 'fsr' -and $l.Env.JAXE_FRAME_GENERATION -eq '2x') { 'fsr 3.1 2x' }
@@ -2656,7 +2673,7 @@ function Sync-FromGameNow {
             $picks = [ordered]@{}
             if ($f10 -eq 'off') { $picks['Upscaler'] = 'Game' }
             elseif ($f10 -eq 'default') {
-                if ($s.Upscaler -in 'FSR 4.1.2 Lite (Experimental)','DittoSR (Experimental)') { $picks['Upscaler'] = 'FSR' }
+                if ($s.Upscaler -in 'FSR 4.1.2 Lite (Experimental)','DittoSR (Experimental)','NoExcuse-SR','FSR 4 FP8 Exact (RX 9000)') { $picks['Upscaler'] = 'FSR' }
                 $picks['FsrVersion'] = 'Auto'
             }
             elseif ($LinkedFsr.Values -contains $f10) { $picks['Upscaler'] = 'FSR'; $picks['FsrVersion'] = @($LinkedFsr.Keys | Where-Object { $LinkedFsr[$_] -eq $f10 })[0] }
@@ -3892,7 +3909,59 @@ function Test-OwnOptiFg($ini) {
 }
 # Vancete/DittoSR v0.7.1, DittoSR.zip, build/amd_fidelityfx_dx12.dll. Installed separately.
 $DittoSrHash = '9D422A80EAC355E638AD35A0D8FD499B590D1BF05D6190ED8FFCFDFE415489A2'
-function Test-DittoSrProvider($template) {
+# Original AMD 4.1.2.4555, required by both optional Radeon upscalers.
+$StockFsr412Hash = 'aad4fccccb29084a655f9a4f9f613bd22c8c03fb4a0f8840148cc6543b4ccace'
+# External OptiScaler provider. The player supplies the plugin and the generated cache.
+$NoExcuseHash = 'B22F6AFF0A370F847CB22D3E88DDAEE53E2DA3DD6BC376647398EDAA15D9A339'
+function Test-NoExcuseFiles($folder, $mode) {
+    $stream = $null
+    try {
+        $proxy = 'amd_fidelityfx_upscaler_dx12.dll'
+        $shared = Join-Path $env:LOCALAPPDATA 'FSR412_RDNA3_Opt'
+        $core = "$folder\amd_fidelityfx_upscaler_dx12_orig.dll"
+        $cache = "$folder\fsr412_rdna3_opt.bin"
+        if (![IO.File]::Exists($core) -or ![IO.File]::Exists($cache)) {
+            $dir = Get-Item -LiteralPath $shared -Force -ErrorAction Stop
+            if (!$dir.PSIsContainer -or $dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        }
+        if (![IO.File]::Exists($core)) { $core = "$shared\fsr412_core.dll" }
+        if (![IO.File]::Exists($cache)) { $cache = "$shared\fsr412_rdna3_opt.bin" }
+        # A local backup has priority over the shared core, even with the .old suffix.
+        if (Test-Path -LiteralPath "$folder\$proxy.old") { return $false }
+        $files = @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop)
+        foreach ($file in $files) {
+            if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint -or $file.PSIsContainer -or
+                ($file.Extension -eq '.dll' -and $file.Name -notin $proxy,'amd_fidelityfx_upscaler_dx12_orig.dll')) { return $false }
+        }
+        foreach ($path in "$folder\$proxy",$core,$cache) {
+            $entry = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+            if ($entry.PSIsContainer -or $entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+        }
+        if ((Get-Sha256 "$folder\$proxy") -ne $NoExcuseHash -or (Get-Sha256 $core) -ne $StockFsr412Hash -or
+            (Get-Sha256 "$Bin\fsr\$proxy") -ne $StockFsr412Hash) { return $false }
+        # An absent mode silently falls back inside the plugin. Check the v2 cache index before selection.
+        $stream = [IO.File]::OpenRead($cache)
+        $reader = [IO.BinaryReader]::new($stream)
+        if ($reader.ReadUInt32() -ne 0x33523446 -or $reader.ReadUInt32() -ne 2) { return $false }
+        $count = $reader.ReadUInt32()
+        if (!$count -or $count -gt 1024) { return $false }
+        $end = 16 + 88 * $count
+        $available = @{}
+        for ($i = 0; $i -lt $count; $i++) {
+            $stream.Position = 28 + 88 * $i
+            $length = $reader.ReadUInt32()
+            $start = $reader.ReadUInt32()
+            $flags = $reader.ReadUInt32()
+            if (!$length -or $length -gt 16MB -or $start -lt $end -or [long]$start + $length -gt $stream.Length) { return $false }
+            $variant = if ($flags -band 128) { 2 } elseif ($flags -band 8) { 1 } else { 0 }
+            $available[$variant] = $true
+        }
+        return ($available[0] -and $available[$mode])
+    } catch { return $false }
+    finally { if ($stream) { $stream.Dispose() } }
+}
+
+function Test-CustomFsrProvider($template, $provider = 'DittoSR', $mode = 0) {
     try {
         # A partial or older OptiScaler template must not silently select another upscaler.
         $keys = @{}
@@ -3906,12 +3975,13 @@ function Test-DittoSrProvider($template) {
             if (!$keys[$key]) { return $false }
         }
         $folder = $Bin
-        foreach ($part in 'OptiScaler','custom','DittoSR','ffx') {
+        foreach ($part in 'OptiScaler','custom',$provider,'ffx') {
             $folder = Join-Path $folder $part
             $dir = Get-Item -LiteralPath $folder -Force -ErrorAction Stop
             if (!$dir.PSIsContainer -or ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
         }
-        # OptiScaler prefers the SDK 2 filename, then takes the first DLL in this folder.
+        if ($provider -eq 'NoExcuse-SR') { return (Test-NoExcuseFiles $folder $mode) }
+        # Only the single reviewed DittoSR provider is allowed here.
         $files = @(Get-ChildItem -LiteralPath $folder -Filter '*.dll' -Force -ErrorAction Stop)
         if ($files.Count -ne 1 -or $files[0].Name -ne 'amd_fidelityfx_dx12.dll' -or $files[0].PSIsContainer -or
             ($files[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
@@ -3932,7 +4002,8 @@ function Set-OptiScaler($opti) {
         }
         return $false
     }
-    if ($opti.Mode -eq 'dittosr') {
+    if ($opti.Mode -in 'dittosr','noexcuse') {
+        $provider = if ($opti.Mode -eq 'noexcuse') { 'NoExcuse-SR' } else { 'DittoSR' }
         # Do not replace a manual proxy or edited configuration. Only retire a known managed slot.
         if (Test-Path -LiteralPath $mark) {
             $stamp = [string](Get-Content -LiteralPath $mark -TotalCount 1)
@@ -3948,7 +4019,7 @@ function Set-OptiScaler($opti) {
             $script:OwnOpti = $true
             return $false
         }
-        if (!(Test-DittoSrProvider (Join-Path $src 'OptiScaler.ini'))) { $opti = $null }
+        if (!(Test-CustomFsrProvider (Join-Path $src 'OptiScaler.ini') $provider $opti.SrMode)) { $opti = $null }
     } elseif ($opti.Mode -eq 'lite') {
         $template = Join-Path $src 'OptiScaler.ini'
         if ((Test-Path -LiteralPath $dll) -and !(Test-Path -LiteralPath $mark)) { return $false }
@@ -3978,9 +4049,9 @@ function Set-OptiScaler($opti) {
         if ($opti.Fsr31) { $set['FSR'] = @{ UpscalerIndex = '1' } }
         # Use Home for OptiScaler. VISE defaults to Insert.
         $set['Menu'] = @{ ShortcutKey = '0x24' }
-        if ($opti.Mode -in 'lite','dittosr') {
-            if ($opti.Mode -eq 'dittosr') {
-                $set['Upscalers']['Dx12Upscaler'] = 'DittoSR'
+        if ($opti.Mode -in 'lite','dittosr','noexcuse') {
+            if ($opti.Mode -in 'dittosr','noexcuse') {
+                $set['Upscalers']['Dx12Upscaler'] = $provider
                 $set['Libraries']['OptiDllPath'] = 'OptiScaler'
             } else {
                 # OptiScaler numbers the capability override and model separately.
@@ -4023,6 +4094,9 @@ function Set-OptiScaler($opti) {
                 $line = "$($Matches[1])=$($set[$section][$Matches[1]])"
             }
             $line
+        }
+        if ($opti.Mode -eq 'noexcuse') {
+            $out += @('', '[Plugin.NoExcuse-SR]', "SrMode=$($opti.SrMode)")
         }
         Set-Content -LiteralPath $ini -Value $out -Encoding ASCII
         # What the launcher wrote, so that only that is taken away again below.
@@ -5517,16 +5591,33 @@ $NativeFsrHashes = @{
     rx6000 = '08dfca86c15bb1d4e8d12740e68df6f054f12434f0d9d254a76387b86a621ea0'
     rx7000 = 'bc0d8dafcebc44f89b98febcd45442f02231f9a5d68f3265b364a04efb96b067'
 }
+# A reviewed local FP8 build is pinned outside the provider directory by tools/confirm_fp8_exact.py.
+function Get-Fp8Pin {
+    $file = Get-Item -LiteralPath "$Root\fp8-exact.sha256" -Force -ErrorAction Stop
+    if ($file.PSIsContainer -or $file.Length -gt 68 -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint) { return '' }
+    $pin = [IO.File]::ReadAllText($file.FullName).Trim()
+    if ($pin -match '^[0-9a-f]{64}$') { return $pin }
+    return ''
+}
 function Resolve-NativeFsrPath($settings, $hardware, $launch) {
     $stock = "$Bin\fsr"
-    if ($settings.NativeFsrExact -notin 'Auto','On' -or $settings.AmdNrEnabled -eq 'On' -or
+    $fp8 = $settings.Upscaler -eq 'FSR 4 FP8 Exact (RX 9000)'
+    if ($settings.Upscaler -eq 'NoExcuse-SR' -or (!$fp8 -and $settings.NativeFsrExact -notin 'Auto','On') -or
+        $settings.AmdNrEnabled -eq 'On' -or
         $launch.AmdNr -or $launch.Opti -or $script:OwnOpti -or
         $launch.Env.JAXE_UPSCALER -ne 'fsr' -or $launch.Game.fsr_version -ne '4.1' -or
         (Test-Path -LiteralPath "$Bin\OptiScaler.ini") -or
         $launch.Env.JAXE_FSR_VERSION -match '^3(\.|$)' -or $launch.Env.JAXE_RECOVERY_SESSION) { return $stock }
 
     if (!$hardware.IsAMD) { return $stock }
-    if ($hardware.Gen -eq 'RDNA2' -and $hardware.Gpu -match '\bRX\s*6\d{3}') { $family = 'rx6000' }
+    if ($fp8) {
+        if ($hardware.Gen -ne 'RDNA4' -or $hardware.Gpu -notmatch '\bRX\s*9\d{3}' -or
+            $settings.Multiplayer -eq 'On' -or $launch.Env.JAXE_NATIVE_NR -or $launch.Env.JAXE_FSR_PATH) {
+            $launch.Summary += ', FP8 Exact skipped (offline RX 9000 only)'
+            return $stock
+        }
+        $family = 'rx9000'
+    } elseif ($hardware.Gen -eq 'RDNA2' -and $hardware.Gpu -match '\bRX\s*6\d{3}') { $family = 'rx6000' }
     elseif ($hardware.Gen -eq 'RDNA3' -and $hardware.Gpu -match '\bRX\s*7\d{3}') { $family = 'rx7000' }
     else { return $stock }
 
@@ -5535,23 +5626,30 @@ function Resolve-NativeFsrPath($settings, $hardware, $launch) {
     $folder = "$Bin\fsr-exact\$family"
     try {
         # Missing optional packs are normal for Auto. Explicit On also reports an absent pack.
-        if ($settings.NativeFsrExact -eq 'Auto' -and ![IO.Directory]::Exists($folder)) { return $stock }
+        if (!$fp8 -and $settings.NativeFsrExact -eq 'Auto' -and ![IO.Directory]::Exists($folder)) { return $stock }
+        foreach ($dir in "$Bin\fsr-exact",$folder) {
+            if ((Get-Item -LiteralPath $dir -Force -ErrorAction Stop).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'linked folder' }
+        }
+        $pin = if ($fp8) { Get-Fp8Pin } else { $NativeFsrHashes[$family] }
+        if ($fp8 -and (!$pin -or $pin -eq $StockFsr412Hash -or
+            (Get-Sha256 "$stock\amd_fidelityfx_upscaler_dx12.dll") -ne $StockFsr412Hash)) { throw 'unsupported FP8 runtime' }
         $files = @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop)
         if ($files.Count -ne 3) { throw 'expected three files' }
         foreach ($part in 'loader','framegeneration','upscaler') {
             $name = "amd_fidelityfx_${part}_dx12.dll"
             $entry = Get-Item -LiteralPath "$folder\$name" -Force -ErrorAction Stop
             if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw $name }
-            $expected = if ($part -eq 'upscaler') { $NativeFsrHashes[$family] } else { Get-Sha256 "$stock\$name" }
+            $expected = if ($part -eq 'upscaler') { $pin } else { Get-Sha256 "$stock\$name" }
             if (!$expected -or (Get-Sha256 $entry.FullName) -ne $expected) { throw $name }
         }
     } catch {
-        $launch.Summary += ', FSR Exact files missing or mismatched (stock)'
+        if ($fp8 -and !$NoGui) { Show-Toast (TL 'help.Fp8Exact' $help.Fp8Exact) 'E946' }
+        $launch.Summary += $(if ($fp8) { ', FP8 Exact missing or unverified (stock)' } else { ', FSR Exact files missing or mismatched (stock)' })
         return $stock
     }
-    $launch.Env.JAXE_UPSCALER_VARIANT = 'exact'
+    $launch.Env.JAXE_UPSCALER_VARIANT = if ($fp8) { 'fp8-exact' } else { 'exact' }
     $launch.Env.JAXE_UPSCALER_MODULE = "$folder\amd_fidelityfx_upscaler_dx12.dll"
-    $launch.Summary += ", native FSR Exact requested ($family)"
+    $launch.Summary += $(if ($fp8) { ", native FSR 4 FP8 Exact requested ($family)" } else { ", native FSR Exact requested ($family)" })
     $folder
 }
 
@@ -5727,7 +5825,11 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
         if ($hw.Gen -ne 'RDNA4') { $l.Env.JAXE_FSR_FG_VERSION = '3.1' }
     }
     $script:OwnOpti = $false; $script:OwnOptiFg = $false
-    if ($l.Opti.Mode -notin 'lite','dittosr') { [void](Repair-OwnOptiScaler) }
+    if ($l.Opti.Mode -eq 'noexcuse' -and ($plan.Retry -or $Replay)) {
+        $l.Opti = $null
+        $l.Summary += ', NoExcuse-SR skipped (recovery)'
+    }
+    if ($l.Opti.Mode -notin 'lite','dittosr','noexcuse') { [void](Repair-OwnOptiScaler) }
     try {
         $requestedRuntime = $l.AmdNr.Runtime
         $optiReady = if ($l.AmdNr) { Set-AmdNr $l.AmdNr $l.Env } else { Set-OptiScaler $l.Opti }
@@ -5747,6 +5849,12 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
             $l.AmdNr = $null
         }
     } elseif (-not $optiReady) {
+        if ($l.Opti.Mode -eq 'noexcuse') {
+            $fallback = if ($script:OwnOpti) { 'manual OptiScaler' } else { 'regular FSR' }
+            $l.Summary = $l.Summary.Replace("NoExcuse-SR requested ($($s.NoExcuseMode))", "NoExcuse-SR unavailable ($fallback)")
+            if (!$NoGui) { Show-Toast (TL 'msg.noExcuseUnavailable' 'NoExcuse-SR unavailable. Check the plugin and shader cache.') 'E946' }
+            $l.Opti = $null
+        }
         if ($l.Opti.Mode -eq 'dittosr') {
             $fallback = if ($script:OwnOpti) { 'manual OptiScaler' } else { 'using regular FSR 3.1' }
             $l.Summary = $l.Summary.Replace('DittoSR requested (check Home)', "DittoSR unavailable ($fallback)")
@@ -5776,6 +5884,10 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     # checks the module and the live generator separately from the launch request.
     if ($optiReady -and $l.Opti) {
         switch ($l.Opti.Mode) {
+            'noexcuse' {
+                $l.Env.JAXE_UPSCALER_VARIANT = 'noexcuse'
+                $l.Env.JAXE_UPSCALER_MODULE = "$Bin\OptiScaler\custom\NoExcuse-SR\ffx\amd_fidelityfx_upscaler_dx12.dll"
+            }
             'dittosr' {
                 $l.Env.JAXE_UPSCALER_VARIANT = 'dittosr'
                 $l.Env.JAXE_UPSCALER_MODULE = "$Bin\OptiScaler\custom\DittoSR\ffx\amd_fidelityfx_dx12.dll"
@@ -8359,6 +8471,8 @@ $help = @{
     CameraFov      = "Gameplay field of view. Select 1.0 to restore the original scale. Restart to enable live F10 changes. Default uses your ultrawide options when active. Tight scopes and separate cinematic cameras keep their own view."
     Resolution     = "Classic follows the monitor. Updated fits the display and memory budget, up to 1440p. Monitor allows up to 4K, capped at 1440p below 10 GB VRAM. Game uses the game's own output size. Auto keeps the last standard height limit on wide monitors."
     Upscaler       = "Profile uses FSR. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR or XeSS. Lite requests a smaller model via OptiScaler. Detail may suffer. Check Home after launch. Other proxy modes take priority."
+    NoExcuseMode   = 'RX 6000/7000 only. Choose the OptiScaler plugin in the official installer. Home opens its controls.'
+    Fp8Exact       = 'RX 9000 only. Requires a verified FP8 Exact pack. Missing files use standard FSR 4.'
     DittoSR        = 'DittoSR needs the separate 0.7.1 DLL and offline play.'
     UpscaleQuality = "Internal render resolution scale before FSR or XeSS upscaling:`n- Native (1.0x): Full output resolution (anti-aliasing only $([char]0x2014) sharpest image, highest GPU cost)`n- Ultra Quality (0.77x / 1.3x scale): Near-native clarity with a modest FPS boost`n- Quality (0.67x / 1.5x scale): 2/3 per axis (1440p -> 960p, 4K -> 1440p) $([char]0x2014) best balance`n- Balanced (0.58x / 1.72x scale): Good middle ground for demanding scenes`n- Performance (0.50x / 2.0x scale): Half resolution per axis (1080p -> 540p, 4K -> 1080p)`n- Ultra Performance (0.33x / 3.0x scale): One-third per axis $([char]0x2014) maximum FPS, softest image`nWith FSR or XeSS, Profile chooses the scale based on your GPU and display."
     NativeFsrExact = "Auto uses a separately installed Cyboman Exact upscaler in bin\fsr-exact\rx6000 or rx7000 for FSR 4. AMD-NR and OptiScaler take priority. On also reports a missing pack in the launch summary. Off uses stock. Restart the game."
@@ -10527,6 +10641,11 @@ function Update-ShaderOptimizerView($engine) {
         else { Get-HelpHint 'ShaderOptimizer' }
 }
 function Get-HelpHint([string]$key) {
+    if ($key -eq 'NoExcuseMode') {
+        return "$(Get-OptDisplay $key 'Quality') = FSR4+   /   $(Get-OptDisplay $key 'Balanced') = FSR4-   /   $(Get-OptDisplay $key 'Performance') = FSR4- Lite"
+    }
+    if ($key -eq 'Upscaler' -and $s.Upscaler -eq 'NoExcuse-SR') { return $help.NoExcuseMode }
+    if ($key -eq 'Upscaler' -and $s.Upscaler -eq 'FSR 4 FP8 Exact (RX 9000)') { return $help.Fp8Exact }
     if ($key -eq 'Upscaler' -and $s.Upscaler -eq 'DittoSR (Experimental)') { return $help.DittoSR }
     $h = [string]$help[$key]
     if (-not $h) { return '' }
@@ -10684,7 +10803,7 @@ function Invoke-RowChanged([string]$key) {
     $s[$key] = Get-Val $boxes[$key]
     # Keep manual choices consistent with Get-Launch. Only an explicit edit
     # resolves a conflict, so opening a saved profile leaves it untouched.
-    if ($s.Taa -in 'Native TAA (no upscaler)', 'Off' -and $s.Upscaler -in 'FSR', 'XeSS', 'FSR 4.1.2 Lite (Experimental)', 'DittoSR (Experimental)') {
+    if ($s.Taa -in 'Native TAA (no upscaler)', 'Off' -and $s.Upscaler -in 'FSR', 'XeSS', 'FSR 4.1.2 Lite (Experimental)', 'DittoSR (Experimental)', 'NoExcuse-SR', 'FSR 4 FP8 Exact (RX 9000)') {
         if ($key -eq 'Upscaler') { $s.Taa = 'Default'; Set-Val 'Taa' }
         elseif ($key -eq 'Taa' -and $s.FrameGen -eq 'Off') { $s.Upscaler = 'Off'; Set-Val 'Upscaler' }
     }
@@ -11631,7 +11750,8 @@ Add-Choice $sec 'HDR paper white (nits)' 'HdrPaperWhite' @('100', '150', '200', 
 Add-Choice $sec 'Texture filtering' 'Anisotropy' @('Game', '4x', '8x', '16x', '16x (all textures)')
 Add-Choice $sec 'V-Sync' 'VSync' @('Off', 'On')
 $sec = New-UiSection $pGr 'Upscaling'
-Add-Choice $sec 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'FSR 4.1.2 Lite (Experimental)', 'DittoSR (Experimental)', 'XeSS', 'Off') -Combo
+Add-Choice $sec 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'FSR 4.1.2 Lite (Experimental)', 'DittoSR (Experimental)', 'NoExcuse-SR', 'FSR 4 FP8 Exact (RX 9000)', 'XeSS', 'Off') -Combo
+Add-Choice $sec 'NoExcuse-SR mode' 'NoExcuseMode' @('Quality','Balanced','Performance') -Combo
 Add-Choice $sec 'FSR version' 'FsrVersion' @('Auto', '4.1 (FSR 4)', '3.1 (FSR 3)')
 Add-Choice $sec 'Native FSR 4 Exact (RX 6000/7000)' 'NativeFsrExact' @('Auto', 'Off', 'On')
 Add-Choice $sec 'Upscale quality' 'UpscaleQuality' @('Profile', 'Native', 'Ultra Quality', 'Quality', 'Balanced', 'Performance', 'Ultra Performance')
@@ -13235,6 +13355,23 @@ $uiSearchSub = New-Tb '' 14.5 'MutedBrush' -Wrap; $uiSearchSub.Margin = '1,6,0,0
 [void](Add-Kids $uiSearchHead @($uiSearchTitle, $uiSearchSub))
 $uiPagesHost.Children.Insert(0, $uiSearchHead)
 $script:searchPrev = 0; $script:searchBusy = $false
+function Open-NoExcuseSetup {
+    # The official scanner recognizes the custom directory even before the first managed Play.
+    try {
+        foreach ($path in $Bin,"$Bin\OptiScaler","$Bin\OptiScaler\custom") {
+            if ($path -ne $Bin -and ![IO.Directory]::Exists($path)) { [void][IO.Directory]::CreateDirectory($path) }
+            $dir = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+            if (!$dir.PSIsContainer -or $dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'linked folder' }
+        }
+        Start-Process -FilePath 'https://github.com/versodv/NoExcuse-Launcher/releases/latest' -ErrorAction Stop
+    } catch { Show-Toast (TL 'msg.noExcuseUnavailable' 'NoExcuse-SR unavailable. Check the plugin and shader cache.') 'E946' }
+}
+function Update-NoExcuseView {
+    $row = $script:uiRows['NoExcuseMode']
+    if (!$row.Border -or $script:searchActive) { return }
+    $row.Border.Visibility = if ($s.Upscaler -eq 'NoExcuse-SR') { 'Visible' } else { 'Collapsed' }
+    Update-RowLines $row.Sec
+}
 function Update-RowLines($sec) {
     $firstRow = $true
     foreach ($r in $sec.Items) {
@@ -13345,6 +13482,7 @@ function Stop-GlobalSearch($restore) {
         }
     }
     Reset-SearchCards
+    Update-NoExcuseView
     Update-LensEffectsView
     Update-NeuralView
     if ($restore) { Select-Page $script:searchPrev }
@@ -13416,10 +13554,11 @@ function Update-GlobalSearch($query) {
                 if (!$r.SearchText) {
                     $r.SearchText = ("$($labels[$r.Key]) $($help[$r.Key]) $(T ('sec.' + $sec.Title))").ToLower()
                     if ($r.Key -eq 'LensEffects') { $r.SearchText += ' starburst streaks ghosts bloom flare glare precision exposure' }
-                    if ($r.Key -eq 'Upscaler') { $r.SearchText += ' dittosr' }
+                    if ($r.Key -eq 'Upscaler') { $r.SearchText += ' dittosr noexcuse-sr noexcuse sr fp8 exact rx 9000' }
                     if ($r.Key -eq 'AmdNrQuickNr') { $r.SearchText += ' dlss 5 dlss5 mochi amd-nr' }
                 }
-                $hit = if ($pg.Key -eq 'Neural') { Test-NeuralRow $r.Key }
+                $hit = if ($r.Key -eq 'NoExcuseMode') { $s.Upscaler -eq 'NoExcuse-SR' }
+                       elseif ($pg.Key -eq 'Neural') { Test-NeuralRow $r.Key }
                        elseif ($sec -ne $script:lensSection) { $true }
                     elseif ($r.Key -eq 'D_lens_flare_intensity') { $script:flareVisible }
                     else { $r.Key -eq 'LensEffects' -or ($s.LensEffects -eq 'Custom' -and $script:lensAvailable) }
@@ -13537,6 +13676,7 @@ function Set-Desc($key) {
     $sep = New-Object Windows.Controls.Border; $sep.Height = 1; $sep.Margin = '0,20,0,18'; Res $sep 'Background' 'LineBrush'
     [void]$b.Children.Add($sep)
     $txt = [string]$help[$key]
+    if ($key -eq 'Upscaler' -and $s.Upscaler -in 'NoExcuse-SR','FSR 4 FP8 Exact (RX 9000)') { $txt = Get-HelpHint $key }
     if ($key -eq 'Upscaler' -and $s.Upscaler -eq 'DittoSR (Experimental)') {
         $txt = "$($help.DittoSR)`nbin\OptiScaler\custom\DittoSR\ffx\amd_fidelityfx_dx12.dll`n$txt"
     }
@@ -13843,10 +13983,11 @@ function Show-Tier([switch]$FromEdit) {
         $s.AmdNrFgMode -ne 'Off' -or $s.FrameRate -eq '30 game, 60 shown')) { 'Visible' } else { 'Collapsed' }
     $script:uiProfNote.Visibility = $(if ($low) { 'Visible' } else { 'Collapsed' })
     foreach ($fsrKey in 'FsrVersion','NativeFsrExact') {
-        if ($boxes[$fsrKey]) { $boxes[$fsrKey].IsEnabled = $s.Upscaler -notin 'FSR 4.1.2 Lite (Experimental)','DittoSR (Experimental)' }
+        if ($boxes[$fsrKey]) { $boxes[$fsrKey].IsEnabled = $s.Upscaler -notin 'FSR 4.1.2 Lite (Experimental)','DittoSR (Experimental)','NoExcuse-SR','FSR 4 FP8 Exact (RX 9000)' }
     }
     if ($boxes['UpscaleQuality']) { $boxes['UpscaleQuality'].IsEnabled = $s.Upscaler -notin 'Off','Game' }
     if ($boxes['Upscaler']) { $script:uiRows.Upscaler.Hint.Text = Get-HelpHint 'Upscaler' }
+    Update-NoExcuseView
     $selectedEngine = Select-PlayEngine $hw $s
     Update-ShaderOptimizerView $selectedEngine
     if ($boxes['D_global_illumination_quality']) { Set-Val 'D_global_illumination_quality' }

@@ -1,4 +1,9 @@
 @'
+lbl.NoExcuseMode|NoExcuse-SR modu
+btn.getNoExcuse|NoExcuse-SR edin
+help.NoExcuseMode|Yaln\u0131zca RX 6000/7000. Resm\u00ee y\u00fckleyicide OptiScaler eklentisini se\u00e7in. Ayarlar i\u00e7in Home tu\u015funa bas\u0131n.
+help.Fp8Exact|Yaln\u0131zca RX 9000. Do\u011frulanm\u0131\u015f FP8 Exact paketi yoksa standart FSR 4 kullan\u0131l\u0131r.
+msg.noExcuseUnavailable|NoExcuse-SR kullan\u0131lam\u0131yor. Eklentiyi ve g\u00f6lgelendirici \u00f6nbelle\u011fini kontrol edin.
 lbl.FastSimulation|H\u0131zl\u0131 sim\xfclasyon
 opt.Work batches|G\xf6rev gruplar\u0131
 opt.Background updates|Arka plan g\xfcncellemeleri
