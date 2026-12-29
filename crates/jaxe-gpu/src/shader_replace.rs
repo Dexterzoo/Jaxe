@@ -1522,7 +1522,13 @@ fn read_with_filter(dir: &Path, filter: Option<&str>) -> Result<(Files, bool), S
                 && hash == crate::lighting_probe::guard::TEMPORAL;
             if !guard && !crate::lighting_probe::stats::configured() { continue; }
             let variant = if guard { "stability" } else { "counters" };
-            let path = folder.join(variant).join(format!("{hash}.compute.dxil"));
+            let digest = blake3::hash(&file.bytes).to_hex();
+            let reads = folder.join("texture-reads").join(&digest[..16]).join(format!("{hash}.compute.dxil"));
+            let path = if !guard && reads.is_file() {
+                reads
+            } else {
+                folder.join(variant).join(format!("{hash}.compute.dxil"))
+            };
             if !path.is_file() {
                 if guard { tracing::warn!(hash, "AMD irradiance guard shader missing, using normal shader"); }
                 continue;
@@ -2468,9 +2474,30 @@ mod fast_compute_tests {
     }
 }
 
+pub(crate) fn measures_texture_reads(hash: &str) -> bool {
+    file(hash, "compute").and_then(|f| f.measured.as_ref())
+        .and_then(|c| c.path.parent()?.parent()?.file_name())
+        .is_some_and(|s| s == "texture-reads")
+}
+
 pub(crate) fn measured(hash: &str) -> bool {
     crate::lighting_probe::stats::ready()
         && file(hash, "compute").is_some_and(|f| f.instrumented.load(std::sync::atomic::Ordering::Acquire))
+}
+
+#[test]
+#[ignore = "run with the built Radeon pack, both gathers and history counters"]
+fn matches_texture_read_companions_to_selected_programs() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shader-replace");
+    let (files, _) = read_with_filter(&dir, None).expect("replacement pack");
+    for id in ["940c2635dc1312f4", "2dc364df5d3278b8", "34fb51b8a0312e82"] {
+        let base = &files[&(id.to_owned(), "compute")];
+        let variant = base.measured.as_ref().expect("paired counters");
+        let digest = blake3::hash(&base.bytes).to_hex();
+        let folder = base.path.parent().unwrap().join("texture-reads").join(&digest[..16]);
+        assert_eq!(variant.path.parent(), Some(folder.as_path()));
+        assert_ne!(base.bytes, variant.bytes);
+    }
 }
 
 #[cfg(test)]

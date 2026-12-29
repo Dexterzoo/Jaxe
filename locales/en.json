@@ -215,6 +215,7 @@
     "quick.run": "Benchmark",
     "quick.unlock": "Unlock ID",
     "quick.workers": "Recording workers (next start)",
+    "quick.translators": "List translators (next start)",
     "quick.default": "Default",
     "quick.rays": "Ray queries (session)",
     "quick.focus": "Depth of field",

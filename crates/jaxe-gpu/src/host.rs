@@ -387,6 +387,13 @@ static COPY_STATS: [std::sync::atomic::AtomicU64; 9] =
 static MIPS_STATS: [std::sync::atomic::AtomicU64; 7] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 7];
 
+// Use each recorder's retained byte total once. Earlier input ranges can
+// be fully overwritten before recording, even within a single batch.
+fn record_upload_bytes(bytes: u64) {
+    COPY_STATS[8].fetch_add(bytes, Ordering::Relaxed);
+    stream_copy::account(|| bytes);
+}
+
 /// Keeps `small`, closed and sent ahead of submission `number`, with the
 /// copies it names ([`SMALL_LISTS`]).
 fn keep_small(number: u64, small: Small, held: Vec<std::sync::Arc<crate::shadow::Shadow>>) {
@@ -10256,7 +10263,7 @@ impl Host {
                         }
                         COPY_STATS[3].fetch_add(rs.runs_data.len() as u64, Ordering::Relaxed);
                         COPY_STATS[4].fetch_add(num_runs as u64, Ordering::Relaxed);
-                        COPY_STATS[8].fetch_add(total_bytes, Ordering::Relaxed);
+                        record_upload_bytes(total_bytes);
                         COPY_COUNTS[COPY_LIST_COUNT].fetch_add(num_runs as u64, Ordering::Relaxed);
                     });
                 });
@@ -10384,7 +10391,7 @@ impl Host {
             COPY_STATS[4].fetch_add(1, Ordering::Relaxed);
             COPY_STATS[6].fetch_add(rec_us, Ordering::Relaxed);
             COPY_STATS[7].fetch_add(exec_us, Ordering::Relaxed);
-            COPY_STATS[8].fetch_add(len, Ordering::Relaxed);
+            record_upload_bytes(len);
             COPY_COUNTS[2 * class as usize].fetch_add(1, Ordering::Relaxed);
             COPY_COUNTS[2 * class as usize + 1].fetch_add(len, Ordering::Relaxed);
             COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
@@ -10570,7 +10577,7 @@ impl Host {
                                     t_exec.elapsed().as_micros() as u64,
                                     Ordering::Relaxed,
                                 );
-                                COPY_STATS[8].fetch_add(total_bytes, Ordering::Relaxed);
+                                record_upload_bytes(total_bytes);
                                 COPY_COUNTS[COPY_LIST_COUNT]
                                     .fetch_add(num_runs as u64, Ordering::Relaxed);
                                 self.uploaded();
@@ -13901,6 +13908,16 @@ impl Host {
         crate::submitzones::to(crate::submitzones::Place::Plan);
         let was_working = working(true);
         submitting(1, runs.len());
+        stream_copy::account(|| {
+            runs.iter().fold(0u64, |bytes, l| {
+                l.deferred().backs.iter().fold(bytes, |sum, &(_, _, [row, rows, pitch])| {
+                    let bytes = if rows == 0 || row == 0 { 0 } else {
+                        (rows - 1).saturating_mul(pitch).saturating_add(row)
+                    };
+                    sum.saturating_add(bytes as u64)
+                })
+            })
+        });
         // Flights in the air ([`late`]): a submission that is waited for
         // settles them first, one sent ahead only if preparing it reads
         // what they write.

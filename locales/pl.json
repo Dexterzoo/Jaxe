@@ -214,6 +214,7 @@
     "quick.run": "Test",
     "quick.unlock": "ID osiągnięcia",
     "quick.workers": "Wątki nagrywania (po restarcie)",
+    "quick.translators": "Wątki translacji list (po restarcie)",
     "quick.default": "Domyślne",
     "quick.rays": "Śledzenie promieni (sesja)",
     "quick.focus": "G\u0142\u0119bia ostro\u015bci",
