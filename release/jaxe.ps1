@@ -5520,13 +5520,14 @@ function Save-PlayRecovery($plan, $failed) {
 
 function Complete-PlayRecovery($plan, [string]$text, $code) {
     if (!$plan -or $plan.Retry -or $null -eq $code) { return }
+    $world = $text -match '(?m)^[0-9T:.-]+Z +INFO jaxe_hle::benchfly: play world confirmed\r?$'
     # Use the same rendering threshold as Tune. First Present and a single
     # loading frame are insufficient. Count each timestamp only once.
     $frames = [regex]::Matches($text, '(?m)^([0-9T:.-]+Z) +INFO jaxe_gpu::host: [0-9.]+ fps, [^\r\n]{1,768}?, ([0-9]{1,10}) draws/frame')
     $seen = @{}
     foreach ($row in $frames) {
         if ([long]$row.Groups[2].Value -ge 1500) { $seen[$row.Groups[1].Value] = 1 }
-        if ($seen.Count -ge 3) {
+        if ($world -and $seen.Count -ge 3) {
             $plan.Good = $plan.Picks
             Save-PlayRecovery $plan $null
             return
@@ -5891,6 +5892,7 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     $l = Get-Launch $hw $s -ForGame:(!$TuneInput -and !$s.Contains('_Bench')) -Menus @{ Vise = $viseDeployed; Kerosene = $keroInstalled }
     try { $driverEngine = Initialize-DriverEngine $s $Exe $l.DriverAdapter }
     catch { if ($NoGui) { throw }; Show-Msg $_.Exception.Message 'OK' 'Error' | Out-Null; return }
+    if ($plan -and !$TuneInput -and !$s.Contains('_Bench')) { $l.Env.JAXE_PLAY_ENTRY = '1' }
     $l.Env.Remove('JAXE_SAVE_IDENTITIES')
     if ($script:IdentityHome -and !$TuneInput -and !$s.Contains('_Bench') -and !$l.Env.JAXE_DATA_DIR) {
         $l.Env.JAXE_SAVE_IDENTITIES = Get-IdentityList

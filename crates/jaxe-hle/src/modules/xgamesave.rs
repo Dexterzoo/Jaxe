@@ -542,6 +542,9 @@ fn used_bytes(root: &Path) -> u64 {
         .sum()
 }
 
+pub(crate) mod sessions;
+
+#[derive(Clone)]
 struct Provider {
     root: PathBuf,
     startup: StartupProfile,
@@ -553,6 +556,7 @@ struct Container {
 }
 #[derive(Clone)]
 struct Update {
+    generation: u64,
     name: String,
     dir: PathBuf,
     startup: StartupProfile,
@@ -644,6 +648,9 @@ impl Update {
     /// Applies the update as one new version of the container.
     fn submit(&self) -> HRESULT {
         let _saves = saves_lock();
+        if !sessions::can_write(&self.dir, self.generation) {
+            return NO_ACCESS;
+        }
         let current = match retry_commit(|| current(&self.dir), std::thread::sleep) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -785,6 +792,9 @@ fn a_blob_that_cannot_be_read_is_not_lost_when_the_old_layout_is_moved() {
 fn delete(provider: &Provider, name: &str) -> HRESULT {
     let _saves = settled();
     let dir = container_dir(&provider.root, name);
+    if !sessions::can_delete(&dir) {
+        return NO_ACCESS;
+    }
     match current_named(&dir, name) {
         Ok(Some(_)) => {}
         Ok(None) => {
@@ -810,18 +820,31 @@ impl Container {
     }
 }
 
-/// Reads the named blobs (all of them for `None`) of a container.
+/// Read without acknowledging delivery to a title in the fixture.
+#[cfg(test)]
 fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8>)>, HRESULT> {
+    read_for_delivery(c, names).map(|(blobs, _)| blobs)
+}
+
+fn read_for_delivery(
+    c: &Container,
+    names: Option<Vec<String>>,
+) -> Result<(Vec<(String, Vec<u8>)>, Option<u64>), HRESULT> {
     let _saves = settled();
+    let (current, epoch) = sessions::route(c);
+    let c = current.as_ref().unwrap_or(c);
     let version = c
         .version()
         .map_err(|e| io_error(&c.dir, &e))?
         .ok_or(BLOB_NOT_FOUND)?;
     let blobs = read_version(&version, names)?;
+    let delivery = (epoch != 0 && c.name.starts_with("SARC")
+        && blobs.iter().any(|(key, data)| key == "Save Game Data" && !data.is_empty()))
+        .then_some(epoch);
     if c.name.starts_with("SARC") && blobs.iter().any(|(name, _)| name == "Save Game Header") {
         crate::settings::story_read(&c.dir, &c.name);
     }
-    Ok(blobs)
+    Ok((blobs, delivery))
 }
 
 fn read_version(
@@ -962,7 +985,10 @@ extern "system" fn initialize_async(
     let result = if saves.parent().is_none_or(|p| p.as_os_str().is_empty()) {
         Err(NO_ACCESS)
     } else {
-        Provider::open(&saves, text(config).as_deref()).map(|p| xasync::bytes(give(p)))
+        Provider::open(&saves, text(config).as_deref()).map(|p| {
+            sessions::register(&p);
+            xasync::bytes(give(p))
+        })
     };
     xasync::finished_with(block, (&raw const INIT).cast(), result)
 }
@@ -984,7 +1010,7 @@ extern "system" fn quota_async(
 ) -> HRESULT {
     let result = get(provider)
         .ok_or(E_INVALIDARG)
-        .map(|p| xasync::bytes(p.remaining() as i64));
+        .map(|p| xasync::bytes(sessions::active(p).remaining() as i64));
     xasync::finished_with(block, (&raw const QUOTA_CALL).cast(), result)
 }
 extern "system" fn quota_result(_: This, block: *mut AsyncBlock, out: *mut i64) -> HRESULT {
@@ -998,7 +1024,7 @@ extern "system" fn delete_async(
     block: *mut AsyncBlock,
 ) -> HRESULT {
     let hr = match (get(provider), text(name)) {
-        (Some(p), Some(name)) if valid_container(&name) => delete(p, &name),
+        (Some(p), Some(name)) if valid_container(&name) => delete(&sessions::active(p), &name),
         (Some(_), Some(_)) => INVALID_CONTAINER_NAME,
         _ => E_INVALIDARG,
     };
@@ -1024,7 +1050,7 @@ extern "system" fn container_info(
     if !valid_container(&name) {
         return INVALID_CONTAINER_NAME;
     }
-    report(p, |n| n == name, context, callback);
+    report(&sessions::active(p), |n| n == name, context, callback);
     S_OK
 }
 
@@ -1037,7 +1063,7 @@ extern "system" fn enumerate_containers(
     let (Some(p), Some(callback)) = (get(provider), callback) else {
         return E_INVALIDARG;
     };
-    report(p, |_| true, context, callback);
+    report(&sessions::active(p), |_| true, context, callback);
     S_OK
 }
 
@@ -1054,7 +1080,7 @@ extern "system" fn create_container(
     if !valid_container(&name) {
         return INVALID_CONTAINER_NAME;
     }
-    put(out, give(p.container(&name)))
+    put(out, give(sessions::active(p).container(&name)))
 }
 extern "system" fn close_container(_: This, container: *mut Container) {
     take(container);
@@ -1073,7 +1099,8 @@ extern "system" fn enumerate_blobs(
     let prefix = text(prefix).unwrap_or_default();
     let blobs = {
         let _saves = settled();
-        let version = c.version().ok().flatten();
+        let (current, _) = sessions::route(c);
+        let version = current.as_ref().unwrap_or(c).version().ok().flatten();
         version.map(|v| v.sizes()).unwrap_or_default()
     };
     for (name, size) in blobs.into_iter().filter(|(n, _)| n.starts_with(&prefix)) {
@@ -1102,7 +1129,7 @@ extern "system" fn read_blobs(
     };
     // SAFETY: the title passes its count.
     let wanted = unsafe { count.as_ref() }.copied().unwrap_or(0);
-    let blobs = match read(c, names(blob_names, wanted)) {
+    let (blobs, delivery) = match read_for_delivery(c, names(blob_names, wanted)) {
         Ok(blobs) => blobs,
         Err(hr) => return hr,
     };
@@ -1112,7 +1139,13 @@ extern "system" fn read_blobs(
     }
     // SAFETY: the buffer holds `size` bytes, checked above.
     unsafe { out.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
-    put(count, blobs.len() as u32)
+    let hr = put(count, blobs.len() as u32);
+    if hr == S_OK {
+        if let Some(epoch) = delivery {
+            sessions::loaded(epoch);
+        }
+    }
+    hr
 }
 
 /// Read at once; the result holds the layout with pointers relative to the
@@ -1124,11 +1157,17 @@ extern "system" fn read_async(
     count: u32,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    let mut delivered: Option<Box<dyn FnOnce() + Send>> = None;
     let result = match get(container) {
-        Some(c) => read(c, names(blob_names, count)).map(|blobs| layout(&blobs, 0)),
+        Some(c) => read_for_delivery(c, names(blob_names, count)).map(|(blobs, delivery)| {
+            if let Some(epoch) = delivery {
+                delivered = Some(Box::new(move || sessions::loaded(epoch)));
+            }
+            layout(&blobs, 0)
+        }),
         None => Err(E_INVALIDARG),
     };
-    xasync::finished_with(block, (&raw const READ).cast(), result)
+    xasync::finished_with_delivery(block, (&raw const READ).cast(), result, delivered)
 }
 extern "system" fn read_result(
     _: This,
@@ -1175,9 +1214,12 @@ extern "system" fn create_update(
     let Some(c) = get(container) else {
         return E_INVALIDARG;
     };
+    let (current, generation) = sessions::route(c);
+    let c = current.as_ref().unwrap_or(c);
     put(
         out,
         give(Update {
+            generation,
             name: c.name.clone(),
             dir: c.dir.clone(),
             startup: c.startup.clone(),
@@ -1363,6 +1405,7 @@ mod recovery_tests {
 
     fn update(slot: &Container) -> HRESULT {
         Update {
+            generation: 0,
             name: slot.name.clone(),
             dir: slot.dir.clone(),
             startup: slot.startup.clone(),
@@ -1677,6 +1720,7 @@ mod async_save_tests {
         let mut blocks: Vec<Box<AsyncBlock>> = Vec::new();
         for value in [b"first".as_slice(), b"second"] {
             let update = give(Update {
+                generation: 0,
                 name: "slot".into(),
                 dir: container_dir(&root, "slot"),
                 startup: StartupProfile::default(),

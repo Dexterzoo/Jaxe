@@ -775,7 +775,18 @@ pub fn finished_with(
     identity: *const c_void,
     result: Result<Vec<u8>, HRESULT>,
 ) -> HRESULT {
-    type Data = Result<Vec<u8>, HRESULT>;
+    finished_with_delivery(block, identity, result, None)
+}
+
+/// The callback belongs to this result. A size probe, cancellation or failed
+/// retrieval cannot acknowledge delivery or outlive a reused block address.
+pub(super) fn finished_with_delivery(
+    block: *mut AsyncBlock,
+    identity: *const c_void,
+    result: Result<Vec<u8>, HRESULT>,
+    delivered: Option<Box<dyn FnOnce() + Send>>,
+) -> HRESULT {
+    type Data = (Result<Vec<u8>, HRESULT>, Option<Box<dyn FnOnce() + Send>>);
     extern "system" fn provider(op: u32, data: *const ProviderData) -> HRESULT {
         // SAFETY: the runtime passes valid provider data; the context is the
         // boxed result until cleanup frees it.
@@ -786,7 +797,7 @@ pub fn finished_with(
             OP_CLEANUP => drop(unsafe { Box::from_raw(result) }),
             OP_BEGIN => {
                 // SAFETY: as above. Copied out: completing may clean up.
-                let (hr, len) = match unsafe { &*result } {
+                let (hr, len) = match unsafe { &(*result).0 } {
                     Ok(bytes) => (S_OK, bytes.len()),
                     Err(hr) => (*hr, 0),
                 };
@@ -794,17 +805,20 @@ pub fn finished_with(
             }
             // SAFETY: as above; the runtime checked the buffer's size.
             OP_GET_RESULT => unsafe {
-                if let Ok(bytes) = &*result {
+                if let Ok(bytes) = &(*result).0 {
                     data.buffer
                         .cast::<u8>()
                         .copy_from(bytes.as_ptr(), bytes.len());
+                    if let Some(done) = (*result).1.take() {
+                        done();
+                    }
                 }
             },
             _ => {}
         }
         S_OK
     }
-    let context = Box::into_raw(Box::new(result));
+    let context = Box::into_raw(Box::new((result, delivered)));
     let hr = XAsyncBegin(
         block,
         context.cast(),
