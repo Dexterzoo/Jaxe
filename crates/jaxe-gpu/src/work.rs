@@ -153,6 +153,8 @@ use std::time::Instant;
 pub(crate) static RESERVED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static GPU_SAMPLES: AtomicU64 = AtomicU64::new(0);
 pub(crate) static IDLE_STATE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SUBMITTED_PROMOTIONS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static ROW_RESTART_HITS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static ROW_HITS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static ROW_MISSES: AtomicU64 = AtomicU64::new(0);
 pub(crate) static UPLOADS: AtomicU64 = AtomicU64::new(0);
@@ -372,6 +374,8 @@ fn detail() {
         ("bc7_size", &ROW_SIZE),
         ("bc7_off", &ROW_OFF),
         ("bc7_misses", &ROW_MISSES),
+        ("bc7_restart_hits", &ROW_RESTART_HITS),
+        ("submitted_promotions", &SUBMITTED_PROMOTIONS),
         ("bc1_size", &BC1_SIZE),
         ("bc1_off", &BC1_OFF),
         ("bc1_device", &BC1_DEVICE),

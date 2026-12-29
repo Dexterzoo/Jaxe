@@ -1,63 +1,97 @@
-//! Register all mandatory streams together. Only gate new jobs, never a
-//! running list or the submitting thread. JOBS is always locked first.
+//! Prefer submitted work already in the queue. Workers always take the
+//! front job, including when every submitted stream is already running.
 use super::*;
 
-static ACTIVE: OnceLock<bool> = OnceLock::new();
-static NEEDED: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-pub(super) struct Demand(Vec<usize>);
+const WINDOW: usize = 32;
 
-impl Demand {
-    pub(super) fn begin(lists: &[This]) -> Option<Self> {
-        if !crate::perf_flags::trial(&ACTIVE, "JAXE_SUBMITTED_FIRST") {
-            return None;
+pub(super) fn prefer(lists: &[This]) {
+    static ACTIVE: OnceLock<bool> = OnceLock::new();
+    if lists.is_empty() || !crate::perf_flags::trial(&ACTIVE, "JAXE_SUBMITTED_FIRST") {
+        return;
+    }
+
+    prefer_queued(&JOBS, lists);
+}
+
+fn prefer_queued(queue: &Mutex<VecDeque<Job>>, lists: &[This]) {
+    // Bound both sides of the search. Never stall the submitter behind a
+    // worker or allocate a demand list while the queue is locked.
+    let mut ids = [0; WINDOW];
+    let mut count = 0;
+    for &list in lists.iter().take(WINDOW) {
+        if !list.is_null() {
+            ids[count] = list as usize;
+            count += 1;
         }
-        let ids: Vec<_> = lists
-            .iter()
-            .filter(|p| !p.is_null())
-            .map(|&p| p as usize)
-            .collect();
-        if ids.is_empty() {
-            return None;
+    }
+    if count == 0 {
+        return;
+    }
+    let ids = &mut ids[..count];
+    ids.sort_unstable();
+    if let Ok(mut jobs) = queue.try_lock() {
+        let moved = promote(&mut jobs, ids);
+        drop(jobs);
+        if moved != 0 {
+            crate::work::SUBMITTED_PROMOTIONS.fetch_add(moved, Relaxed);
         }
-        let _jobs = lock(&JOBS);
-        lock(&NEEDED).extend_from_slice(&ids);
-        GIVEN.notify_all();
-        Some(Self(ids))
     }
 }
-impl Drop for Demand {
-    fn drop(&mut self) {
-        let _jobs = lock(&JOBS);
-        let mut pending = lock(&NEEDED);
-        for id in &self.0 {
-            if let Some(i) = pending.iter().position(|v| v == id) {
-                pending.swap_remove(i);
+
+fn promote(jobs: &mut VecDeque<Job>, sorted_ids: &[usize]) -> u64 {
+    // Keep FIFO within each group. Moving a match to the end of the
+    // promoted prefix leaves every unexamined index unchanged.
+    let mut next = 0;
+    let mut moved = 0;
+    for i in 0..jobs.len().min(WINDOW) {
+        if sorted_ids.binary_search(&jobs[i].0).is_ok() {
+            if i != next {
+                let job = jobs.remove(i).unwrap();
+                jobs.insert(next, job);
+                moved += 1;
             }
+            next += 1;
         }
-        GIVEN.notify_all();
     }
+    moved
 }
 
-fn pick(ids: impl Iterator<Item = usize>, required: &[usize]) -> Option<usize> {
-    if required.is_empty() {
-        Some(0)
-    } else {
-        ids.enumerate()
-            .find(|(_, id)| required.contains(id))
-            .map(|(i, _)| i)
-    }
+#[cfg(test)]
+fn job(id: usize) -> Job {
+    Job(id, Arc::default())
 }
-pub(super) fn take(jobs: &mut VecDeque<Job>) -> Option<Job> {
-    if jobs.is_empty() || !crate::perf_flags::trial(&ACTIVE, "JAXE_SUBMITTED_FIRST") {
-        return jobs.pop_front();
-    }
-    let i = pick(jobs.iter().map(|j| j.0), &lock(&NEEDED))?;
-    jobs.remove(i)
-}
+
 #[test]
-fn speculative_jobs_resume_when_the_last_waiter_leaves() {
-    let jobs = [4, 5, 9];
-    assert_eq!(pick(jobs.into_iter(), &[9, 5]), Some(1));
-    assert_eq!(pick(jobs.into_iter(), &[7]), None);
-    assert_eq!(pick(jobs.into_iter(), &[]), Some(0));
+fn workers_can_take_background_work_while_submitted_jobs_run() {
+    let mut jobs = VecDeque::from([job(4), job(8), job(5), job(9)]);
+    assert_eq!(promote(&mut jobs, &[5, 5, 8]), 2);
+    assert_eq!(jobs.pop_front().unwrap().0, 8);
+    assert_eq!(jobs.pop_front().unwrap().0, 5);
+    assert_eq!(promote(&mut jobs, &[5, 8]), 0);
+    assert_eq!(jobs.pop_front().unwrap().0, 4);
+    assert_eq!(jobs.pop_front().unwrap().0, 9);
+}
+
+#[test]
+fn later_jobs_stay_in_place_outside_the_search_window() {
+    let mut jobs: VecDeque<_> = (1..=WINDOW + 1).map(job).collect();
+    promote(&mut jobs, &[WINDOW, WINDOW + 1]);
+    assert_eq!(jobs.pop_front().unwrap().0, WINDOW);
+    assert!(
+        jobs.into_iter()
+            .map(|j| j.0)
+            .eq((1..WINDOW).chain([WINDOW + 1]))
+    );
+}
+
+#[test]
+fn a_busy_queue_keeps_fifo_and_a_later_submit_can_promote() {
+    let queue = Mutex::new(VecDeque::from([job(1), job(2), job(3)]));
+    let lists = [3 as This, std::ptr::null_mut(), 2 as This];
+    let held = lock(&queue);
+    prefer_queued(&queue, &lists);
+    assert_eq!(held[0].0, 1);
+    drop(held);
+    prefer_queued(&queue, &lists);
+    assert!(lock(&queue).iter().map(|j| j.0).eq([2, 3, 1]));
 }

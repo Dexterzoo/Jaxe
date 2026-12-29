@@ -55,7 +55,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_BATCH_REMAP` | [xmem.rs](../crates/jaxe-hle/src/modules/xmem.rs) |
 | `JAXE_BATCH_SIGNALS` | [host.rs](../crates/jaxe-gpu/src/host.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_BATCH_STATIC_BLAS` | [gpu_cost.rs](../crates/jaxe-gpu/src/gpu_cost.rs) |
-| `JAXE_BC7_DISK` | [disk_rows.rs](../crates/jaxe-gpu/src/texevents/disk_rows.rs) |
+| `JAXE_BC7_DISK` | [texevents.rs](../crates/jaxe-gpu/src/texevents.rs), [disk_rows.rs](../crates/jaxe-gpu/src/texevents/disk_rows.rs) |
 | `JAXE_BC7_PACKED` | [avx2.rs](../crates/jaxe-formats/src/bcpack/avx2.rs) |
 | `JAXE_BC7_PROTECT` | [texevents.rs](../crates/jaxe-gpu/src/texevents.rs) |
 | `JAXE_BC7_ROWS` | [texevents.rs](../crates/jaxe-gpu/src/texevents.rs) |
@@ -73,7 +73,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_BORDERLESS_SHORT` | [host.rs](../crates/jaxe-gpu/src/host.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_BVH_FENCES` | [lower.rs](../crates/jaxe-shader/src/emit/lower.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
 | `JAXE_CABLE_BARRIER` | [barriers.rs](../crates/jaxe-gpu/src/barriers.rs), [host.rs](../crates/jaxe-gpu/src/pipeline/host.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_CACHE_DIR` | [subrender.rs](../apps/jaxe/src/subrender.rs), [config.rs](../crates/jaxe-core/src/config.rs), [minmax_watch.rs](../crates/jaxe-gpu/src/minmax_watch.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_CACHE_DIR` | [subrender.rs](../apps/jaxe/src/subrender.rs), [config.rs](../crates/jaxe-core/src/config.rs), [minmax_watch.rs](../crates/jaxe-gpu/src/minmax_watch.rs), [disk_rows.rs](../crates/jaxe-gpu/src/texevents/disk_rows.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_CAPTURE` | [capture.rs](../crates/jaxe-gpu/src/capture.rs) |
 | `JAXE_CAPTURE_FRAMES` | [capture.rs](../crates/jaxe-gpu/src/capture.rs) |
 | `JAXE_CAPTURE_WORLD` | [capture.rs](../crates/jaxe-gpu/src/capture.rs) |
@@ -127,8 +127,8 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_COOP_WEATHER` | [config.rs](../crates/jaxe-coop/src/config.rs), [control.rs](../crates/jaxe-coop/src/control.rs) |
 | `JAXE_COPY_ECL_BATCH` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_COPY_FIRST_USE` | [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
-| `JAXE_COPY_ON_GRAPHICS` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
-| `JAXE_COPY_SHARED_BUDGET` | [stream_copy.rs](../crates/jaxe-gpu/src/host/stream_copy.rs) |
+| `JAXE_COPY_ON_GRAPHICS` | [host.rs](../crates/jaxe-gpu/src/host.rs), [tests.rs](../crates/jaxe-gpu/src/host/mip_tiles/tests.rs) |
+| `JAXE_COPY_SHARED_BUDGET` | [tests.rs](../crates/jaxe-gpu/src/host/mip_tiles/tests.rs), [stream_copy.rs](../crates/jaxe-gpu/src/host/stream_copy.rs) |
 | `JAXE_COPY_SLAB_REUSE` | [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs) |
 | `JAXE_COPY_TIGHT` | [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs) |
 | `JAXE_COPY_WRITER_DEDUP` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
@@ -431,7 +431,6 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_OPTICS_TRACE` | [lighting.rs](../crates/jaxe-gpu/src/lighting.rs) |
 | `JAXE_OPT_FENCE_WAIT` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_OPT_VIEW_MIRROR` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_ORDERED_SEND` | [ordered_send.rs](../crates/jaxe-gpu/src/host/ordered_send.rs) |
 | `JAXE_OVERBUDGET_RECLAIM` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_OVERLAP_OVERLAY` | [overlay.rs](../crates/jaxe-gpu/src/overlay.rs), [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
 | `JAXE_OVERLAY_GLASS` | [glass.rs](../crates/jaxe-gpu/src/overlay/glass.rs) |

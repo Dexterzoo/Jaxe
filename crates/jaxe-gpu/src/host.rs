@@ -16,7 +16,6 @@ pub(crate) mod mip_tiles;
 mod print_screen;
 pub(crate) mod refill;
 pub(crate) mod stream_copy;
-mod ordered_send;
 mod streaming;
 
 /// `JAXE_SEND_AS_PREPARED`: a submission's lists go to the queue in groups, each once
@@ -387,6 +386,13 @@ static COPY_STATS: [std::sync::atomic::AtomicU64; 9] =
 /// `(ops, created, barriers, find_us, rec_us, exec_us, post_us)`
 static MIPS_STATS: [std::sync::atomic::AtomicU64; 7] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+
+// Use each recorder's retained byte total once. Earlier input ranges can
+// be fully overwritten before recording, even within a single batch.
+fn record_upload_bytes(bytes: u64) {
+    COPY_STATS[8].fetch_add(bytes, Ordering::Relaxed);
+    stream_copy::account(|| bytes);
+}
 
 /// Keeps `small`, closed and sent ahead of submission `number`, with the
 /// copies it names ([`SMALL_LISTS`]).
@@ -10257,7 +10263,7 @@ impl Host {
                         }
                         COPY_STATS[3].fetch_add(rs.runs_data.len() as u64, Ordering::Relaxed);
                         COPY_STATS[4].fetch_add(num_runs as u64, Ordering::Relaxed);
-                        COPY_STATS[8].fetch_add(total_bytes, Ordering::Relaxed);
+                        record_upload_bytes(total_bytes);
                         COPY_COUNTS[COPY_LIST_COUNT].fetch_add(num_runs as u64, Ordering::Relaxed);
                     });
                 });
@@ -10338,7 +10344,6 @@ impl Host {
         if count == 0 {
             return;
         }
-        stream_copy::account(|| (0..count).fold(0u64, |sum, i| sum.saturating_add(get(i).5)));
         COPY_STATS[0].fetch_add(1, Ordering::Relaxed);
         COPY_STATS[if count == 1 { 1 } else { 2 }].fetch_add(count as u64, Ordering::Relaxed);
         if !self.direct_uploads && self.uploads_on_graphics() {
@@ -10386,7 +10391,7 @@ impl Host {
             COPY_STATS[4].fetch_add(1, Ordering::Relaxed);
             COPY_STATS[6].fetch_add(rec_us, Ordering::Relaxed);
             COPY_STATS[7].fetch_add(exec_us, Ordering::Relaxed);
-            COPY_STATS[8].fetch_add(len, Ordering::Relaxed);
+            record_upload_bytes(len);
             COPY_COUNTS[2 * class as usize].fetch_add(1, Ordering::Relaxed);
             COPY_COUNTS[2 * class as usize + 1].fetch_add(len, Ordering::Relaxed);
             COPY_COUNTS[COPY_LIST_COUNT].fetch_add(1, Ordering::Relaxed);
@@ -10572,7 +10577,7 @@ impl Host {
                                     t_exec.elapsed().as_micros() as u64,
                                     Ordering::Relaxed,
                                 );
-                                COPY_STATS[8].fetch_add(total_bytes, Ordering::Relaxed);
+                                record_upload_bytes(total_bytes);
                                 COPY_COUNTS[COPY_LIST_COUNT]
                                     .fetch_add(num_runs as u64, Ordering::Relaxed);
                                 self.uploaded();
@@ -14621,13 +14626,7 @@ impl Host {
                 // thread queued it: the lists may read what any of them
                 // copies.
                 self.behind_copies(queue);
-                if let Some(sent) = ordered_send::dispatch(self, *submitted, queue, &lists, &ends) {
-                    let (next, result) = sent;
-                    *submitted = next;
-                    result
-                } else {
-                    self.send_groups(&mut submitted, queue, &lists, &ends)
-                }
+                self.send_groups(&mut submitted, queue, &lists, &ends)
             });
             self.card_sent(queue);
             objdirect_cut.fire();

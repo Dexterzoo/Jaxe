@@ -721,11 +721,6 @@ pub(crate) fn sent_at() -> Sending {
     SENT.take()
 }
 
-// Carry the first send across a synchronous CPU worker hand-off.
-pub(crate) fn resume_send(at: Sending) {
-    SENT.set(at);
-}
-
 /// In a submission's preparing on host queue `queue`, once the lists of
 /// the layer's own that run before its title list of place `run` (in the
 /// order they run) are recorded: those not placed yet are placed there.

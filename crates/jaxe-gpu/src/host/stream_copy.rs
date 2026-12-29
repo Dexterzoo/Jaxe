@@ -116,7 +116,7 @@ impl Batch {
     }
 }
 
-const FRAME_BYTES: u64 = 32 << 20;
+pub(super) const FRAME_BYTES: u64 = 32 << 20;
 const BUSY_BYTES: u64 = 64 << 20;
 
 #[derive(Default)]

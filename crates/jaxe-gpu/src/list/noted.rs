@@ -285,7 +285,7 @@ pub(crate) fn submitted(lists: &[This]) {
         return;
     }
     let began = std::time::Instant::now();
-    let _admission = admission::Demand::begin(lists);
+    admission::prefer(lists);
     let mut sample = profile::Submission::begin();
     for &this in lists.iter().rev().filter(|l| !l.is_null()) {
         COUNTS[1].fetch_add(u64::from(sample.run(|| run_line(this, stream(this)))), Relaxed);
@@ -319,7 +319,7 @@ fn worker(can_yield: bool) {
         let Job(this, s) = {
             let mut jobs = lock(&JOBS);
             loop {
-                match admission::take(&mut jobs) {
+                match jobs.pop_front() {
                     Some(job) => break job,
                     None => jobs = GIVEN.wait(jobs).unwrap_or_else(|e| e.into_inner()),
                 }
