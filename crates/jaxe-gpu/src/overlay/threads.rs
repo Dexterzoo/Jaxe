@@ -65,6 +65,7 @@ pub(crate) fn tick(hitch: Option<Hitch>) {
     if !super::perf::needs_samples()
         && !crate::perflog::on()
         && !tracing::enabled!(tracing::Level::INFO)
+        && !crate::mips::pooling()
     {
         return;
     }
@@ -127,8 +128,12 @@ fn run(rx: mpsc::Receiver<Option<Hitch>>) {
             tracing::info!(pcie_current = %current, pcie_max = %maximum, "host GPU");
         }
     }
+    let mut last_window = None;
     let mut last_report = None;
     for hitch in rx {
+        // Returning idle pages to Windows can take time. Keep that work
+        // off Present and outside the texture registry.
+        crate::mips::maintain_read_buffers();
         let at = Instant::now();
         let figures = sampler.sample();
         let snapshot = log
@@ -144,6 +149,13 @@ fn run(rx: mpsc::Receiver<Option<Hitch>>) {
         let readings = sensors::sample(counters.as_ref(), mask);
         if snapshot {
             last_report = Some(at);
+            let window = crate::host::window_sample();
+            if window != last_window {
+                if let Some(sample) = &window {
+                    tracing::info!("presentation window: {sample}");
+                }
+                last_window = window;
+            }
             let line = hardware_sample(figures.as_ref(), &readings, commit_mib());
             tracing::info!(
                 foreground = crate::frame::foreground(),
@@ -614,7 +626,10 @@ fn full_panel_avoids_guessing_at_the_cap_or_under_mixed_load() {
                 .env("JAXE_LOADING_FPS", "60")
                 .env_remove("JAXE_BACKGROUND_FPS")
                 .env("JAXE_CONSOLE_SHOWN", "SERIES X")
-                .env("JAXE_GPU_PROFILE_SHOWN", "RX 9000")
+                .env(
+                    "JAXE_GPU_PROFILE_SHOWN",
+                    if vsync == "1" { "GTX 16xx" } else { "RX 9000" },
+                )
                 .output()
                 .unwrap();
             let log = String::from_utf8_lossy(&run.stdout);
@@ -658,7 +673,14 @@ fn full_panel_avoids_guessing_at_the_cap_or_under_mixed_load() {
     frame::set_phase(false, false);
     let cpu = panel(0, 70.0, Some(95.0));
     let gpu = panel(0, 99.0, Some(40.0));
-    assert!(gpu.windows(5).any(|s| s == ["PROFILE", "SERIES X", "GPU PROFILE", "RX 9000", "RT"]));
+    let series = if vsync == "1" { "GTX 16xx" } else { "RX 9000" };
+    assert!(
+        gpu.windows(7).any(|s| {
+            s[..5] == ["PROFILE", "SERIES X", "GPU PROFILE", series, "GPU DRIVER"]
+                && matches!(s[5].as_str(), "DX12 (native)" | "RADV (experimental)" | "vkd3d-proton")
+                && s[6] == "RT"
+        })
+    );
     assert!(gpu.iter().any(|s| s == "~16.5 ms"));
     if vsync == "1" {
         no_hint(cpu);

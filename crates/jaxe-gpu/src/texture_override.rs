@@ -749,3 +749,10 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+pub(crate) fn solid_green_bc7() -> (Paint, [u8; 16]) {
+    let green = [0, 255, 0, 255];
+    let image = Image { width: 1, height: 1, rgba: green.to_vec() };
+    (Arc::new(image), bc7_block(&[green; 16]))
+}

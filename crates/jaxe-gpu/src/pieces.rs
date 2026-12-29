@@ -135,6 +135,43 @@ const OWN: u64 = LARGE / 2;
 /// then waits for: `Host::copies_behind_tiles`), small against what a
 /// buffer holds.
 const CHUNK: u64 = 4 << 20;
+
+/// The chunk of this run: `JAXE_GEOMETRY_CHUNK_MB` (1, 2 or 4), or 1 MiB on
+/// the NVIDIA 4 GB trial and [`CHUNK`] on any other. A smaller one holds less of the
+/// card's memory beyond the live pieces, for more mappings. From
+/// nerr-kodachrome (kodachromez) patch 15 by way of dilih's `pieces.rs`,
+/// GPL-3.0-or-later.
+fn chunk() -> u64 {
+    static CHOSEN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *CHOSEN.get_or_init(|| {
+        if !jaxe_shader::native::nvidia_4gb() { return CHUNK; }
+        let asked = std::env::var("JAXE_GEOMETRY_CHUNK_MB").ok();
+        let chunk = chunk_of(asked.as_deref(), true);
+        tracing::info!(
+            mib = chunk >> 20,
+            "pieces: the large buffers' memory mapped in chunks of this size (JAXE_GEOMETRY_CHUNK_MB)"
+        );
+        chunk
+    })
+}
+
+fn chunk_of(asked: Option<&str>, nvidia: bool) -> u64 {
+    match asked.map(str::trim) {
+        Some("1") => 1 << 20,
+        Some("2") => 2 << 20,
+        Some("4") => CHUNK,
+        _ if nvidia => 1 << 20,
+        _ => CHUNK,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_geometry_chunk_is_small_on_nvidia_and_as_asked() {
+    assert_eq!((chunk_of(None, true), chunk_of(None, false)), (1 << 20, CHUNK));
+    assert_eq!((chunk_of(Some("4"), true), chunk_of(Some(" 2 "), false)), (CHUNK, 2 << 20));
+    assert_eq!(chunk_of(Some("3"), false), CHUNK);
+}
 /// Upload memory is cut from buffers of this size; a request over
 /// [`OWN_UPLOAD`] gets a buffer of its own.
 const UPLOAD: u64 = 32 << 20;
@@ -252,9 +289,93 @@ pub(crate) fn static_input(
     len: u64,
     packed_index: impl FnOnce() -> bool,
 ) -> Result<(u64, bool), crate::rt::SourceMiss> {
+    let g = STATE.try_lock().map_err(|_| crate::rt::SourceMiss::PieceBusy)?;
+    checked_input(g.as_ref(), at, len, packed_index)
+}
+
+type InputProof = Result<(u64, bool), crate::rt::SourceMiss>;
+
+/// Cheap rejection at retirement, never authorization for reuse. The pager
+/// releases pieces first, and a replacement at the same address gets a new
+/// ID. Check all inputs under one try-lock, outside the RT map/cache locks.
+pub(crate) fn retained_sources_live(inputs: &[(u64, u64, u64)]) -> Option<bool> {
+    let g = STATE.try_lock().ok()?;
+    Some(!inputs.is_empty() && inputs.iter().all(|&(id, at, _)| {
+        g.as_ref().and_then(|s| s.at(at)).is_some_and(|(_, p)| {
+            p.id == id && matches!(p.kind, Kind::Placed) && p.initial_upload
+                && !p.written && !p.refilled
+        })
+    }))
+}
+
+/// A vertex and index pair from the same piece registry. Hold one try-lock
+/// only for the two lookups. The caller handles the first error in order.
+pub(crate) fn static_pair(
+    [(a, na), (b, nb)]: [(u64, u64); 2],
+    packed: impl Fn(usize) -> bool,
+) -> [InputProof; 2] {
+    use crate::gpu_cost::gates;
+    let check = |s: Option<&State>, precomputed: Option<[bool; 2]>| {
+        let proof = |slot: usize| precomputed.map_or_else(|| packed(slot), |p| p[slot]);
+        let first = checked_input(s, a, na, || proof(0));
+        if first.is_err() {
+            return [first; 2];
+        }
+        [first, checked_input(s, b, nb, || proof(1))]
+    };
+    if let Ok(g) = STATE.try_lock() {
+        return check(g.as_ref(), None);
+    }
+    // On contention, move decoder-slot classification outside the lock and
+    // make just one more nonblocking attempt. Never reuse an earlier ID.
+    gates::note(&gates::PAIR_BUSY);
+    let slots = [packed(0), packed(1)];
+    let Ok(g) = STATE.try_lock() else {
+        return [Err(crate::rt::SourceMiss::PieceBusy); 2];
+    };
+    let result = check(g.as_ref(), Some(slots));
+    drop(g);
+    if matches!(result, [Ok(_), Ok(_)]) {
+        gates::note(&gates::PAIR_RECOVERED);
+    }
+    result
+}
+
+// Keep all source identities for a small static geometry under a single
+// registry read. Never wait for a streaming thread or take the RT map lock
+// here. The guard must be dropped before constructing or comparing a recipe.
+pub(crate) struct StaticInputs(std::sync::MutexGuard<'static, Option<State>>);
+
+impl StaticInputs {
+    pub(crate) fn acquire() -> Option<Self> {
+        for _ in 0..3 {
+            match STATE.try_lock() {
+                Ok(g) => return Some(Self(g)),
+                Err(std::sync::TryLockError::WouldBlock) => std::hint::spin_loop(),
+                Err(std::sync::TryLockError::Poisoned(_)) => break,
+            }
+        }
+        None
+    }
+
+    pub(crate) fn check(
+        &self,
+        at: u64,
+        len: u64,
+        packed_index: impl FnOnce() -> bool,
+    ) -> InputProof {
+        checked_input(self.0.as_ref(), at, len, packed_index)
+    }
+}
+
+fn checked_input(
+    state: Option<&State>,
+    at: u64,
+    len: u64,
+    packed_index: impl FnOnce() -> bool,
+) -> InputProof {
     use crate::rt::SourceMiss::*;
-    let g = STATE.try_lock().map_err(|_| PieceBusy)?;
-    let (&base, p) = g.as_ref().and_then(|state| state.at(at)).ok_or(PieceMissing)?;
+    let (&base, p) = state.and_then(|s| s.at(at)).ok_or(PieceMissing)?;
     match p.kind {
         Kind::Placed => {}
         Kind::VertexCopy => return Err(PieceVertex),
@@ -277,6 +398,47 @@ pub(crate) fn static_input(
     } else {
         Err(PieceRange)
     }
+}
+
+#[test]
+#[ignore = "isolated piece registry"]
+fn paired_static_inputs_reject_busy_and_changed_sources_without_waiting() {
+    use crate::rt::SourceMiss::{PieceBusy, PieceRange, PieceWritten};
+    let pair = [(0x20000, 36), (0x20100, 36)];
+    test_static_piece(pair[0].0, 7, None);
+    test_static_piece(pair[1].0, 8, None);
+    let inputs = [(7, pair[0].0, 36), (8, pair[1].0, 36)];
+    assert_eq!(retained_sources_live(&inputs), Some(true));
+    assert_eq!(retained_sources_live(&[(6, pair[0].0, 36)]), Some(false));
+    assert_eq!(retained_sources_live(&[]), Some(false));
+    let held = state();
+    assert_eq!(retained_sources_live(&inputs), None);
+    assert_eq!(static_pair(pair, |_| false), [Err(PieceBusy); 2]);
+    drop(held);
+    let transient = std::cell::RefCell::new(Some(state()));
+    assert_eq!(static_pair(pair, |_| {
+        drop(transient.borrow_mut().take());
+        false
+    }), [Ok((7, false)), Ok((8, false))]);
+    assert_eq!(static_pair(pair, |_| false), [Ok((7, false)), Ok((8, false))]);
+    assert_eq!(static_pair([pair[0], (pair[1].0, 37)], |_| false)[1], Err(PieceRange));
+    gpu_written(pair[1].0, 36);
+    assert_eq!(retained_sources_live(&inputs), Some(false));
+    assert_eq!(static_pair(pair, |_| false), [Ok((7, false)), Err(PieceWritten)]);
+}
+
+#[cfg(test)]
+pub(crate) fn release_test_source(at: u64, system: usize) {
+    // Let the real pager release path find this isolated registry fixture.
+    {
+        let mut guard = state();
+        let s = guard.as_mut().unwrap();
+        s.pieces.get_mut(&at).unwrap().system = system;
+        s.by_system.entry(system / REACH).or_default().push(at);
+    }
+    let end = RANGE[1].swap(at + UNIT, Relaxed);
+    released(system, 1);
+    RANGE[1].store(end, Relaxed);
 }
 
 #[cfg(test)]
@@ -491,7 +653,7 @@ impl State {
         let sparse = if large && mapped.is_none() {
             let sparse = crate::sparse::Sparse::new(
                 size,
-                CHUNK,
+                chunk(),
                 windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
                 crate::sparse::Class::Geometry,
             );

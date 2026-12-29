@@ -1,6 +1,6 @@
 //! Pin only frequently reused, CPU-owned decoded rows. A bounded worker keeps
 //! system calls and pressure checks off the cache and submission locks.
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{ERROR_WORKING_SET_QUOTA, GetLastError};
 use windows_sys::Win32::System::{
@@ -77,7 +77,7 @@ fn reduced_limit(live: usize, attempted: usize) -> usize {
     live + (attempted / PAGE / 2).max(1) * PAGE
 }
 
-fn run(rx: mpsc::Receiver<Arc<Vec<u8>>>, budget: usize) {
+fn run(rx: mpsc::Receiver<Weak<Vec<u8>>>, budget: usize) {
     let mut pins: Vec<Pin> = Vec::new();
     let mut next = Instant::now();
     let mut allow = false;
@@ -134,6 +134,8 @@ fn run(rx: mpsc::Receiver<Arc<Vec<u8>>>, budget: usize) {
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(_) => return,
         };
+        // Queued notices must not keep evicted cache allocations alive.
+        let Some(bytes) = bytes.upgrade() else { continue };
         if !allow || Arc::strong_count(&bytes) == 1 {
             continue;
         }
@@ -176,7 +178,7 @@ fn run(rx: mpsc::Receiver<Arc<Vec<u8>>>, budget: usize) {
 }
 
 pub(super) fn hit(bytes: &Arc<Vec<u8>>) {
-    static TX: OnceLock<Option<mpsc::SyncSender<Arc<Vec<u8>>>>> = OnceLock::new();
+    static TX: OnceLock<Option<mpsc::SyncSender<Weak<Vec<u8>>>>> = OnceLock::new();
     if let Some(tx) = TX.get_or_init(|| {
         let budget = cap(std::env::var("JAXE_HOT_RAM_MB").ok().as_deref());
         if budget == 0 {
@@ -189,7 +191,7 @@ pub(super) fn hit(bytes: &Arc<Vec<u8>>) {
             .ok()?;
         Some(tx)
     }) {
-        let _ = tx.try_send(bytes.clone());
+        let _ = tx.try_send(Arc::downgrade(bytes));
     }
 }
 
@@ -255,8 +257,8 @@ fn partial_pins_respect_retained_bytes_and_unlock_on_shutdown() {
     assert!(!locked(first(&small)));
     let (tx, rx) = mpsc::sync_channel(2);
     let worker = std::thread::spawn(move || run(rx, budget));
-    tx.send(large.clone()).unwrap();
-    tx.send(small.clone()).unwrap();
+    tx.send(Arc::downgrade(&large)).unwrap();
+    tx.send(Arc::downgrade(&small)).unwrap();
     let until = Instant::now() + PERIOD * 3;
     while !locked(first(&small)) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));
@@ -299,11 +301,12 @@ fn frequent_bc7_hits_lock_interior_pages_and_eviction_releases_ownership() {
     assert!(limit >= PAGE);
     let mut rows = ReadyRows::default();
     rows.insert(key(), bytes.clone());
+    let rows = std::sync::Mutex::new(rows);
     for _ in 0..3 {
-        assert!(Arc::ptr_eq(&rows.lookup(&key(), MIB).unwrap(), &bytes));
+        assert!(Arc::ptr_eq(&ReadyRows::shared_hit(&rows, &key(), MIB).unwrap(), &bytes));
     }
     assert!(!locked(at));
-    assert!(Arc::ptr_eq(&rows.lookup(&key(), MIB).unwrap(), &bytes));
+    assert!(Arc::ptr_eq(&ReadyRows::shared_hit(&rows, &key(), MIB).unwrap(), &bytes));
     let until = Instant::now() + PERIOD * 3;
     while !locked(at) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));

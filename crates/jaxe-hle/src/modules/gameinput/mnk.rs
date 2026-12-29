@@ -1210,7 +1210,7 @@ pub(super) fn mouse_or_wheel_held(
 /// Vehicle camera auto-center behavior while driving.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AutoCenterMode {
-    /// Hold camera steady for 1.5s after mouse movement, then auto-center
+    /// Hold camera steady for the selected delay after mouse movement, then auto-center
     /// smoothly (PC behavior).
     #[default]
     Auto,
@@ -1231,7 +1231,7 @@ impl AutoCenterMode {
 
     pub(crate) fn display_label(self) -> &'static str {
         match self {
-            Self::Auto => "auto (1.5s)",
+            Self::Auto => "auto",
             Self::On => "on",
             Self::Off => "off",
         }

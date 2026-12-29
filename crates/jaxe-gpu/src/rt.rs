@@ -99,7 +99,9 @@
 
 pub(crate) mod current;
 mod static_reuse;
-pub(crate) use static_reuse::{SourceMiss, enabled as retaining_statics};
+mod prebuild_cache;
+mod shrink;
+pub(crate) use static_reuse::{SourceMiss, enabled as retaining_statics, recovery_counts, trim_retired};
 
 #[cfg(feature = "bench")]
 pub(crate) fn append_build_profile(counts: &mut String) {
@@ -225,6 +227,9 @@ fn ready() -> Option<&'static Ready> {
     READY
         .get_or_init(|| {
             let r = make_ready();
+            if r.is_some() {
+                start_standby();
+            }
             if r.is_none() {
                 tracing::warn!(
                     "host ray tracing: off, the title's build, rehydrate and copy calls make no structures, and the \
@@ -267,7 +272,7 @@ fn polaris_smoke_disables_host_rt_and_uses_direct_lists() {
 fn make_ready() -> Option<Ready> {
     let _zone = jaxe_tracy::zone!("ray tracing: set-up");
     // `JAXE_RT=off`: no host ray tracing, as on a card without it (the launcher's Ray tracing Off).
-    if std::env::var("JAXE_RT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")) {
+    if crate::frame_work::ray_setting().is_some_and(|v| v.trim().eq_ignore_ascii_case("off")) {
         tracing::info!("host ray tracing: off (JAXE_RT=off)");
         return None;
     }
@@ -1674,6 +1679,13 @@ fn end_at(at: u64) {
         C_FREED_OTHER
     }]
     .fetch_add(1, Ordering::Relaxed);
+    // Only the explicit release owns this record. The common cleanup
+    // path can also receive an eviction for a different address.
+    let gone = if crate::native_trials::retention() {
+        gone.and_then(static_reuse::retire_explicit)
+    } else {
+        gone
+    };
     ended(at, gone);
 }
 
@@ -1729,7 +1741,7 @@ pub(crate) fn released(at: usize, len: usize) {
         }
         #[cfg(feature = "diagnostics")]
         with(&ENDED, |e| e.insert(name, ()));
-        ended(name, Some(s));
+        ended(name, static_reuse::retire(s));
     }
 }
 
@@ -2426,7 +2438,7 @@ struct Shown {
 struct Slots {
     // Suspended destinations must not be republished by a late retirement.
     suspended: std::collections::BTreeSet<u64>,
-    pending: HashMap<u64, Arc<()>>,
+    pending: HashMap<u64, Arc<BuildEpoch>>,
     by_handle: HashMap<u64, (u64, Option<Shown>)>,
     /// By title address, the newest top level whose build has finished: what a slot shows.
     built: HashMap<u64, Shown>,
@@ -2518,6 +2530,8 @@ fn shown_built(
         if let Some(s) = s.as_mut()
             && s.built.get(&dest).is_some_and(|b| b.gpu == gpu)
         {
+            // The synchronous refresh supersedes queued first publications.
+            s.pending.remove(&dest);
             // Built in place: the slots show this buffer already, and keep what it holds now
             // (the bottom levels of before go once the submissions running now have finished;
             // a list that binds the slots keeps them too, `heap_structures`).
@@ -2548,7 +2562,7 @@ fn shown_built(
     l.defer_host(move || {
         H[H_RETIRED].fetch_add(1, Ordering::Relaxed);
         crate::host::retire(Remake {
-            ticket: ticket.clone(),
+            ticket: ticket.as_ref().map(BuildEpoch::submitted),
             dest,
             shown: Some(shown.clone()),
         });
@@ -2557,7 +2571,7 @@ fn shown_built(
 
 /// Dropped when the submission that builds a top level has finished: the slots of `dest` show it.
 struct Remake {
-    ticket: Option<Arc<()>>,
+    ticket: Option<BuildTicket>,
     dest: u64,
     shown: Option<Shown>,
 }
@@ -2821,6 +2835,7 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
 
 /// One structure of a call, as the host builds it.
 struct Job {
+    shrink: bool,
     retained: Option<Arc<static_reuse::Built>>,
     layout: BuildLayout,
     dest: u64,
@@ -2881,6 +2896,19 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     let Some(ready) = ready() else { return };
     C[C_CALL_BUILDS].fetch_add(1, Ordering::Relaxed);
     let count = u64::from(count.min(4096));
+    // Take one pause decision for this whole call. A resume in the middle
+    // must not turn a skipped destination back into a refit source.
+    let paused = if crate::frame_work::PAUSE_RAYS.load(Ordering::Acquire)
+        && standby_enabled() && standby_trial()
+    {
+        pause_plan(descs as u64, count)
+    } else {
+        Vec::new()
+    };
+    if !paused.is_empty() && paused.iter().all(Option::is_some) {
+        record(list, Vec::new(), false, &paused);
+        return;
+    }
     // Every description's scratch address (+0x28): each build's range ends where the next of
     // the call begins.
     let scratches: Vec<u64> = (0..count)
@@ -2889,6 +2917,9 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     let mut jobs = Vec::new();
     let radeon = RADEON_BUILDS.load(Ordering::Relaxed);
     for i in 0..count {
+        if paused.get(i as usize).is_some_and(Option::is_some) {
+            continue;
+        }
         let d = descs as u64 + i * 80;
         let Some(dest) = read::<u64>(d).filter(|&a| a != 0) else {
             continue;
@@ -2931,7 +2962,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             jobs.push(job);
         }
     }
-    record(list, jobs, false);
+    record(list, jobs, false, &paused);
     #[cfg(not(feature = "diagnostics"))]
     summary();
 }
@@ -3030,6 +3061,7 @@ fn duplicate_static(a: &Job, b: &Job) -> bool {
         || b.top
         || a.flags & (1 | 0x20) != 0
         || a.flags != b.flags
+        || a.shrink != b.shrink
         || a.dest != b.dest
         || a.count == 0
         || a.count != b.count
@@ -3107,6 +3139,8 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
     C[C_REHYDRATE_OVER].fetch_add(over as u64, Ordering::Relaxed);
     let epoch = static_reuse::epoch();
     let expanded = dests.len() > 1 && crate::gpu_cost::blas() && static_reuse::enabled();
+    let compact = crate::cardmem::radeon::tuning().compact_rt
+        && crate::cardmem::room().1.is_none_or(|n| n >= 32 << 20);
     let mut seen = BTreeSet::new();
     let mut builds = BatchBuilds::default();
     for (i, d, dest) in dests {
@@ -3122,6 +3156,10 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
         #[cfg(not(feature = "diagnostics"))]
         let _ = i;
         if let Some(mut job) = job(dest, d + 8) {
+            // Compare identical effective flags in both reuse paths and prebuild.
+            if compact {
+                shrink::prepare(&mut job);
+            }
             if expanded {
                 if let Some(index) = previous
                     && duplicate_static(&jobs[index], &job)
@@ -3154,7 +3192,7 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
             jobs.push(job);
         }
     }
-    record(list, jobs, true);
+    record(list, jobs, true, &[]);
 }
 
 /// In place of the DLL's `CopyRaytracingAccelerationStructure(list, dest, source, mode)`: a
@@ -3225,6 +3263,11 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             gone(m, dest);
             return;
         };
+        // A prebuilt source may move once its compact copy has completed.
+        // Keep its exact range, not just the containing slab.
+        if crate::cardmem::radeon::tuning().compact_rt && let Some(lease) = &from.lease {
+            l.hold(Box::new(lease.clone()));
+        }
         let (from_gpu, top, holds) = (from.gpu, from.top, from.holds.clone());
         // A compacted structure takes updates as its source did (D3D12 keeps in it what an
         // update needs while ALLOW_UPDATE is set, and an update's output needs its input's
@@ -3379,6 +3422,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         Err(r) => return refuse(r),
     };
     let mut job = Job {
+        shrink: false,
         retained: None,
         layout: BuildLayout::default(),
         dest,
@@ -3531,12 +3575,7 @@ fn size_job(ready: &Ready, job: &mut Job) {
                     0
                 },
             };
-            // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
-            unsafe {
-                ready
-                    .device
-                    .GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut job.info)
-            };
+            job.info = prebuild_cache::sizes(ready, &inputs, &job.geometries);
         }
         for (p, &orig) in job.positions.iter().zip(sp.iter()).rev() {
             job.geometries[p.0]
@@ -3699,6 +3738,28 @@ struct Described {
     swap: bool,
 }
 
+#[test]
+fn unindexed_triangles_keep_their_vertices_and_no_index_allocation() {
+    for (index_format, indices, expected) in [(0, 0, 0), (57, 12, 57), (42, 12, 42), (53, 21, 57)] {
+        let input = TriangleInputs {
+            index_format,
+            vertex_format: 6,
+            indices,
+            vertices: 18,
+            stride_word: 12,
+            ..Default::default()
+        };
+        let d = describe((&raw const input) as u64, 256).ok().unwrap();
+        // SAFETY: describe accepted the triangle record above.
+        let t = unsafe { d.desc.Anonymous.Triangles };
+        assert_eq!(t.VertexCount, 18);
+        assert_eq!(t.VertexBuffer.StartAddress, 256);
+        assert_eq!(t.IndexFormat.0, expected);
+        assert_eq!(t.IndexCount, indices);
+        assert_eq!(t.IndexBuffer, if index_format == 0 { 0 } else { 256 });
+    }
+}
+
 /// The geometry description (56 bytes: type, flags, transform, index format, vertex format,
 /// index count, vertex count, index buffer, vertex buffer, stride) at `g` in host form, reading
 /// no buffer: what the build takes ([`geometry`] sets its addresses) and the prebuild sizes
@@ -3845,13 +3906,7 @@ pub(crate) fn prebuild(inputs: u64, stream: u64) -> Option<[u64; 3]> {
         let instances = if h.top && h.count > 0 { stand_in } else { 0 };
         let flags = build_flags(h.top && RADEON_BUILDS.load(Ordering::Relaxed), h.flags);
         let inputs = host_inputs(h.top, flags, h.count, &geometries, instances);
-        let mut info = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default();
-        // SAFETY: inputs whose descriptions live through the call; D3D12 reads no address.
-        unsafe {
-            ready
-                .device
-                .GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &mut info)
-        };
+        let info = prebuild_cache::sizes(ready, &inputs, &geometries);
         Ok((h.top, h.top.then_some(h.count), info))
     });
     match sized {
@@ -4125,13 +4180,51 @@ fn suspendible(top: bool, flags: u32, posts: bool) -> bool {
         && (top || flags & (PERFORM_UPDATE | ALLOW_UPDATE) == (PERFORM_UPDATE | ALLOW_UPDATE))
 }
 
+fn start_paused() -> bool {
+    static PAUSED: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::trial(&PAUSED, "JAXE_RT_START_PAUSED")
+}
+
+pub(crate) fn standby_trial() -> bool {
+    static MIXED: OnceLock<bool> = OnceLock::new();
+    start_paused() || crate::perf_flags::trial(&MIXED, "JAXE_RT_STANDBY_MIXED")
+}
+
+pub(crate) fn start_standby() {
+    if start_paused() && standby_enabled() {
+        crate::frame_work::PAUSE_RAYS.store(true, Ordering::Release);
+        tracing::info!("ray tracing armed in standby");
+    }
+}
+
 fn standby_enabled() -> bool {
     static ENABLE: OnceLock<bool> = OnceLock::new();
-    *ENABLE.get_or_init(|| std::env::var("JAXE_RT_STANDBY").as_deref() == Ok("1"))
+    *ENABLE.get_or_init(|| jaxe_core::config::frame_feature("JAXE_RT_STANDBY"))
+}
+
+#[derive(Default)]
+struct BuildEpoch {
+    issued: AtomicU64,
+    published: AtomicU64,
+}
+
+struct BuildTicket {
+    epoch: Arc<BuildEpoch>,
+    order: u64,
+}
+
+impl BuildEpoch {
+    // Stamp at submission. A recorded list can be abandoned or replayed.
+    fn submitted(self: &Arc<Self>) -> BuildTicket {
+        BuildTicket {
+            order: self.issued.fetch_add(1, Ordering::Relaxed) + 1,
+            epoch: self.clone(),
+        }
+    }
 }
 
 impl Slots {
-    fn begin_build(&mut self, dest: u64) -> Arc<()> {
+    fn begin_build(&mut self, dest: u64) -> Arc<BuildEpoch> {
         self.pending.entry(dest).or_default().clone()
     }
 
@@ -4142,11 +4235,12 @@ impl Slots {
 
     // Only retirement of a fresh build may reopen a suspended view. A
     // delayed pre-pause submission can finish after the replacement.
-    fn finish_build(&mut self, dest: u64, ticket: &Arc<()>) -> bool {
+    fn finish_build(&mut self, dest: u64, ticket: &BuildTicket) -> bool {
         if !self
             .pending
             .get(&dest)
-            .is_some_and(|p| Arc::ptr_eq(p, ticket))
+            .is_some_and(|p| Arc::ptr_eq(p, &ticket.epoch))
+            || ticket.epoch.published.fetch_max(ticket.order, Ordering::Relaxed) >= ticket.order
         {
             return false;
         }
@@ -4158,9 +4252,9 @@ impl Slots {
 #[test]
 fn stale_retirement_cannot_reopen_a_paused_or_replaced_view() {
     let mut slots = Slots::default();
-    let old = slots.begin_build(42);
+    let old = slots.begin_build(42).submitted();
     slots.suspend(42);
-    let new = slots.begin_build(42);
+    let new = slots.begin_build(42).submitted();
     assert!(!slots.finish_build(42, &old));
     assert!(slots.suspended.contains(&42));
     assert!(slots.finish_build(42, &new));
@@ -4168,32 +4262,197 @@ fn stale_retirement_cannot_reopen_a_paused_or_replaced_view() {
     assert!(!slots.finish_build(42, &old));
 }
 
-fn suspend_dynamic(jobs: &mut Vec<Job>) {
-    if !crate::frame_work::PAUSE_RAYS.load(Ordering::Acquire)
-        || !standby_enabled()
-        || !jobs
-            .iter()
-            .all(|job| suspendible(job.top, job.flags, !job.posts.is_empty()))
-    {
-        return;
+#[test]
+fn older_replacement_cannot_overwrite_a_newer_retirement_after_resume() {
+    let mut slots = Slots::default();
+    let before = slots.begin_build(42);
+    slots.suspend(42);
+    let first = slots.begin_build(42).submitted();
+    let second = slots.begin_build(42).submitted();
+    assert!(!slots.finish_build(42, &before.submitted()));
+    assert!(slots.finish_build(42, &second));
+    assert!(!slots.finish_build(42, &first));
+    assert!(!slots.finish_build(42, &second));
+}
+
+#[test]
+fn standby_orders_submissions_even_when_recording_order_differs() {
+    let mut slots = Slots::default();
+    slots.suspend(42);
+    let recorded = slots.begin_build(42);
+    let other = slots.begin_build(42);
+    let first = other.submitted();
+    let second = recorded.submitted();
+    assert!(slots.finish_build(42, &first));
+    assert!(slots.finish_build(42, &second));
+    assert!(slots.finish_build(42, &other.submitted()));
+}
+
+// Retained TLAS jobs can read any BLAS, and repeated destinations can
+// depend on earlier writes in the same batch. Leave both cases intact.
+fn independent_batch(jobs: impl Iterator<Item = (u64, bool, bool)>) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut any = false;
+    for (dest, top, skip) in jobs {
+        if (top && !skip) || !seen.insert(dest) {
+            return false;
+        }
+        any |= skip;
     }
-    // Never replay pointers to old geometry or scratch. Removing the source
-    // invalidates live address tables and sends the next fresh update through
-    // the existing update-without-source full build path (including Radeon).
-    for job in jobs.drain(..) {
-        let old = map().as_mut().and_then(|m| gone(m, job.dest));
-        if job.top {
-            TOP_BUILT.store(false, Ordering::Release);
-            let mut slots = heap_slots();
-            let slots = slots.get_or_insert_with(Slots::default);
-            slots.suspend(job.dest);
-            if let Some(old) = slots.built.remove(&job.dest) {
-                crate::host::retire(old);
+    any
+}
+
+#[test]
+fn mixed_standby_keeps_unknown_dependencies() {
+    let can = |jobs: [(u64, bool, bool); 2]| independent_batch(jobs.into_iter());
+    assert!(can([(1, false, false), (2, true, true)]));
+    assert!(can([(1, false, true), (2, false, false)]));
+    assert!(!can([(1, false, true), (2, true, false)]));
+    assert!(!can([(1, false, true), (1, false, false)]));
+}
+
+// Read only the fixed-size command headers. Do not retain input pointers,
+// place a structure, resolve a scratch address or schedule decode work for
+// skipped commands. Retained jobs still see every original scratch boundary.
+fn pause_plan(descs: u64, count: u64) -> Vec<Option<(u64, bool)>> {
+    static CHAINS: OnceLock<bool> = OnceLock::new();
+    pause_headers(descs, count, crate::perf_flags::trial(&CHAINS, "JAXE_STANDBY_CHAINS"))
+}
+
+fn pause_headers(descs: u64, count: u64, chains: bool) -> Vec<Option<(u64, bool)>> {
+    let mut batch = Vec::with_capacity(count as usize);
+    let mut initial = BTreeMap::new();
+    for i in 0..count {
+        let Some(at) = descs.checked_add(i * 80).filter(|at| *at <= u64::MAX - 80) else {
+            return Vec::new();
+        };
+        let (Some(dest), Some(inputs), Some(posts)) = (
+            read::<u64>(at),
+            read::<BuildInputs>(at + 8),
+            read::<u32>(at + 0x30),
+        ) else {
+            return Vec::new();
+        };
+        if dest == 0 || inputs.kind > 1 || (inputs.count != 0 && inputs.layout != 0) {
+            return Vec::new();
+        }
+        let top = inputs.kind == 0;
+        let flags = test_flags(inputs.flags & 0x3f);
+        let skip = suspendible(top, flags, posts != 0);
+        if chains && !top {
+            if flags & PERFORM_UPDATE != 0 {
+                // Out-of-place refits may consume a different destination.
+                // Keep the entire batch if its dependency is unknown.
+                if !matches!(read::<u64>(at + 0x20), Some(src) if src == 0 || src == dest) {
+                    return Vec::new();
+                }
+            } else if posts == 0 && flags & (ALLOW_COMPACTION | ALLOW_UPDATE) == ALLOW_UPDATE {
+                initial.insert(dest, i as usize);
             }
         }
-        drop(old);
-        SUSPENDED[usize::from(job.top)].fetch_add(1, Ordering::Relaxed);
+        batch.push((dest, top, skip));
     }
+    if chains && !batch.iter().any(|&(_, top, skip)| top && !skip) {
+        // A seed followed by one or more already suspendible updates to
+        // the same BLAS can retire as a unit. Never separate a retained
+        // query, compaction or other writer from an update it depends on.
+        let mut states: BTreeMap<u64, usize> = BTreeMap::new();
+        for index in 0..batch.len() {
+            let (dest, top, skip) = batch[index];
+            if let Some(&first) = states.get(&dest) {
+                if top || !skip {
+                    return Vec::new();
+                }
+                if initial.get(&dest) == Some(&first) {
+                    batch[first].2 = true;
+                }
+                if batch[first].1 || !batch[first].2 {
+                    return Vec::new();
+                }
+            } else {
+                states.insert(dest, index);
+            }
+        }
+        if batch.iter().any(|entry| entry.2) {
+            return batch.into_iter().map(|(dest, top, skip)| skip.then_some((dest, top))).collect();
+        }
+    }
+    if !batch.iter().all(|&(_, _, skip)| skip)
+        && !independent_batch(batch.iter().copied())
+    {
+        return Vec::new();
+    }
+    batch.into_iter().map(|(dest, top, skip)| skip.then_some((dest, top))).collect()
+}
+
+fn suspend_destination(dest: u64, top: bool) {
+    // Drop the refit source before the next update sizes its destination.
+    // The existing source-less path does a full build from fresh inputs.
+    let old = map().as_mut().and_then(|m| gone(m, dest));
+    if top {
+        TOP_BUILT.store(false, Ordering::Release);
+        let mut slots = heap_slots();
+        let slots = slots.get_or_insert_with(Slots::default);
+        slots.suspend(dest);
+        if let Some(old) = slots.built.remove(&dest) {
+            crate::host::retire(old);
+        }
+    }
+    drop(old);
+    SUSPENDED[usize::from(top)].fetch_add(1, Ordering::Relaxed);
+}
+
+#[test]
+fn standby_reads_headers_without_dereferencing_skipped_geometry() {
+    // A TLAS, one-shot BLAS and update. Deliberately omit the geometry
+    // and scratch so the test cannot rely on constructing any Job.
+    let mut commands = [[0u64; 10]; 3];
+    commands[0][0] = 0x1000;
+    commands[1][0] = 0x2000;
+    commands[1][1] = 1;
+    commands[2][0] = 0x3000;
+    commands[2][1] = 1 | (u64::from(ALLOW_UPDATE | PERFORM_UPDATE) << 32);
+    for cmd in &mut commands {
+        cmd[2] = 1;
+    }
+    assert_eq!(pause_plan(commands.as_ptr() as u64, 3), [Some((0x1000, true)), None, Some((0x3000, false))]);
+    commands[2][6] = 1;
+    assert_eq!(pause_plan(commands.as_ptr() as u64, 3), [Some((0x1000, true)), None, None]);
+    commands[0][6] = 1;
+    assert!(pause_plan(commands.as_ptr() as u64, 3).is_empty());
+    commands[0][6] = 0;
+    commands[2][0] = 0x1000;
+    assert!(pause_plan(commands.as_ptr() as u64, 3).is_empty());
+    assert!(pause_plan(0, 1).is_empty());
+}
+
+#[test]
+fn standby_chains_retire_the_seed_only_with_its_updates() {
+    let mut descs = [[0u64; 10]; 3];
+    for cmd in &mut descs {
+        cmd[0] = 0x1000;
+        cmd[1] = 1 | (u64::from(ALLOW_UPDATE) << 32);
+        cmd[2] = 1;
+    }
+    descs[1][1] |= u64::from(PERFORM_UPDATE) << 32;
+    descs[2][0] = 0x2000;
+    let at = descs.as_ptr() as u64;
+    assert!(pause_headers(at, 3, false).is_empty());
+    assert_eq!(pause_headers(at, 3, true), [Some((4096, false)), Some((4096, false)), None]);
+    assert!(pause_headers(at, 1, true).is_empty());
+    descs[1][6] = 1;
+    assert!(pause_headers(descs.as_ptr() as u64, 3, true).is_empty());
+    descs[1][6] = 0;
+    descs[1][4] = 0x2000;
+    assert!(pause_headers(descs.as_ptr() as u64, 3, true).is_empty());
+    descs[1][4] = 0x1000;
+    descs[2][1] = 0;
+    descs[2][6] = 1;
+    assert!(pause_headers(descs.as_ptr() as u64, 3, true).is_empty());
+    descs[2][1] = 1;
+    descs[2][6] = 0;
+    descs[0][1] |= u64::from(ALLOW_COMPACTION) << 32;
+    assert!(pause_headers(descs.as_ptr() as u64, 3, true).is_empty());
 }
 
 #[test]
@@ -4206,18 +4465,29 @@ fn standby_keeps_irreplaceable_geometry_and_side_effects() {
     assert!(!suspendible(true, 0, true));
 }
 
-fn record(list: usize, mut jobs: Vec<Job>, rehydrate: bool) {
+fn record(list: usize, jobs: Vec<Job>, rehydrate: bool, paused: &[Option<(u64, bool)>]) {
     let copies = COPIES.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    if jobs.is_empty() {
+    if jobs.is_empty() && paused.is_empty() {
         return;
     }
     let Some(ready) = made() else { return };
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
-        if !rehydrate {
-            suspend_dynamic(&mut jobs);
-            if jobs.is_empty() {
-                return;
+        for &(dest, top) in paused.iter().flatten() {
+            suspend_destination(dest, top);
+        }
+        // Keep the original all-or-nothing behavior outside the mixed trial.
+        if !rehydrate && paused.is_empty()
+            && crate::frame_work::PAUSE_RAYS.load(Ordering::Acquire)
+            && standby_enabled() && !standby_trial()
+            && jobs.iter().all(|j| suspendible(j.top, j.flags, !j.posts.is_empty()))
+        {
+            for job in &jobs {
+                suspend_destination(job.dest, job.top);
             }
+            return;
+        }
+        if jobs.is_empty() {
+            return;
         }
         for (copy, at, len) in &copies {
             copy.refresh(l, *at, *len, Ask::sized(Who::RtRange, *len));
@@ -4380,6 +4650,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     let Ok(l4) = l.list.cast::<ID3D12GraphicsCommandList4>() else {
         return false;
     };
+    if !rehydrate && crate::cardmem::radeon::tuning().compact_rt {
+        shrink::step(l, &l4);
+    }
     place_transforms(l, &mut jobs);
     if jobs.is_empty() {
         return false;
@@ -4640,6 +4913,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         (compactable > 0).then(|| post_build(compactable)).flatten()
     };
     let mut slots = 0u32;
+    let mut candidates = Vec::new();
     // The top levels built (dest, buffer, address, span, holds): the heap slots that show them
     // ([`shown_built`]), once the builds are recorded.
     #[allow(clippy::type_complexity)]
@@ -4711,7 +4985,10 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             let placed = match &job.block {
                 Some(block) => Some((block.clone(), job.dest, None)),
                 None => match mapped.filter(|s| {
-                    s.0 == job.top && s.2 >= info.ResultDataMaxSizeInBytes && s.5.is_some()
+                    // Both ends must be immutable. An older recording could
+                    // otherwise replay a build into the source during a copy.
+                    !job.shrink && s.0 == job.top && s.2 >= info.ResultDataMaxSizeInBytes
+                        && s.5.as_ref().is_some_and(|lease| Arc::weak_count(lease) == 0)
                 }) {
                     Some(s) => {
                         C[C_IN_PLACE].fetch_add(1, Ordering::Relaxed);
@@ -4838,7 +5115,14 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             if updating && m.get(&job.dest).is_some_and(Structure::resized) {
                 C[C_UPDATE_RESIZED].fetch_add(1, Ordering::Relaxed);
             }
-            let (compacted, updated) = if updating {
+            // A private size query never changes the title's copy semantics.
+            // A pending weak lease excludes in-place writes until retirement.
+            let (compacted, updated) = if job.shrink {
+                if let (Some(lease), Some(slot)) = (&lease, slot) {
+                    candidates.push(shrink::Candidate::new(job.dest, lease, slot));
+                }
+                (None, None)
+            } else if updating {
                 (m.get(&job.dest).and_then(|s| s.compacted.clone()), slot)
             } else {
                 (slot, None)
@@ -4858,7 +5142,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     holds,
                     range,
                     ranges,
-                    compactable,
+                    compactable: compactable && !job.shrink,
                     compacted,
                     updated,
                 },
@@ -5055,6 +5339,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             crate::cardzones::own(
                 l,
                 match (top, update) {
+                    (false, false) if crate::native_trials::profile() => {
+                        crate::rtfast::build_zone(jobs[*k].flags, desc.Inputs.Flags.0 as u32, rehydrate)
+                    }
                     (false, false) => "layer: RT BLAS build",
                     (false, true) => "layer: RT BLAS refit",
                     (true, false) => "layer: RT TLAS build",
@@ -5096,6 +5383,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         }
     }
     give_sizes(l, post.as_ref(), local.is_some(), &jobs, &descs);
+    if !candidates.is_empty() {
+        shrink::enqueue(l, candidates);
+    }
     if let Some(scratch) = scratch {
         if crate::frame_work::enabled() && scratch_len <= 32 << 20 {
             l.hold_rt_scratch(scratch_len, scratch);
@@ -7504,6 +7794,7 @@ mod hazard_tests {
 #[cfg(test)]
 fn static_job() -> Job {
     Job {
+        shrink: false,
         retained: None,
         layout: BuildLayout::default(),
         dest: 123,
@@ -7571,4 +7862,89 @@ fn batch_reuse_observes_last_write_and_skips_only_immutable_interleavings() {
     seen.remember(&b, 3);
     assert_eq!(seen.visit(a.dest), (false, None));
     assert_eq!(seen.visit(b.dest), (false, None));
+}
+
+#[test]
+#[ignore = "isolated D3D12 ray tracing device with ordinary fast trace policy"]
+fn dynamic_blas_keeps_prebuild_flags_through_a_real_refit() {
+    crate::native_trials::start();
+    let host = host().unwrap();
+    let ready = make_ready().unwrap();
+    let (vertices, data) = host.upload_buffer(crate::hostmem::Pool::RayTracing, 256).unwrap();
+    let xyz = [0f32, 0., 0., 1., 0., 0., 0., 1., 0.];
+    // SAFETY: mapped buffer covers the triangle and lives through both submissions.
+    let gpu = unsafe {
+        std::ptr::copy_nonoverlapping(xyz.as_ptr(), data.cast(), xyz.len());
+        vertices.GetGPUVirtualAddress()
+    };
+    let make = |update| {
+        let mut j = static_job();
+        j.flags = ALLOW_UPDATE | 4 | if update { PERFORM_UPDATE } else { 0 };
+        // SAFETY: static_job has one triangle descriptor.
+        let t = unsafe { &mut j.geometries[0].Anonymous.Triangles };
+        t.VertexCount = 3;
+        t.VertexFormat = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32G32B32_FLOAT;
+        t.VertexBuffer.StartAddress = gpu;
+        t.VertexBuffer.StrideInBytes = 12;
+        size_job(&ready, &mut j);
+        j
+    };
+    let first = make(false);
+    let next = make(true);
+    let expected = if crate::native_trials::options().dynamic { 8 } else { 4 };
+    assert_eq!(first.layout.flags, ALLOW_UPDATE | expected);
+    assert_eq!(first.layout.flags, next.layout.flags);
+    let block = buffer(first.info.ResultDataMaxSizeInBytes,
+        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, "test dynamic BLAS").unwrap();
+    // SAFETY: held through both executions.
+    let dest = unsafe { block.GetGPUVirtualAddress() };
+    for mut j in [first, next] {
+        j.dest = dest;
+        j.block = Some(block.clone());
+        let list = host.new_list().unwrap();
+        list.note_gpu_work();
+        record_jobs(&ready, &list, vec![j], false);
+        list.close();
+        host.execute(&[&list]);
+        // SAFETY: host owns the live test device.
+        unsafe { ready.device.GetDeviceRemovedReason() }.unwrap();
+        assert_eq!(map().as_ref().unwrap()[&dest].layout.flags, ALLOW_UPDATE | expected);
+    }
+    assert_eq!(crate::native_trials::DYNAMIC.load(Ordering::Relaxed),
+        if crate::native_trials::options().dynamic { 2 } else { 0 });
+    #[cfg(feature = "bench")]
+    {
+        let mut counts = String::new();
+        append_build_profile(&mut counts);
+        assert!(counts.contains(" rt_blas_dynamic=1 "), "{counts}");
+        assert!(counts.contains(" rt_blas_refit=1 "), "{counts}");
+    }
+
+    // A resumed update cannot refit the retired BLAS. Move the triangle
+    // and prove the recorder takes its full-build fallback exactly once.
+    suspend_destination(dest, false);
+    assert!(!map().as_ref().unwrap().contains_key(&dest));
+    let before = C[C_UPDATE_WITHOUT].load(Ordering::Relaxed);
+    // SAFETY: both prior submissions finished before touching the upload.
+    unsafe { data.cast::<f32>().add(3).write(2.0) };
+    let mut resumed = make(true);
+    resumed.dest = dest;
+    resumed.block = Some(block.clone());
+    let list = host.new_list().unwrap();
+    list.note_gpu_work();
+    record_jobs(&ready, &list, vec![resumed], false);
+    list.close();
+    host.execute(&[&list]);
+    // SAFETY: the isolated test device is still live.
+    unsafe { ready.device.GetDeviceRemovedReason() }.unwrap();
+    assert_eq!(C[C_UPDATE_WITHOUT].load(Ordering::Relaxed), before + 1);
+    assert_eq!(map().as_ref().unwrap()[&dest].layout.flags, ALLOW_UPDATE | expected);
+    #[cfg(feature = "bench")]
+    {
+        let mut counts = String::new();
+        append_build_profile(&mut counts);
+        assert!(counts.contains(" rt_blas_refit=1 "), "{counts}");
+        assert!(counts.contains(" rt_blas_fallback=1 "), "{counts}");
+    }
+    gone(map().as_mut().unwrap(), dest);
 }

@@ -409,8 +409,25 @@ pub struct DriveCamera {
 
 #[derive(Default)]
 struct Viewport {
-    pending: Option<DriveCamera>,
+    pending: Option<(DriveCamera, Camera)>,
     latest: Option<DriveCamera>,
+    previous_view: Option<(Camera, std::time::Instant)>,
+    current_view: Option<(Camera, std::time::Instant)>,
+}
+
+impl Viewport {
+    fn presented(&mut self, frame: u64) {
+        self.previous_view = self.current_view.take();
+        if let Some((mut sample, camera)) = self.pending.take() {
+            sample.presented = frame;
+            self.latest = Some(sample);
+            self.current_view = Some((camera, sample.when));
+        }
+    }
+
+    fn views(&self) -> Option<[(Camera, std::time::Instant); 2]> {
+        Some([self.previous_view?, self.current_view?])
+    }
 }
 
 static VIEWPORT: std::sync::OnceLock<Mutex<Viewport>> = std::sync::OnceLock::new();
@@ -423,13 +440,51 @@ pub fn drive_camera() -> Option<DriveCamera> {
     held(VIEWPORT.get()?).latest
 }
 
+/// Two consecutive base presents with viewport data. Never make a simulation
+/// thread wait for a rendering thread, or bridge a missing camera sample.
+pub fn try_presented_views() -> Option<[(Camera, std::time::Instant); 2]> {
+    VIEWPORT.get()?.try_lock().ok()?.views()
+}
+
+#[test]
+fn view_pair_requires_consecutive_presents_and_preserves_drive_history() {
+    let mut viewport = Viewport::default();
+    let frame = |id| {
+        let camera = Camera {
+            matrix: [[0.; 4]; 4],
+            near: 0.1,
+            far: 1000.,
+            fov_degrees: 60.,
+            aspect: 1.6,
+        };
+        let sample = DriveCamera {
+            recorded: id,
+            presented: 0,
+            when: std::time::Instant::now(),
+            position: [0.; 3],
+            forward: [0., 1., 0.],
+            fov_degrees: camera.fov_degrees,
+        };
+        (sample, camera)
+    };
+    viewport.pending = Some(frame(1));
+    viewport.presented(2);
+    assert!(viewport.views().is_none());
+    viewport.pending = Some(frame(2));
+    assert!(viewport.views().is_none());
+    viewport.presented(3);
+    assert!(viewport.views().is_some());
+    viewport.presented(4);
+    assert!(viewport.views().is_none());
+    assert_eq!(viewport.latest.unwrap().presented, 3);
+    viewport.pending = Some(frame(4));
+    viewport.presented(5);
+    assert!(viewport.views().is_none());
+}
+
 pub(crate) fn drive_present() {
     if let Some(viewport) = VIEWPORT.get() {
-        let mut v = held(viewport);
-        if let Some(mut sample) = v.pending.take() {
-            sample.presented = crate::frame::current();
-            v.latest = Some(sample);
-        }
+        held(viewport).presented(crate::frame::current());
     }
 }
 
@@ -745,18 +800,22 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
     if let Some(viewport) = VIEWPORT.get() {
         let sample = CAMERA_SOURCE.get().and_then(|read| read()).map(|camera| {
             let [x, y, z, _] = camera.matrix[3];
-            DriveCamera {
+            let sample = DriveCamera {
                 recorded: crate::frame::current(),
                 presented: 0,
                 when: std::time::Instant::now(),
                 position: [x, y, z],
                 forward: [0, 1, 2].map(|i| -camera.matrix[2][i]),
                 fov_degrees: camera.fov_degrees,
-            }
+            };
+            (sample, camera)
         });
         held(viewport).pending = sample;
     }
     if generated_each() == 0 && !crate::xefg::on() {
+        if crate::host::screen_light::enabled() {
+            let _ = crate::host::screen_light::record(list, title_list as usize, d);
+        }
         return;
     }
     let _zone = jaxe_tracy::zone!("frame generation: copy the frame's inputs");
@@ -826,6 +885,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
 /// on the card's queue now, or held by their queue and run by the next
 /// present at the latest (`crate::queue::release_held`).
 pub(crate) fn submitted(lists: &[This]) {
+    crate::host::screen_light::submitted(lists);
     if !PENDING_ANY.load(Relaxed) {
         return;
     }

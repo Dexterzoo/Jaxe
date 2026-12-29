@@ -44,6 +44,8 @@ macro_rules! title_role {
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;
+mod ambient;
+mod native_trials;
 pub mod antilag;
 mod askwhy;
 mod barriers;
@@ -82,6 +84,8 @@ mod hostmem;
 mod made;
 /// The programs translated with `JAXE_SHADER_OPT` bit 4096, named at a GPU failure.
 mod minmax_watch;
+#[cfg(feature = "diagnostics")]
+pub mod mip_trace;
 /// Streamed mip levels on the card, under handles (in the title's memory's place).
 pub mod mips;
 /// Live texture overrides for native mods (exported by the exe as `larp_texture_*`).
@@ -131,6 +135,8 @@ pub mod frame;
 mod halves;
 pub mod hdr;
 mod host;
+pub use host::screen_light::replay::replay_light;
+mod legacy_gpu;
 pub mod rebar;
 pub(crate) mod hudless;
 pub use host::{note_title_window, set_cursor_wanted, set_on_close};
@@ -145,6 +151,7 @@ pub mod list;
 mod loopreport;
 mod mesh_emu;
 mod mesh_report;
+mod mip_samples;
 mod memory;
 pub mod memory_saver;
 mod nodof;
@@ -156,6 +163,8 @@ pub mod overlay;
 #[cfg(feature = "diagnostics")]
 mod pickwatch;
 mod paging;
+mod fog;
+pub use fog::{default_fog_percent, enable_fine_fog};
 mod phone;
 pub mod pipeline;
 pub mod framewarp;

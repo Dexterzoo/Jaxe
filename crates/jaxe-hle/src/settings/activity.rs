@@ -180,6 +180,20 @@ pub(crate) fn replay(index: usize) -> bool {
     };
     super::save(&s.root.join("next-route.txt"), xyz).is_ok()
 }
+pub(super) fn can_pick(index: usize) -> bool {
+    SESSION.get().is_some_and(|s| !s.bench) && index < scene_count() + 2
+}
+
+pub(super) fn pick(index: usize) -> bool {
+    let count = scene_count();
+    if index < count {
+        return replay(index);
+    }
+    let Some(s) = SESSION.get().filter(|s| !s.bench) else { return false };
+    let Some(value) = ["loop-forward", "loop-reverse"].get(index - count) else { return false };
+    let _lock = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    super::save(&s.root.join("next-route.txt"), value).is_ok()
+}
 fn duration(t: u64) -> String {
     format!("{}h {:02}m", t / 3600, t / 60 % 60)
 }
@@ -197,16 +211,18 @@ pub(super) fn rows() -> Vec<(String, String)> {
             duration(s.previous.saturating_add(elapsed))
         ),
     )];
-    let mut add_row = |key, epoch, value| {
+    let row = |key: &str, epoch: u64, value: String| {
         let age = now().saturating_sub(epoch);
-        rows.push((
-            format!("{} · {}d {}h", text(key), age / 86400, age / 3600 % 24),
-            value,
-        ));
+        (format!("{} · {}d {}h", text(key), age / 86400, age / 3600 % 24), value)
     };
     for (stamp, _, [x, y, z]) in scenes(&load(&s.root, "scenes.txt")) {
-        add_row("quick.replay", stamp, format!("{x:.0}, {y:.0}, {z:.0}"));
+        rows.push(row("quick.replay", stamp, format!("{x:.0}, {y:.0}, {z:.0}")));
     }
+    if !s.bench {
+        rows.push((text("quick.full_route").into(), "→".into()));
+        rows.push((text("quick.full_route").into(), "←".into()));
+    }
+    let mut add_row = |key, epoch, value| rows.push(row(key, epoch, value));
     for (name, key) in [("runs", "quick.run"), ("unlocks", "quick.unlock")] {
         let contents = load(&s.root, &format!("{name}.txt"));
         let mut add = |line: &str| {
@@ -298,7 +314,16 @@ fn persisted_activity_is_per_directory_and_ignores_duplicate_updates() {
     assert_eq!(scene_count(), 16);
     assert!(replay(15));
     assert!(!replay(16));
-    assert!(rows()[17].1.contains("60.0 FPS"));
+    let read = || crate::benchfly::queued_route(&load(&root, "next-route.txt")).unwrap();
+    assert!(pick(16));
+    let forward = read();
+    assert!(pick(17));
+    let reverse = read();
+    assert_eq!(reverse[0], forward[0]);
+    assert_eq!(reverse[1], *forward.last().unwrap());
+    assert_eq!(reverse.len(), forward.len());
+    assert!(!pick(18));
+    assert!(rows()[19].1.contains("60.0 FPS"));
     flush();
     assert!(load(&root, "playtime.txt").parse::<u64>().unwrap() >= 3600);
     std::fs::remove_dir_all(root).unwrap();

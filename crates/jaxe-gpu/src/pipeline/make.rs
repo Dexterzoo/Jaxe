@@ -271,7 +271,7 @@ fn warm_compute_enabled() -> bool {
         let on = warm_compute_enabled_for(
             std::env::var("JAXE_WARM_COMPUTE").ok().as_deref(),
             amd_host(),
-            crate::host::on_wine(),
+            jaxe_shader::emit::on_vkd3d(),
             super::opening::enabled(),
             vram_bytes,
             ram_bytes,
@@ -2764,22 +2764,42 @@ fn reserve_worker(workers: usize, worker: usize, demand: u64) -> bool {
     workers >= 4 && demand != 0 && worker >= workers - workers.div_ceil(4)
 }
 
+// Six logical processors normally get only three compilers. Keep at least
+// one available, even on smaller pools. Requested work bypasses this gate.
+fn reserve_for_read(workers: usize, worker: usize) -> bool {
+    workers >= 2 && worker == workers - 1 && crate::work::serving_late_read()
+}
+
+#[test]
+fn overlapping_late_reads_reserve_only_one_background_worker() {
+    let a = crate::work::late_read();
+    let b = crate::work::late_read();
+    drop(a);
+    assert!(!reserve_for_read(1, 0));
+    for n in [2, 3, 4, 6, 24] {
+        assert_eq!((0..n).filter(|&i| reserve_for_read(n, i)).count(), 1);
+    }
+    drop(b);
+    assert!(!reserve_for_read(3, 2));
+}
+
 fn next(worker: usize) -> Work {
     let mut queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
     loop {
         // Leave capacity for the next draw to request work. Never defer a
         // requested job or park the last worker. Bound a missed wake to 1 ms.
+        let workers = WORKERS.load(Ordering::Relaxed) as usize;
+        let storage = reserve_for_read(workers, worker);
         if queue.requested.is_empty()
-            && reserve_worker(
-                WORKERS.load(Ordering::Relaxed) as usize,
-                worker,
-                DEMAND.load(Ordering::Relaxed),
-            )
+            && (reserve_worker(workers, worker, DEMAND.load(Ordering::Relaxed)) || storage)
             && (!queue.queued.is_empty()
                 || !queue.compute_queued.is_empty()
                 || !queue.compute_warm.is_empty()
                 || !queue.pretranslate.is_empty())
         {
+            if storage {
+                crate::work::COMPILE_RESERVES.fetch_add(1, Ordering::Relaxed);
+            }
             queue.done(worker);
             crate::work::RESERVED.fetch_add(1, Ordering::Relaxed);
             queue = AVAILABLE
@@ -2831,7 +2851,7 @@ fn worker_count(logical: usize) -> usize {
     };
     // Retain the original Radeon Auto limit. The driver gate also covers
     // explicit worker counts and the Max preset.
-    if asked.is_none() && amd_host() {
+    if asked.is_none() && amd_driver() {
         workers = workers.min(super::compile::AMD_CALLS);
     }
     workers
@@ -2841,6 +2861,11 @@ fn worker_count(logical: usize) -> usize {
 pub(super) fn amd_host() -> bool {
     static AMD: OnceLock<bool> = OnceLock::new();
     *AMD.get_or_init(|| crate::host::host().is_some_and(|h| h.is_amd()))
+}
+
+/// AMD's own Windows driver compiles here, so its limit on calls at once holds. RADV's compiler has none.
+pub(super) fn amd_driver() -> bool {
+    amd_host() && !jaxe_shader::emit::on_vkd3d()
 }
 
 /// Sets the calling worker's own priority: `normal` for normal, below normal
@@ -2878,7 +2903,7 @@ fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
         let mut running = false;
-        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let logical = crate::work::visible_processors().unwrap_or(4);
         let workers = worker_count(logical);
         let offline = PREWARMING
             .load(Ordering::Relaxed)
@@ -3315,7 +3340,7 @@ fn ret_b_selected(key: &str) -> Option<usize> {
             requested,
             host.adapter_ids(),
             &host.adapter_name(),
-            crate::host::on_wine(),
+            jaxe_shader::emit::on_vkd3d(),
             jaxe_shader::emit::host_uses_wave32(),
             jaxe_shader::emit::rdna1(),
         );
@@ -3601,7 +3626,7 @@ mod tests {
             "" | "auto" | "0" | "1" | "extended" | "standard"
         ));
         let enabled =
-            relay != "0" && !jaxe_shader::emit::host_uses_wave32() && !crate::host::on_wine();
+            relay != "0" && !jaxe_shader::emit::host_uses_wave32() && !jaxe_shader::emit::on_vkd3d();
         let extended = enabled
             && relay != "standard"
             && (rdna1 || h.is_rdna4() || ret_b_older_rx(&h.adapter_name()));

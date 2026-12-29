@@ -67,6 +67,16 @@ struct Opt {
     env: Option<(String, f64, bool)>,
 }
 
+// This default is selected after the settings file is read. Keep it out
+// of the saved choice so moving the profile to another GPU works.
+fn layer_default(target: Target) -> Option<&'static str> {
+    if target == Target::FOG_RESOLUTION {
+        Some(if jaxe_gpu::default_fog_percent() == 100 { "100%" } else { "75%" })
+    } else {
+        target.layer_default()
+    }
+}
+
 impl Opt {
     /// The number this run writes, if any.
     fn written(&self) -> Option<f64> {
@@ -74,6 +84,11 @@ impl Opt {
             .as_ref()
             .map(|e| e.1)
             .or_else(|| self.running.map(|i| self.def.choices[i].value))
+            // Both the title flag and the grid hook must see the same default.
+            .or_else(|| {
+                (self.def.target == Target::FOG_RESOLUTION)
+                    .then(|| f64::from(jaxe_gpu::default_fog_percent()))
+            })
     }
 
     /// When a change takes effect in this run. One of the layer's own
@@ -90,7 +105,9 @@ impl Opt {
         {
             return When::Start("reflection settings are applied at startup");
         }
-        if self.def.target == Target::FovScale && !crate::fov::available() {
+        if (self.def.target.is_lens() || self.def.target == Target::VehicleHeight)
+            && !crate::fov::available()
+        {
             return When::Start("restart to enable camera scaling on supported builds");
         }
         match self.def.when {
@@ -112,7 +129,7 @@ impl Opt {
     fn text(&self, pick: Pick) -> String {
         match pick {
             Some(i) => self.def.choices[i].text.to_owned(),
-            None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
+            None if let Some(ours) = layer_default(self.def.target) => format!("default ({ours})"),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
                 None => "title".to_owned(),
@@ -124,7 +141,7 @@ impl Opt {
     fn display_text(&self, pick: Pick) -> String {
         match pick {
             Some(i) => display_choice(self.def.target, self.def.choices[i].text),
-            None if let Some(ours) = self.def.target.layer_default() => {
+            None if let Some(ours) = layer_default(self.def.target) => {
                 let default_word = jaxe_core::i18n::text("menu.value.default");
                 let ours_label = match self.def.target {
                     Target::Upscaler | Target::FrameGenerator => {
@@ -179,6 +196,13 @@ struct State {
     live: bool,
     /// The title's first apply was seen.
     applied: bool,
+    /// Last override written to the block. The menu may have an unapplied edit.
+    applied_lod: Option<f32>,
+}
+
+/// Object distance to restore if world initialization resets the applied value.
+pub fn applied_object_distance() -> Option<f32> {
+    state().as_ref()?.applied_lod
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -226,6 +250,11 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
     if value.eq_ignore_ascii_case("default") {
         return Some(None);
     }
+    let value = match (s.target, value) {
+        (Target::FOG_RESOLUTION, "37.5%" | "37.5") => "off",
+        (Target::FOG_RESOLUTION, "50%" | "50") => "on",
+        _ => value,
+    };
     if let Some(i) = s
         .choices
         .iter()
@@ -347,7 +376,8 @@ fn env(s: &Setting) -> Option<(String, f64, bool)> {
             .ok()
             .filter(|v| (0.8..=2.0).contains(v)),
         // One of the option's own values, by its text.
-        Target::Reflex => s
+        Target::FootFov | Target::VehicleFov | Target::FirstPersonFov
+        | Target::VehicleHeight | Target::FollowDelay | Target::Reflex => s
             .choices
             .iter()
             .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
@@ -371,6 +401,7 @@ fn env(s: &Setting) -> Option<(String, f64, bool)> {
         | Target::Ultrawide
         | Target::AntiLag
         | Target::DualSense
+        | Target::ScreenLighting
         | Target::InterfaceColour => s
             .choices
             .iter()
@@ -440,6 +471,10 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Sharpening => jaxe_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Exposure => jaxe_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::FovScale => crate::fov::ask(value),
+        Target::FootFov | Target::VehicleFov | Target::FirstPersonFov | Target::VehicleHeight => {
+            crate::fov::set_override(target, value)
+        }
+        Target::FollowDelay => crate::mousehook::set_follow_delay(value),
         Target::Borderless => jaxe_gpu::ask_borderless(value.map(|v| v >= 0.5)),
         Target::FrameGenerator => jaxe_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
         // Its digits as the value: 31 asks for 3.1, 41 for 4.1; the default leaves JAXE_FSR_VERSION's or the newest.
@@ -470,7 +505,7 @@ fn ours(target: Target, value: Option<f64>) {
             }
         }
         // The launcher gives the mod its size at the next start (from the file).
-        Target::Ultrawide => {}
+        Target::Ultrawide | Target::ScreenLighting => {}
         Target::AntiLag => jaxe_gpu::antilag::ask(value.map(|v| v >= 0.5)),
         Target::InterfaceColour => jaxe_gpu::overlay::ask_colour(value.map(|v| v.round().clamp(0.0, 8.0) as u8)),
         // The frame-rate cap: the title's field, and the layer's own cap beside it (`jaxe_gpu::frame`), which holds the
@@ -528,6 +563,8 @@ fn display_choice(target: Target, text: &str) -> String {
             },
             "0",
         ) => return jaxe_core::i18n::text("menu.choice.uncapped").to_owned(),
+        (Target::FOG_RESOLUTION, "off") => return "37.5%".to_owned(),
+        (Target::FOG_RESOLUTION, "on") => return "50%".to_owned(),
         (Target::FsrVersion, version @ ("3.1" | "4.1")) => return format!("FSR {version}"),
         (Target::FrameGen, "xess 2x") => return "XeSS 2x".to_owned(),
         (Target::FrameGen, "fsr 3.1 2x") => return "FSR 3.1 2x".to_owned(),
@@ -585,11 +622,13 @@ fn ours_status(target: Target) -> String {
         Target::Sharpening => jaxe_gpu::sharpen::status(),
         Target::Exposure => jaxe_gpu::planes::exposure_status(),
         Target::FovScale => crate::fov::status(),
+        Target::FootFov | Target::VehicleFov | Target::FirstPersonFov
+        | Target::VehicleHeight | Target::FollowDelay => String::new(),
         Target::Borderless => jaxe_gpu::borderless_status(),
         Target::FrameGenerator => jaxe_gpu::dlssfg::status(),
         Target::FsrVersion => jaxe_gpu::dlss::status(),
         Target::FrameGen => jaxe_gpu::dlssfg::line_status(),
-        Target::Ultrawide | Target::InterfaceColour => String::new(),
+        Target::Ultrawide | Target::ScreenLighting | Target::InterfaceColour => String::new(),
         Target::AntiLag if jaxe_gpu::antilag::driver_disable_failed() => {
             jaxe_core::i18n::text("status.antilag_refused").to_owned()
         }
@@ -737,6 +776,21 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
     None
 }
 
+/// Read the same running choice that writes the boolean at 0x5e8. The
+/// percentages are layer settings and never go into the title as raw bytes.
+pub fn fine_fog_grid() -> Option<u32> {
+    let guard = state();
+    let pick = guard
+        .as_ref()?
+        .opts
+        .iter()
+        .find(|o| o.def.target == Target::FOG_RESOLUTION)?;
+    match pick.written()? as u32 {
+        percent @ (75 | 100) => Some(percent),
+        _ => None,
+    }
+}
+
 // Direct launches can read an Ultra pick that F10 saved after the launcher
 // last wrote the master switch. Resolve the pair before installing any hooks.
 fn reflection_startup(opts: &mut [Opt]) {
@@ -762,6 +816,19 @@ fn reflection_gi(opts: &mut [Opt], active: bool) {
         gi.running = parse(gi.def, "high").unwrap();
         gi.fixed_by_reflections = true;
     }
+}
+
+// These fields have no launcher Detail control. Use the enhanced Pro defaults
+// only for this session so F10 choices win and other profiles stay unchanged.
+fn pro_detail_default(def: &Setting) -> Option<f64> {
+    let pick = match def.key {
+        "ped_max_texture_quality" | "ped_prop_max_texture_quality" => "ultra",
+        "weapon_max_texture_quality" => "high",
+        "vrs_enabled" => "off",
+        _ => return None,
+    };
+    let index = parse(def, pick).flatten()?;
+    Some(def.choices[index].value)
 }
 
 pub fn load(path: PathBuf) {
@@ -830,6 +897,12 @@ pub fn load(path: PathBuf) {
                 file::values(o.def)
             ),
         }
+    }
+    // Resolve the restart-only choice before applying options that may open the GPU.
+    if let Some(o) = opts.iter().find(|o| o.def.target == Target::ScreenLighting)
+        && let Some(i) = o.wanted
+    {
+        jaxe_gpu::frame_work::select_screen_lighting(o.def.choices[i].text);
     }
     reflection_startup(&mut opts);
     launcher_colour::settle(&path, &mut file, &mut opts);
@@ -903,6 +976,7 @@ pub fn load(path: PathBuf) {
         manager: None,
         live: false,
         applied: false,
+        applied_lod: None,
     });
     // The size the file asks for (F10's or the launcher's, which no longer passes JAXE_RESOLUTION) is the display's
     // mode the title is told, as the switch's was; not under the ultrawide output, which sizes the output itself.
@@ -1067,6 +1141,11 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::LensFlareIntensity
             | Target::Sharpening
             | Target::Exposure
+            | Target::FootFov
+            | Target::VehicleFov
+            | Target::FirstPersonFov
+            | Target::VehicleHeight
+            | Target::FollowDelay
             | Target::FovScale
             | Target::Borderless
             | Target::FrameGeneration
@@ -1082,6 +1161,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FullSizeReflections
             | Target::FullSizeGlass
             | Target::FullSizeWater
+            | Target::ScreenLighting
             | Target::RainFix
             | Target::Language => None,
         }
@@ -1120,6 +1200,11 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::LensFlareIntensity
             | Target::Sharpening
             | Target::Exposure
+            | Target::FootFov
+            | Target::VehicleFov
+            | Target::FirstPersonFov
+            | Target::VehicleHeight
+            | Target::FollowDelay
             | Target::FovScale
             | Target::Borderless
             | Target::FrameGeneration
@@ -1135,6 +1220,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FullSizeReflections
             | Target::FullSizeGlass
             | Target::FullSizeWater
+            | Target::ScreenLighting
             | Target::RainFix
             | Target::Language => {}
         }
@@ -1149,27 +1235,36 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
 /// `block` must be the title's settings block, [`BLOCK_SIZE`] bytes,
 /// writable, and not read by another thread meanwhile.
 pub unsafe fn applying(block: *mut u8) {
+    use jaxe_game::settings::{PRESET_AT, PS5_PRO_PRESET};
     let mut guard = state();
     let Some(s) = guard.as_mut() else { return };
+    // SAFETY: check the actual preset in the caller's block, including on reapply.
+    let pro = unsafe { read(block, PRESET_AT, Kind::U32) } == f64::from(PS5_PRO_PRESET);
+    let pro_detail = pro && std::env::var("JAXE_PRO_DETAIL").as_deref() == Ok("1");
     let first = !s.applied;
     if first {
         reflection_gi(&mut s.opts, crate::reflections::active());
     }
     s.applied = true;
+    s.applied_lod = None;
     let mut ours = Vec::new();
     for o in &mut s.opts {
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
         };
-        match o.written() {
+        let fallback = pro_detail.then(|| pro_detail_default(o.def)).flatten();
+        match o.written().or(fallback) {
             None => o.title = Some(was),
             Some(v) => {
                 if first {
-                    o.title = Some(was);
+                    o.title = Some(fallback.unwrap_or(was));
                 }
                 // SAFETY: as above, and writable (the caller).
                 unsafe { put(block, o.def.target, v) };
+                if o.def.key == "lod_scale" {
+                    s.applied_lod = Some(v as f32);
+                }
                 if first {
                     ours.push(format!(
                         "{} {} (the title's {})",
@@ -1187,10 +1282,7 @@ pub unsafe fn applying(block: *mut u8) {
         }
     }
     if first {
-        // Check the block the title actually supplied, independently of the CLI.
-        use jaxe_game::settings::{PRESET_AT, PS5_PRO_PRESET};
-        // SAFETY: the preset field lies within the caller's settings block.
-        if unsafe { read(block, PRESET_AT, Kind::U32) } == f64::from(PS5_PRO_PRESET) {
+        if pro {
             let mut values = Vec::new();
             for o in &s.opts {
                 if matches!(

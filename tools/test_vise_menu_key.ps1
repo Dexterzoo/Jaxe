@@ -11,6 +11,13 @@ foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
 
+foreach ($node in $ast.EndBlock.Statements) {
+    if ($node.Extent.Text -match '^\$Vise(Url|Sha|HoldUrl|HoldSha) = ') { . ([scriptblock]::Create($node.Extent.Text)) }
+}
+if ($ViseUrl -cne 'https://github.com/letilav0/VISE/releases/download/v1.2.1/VISE-Runner-Bundle-1.2.1-windows-x64.zip' -or
+    $ViseSha -ne 'b874dc72a866b4664751e998f58dc87a9cf3fdd95afe233f6984e1f7f20348aa' -or
+    $ViseHoldUrl -ne $ViseUrl -or $ViseHoldSha -ne $ViseSha) { throw 'VISE fallback is not the verified 1.2.1 runner' }
+
 # Reproduce a file disappearing after the bundle check without downloading anything.
 $ViseNeed = @('xinput1_4.dll', 'vise_core.dll', 'plugins\vise-menu.asi')
 function Get-Vise { $true }
@@ -40,7 +47,7 @@ try {
     [IO.File]::Delete($proxy)
     Assert-Vise (![IO.File]::Exists($path)) 'Disabled VISE must not create a profile'
     [IO.File]::WriteAllText("$ViseDir\plugins\vise-luau.asi", 'bridge')
-    foreach ($version in '0.6.0','0.6.2','0.9.0','1.2.3') {
+    foreach ($version in '0.6.0','0.6.2','0.9.0','1.2.1','1.2.3') {
         [IO.File]::WriteAllText("$ViseDir\vise-bundle.json", ('{"version":"' + $version + '"}'))
         if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
         Assert-Vise ((Set-Vise $true) -eq $true) "Install $version"

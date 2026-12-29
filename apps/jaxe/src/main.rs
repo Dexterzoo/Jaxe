@@ -7,6 +7,8 @@ mod advisor;
 mod agility;
 mod census;
 mod copyback;
+mod fast_sim;
+mod fog;
 mod heap_events;
 mod hooks;
 mod inspect;
@@ -67,6 +69,19 @@ struct Cli {
 enum Command {
     /// Report CPU-visible VRAM and D3D12 upload support for the selected GPU.
     GpuProbe,
+    /// Replay one local BC1 dispatch capture on D3D12 and compare its output.
+    ReplayBc1 { file: PathBuf },
+    /// Replay one local screen lighting dispatch and compare the pre-HUD pixels.
+    ReplayLight { file: PathBuf },
+    /// Rebuild the recorded frame composition on D3D12 and compare every output.
+    ReplayFrame {
+        file: PathBuf,
+        /// Inspect an output pixel at each command, formatted as x,y.
+        #[arg(long)]
+        pixel: Option<String>,
+    },
+    /// Report usable CPU features without opening or starting a title.
+    CpuProbe,
     /// Snapshot verified translated shaders for memory-mapped cache reads.
     PackShaders,
     /// Activate a complete extracted replacement folder for the next launch.
@@ -112,6 +127,17 @@ enum Command {
         /// Also list the decoded native instructions (implies --verbose).
         #[arg(long)]
         disasm: bool,
+    },
+    /// Emit a diagnostic pixel shader for one sample into a new DXIL file.
+    FeedbackShader {
+        input: PathBuf,
+        output: PathBuf,
+        #[arg(long)]
+        instruction: usize,
+        #[arg(long)]
+        texture: u32,
+        #[arg(long)]
+        feedback: u32,
     },
     /// Run every shader found (containers, SGD5 files) through the
     /// translator and report what it cannot handle yet.
@@ -267,6 +293,46 @@ fn main() -> Result<()> {
     }
     match cli.command {
         Command::GpuProbe => Ok(jaxe_gpu::rebar::probe()?),
+        Command::ReplayFrame { file, pixel } => {
+            let at = pixel
+                .as_deref()
+                .map(|s| -> Result<[u32; 2]> {
+                    let (x, y) = s.split_once(',').ok_or_else(|| anyhow::anyhow!("expected x,y"))?;
+                    Ok([x.parse()?, y.parse()?])
+                })
+                .transpose()?;
+            for line in jaxe_gpu::planes::replay::run(&file, at).map_err(anyhow::Error::msg)? {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        Command::ReplayLight { file } => {
+            let count = jaxe_gpu::replay_light(&file)?;
+            println!("Screen lighting matched {count} pixels");
+            Ok(())
+        }
+        Command::ReplayBc1 { file } => {
+            let blocks = jaxe_gpu::gpu_decode::replay_file(&file).map_err(anyhow::Error::msg)?;
+            println!("BC1 replay matched {blocks} blocks");
+            Ok(())
+        }
+        Command::CpuProbe => {
+            // Use runtime detection, including OS vector state. This is an
+            // inventory, not authorization to run unsupported instructions.
+            #[cfg(target_arch = "x86_64")]
+            {
+                macro_rules! report {
+                    ($($feature:tt),+) => {
+                        $(println!("{}={}", $feature, std::is_x86_feature_detected!($feature));)+
+                    };
+                }
+                report!("sse4.2", "popcnt", "avx", "avx2", "fma", "f16c", "bmi1", "bmi2", "lzcnt");
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            println!("x86_64=false");
+            println!("title_compatibility=unverified");
+            Ok(())
+        }
         Command::Inspect {
             file,
             imports,
@@ -283,6 +349,33 @@ fn main() -> Result<()> {
             verbose,
             disasm,
         } => shader::run(paths, verbose || disasm, disasm),
+        Command::FeedbackShader {
+            input,
+            output,
+            instruction,
+            texture,
+            feedback,
+        } => {
+            use jaxe_shader::emit::{
+                SamplerFeedback, translate_with_sampler_feedback, validator::Validator,
+            };
+            use std::io::Write;
+            let source = std::fs::read(input)?;
+            let target = SamplerFeedback {
+                instruction,
+                texture_descriptor: texture,
+                descriptor: feedback,
+            };
+            let mut probe = translate_with_sampler_feedback(&source, target)
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            let mut validator = Validator::load(Validator::default_path().as_deref())
+                .map_err(anyhow::Error::msg)?;
+            validator
+                .validate(&mut probe.dxil)
+                .map_err(anyhow::Error::msg)?;
+            std::fs::File::create_new(output)?.write_all(&probe.dxil)?;
+            Ok(())
+        }
         Command::Translate {
             paths,
             validate,
