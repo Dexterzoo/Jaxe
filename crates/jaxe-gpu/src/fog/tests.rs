@@ -2,6 +2,33 @@ use super::*;
 use crate::{host::transition, hostmem::Pool};
 
 #[test]
+fn automatic_fog_reserves_full_resolution_for_known_desktop_cards() {
+    const GIB: u64 = 1 << 30;
+    for (vendor, device, name, gib, full) in [
+        (0x1002, 0x7550, "AMD Radeon RX 9070 XT", 16, true),
+        (0x1002, 0x744c, "Radeon RX7900XTX", 24, true),
+        (0x1002, 0x747e, "amd radeon rx 7700 xt", 12, true),
+        (0x1002, 0x7480, "Radeon RX 7600 XT", 16, false),
+        (0x1002, 0x73bf, "AMD Radeon RX 6900 XT", 16, false),
+        (0x1002, 0x73bf, "Radeon RX 9070 XT", 16, false),
+        (0x1002, 0x731f, "Radeon RX 5700 XT", 8, false),
+        (0x1002, 0x744c, "Radeon RX 7900M", 16, false),
+        (0x1002, 0x7550, "Radeon RX 9070 XT", 0, false),
+        (0x10de, 1, "NVIDIA GeForce RTX 3080", 10, true),
+        (0x10de, 1, "NVIDIA GeForce RTX 4070 Ti SUPER", 16, true),
+        (0x10de, 1, "NVIDIA GeForce RTX 5090", 32, true),
+        (0x10de, 1, "NVIDIA GeForce RTX 4090 Laptop GPU", 16, false),
+        (0x10de, 1, "NVIDIA GeForce RTX 4060 Ti", 16, false),
+        (0x10de, 1, "NVIDIA GeForce RTX 3060", 12, false),
+        (0x10de, 1, "NVIDIA GeForce RTX 4070", 8, false),
+        (0x8086, 1, "Intel Arc A770", 16, false),
+        (0, 0, "", 0, false),
+    ] {
+        assert_eq!(prefer_full(vendor, device, name, gib * GIB), full, "{name}");
+    }
+}
+
+#[test]
 fn classified_fog_needs_both_lists_at_the_same_table() {
     let mut pair = Pending::default();
     assert!(!pair.follows(LAST, 32));

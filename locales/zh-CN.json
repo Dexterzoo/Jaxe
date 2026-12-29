@@ -487,7 +487,7 @@
     "setting.volumetrics_lighting_quality.label": "体积光照品质",
     "setting.volumetrics_raymarch_quality.about": "设置雾、薄雾和云层的采样质量。",
     "setting.volumetrics_raymarch_quality.label": "体积光线步进质量",
-    "setting.volumetrics_raymarch_resolution_unclamped.about": "雾效默认使用 100% 的渲染分辨率。降低此值可减轻 GPU 负载。75% 和 100% 会平滑雾效边缘。重启后生效。",
+    "setting.volumetrics_raymarch_resolution_unclamped.about": "根据显卡性能，默认使用渲染分辨率的 75% 或 100%。两者都会平滑雾效边缘。降低此值可减轻 GPU 负载。重启后生效。",
     "setting.volumetrics_raymarch_resolution_unclamped.label": "雾效分辨率",
     "setting.vrs_enabled.about": "可变速率着色（VRS）。",
     "setting.vrs_enabled.label": "可变速率着色",
