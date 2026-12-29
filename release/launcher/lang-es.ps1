@@ -402,6 +402,15 @@ ctl.title|Controles - teclado, rat\u00f3n y atajos
 ctl.note|Distribuci\u00f3n predeterminada (v2026.12.09.2) para la disposici\u00f3n de mando 1/3. Reasigna en vivo en el juego con F10 -> Controls (F10 -> Controls -> Reset restaura los valores predeterminados) o edita bin\\bindings.ini (teclas separadas por comas).
 ctl.open|Abrir bindings.ini
 ctl.noBindings|bindings.ini a\u00fan no se ha creado. Aparece en la carpeta bin cuando cambias una tecla en el juego (F10 > Controls) o tras el primer inicio del juego con esta versi\u00f3n.
+sw.find|Buscar opci\u00f3n
+sw.copy|Copiar Extra
+sw.empty|No hay opciones Extra que copiar.
+sw.copyFailed|Portapapeles no disponible.
+sw.copied|Copiado. Pega en las opciones avanzadas para restaurar.
+sw.manual|Opci\u00f3n manual de Extra.
+sw.JAXE_LEGACY_AVX|Compatibilidad AVX autom\u00e1tica en CPU antiguas. Desactivarla con 0 puede impedir el inicio.
+sw.JAXE_LEGACY_BMI|Compatibilidad BMI autom\u00e1tica en modo AVX antiguo. Usa 0 para desactivarla durante las pruebas.
+sw.JAXE_NATIVE_RENDER|Renderizado nativo. Usa 0 para desactivarlo en pruebas o workers-callbacks para el valor predeterminado.
 sw.title|Variables - referencia JAXE_
 sw.note|Las variables avanzadas son pares CLAVE=valor separados por ';' (solo nombres JAXE_), aplicados al final sobre todo lo dem\u00e1s. Stock = lo que fija el launcher con cada opci\u00f3n en su valor predeterminado; Active = lo que fijar\u00e1 el pr\u00f3ximo inicio con tus opciones (un valor distinto se muestra en el color de acento). Elige una fila, edita el valor y pulsa Insertar variable.
 sw.colName|Nombre

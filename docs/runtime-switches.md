@@ -336,8 +336,8 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_LAUNCHER_READY` | [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_LAZY_COMPUTE` | [startup_tests.rs](../crates/jaxe-gpu/src/pipeline/make/startup_tests.rs), [opening.rs](../crates/jaxe-gpu/src/pipeline/opening.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_LEAVE_OUT` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_LEGACY_AVX` | [checks.rs](../crates/jaxe-loader/src/console_insn/legacy/checks.rs), [mod.rs](../crates/jaxe-loader/src/console_insn/legacy/mod.rs), [tests.rs](../crates/jaxe-loader/src/console_insn/legacy/tests.rs) |
-| `JAXE_LEGACY_BMI` | [mod.rs](../crates/jaxe-loader/src/console_insn/legacy/mod.rs), [tests.rs](../crates/jaxe-loader/src/console_insn/legacy/tests.rs) |
+| `JAXE_LEGACY_AVX` | [checks.rs](../crates/jaxe-loader/src/console_insn/legacy/checks.rs), [mod.rs](../crates/jaxe-loader/src/console_insn/legacy/mod.rs), [tests.rs](../crates/jaxe-loader/src/console_insn/legacy/tests.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_LEGACY_BMI` | [mod.rs](../crates/jaxe-loader/src/console_insn/legacy/mod.rs), [tests.rs](../crates/jaxe-loader/src/console_insn/legacy/tests.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_LEGACY_GPU` | [legacy_gpu.rs](../crates/jaxe-gpu/src/legacy_gpu.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_LENS_GHOSTS` | [optics.rs](../crates/jaxe-shader/src/emit/optics.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_LIGHTING_DEEP` | [lighting_probe.rs](../crates/jaxe-gpu/src/lighting_probe.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -404,7 +404,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_NATIVE_NR` | [nr.rs](../crates/jaxe-gpu/src/nr.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_NATIVE_OUTPUT` | [settings.rs](../crates/jaxe-hle/src/settings.rs) |
 | `JAXE_NATIVE_RECOVER` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
-| `JAXE_NATIVE_RENDER` | [native_render.rs](../apps/jaxe/src/native_render.rs) |
+| `JAXE_NATIVE_RENDER` | [native_render.rs](../apps/jaxe/src/native_render.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_NATIVE_RETIRE` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
 | `JAXE_NATIVE_ROOTS` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
 | `JAXE_NATIVE_SAVE_LABELS` | [native_labels.rs](../crates/jaxe-hle/src/settings/menu/native_labels.rs) |

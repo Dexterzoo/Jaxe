@@ -10194,6 +10194,35 @@ function Add-SwitchToExtra {
     Update-SwitchActive
     $script:swStatus.Text = (TL 'sw.added' 'Added {0}={1} to Advanced switches.') -f $swName, $swNew
 }
+function Copy-ExtraSwitches {
+    # Copy the editable overrides only, including keys outside the reference.
+    # Do not freeze detected defaults or export the internal input script.
+    $text = (Get-UserSwitches $xt.Text).Trim()
+    if (!$text) { return (TL 'sw.empty' 'No Extra switches to copy.') }
+    try { [Windows.Clipboard]::SetText($text) }
+    catch { return (TL 'sw.copyFailed' 'Clipboard unavailable.') }
+    return (TL 'sw.copied' 'Extra copied. Paste into Advanced switches to restore.')
+}
+function Update-SwitchFilter {
+    $query = $script:swFind.Text.Trim()
+    $count = 0
+    foreach ($row in $script:swRowsUi) {
+        $match = !$query -or $row.Name.IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $row.Desc.IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -ge 0
+        if ($match) { $count++; $row.Border.Visibility = 'Visible' }
+        else { $row.Border.Visibility = 'Collapsed' }
+    }
+    $script:swMatches.Text = "$count / $($script:swRowsUi.Count)"
+    $script:swScroll.ScrollToTop()
+    if ($script:swSel -and $script:swSel.Border.Visibility -eq 'Collapsed') {
+        $script:swSel.Border.Background = [Windows.Media.Brushes]::Transparent
+        $script:swSel = $null
+        $script:swVal.Clear()
+        $script:swDescTitle.Text = ''
+        $script:swDesc.Text = TL 'sw.pick' 'Pick a switch above to see what it does.'
+        $script:swStatus.Text = ''
+    }
+}
 function Show-SwitchesGuide {
     Read-Form
     $swStk = [ordered]@{}; foreach ($swK in $Defaults.Keys) { $swStk[$swK] = $Defaults[$swK] }
@@ -10204,6 +10233,7 @@ function Show-SwitchesGuide {
     # instead of '(not set)': Anti-Lag 2 off showed '(not set)' and offered 1 to add.
     # Switches whose default depends on the card or the game's settings stay '(not set)'.
     $script:swFallback = @{
+        JAXE_LEGACY_AVX = 'auto'; JAXE_LEGACY_BMI = 'auto'; JAXE_NATIVE_RENDER = 'workers-callbacks'
         JAXE_DSTORAGE_PRIORITY = 'auto'; JAXE_DSTORAGE_PARALLEL_READS = '1'; JAXE_DSTORAGE_STORE_ZLIB = '1'
         JAXE_DSTORAGE_ZLIB_CAP_MB = '8192'; JAXE_DSTORAGE_CACHE_GB = '256'; JAXE_KEEP_MIN_FREE_MB = '4096'
         JAXE_ANTILAG2 = '0'; JAXE_EVEN_PACING = '0'; JAXE_BORDERLESS_SHORT = '0'; JAXE_NO_TEARING = '0'; JAXE_VSYNC = '0'; JAXE_MNK = '1'
@@ -10224,6 +10254,9 @@ function Show-SwitchesGuide {
     if ($hw.VramGB -lt 12) { $swHwSet['JAXE_LOAD_RESET'] = $true }
     # Name, an example value, what it does (the values and effects are the ones the launcher itself sets).
     $swRows = @(
+        ,@('JAXE_LEGACY_AVX', 'auto', 'Automatic AVX compatibility on older CPUs. Set 0 to disable. Disabling it may prevent startup.')
+        ,@('JAXE_LEGACY_BMI', 'auto', 'Automatic BMI instruction support on the legacy AVX path. Set 0 to disable it for testing.')
+        ,@('JAXE_NATIVE_RENDER', 'workers-callbacks', 'Native rendering. Set 0 to disable for testing, or workers-callbacks for the default.')
         if ($hw.Gen -eq 'RDNA1') {
             ,@('JAXE_RDNA1_AUTO', '0', 'RX 5000 compatibility and automatic profile. Enabled by default. Restart after changing.')
             ,@('JAXE_RDNA1_PIXEL_GUARD', '0', 'Keep separate texture indices on RX 5000. Use only to diagnose incorrect materials.')
@@ -10347,12 +10380,34 @@ function Show-SwitchesGuide {
         ,@('JAXE_WARM_COMPUTE', '0', 'Warms deferred compute pipelines into the driver cache at startup and releases them right away so unused RT resolve shaders do not freeze play (on by default on 16 GB+ VRAM AMD cards with 24 GB+ RAM). 0 turns it off, 1 forces it on.')
         ,@('JAXE_THEME', 'red', 'Dark look for the game''s F1 / F10 overlays (set by the Red, Santos and Gold themes).')
     )
+    # Include manual switches absent from the reference, once per key.
+    $known = @{}
+    foreach ($item in $swRows) { $known[$item[0]] = $true }
+    foreach ($item in ((Get-UserSwitches $xt.Text) -split ';')) {
+        if ($item.Trim() -match '^(JAXE_\w+)=(.*)$' -and !$known.ContainsKey($Matches[1])) {
+            $name = $Matches[1].ToUpperInvariant()
+            $known[$name] = $true
+            $swRows += ,@($name, $Matches[2], (TL 'sw.manual' 'Manual Extra switch.'))
+        }
+    }
     $dlg = New-UiDialog (TL 'sw.title' 'Switches - JAXE_ reference') 1120 800 -Resizable
     $dlg.Win.MinWidth = 900; $dlg.Win.MinHeight = 600
     $outer = New-Grid @('*') @('Auto', '*', 'Auto')
     $note = New-Tb (TL 'sw.note' "Advanced switches are KEY=value pairs separated by ';' (JAXE_ names only), applied last over everything else. Stock = what the launcher sets with every choice at its default; Active = what the next launch sets with your choices (a different value shows in the accent colour). Pick a row, edit the value, then Insert Switch.") 13 'MutedBrush' -Wrap
-    $note.Margin = '0,0,0,14'
-    [void]$outer.Children.Add($note)
+    $top = New-Stack
+    $bar = New-Grid @('Auto', '*', 'Auto', 'Auto')
+    $bar.Margin = '0,10,0,12'
+    $label = New-Tb (TL 'sw.find' 'Find a switch') 13 'MutedBrush' 'SemiBold'
+    $label.VerticalAlignment = 'Center'; $label.Margin = '0,0,12,0'
+    $script:swFind = New-Object Windows.Controls.TextBox
+    [Windows.Automation.AutomationProperties]::SetName($script:swFind, $label.Text)
+    $script:swMatches = New-Tb '' 13 'MutedBrush'
+    $script:swMatches.VerticalAlignment = 'Center'; $script:swMatches.Margin = '12,0,16,0'
+    $script:swCopy = New-Btn (TL 'sw.copy' 'Copy Extra') 'Btn' 'E8C8'
+    $script:swCopy.Add_Click({ $script:swStatus.Text = Copy-ExtraSwitches })
+    [void](Add-Kids $bar @($label, (Set-Cell $script:swFind 1), (Set-Cell $script:swMatches 2), (Set-Cell $script:swCopy 3)))
+    [void](Add-Kids $top @($note, $bar))
+    [void]$outer.Children.Add($top)
     # The table: a header and one row per switch.
     $tbl = New-Card '0'
     $tg = New-Grid @('*') @('Auto', '*')
@@ -10416,9 +10471,12 @@ function Show-SwitchesGuide {
     [void]$outer.Children.Add((Set-Cell $bottom 0 2))
     [void]$dlg.Body.Children.Add($outer)
     $script:swSel = $null
+    $script:swScroll = $sv
+    $script:swFind.Add_TextChanged({ Update-SwitchFilter })
+    Update-SwitchFilter
     [void](Add-DialogButton $dlg (TL 'ui.close' 'Close') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
     try { [void]$dlg.Win.ShowDialog() } finally {
-        foreach ($swVn in 'swRowsUi', 'swVal', 'swDesc', 'swDescTitle', 'swStatus', 'swFallback', 'swSel') { Remove-Variable -Name $swVn -Scope Script -ErrorAction SilentlyContinue }
+        foreach ($swVn in 'swFind', 'swMatches', 'swScroll', 'swCopy', 'swRowsUi', 'swVal', 'swDesc', 'swDescTitle', 'swStatus', 'swFallback', 'swSel') { Remove-Variable -Name $swVn -Scope Script -ErrorAction SilentlyContinue }
     }
 }
 
@@ -12391,13 +12449,16 @@ if ($ReportUrl) { Add-Choice $sec 'Crash reports' 'CrashReports' @('Ask', 'Alway
 $exRec = New-UiRow $sec 'Advanced switches' 'Extra'
 Initialize-SettingRow $exRec
 $exP = New-Stack 'Horizontal'
-$xt = New-Object Windows.Controls.TextBox; $xt.Text = $s.Extra; $xt.Width = $script:uiCtlW - 52; $xt.FontFamily = Sty 'Mono'; $xt.FontSize = 12.5; $xt.Tag = 'Extra'
+$xt = New-Object Windows.Controls.TextBox; $xt.Text = $s.Extra; $xt.Width = $script:uiCtlW - 104; $xt.FontFamily = Sty 'Mono'; $xt.FontSize = 12.5; $xt.Tag = 'Extra'
 $xt.ToolTip = 'KEY=value;KEY=value'
 $script:savedExtra = $xt.Text.Trim()
 $xtBtn = New-Object Windows.Controls.Button; $xtBtn.Style = Sty 'Btn'; $xtBtn.Width = 42; $xtBtn.Padding = '0'; $xtBtn.Margin = '10,0,0,0'
 $xtBtn.Content = New-Glyph 'E8FD' 14 ''; $xtBtn.ToolTip = (T 'btn.switches')
 $xtBtn.Add_Click({ Show-SwitchesGuide })
-[void](Add-Kids $exP @($xt, $xtBtn))
+$xtCopy = New-Object Windows.Controls.Button; $xtCopy.Style = Sty 'Btn'; $xtCopy.Width = 42; $xtCopy.Padding = '0'; $xtCopy.Margin = '10,0,0,0'
+$xtCopy.Content = New-Glyph 'E8C8' 14 ''; $xtCopy.ToolTip = TL 'sw.copy' 'Copy Extra'
+$xtCopy.Add_Click({ Show-Toast (Copy-ExtraSwitches) 'E8C8' })
+[void](Add-Kids $exP @($xt, $xtBtn, $xtCopy))
 Add-RowControl $exRec $exP
 $exRec.Ctl = $xt
 $xt.Add_TextChanged({ Invoke-RowChanged 'Extra' })
@@ -14352,6 +14413,7 @@ function Apply-Language {
     if ($uiLsCard) { try { Update-LastSession } catch { } }
     if (-not $script:gameRunning) { Update-Folder }
     $xtBtn.ToolTip = (T 'btn.switches')
+    $xtCopy.ToolTip = TL 'sw.copy' 'Copy Extra'
     if ($script:uiLogShown) { try { Set-LogView $script:logMode } catch { } }
     $script:autoHideApplied = $null
     Show-Tier

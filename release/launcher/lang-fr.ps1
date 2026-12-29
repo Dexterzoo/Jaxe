@@ -402,6 +402,15 @@ ctl.title|Commandes - clavier, souris et raccourcis
 ctl.note|Disposition par d\u00e9faut (v2026.12.09.2) pour la disposition de manette 1/3. R\u00e9assignez en direct en jeu via F10 -> Controls (F10 -> Controls -> Reset r\u00e9tablit les valeurs par d\u00e9faut) ou modifiez bin\\bindings.ini (touches s\u00e9par\u00e9es par des virgules).
 ctl.open|Ouvrir bindings.ini
 ctl.noBindings|bindings.ini n'a pas encore \u00e9t\u00e9 cr\u00e9\u00e9. Il appara\u00eet dans le dossier bin quand vous changez une touche en jeu (F10 > Controls) ou apr\u00e8s le premier lancement du jeu avec cette version.
+sw.find|Rechercher une option
+sw.copy|Copier Extra
+sw.empty|Aucune option Extra \u00e0 copier.
+sw.copyFailed|Presse-papiers indisponible.
+sw.copied|Copi\u00e9. Collez dans les options avanc\u00e9es pour restaurer.
+sw.manual|Option Extra ajout\u00e9e manuellement.
+sw.JAXE_LEGACY_AVX|Compatibilit\u00e9 AVX automatique sur les anciens processeurs. La valeur 0 peut emp\u00eacher le d\u00e9marrage.
+sw.JAXE_LEGACY_BMI|Prise en charge automatique de BMI en mode de compatibilit\u00e9 AVX. Valeur 0 pour la d\u00e9sactiver.
+sw.JAXE_NATIVE_RENDER|Rendu natif. Valeur 0 pour le d\u00e9sactiver pendant les tests. Valeur par d\u00e9faut workers-callbacks.
 sw.title|Variables - r\u00e9f\u00e9rence JAXE_
 sw.note|Les variables avanc\u00e9es sont des paires CL\u00c9=valeur s\u00e9par\u00e9es par ';' (noms JAXE_ uniquement), appliqu\u00e9es en dernier par-dessus tout le reste. Stock = ce que le launcher d\u00e9finit avec chaque option par d\u00e9faut ; Active = ce que le prochain lancement d\u00e9finira avec vos choix (une valeur diff\u00e9rente s'affiche dans la couleur d'accent). Choisissez une ligne, modifiez la valeur, puis cliquez sur Ins\u00e9rer la variable.
 sw.colName|Nom
