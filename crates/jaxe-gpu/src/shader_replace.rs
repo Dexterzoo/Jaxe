@@ -305,7 +305,7 @@ fn selected_file<'a>(pack: &'a Files, hash: &str, stage: &'static str, nv4: bool
 
 const INDIRECT_GATHERS: [&str; 2] = ["2dc364df5d3278b8", "940c2635dc1312f4"];
 
-fn indirect_pair(pack: &Files) -> Option<[File; 2]> {
+fn indirect_pair(pack: &Files, folder: &str) -> Option<[File; 2]> {
     let [opaque, skin] = INDIRECT_GATHERS.map(|hash| pack.get(&(hash.to_owned(), "compute")));
     let (opaque, skin) = (opaque?, skin?);
     let dir = opaque.path.parent()?;
@@ -314,7 +314,7 @@ fn indirect_pair(pack: &Files) -> Option<[File; 2]> {
     {
         return None;
     }
-    Some([companion(opaque, "rt-off-indirect")?, companion(skin, "rt-off-indirect")?])
+    Some([companion(opaque, folder)?, companion(skin, folder)?])
 }
 
 // Resolve at the same point as the other adapter-dependent replacements.
@@ -332,7 +332,17 @@ fn indirect_gather(hash: &str) -> Option<&'static File> {
         {
             return None;
         }
-        let pair = indirect_pair(files());
+        if std::env::var("JAXE_WORLD_LIGHTING").as_deref() == Ok("1")
+            && contact_quality() == Some("high")
+            && crate::host::screen_light::enabled()
+        {
+            if let Some(pair) = indirect_pair(files(), "rt-off-world") {
+                tracing::info!("selected RT-off world sky and aerial scattering for both gathers");
+                return Some(pair);
+            }
+            tracing::warn!("world lighting pair unavailable, trying standard indirect lighting");
+        }
+        let pair = indirect_pair(files(), "rt-off-indirect");
         if pair.is_some() {
             tracing::info!("selected guarded RT-off indirect light for both final gathers");
         } else {
@@ -492,22 +502,22 @@ fn indirect_gathers_need_both_bundled_shaders() {
     for dir in [root.join("fast-cs"), root.join("radeon-lighting/finalgather-static")] {
         let mut pack = Files::new();
         for hash in INDIRECT_GATHERS {
-            assert!(indirect_pair(&pack).is_none());
+            assert!(indirect_pair(&pack, "rt-off-indirect").is_none());
             let (key, file) = load(&dir.join(format!("{hash}.compute.dxil"))).unwrap();
             pack.insert(key, file);
         }
-        let pair = indirect_pair(&pack).expect("matched opaque and skin gathers");
+        let pair = indirect_pair(&pack, "rt-off-indirect").expect("matched opaque and skin gathers");
         for (hash, variant) in INDIRECT_GATHERS.into_iter().zip(pair) {
             let key = (hash.to_owned(), "compute");
             assert_eq!(variant.bindings, pack[&key].bindings);
             assert_ne!(variant.bytes, pack[&key].bytes);
             pack.get_mut(&key).unwrap().bytes[20] ^= 1;
-            assert!(indirect_pair(&pack).is_none());
+            assert!(indirect_pair(&pack, "rt-off-indirect").is_none());
             pack.get_mut(&key).unwrap().bytes[20] ^= 1;
         }
         let key = (INDIRECT_GATHERS[1].to_owned(), "compute");
         pack.get_mut(&key).unwrap().path = root.join("custom.compute.dxil");
-        assert!(indirect_pair(&pack).is_none());
+        assert!(indirect_pair(&pack, "rt-off-indirect").is_none());
     }
 }
 

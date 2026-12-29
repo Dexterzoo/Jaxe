@@ -1,6 +1,7 @@
 # Experimental ray standby and screen lighting
 
 Leave all switches unset for the usual paths. Test one at a time with a restart.
+See [renderer trials](renderer-trials.md) for additional controls and native lighting replay.
 
 ## Pause ray tracing
 

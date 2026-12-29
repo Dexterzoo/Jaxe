@@ -2590,16 +2590,15 @@ impl Store {
             return;
         };
         let mut view = view_residency();
-        // Descriptor-level feedback only extends the grace period for a texture
-        // used recently. Never evict active resources or infer invisible pixels.
-        if crate::frame_work::feedback() {
-            let last = s.hosted.bound_at.load(std::sync::atomic::Ordering::Relaxed);
-            if last != 0 && crate::frame::current().saturating_sub(last) <= view.unseen_frames {
-                view.unseen_frames = view
-                    .unseen_frames
-                    .saturating_mul(2)
-                    .min(MAX_VIEW_UNSEEN_FRAMES);
-            }
+        if view.enabled {
+            use std::sync::atomic::Ordering::Relaxed;
+            let bound = if crate::frame_work::feedback() {
+                s.hosted.bound_at.load(Relaxed)
+            } else {
+                0
+            };
+            let sampled = s.hosted.sampled_at.as_ref().map_or(0, |s| s.load(Relaxed));
+            extend_for_feedback(&mut view, bound, sampled, crate::frame::current());
         }
         let tier = kept_tier(
             bytes,
@@ -4075,6 +4074,34 @@ fn kept_tier(
         return TIER_COARSE;
     }
     TIER_FINE
+}
+
+// Keep the existing extra grace window for a recent descriptor. A
+// positive GPU hit grants two extra windows, even when descriptor
+// feedback is disabled. Compare both ages against the same base window.
+fn extend_for_feedback(view: &mut ViewResidencyConfig, bound: u64, sampled: u64, now: u64) {
+    let base = view.unseen_frames;
+    let windows = if sampled != 0 && sampled <= now && now - sampled <= base {
+        3
+    } else if bound != 0 && now.saturating_sub(bound) <= base {
+        2
+    } else {
+        return;
+    };
+    view.unseen_frames = base.saturating_mul(windows).min(MAX_VIEW_UNSEEN_FRAMES);
+}
+
+#[test]
+fn only_recent_gpu_requests_extend_beyond_a_descriptor_hit() {
+    for (bound, sample, deadline) in [
+        (0, 0, 160), (0, 39, 160), (100, 0, 220), (100, 39, 220),
+        (0, 40, 280), (100, 100, 280), (0, 101, 160),
+    ] {
+        let mut view = ViewResidencyConfig { enabled: true, ..ViewResidencyConfig::OFF };
+        extend_for_feedback(&mut view, bound, sample, 100);
+        assert_eq!(unseen_deadline(100, TIER_FINE, 0, view), Some(deadline));
+        assert_eq!(unseen_deadline(100, TIER_COARSE, 0, view), None);
+    }
 }
 
 /// Effective unseen-frame threshold for a texture reused `reuses` times from

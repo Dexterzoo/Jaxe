@@ -4315,7 +4315,13 @@ fn mixed_standby_keeps_unknown_dependencies() {
 // place a structure, resolve a scratch address or schedule decode work for
 // skipped commands. Retained jobs still see every original scratch boundary.
 fn pause_plan(descs: u64, count: u64) -> Vec<Option<(u64, bool)>> {
+    static CHAINS: OnceLock<bool> = OnceLock::new();
+    pause_headers(descs, count, crate::perf_flags::trial(&CHAINS, "JAXE_STANDBY_CHAINS"))
+}
+
+fn pause_headers(descs: u64, count: u64, chains: bool) -> Vec<Option<(u64, bool)>> {
     let mut batch = Vec::with_capacity(count as usize);
+    let mut initial = BTreeMap::new();
     for i in 0..count {
         let Some(at) = descs.checked_add(i * 80).filter(|at| *at <= u64::MAX - 80) else {
             return Vec::new();
@@ -4331,8 +4337,45 @@ fn pause_plan(descs: u64, count: u64) -> Vec<Option<(u64, bool)>> {
             return Vec::new();
         }
         let top = inputs.kind == 0;
-        let skip = suspendible(top, test_flags(inputs.flags & 0x3f), posts != 0);
+        let flags = test_flags(inputs.flags & 0x3f);
+        let skip = suspendible(top, flags, posts != 0);
+        if chains && !top {
+            if flags & PERFORM_UPDATE != 0 {
+                // Out-of-place refits may consume a different destination.
+                // Keep the entire batch if its dependency is unknown.
+                if !matches!(read::<u64>(at + 0x20), Some(src) if src == 0 || src == dest) {
+                    return Vec::new();
+                }
+            } else if posts == 0 && flags & (ALLOW_COMPACTION | ALLOW_UPDATE) == ALLOW_UPDATE {
+                initial.insert(dest, i as usize);
+            }
+        }
         batch.push((dest, top, skip));
+    }
+    if chains && !batch.iter().any(|&(_, top, skip)| top && !skip) {
+        // A seed followed by one or more already suspendible updates to
+        // the same BLAS can retire as a unit. Never separate a retained
+        // query, compaction or other writer from an update it depends on.
+        let mut states: BTreeMap<u64, usize> = BTreeMap::new();
+        for index in 0..batch.len() {
+            let (dest, top, skip) = batch[index];
+            if let Some(&first) = states.get(&dest) {
+                if top || !skip {
+                    return Vec::new();
+                }
+                if initial.get(&dest) == Some(&first) {
+                    batch[first].2 = true;
+                }
+                if batch[first].1 || !batch[first].2 {
+                    return Vec::new();
+                }
+            } else {
+                states.insert(dest, index);
+            }
+        }
+        if batch.iter().any(|entry| entry.2) {
+            return batch.into_iter().map(|(dest, top, skip)| skip.then_some((dest, top))).collect();
+        }
     }
     if !batch.iter().all(|&(_, _, skip)| skip)
         && !independent_batch(batch.iter().copied())
@@ -4381,6 +4424,35 @@ fn standby_reads_headers_without_dereferencing_skipped_geometry() {
     commands[2][0] = 0x1000;
     assert!(pause_plan(commands.as_ptr() as u64, 3).is_empty());
     assert!(pause_plan(0, 1).is_empty());
+}
+
+#[test]
+fn standby_chains_retire_the_seed_only_with_its_updates() {
+    let mut descs = [[0u64; 10]; 3];
+    for cmd in &mut descs {
+        cmd[0] = 0x1000;
+        cmd[1] = 1 | (u64::from(ALLOW_UPDATE) << 32);
+        cmd[2] = 1;
+    }
+    descs[1][1] |= u64::from(PERFORM_UPDATE) << 32;
+    descs[2][0] = 0x2000;
+    let at = descs.as_ptr() as u64;
+    assert!(pause_headers(at, 3, false).is_empty());
+    assert_eq!(pause_headers(at, 3, true), [Some((4096, false)), Some((4096, false)), None]);
+    assert!(pause_headers(at, 1, true).is_empty());
+    descs[1][6] = 1;
+    assert!(pause_headers(descs.as_ptr() as u64, 3, true).is_empty());
+    descs[1][6] = 0;
+    descs[1][4] = 0x2000;
+    assert!(pause_headers(descs.as_ptr() as u64, 3, true).is_empty());
+    descs[1][4] = 0x1000;
+    descs[2][1] = 0;
+    descs[2][6] = 1;
+    assert!(pause_headers(descs.as_ptr() as u64, 3, true).is_empty());
+    descs[2][1] = 1;
+    descs[2][6] = 0;
+    descs[0][1] |= u64::from(ALLOW_COMPACTION) << 32;
+    assert!(pause_headers(descs.as_ptr() as u64, 3, true).is_empty());
 }
 
 #[test]

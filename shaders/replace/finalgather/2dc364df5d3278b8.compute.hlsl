@@ -165,6 +165,9 @@ float3 eval_probe_sh(ByteAddressBuffer shBuf, uint shBase, int probeIdx, SHBasis
 
 #ifdef JAXE_RT_OFF_INDIRECT
 #include "../rt_off_indirect.hlsli"
+#ifdef JAXE_WORLD_LIGHTING
+#include "../rt_off_world.hlsli"
+#endif
 #endif
 
 [WaveSize(32)]
@@ -630,6 +633,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float3 ambientTint = asfloat(giBuf.Load3(raw_off(giBase, 2016u)));
     diffIrr = mad(ambientTint, distFade * foliageMask, diffIrr);
 
+#ifdef JAXE_WORLD_LIGHTING
+    WorldSky field = (WorldSky)0;
+#endif
     float skyWeight = asfloat(giBuf.Load(raw_off(giBase, 1860u)));
     if (skyWeight > 0.0f)
     {
@@ -676,6 +682,12 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         // skyAdd and the probe contribution are already included in diffIrr.
         diffIrr = repair_indirect(diffIrr, skySample * envSkyTint * skyWeight,
             saturate(aoFinal) * saturate(min(hTerm, nzWeight)) * saturate(radialFade), distFade);
+#ifdef JAXE_WORLD_LIGHTING
+        field.transform = skyUVXform;
+        field.maxLod = skyLodMax;
+        field.tint = envSkyTint * skyWeight * saturate(aoFinal) * saturate(radialFade) * saturate(hTerm);
+        diffIrr += sky_volume(skyMapTex, s1, field, -camNegPos, posRel);
+#endif
 #else
         diffIrr = mad(skyContrib, radialFade, diffIrr);
 #endif
@@ -731,10 +743,29 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     const bool isEvenPix = ((pixX | pixY) & 1u) == 0u;
 
     const bool hasSelProbe = selectedProbe >= 0;
+#ifdef JAXE_WORLD_LIGHTING
+    float3 missing1 = 0.0f, missing2 = 0.0f;
+    if (!hasSelProbe && (doSpec1 || doSpec2) && skyWeight > 0.0f)
+    {
+        Texture2D<float4> skyMapTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 2944u), NULL_VIEW_SLOT)];
+        if (doSpec1)
+        {
+            Texture2D<float4> specNormals = ResourceDescriptorHeap[min(tab1_320.x, NULL_VIEW_SLOT)];
+            float4 nr = specNormals.Load(int3(pix, 0));
+            missing1 = sky_reflection(skyMapTex, s1, field, worldPos, viewDir, decode_oct24(nr.xyz), nr.w * nr.w);
+        }
+        if (doSpec2)
+            missing2 = sky_reflection(skyMapTex, s1, field, worldPos, viewDir, N, roughSq);
+    }
+#endif
     RWTexture2D<float4> outSpec1Tex = ResourceDescriptorHeap[min(tab1_320.z, NULL_VIEW_SLOT)];
     if (!doSpec1 || !hasSelProbe)
     {
+#ifdef JAXE_WORLD_LIGHTING
+        outSpec1Tex[pix] = float4(missing1, 0.0f);
+#else
         outSpec1Tex[pix] = 0.0f;
+#endif
     }
 #ifdef JAXE_GI_CLEAR
     if (!doSpec2 || !hasSelProbe)
@@ -743,7 +774,11 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 #endif
     {
         RWTexture2D<float4> outSpec2Tex = ResourceDescriptorHeap[min(tab1_320.w, NULL_VIEW_SLOT)];
+#ifdef JAXE_WORLD_LIGHTING
+        outSpec2Tex[pix] = float4(missing2, 0.0f);
+#else
         outSpec2Tex[pix] = 0.0f;
+#endif
     }
 
     uint3 selProbeRaw = 0u;

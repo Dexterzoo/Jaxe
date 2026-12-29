@@ -520,7 +520,13 @@ impl Ahead {
         self.lists
     }
 
-    pub(crate) fn run(self) {
+    pub(crate) fn prepare(&self) -> Vec<crate::host::CardInputs> {
+        self.head.iter().map(|(lists, order)| {
+            crate::host::prepare_card_inputs(lists, order)
+        }).collect()
+    }
+
+    pub(crate) fn run(self, prepared: Vec<crate::host::CardInputs>) {
         let this = self.queue as This;
         let Some(host) = crate::host::host() else {
             return;
@@ -531,8 +537,9 @@ impl Ahead {
         } else {
             (Vec::new(), self.head)
         };
+        let mut prepared = prepared.into_iter();
         for (taken, order) in now {
-            host.execute_late(taken, order, self.to, [0; 2]);
+            host.execute_prepared(taken, order, self.to, [0; 2], prepared.next());
         }
         if let Some(rx) = self.remaining {
             let Ok(rest) = rx.recv() else {

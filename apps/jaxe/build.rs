@@ -430,19 +430,19 @@ fn lighting_variants(src: &Path, root: &Path) {
             let base = std::fs::read(pack.join(format!("{hash}.compute.dxil")))
                 .expect("base final gather DXIL");
             let key = blake3::hash(&base).to_hex();
-            compile_variant(
-                &compiler,
-                "finalgather",
-                hash,
-                &pack.join("rt-off-indirect").join(&key[..16]),
-                &[
-                    "JAXE_FIXED_PARITY=1",
-                    "JAXE_GI_CLEAR=1",
-                    "JAXE_AGE_GUARD=1",
-                    "JAXE_GI_HALF_CLEAR=1",
-                    "JAXE_RT_OFF_INDIRECT=1",
-                ],
-            );
+            let mut flags = vec![
+                "JAXE_FIXED_PARITY=1",
+                "JAXE_GI_CLEAR=1",
+                "JAXE_AGE_GUARD=1",
+                "JAXE_GI_HALF_CLEAR=1",
+                "JAXE_RT_OFF_INDIRECT=1",
+            ];
+            for folder in ["rt-off-indirect", "rt-off-world"] {
+                if folder == "rt-off-world" {
+                    flags.push("JAXE_WORLD_LIGHTING=1");
+                }
+                compile_variant(&compiler, "finalgather", hash, &pack.join(folder).join(&key[..16]), &flags);
+            }
         }
     }
     for hash in ["34fb51b8a0312e82", "f0c91b4d2578f5bf"] {

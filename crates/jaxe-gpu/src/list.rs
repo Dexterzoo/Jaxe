@@ -312,6 +312,31 @@ impl Detached {
     }
 }
 
+#[test]
+#[ignore = "uses an isolated D3D12 adapter and submission queue"]
+fn prepared_detached_copies_preserve_execution_order() {
+    let h = crate::host::host().unwrap();
+    let mut dst = [0u8; 16];
+    let a = [0x33u8; 16];
+    let b = [0x55u8; 16];
+    let mut lists = Vec::new();
+    for src in [&a, &b] {
+        let host = h.new_list().unwrap();
+        host.defer_copy(dst.as_mut_ptr(), src.as_ptr(), src.len(), crate::host::StepFrom::CopyRegion);
+        host.close();
+        lists.push(Detached { host, _uploads: Vec::new(), _state: None });
+    }
+    let order = vec![1, 0, 1];
+    let inputs = crate::host::prepare_card_inputs(&lists, &order);
+    // Move the detached recordings after preparation as a queued job does.
+    let moved: Vec<_> = lists.into_iter().rev().collect();
+    let order = vec![0, 1, 0];
+    inputs.check_steps(&moved, &order);
+    h.execute_prepared(moved, order, crate::queues::GRAPHICS, [0; 2], Some(inputs));
+    h.execute(&[]);
+    assert_eq!(dst, b);
+}
+
 /// A host list that has run and waits to be used again, and the bytes of
 /// upload memory it keeps.
 struct Idle(crate::host::HostList, u64);

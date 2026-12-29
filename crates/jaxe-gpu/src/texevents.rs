@@ -503,6 +503,7 @@ pub(crate) struct Hosted {
     // level changes use a separate texture, even if a clear is still queued.
     paint_selected: AtomicBool,
     pub(crate) bound_at: AtomicU64,
+    pub(crate) sampled_at: Option<Arc<AtomicU64>>,
     /// The kind of event that made it (not [`AGAIN`]), or [`MIP_HANDLE`].
     kind: usize,
     /// It has had a drain: it is in the shader-read state.
@@ -598,6 +599,8 @@ impl Hosted {
             first_tiled: 0,
             paint_selected: AtomicBool::new(false),
             bound_at: AtomicU64::new(0),
+            sampled_at: (kind == MIP_HANDLE && crate::mip_samples::requested())
+                .then(|| Arc::new(AtomicU64::new(0))),
             kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -662,6 +665,7 @@ impl Hosted {
             first_tiled: 0,
             paint_selected: AtomicBool::new(false),
             bound_at: AtomicU64::new(0),
+            sampled_at: self.sampled_at.as_ref().map(|_| Arc::new(AtomicU64::new(0))),
             kind: self.kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),

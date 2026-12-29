@@ -16,6 +16,7 @@ pub struct SamplerFeedback {
 }
 
 thread_local! {
+    static COUNTERS: Cell<Option<u32>> = const { Cell::new(None) };
     static SITE: Cell<Option<SamplerFeedback>> = const { Cell::new(None) };
     static EMITTED: Cell<bool> = const { Cell::new(false) };
 }
@@ -70,7 +71,7 @@ pub(super) fn with_site<T>(
 }
 
 pub(super) fn emitted(yes: bool) {
-    if SITE.get().is_some() {
+    if tracking() {
         EMITTED.set(yes);
     }
 }
@@ -116,5 +117,68 @@ pub(super) fn write_if_target(
 }
 
 pub(super) fn tracking() -> bool {
-    SITE.get().is_some()
+    SITE.get().is_some() || COUNTERS.get().is_some()
+}
+
+/// Instrument unguarded explicit-LOD pixel samples. Bind a private raw
+/// UAV with one u32 per title slot. Never persist as ordinary translation.
+pub fn translate_with_mip_counters(container: &[u8], slot: u32) -> Result<HostShader, ShaderError> {
+    if slot <= super::shader::view_title_limit() || slot >= super::shader::view_heap_limit() {
+        return Err(ShaderError::Unsupported {
+            offset: 0,
+            what: "mip counter slot outside private heap range",
+        });
+    }
+    with_counters(slot, || super::translate(container))
+}
+
+pub(super) fn with_counters<T>(
+    slot: u32,
+    emit: impl FnOnce() -> Result<T, ShaderError>,
+) -> Result<T, ShaderError> {
+    struct Restore(Option<u32>, bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            COUNTERS.set(self.0);
+            EMITTED.set(self.1);
+        }
+    }
+    let _restore = Restore(COUNTERS.replace(Some(slot)), EMITTED.replace(false));
+    let out = emit()?;
+    if !EMITTED.get() {
+        return Err(ShaderError::Unsupported {
+            offset: 0,
+            what: "no eligible explicit-LOD pixel samples",
+        });
+    }
+    Ok(out)
+}
+
+pub(super) fn count(shader: &mut Shader, block: usize, texture: V, lod: V) {
+    use super::bitcode::Bin;
+    let Some(slot) = COUNTERS.get() else { return };
+    let h = shader.report_handle(block, slot);
+    let zero = shader.m.i32(0);
+    let one = shader.m.i32(1);
+    let stride = shader.m.i32(4);
+    let limit = shader.m.i32(super::shader::view_title_limit());
+    let title = shader.m.cmp(block, pred::IULT, texture, limit);
+    // Keep every atomic in bounds. Private and null handles add zero.
+    let index = shader.m.select(block, title, texture, zero);
+    let byte = shader.m.bin(block, Bin::Mul, index, stride);
+    let boundary = shader.m.f32(1.0f32.to_bits());
+    let fine = shader.m.cmp(block, pred::OLT, lod, boundary);
+    let amount = shader.m.select(block, fine, one, zero);
+    let amount = shader.m.select(block, title, amount, zero);
+    let int = shader.t.i32;
+    let unused = shader.m.undef(int);
+    shader.op(
+        block,
+        "atomicBinOp.i32",
+        Attr::NoUnwind,
+        int,
+        78,
+        &[h, zero, byte, unused, unused, amount],
+    );
+    emitted(true);
 }

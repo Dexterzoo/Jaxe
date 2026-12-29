@@ -71,6 +71,8 @@ enum Command {
     GpuProbe,
     /// Replay one local BC1 dispatch capture on D3D12 and compare its output.
     ReplayBc1 { file: PathBuf },
+    /// Replay one local screen lighting dispatch and compare the pre-HUD pixels.
+    ReplayLight { file: PathBuf },
     /// Rebuild the recorded frame composition on D3D12 and compare every output.
     ReplayFrame {
         file: PathBuf,
@@ -302,6 +304,11 @@ fn main() -> Result<()> {
             for line in jaxe_gpu::planes::replay::run(&file, at).map_err(anyhow::Error::msg)? {
                 println!("{line}");
             }
+            Ok(())
+        }
+        Command::ReplayLight { file } => {
+            let count = jaxe_gpu::replay_light(&file)?;
+            println!("Screen lighting matched {count} pixels");
             Ok(())
         }
         Command::ReplayBc1 { file } => {

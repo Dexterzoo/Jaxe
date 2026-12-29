@@ -16030,11 +16030,14 @@ impl<'a> Lower<'a> {
                     }
                     if opcode==62 && self.s.pixel && kind==2 && !uav && guard.is_none()
                         && !offset_word && chosen.is_none() && op==62
-                        && let Some(target)=super::sampler_feedback::at(inst.machine.offset)
                         && let Some(&(_,index))=self.s.feedback_indices.as_ref()
                             .and_then(|v|v.iter().find(|(handle,_)|*handle==h))
                     {
-                        feedback=Some((target,index,sh,[cs[0],cs[1],fu,fu],*args.last().unwrap()));
+                        let lod = *args.last().unwrap();
+                        super::sampler_feedback::count(&mut self.s, c, index, lod);
+                        if let Some(target) = super::sampler_feedback::at(inst.machine.offset) {
+                            feedback = Some((target, index, sh, [cs[0], cs[1], fu, fu], lod));
+                        }
                     }
                     rs
                 }
@@ -18694,6 +18697,8 @@ mod int_image_load_tests {
             prims:vec![],mesh_stride:0,unused_texcoords:&[],
         });
         let normal=run().unwrap().dxil;
+        let counters = super::super::sampler_feedback::with_counters(123, run).unwrap().dxil;
+        assert_ne!(normal, counters);
         let probe=with_site(request,run).unwrap().dxil;
         assert_ne!(normal,probe);
         assert!(with_site(SamplerFeedback{instruction:usize::MAX,..request},run).is_err());
@@ -18701,7 +18706,9 @@ mod int_image_load_tests {
         assert_eq!(normal,run().unwrap().dxil);
         #[cfg(windows)]
         if let Some(path)=super::super::validator::Validator::default_path(){
-            super::super::validator::Validator::load(Some(&path)).unwrap().validate(&mut probe.clone()).unwrap();
+            let mut validator = super::super::validator::Validator::load(Some(&path)).unwrap();
+            validator.validate(&mut probe.clone()).unwrap();
+            validator.validate(&mut counters.clone()).unwrap();
         }
     }
 
