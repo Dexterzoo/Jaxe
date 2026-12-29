@@ -30,5 +30,26 @@ void main(uint3 group : SV_GroupID)
     else if (layout == 1u) entry = shadow_atlas_slot(published, tile, 2u);
     else entry = shadow_atlas_slot(published, tile, 4u);
     uint expected = scenario == 3u && tile == 0u ? 0u : value;
-    results[group.x * 32u + lane] = uint(entry == expected);
+
+    // Adjacent tiles have different ranges and sums. A constant tile
+    // must stay constant even beside one with mixed visibility.
+    uint rank = (row >> layout) * 8u + lane % 8u;
+    uint lanes = 32u >> layout;
+    uint first = uint(scenario == 3u && tile == 0u);
+    uint count = lanes - first;
+    uint base = 1u + 48u * tile;
+    bool mixed = scenario != 0u && tile % 2u == 0u;
+    uint2 low = uint2(base + (mixed ? rank : 0u), tile);
+    uint2 high = low + uint2(uint(mixed), uint(scenario == 2u && tile == 0u));
+    uint2 step = uint2(8388608u * (tile + 1u), 113u + tile);
+    uint2 moments = step + uint2(rank, 2u * rank);
+    ShadowTileReduction stats;
+    if (layout == 0u) stats = shadow_tile_reduce(tile, 1u, low, high, moments);
+    else if (layout == 1u) stats = shadow_tile_reduce(tile, 2u, low, high, moments);
+    else stats = shadow_tile_reduce(tile, 4u, low, high, moments);
+    uint total = lanes * (lanes - 1u) / 2u;
+    bool valid = all(stats.low == uint2(base + (mixed ? first : 0u), tile))
+        && all(stats.high == uint2(base + (mixed ? lanes : 0u), max(tile, uint(scenario == 2u))))
+        && all(stats.moments == step * count + uint2(total, 2u * total));
+    results[group.x * 32u + lane] = uint(entry == expected && valid);
 }

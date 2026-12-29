@@ -420,6 +420,13 @@ tile cannot supply a slot by mistake. Full spans two waves and still needs
 its group synchronization. See [#886](https://github.com/JaxeMaster/Jaxe/issues/886)
 and the [Vodka investigation](https://git.gtahub.st/github/git.vodka.build--skuza--vodka/src/tag/v0.9.1/crates/larp-shader/tests/shadow_atlas.rs#L228-L274).
 
+Quarter interleaves two tiles by row. Eighth processes four, one per row.
+Before selecting the slot, `shadow_tile_reduce` computes the visibility range,
+history class range and two fixed-point sums for each tile. Only active lanes
+in that tile contribute to its statistics. This avoids reusing shared words
+between ordinary stores, atomics and ordinary reads without synchronization
+([#920](https://github.com/JaxeMaster/Jaxe/issues/920)).
+
 Run the wiring check with `cargo test -p jaxe-shader --test shadow_atlas_slot`.
 To test the shared helpers on a Wave32 adapter, run these commands from the
 repository root in a Visual Studio developer PowerShell with DXC on PATH.
@@ -433,5 +440,19 @@ Push-Location target
 try { .\atlas.exe } finally { Pop-Location }
 ```
 
-Expect 384 single-wave results and eight Full results. This checks slot
-selection and tile statistics in isolation. Inspect moving shadows separately.
+Expect 384 single-wave results and eight Full results. These include adjacent
+constant and mixed tiles and a skipped writer. Inspect moving shadows separately.
+For RX 6000 package 3, check for `RX 6000 local shadow atlas selection` with
+`updated=true` in the log. Look for `shader replaced` with `0e64f14fae060d04`
+(Quarter) or `96ccb14ef981fd85` (Eighth). Loading the pack alone does not
+establish which tracer ran in the affected scene.
+
+To check driver acceptance on Windows, set `JAXE_SHADER_REPLACE` to the
+original `shader-replace-rx6000` folder next to the standard pack. Set
+`JAXE_TEST_SHADER_CACHE` to a local `created-shaders.bin` containing all five
+tracers and `JAXE_DXIL` to the compiler's matching `dxil.dll`. Run this test
+alone so it selects the pack in a fresh process.
+
+```powershell
+cargo test --locked -p jaxe-gpu --lib -- --ignored --exact shader_replace::local_shadow_tracers_bind_rx6000_updates_and_create_compute_pipelines
+```
