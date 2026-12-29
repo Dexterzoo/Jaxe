@@ -109,6 +109,13 @@ ui.polarisAuto|Compatibilit\u00e9 Polaris automatique (exp\u00e9rimentale).
 ui.profLowNote|D\u00e9tails r\u00e9duits sous 10 Go de VRAM ou 15 Go de RAM et sur certains GPU mobiles.
 ui.smallCard|M\u00e9moire vid\u00e9o limit\u00e9e. Series S peut r\u00e9duire la consommation.
 ui.seriesSNoFg|Series S sans g\u00e9n\u00e9ration d\u2019images
+ui.tipProfile|Avec \u00ab Profile \u00bb, Jaxe choisit la valeur. Avec \u00ab Par d\u00e9faut du jeu \u00bb, le jeu la choisit.
+ui.gameDefault|Par d\u00e9faut du jeu
+ui.guardReported|Cas signal\u00e9s
+ui.spatialOnly|Spatial seul
+ui.motionOnly|Mouvement seul
+ui.now|ACTUEL
+ui.default|PAR D\u00c9FAUT
 ui.profileReset|Choisir une carte r\u00e9initialise les r\u00e9glages du profil. Les correctifs d\u00e9pendent du GPU d\u00e9tect\u00e9.
 lbl.ProfileRules|Profils automatiques
 opt.Classic|Classique
@@ -123,9 +130,9 @@ play.prof.Ultra|\u2605 Ultra \u2014 PC au maximum\nSeries X au maximum : 1440p, 
 page.Play.title|Jouer
 page.Play.sub|Votre PC, le dossier du jeu et le profil.
 page.Graphics.title|Graphismes
-page.Graphics.sub|Par-dessus le profil ('Profile' garde le choix du profil).
+page.Graphics.sub|Avec \u00ab Profile \u00bb, Jaxe adapte les r\u00e9glages \u00e0 votre PC. Survolez un r\u00e9glage pour voir sa valeur.
 page.Detail.title|D\u00e9tails
-page.Detail.sub|R\u00e9glages graphiques propres au jeu, par-dessus le profil ('Profile' garde ceux du profil).
+page.Detail.sub|Avec \u00ab Profile \u00bb, Jaxe choisit chaque valeur s\u00e9par\u00e9ment. Survolez un r\u00e9glage pour voir sa valeur.
 page.System.title|Syst\u00e8me
 page.System.sub|Fen\u00eatre, commandes et variables avanc\u00e9es.
 page.Tools.title|Outils
@@ -188,7 +195,7 @@ lbl.Ultimate|\u00c9dition Ultimate
 lbl.Mods|Mods (dossier mods)
 lbl.CrashData|Donn\u00e9es de plantage
 lbl.Extra|Variables avanc\u00e9es
-help.Console|Le profil utilise Series X. Essayez Series S si la m\u00e9moire vid\u00e9o manque. PS5 Pro active les ombres par lancer de rayons et demande le dernier moteur et plus de m\u00e9moire vid\u00e9o. Relancez le jeu. S\u00e9lectionner PS5 Pro augmente aussi automatiquement le niveau de d\u00e9tail sur les PC de bureau compatibles.
+help.Console|\u00ab Profile \u00bb choisit Series X ou Series S selon votre PC. Essayez Series S si la m\u00e9moire vid\u00e9o manque. PS5 Pro active les ombres par lancer de rayons et demande le dernier moteur et plus de m\u00e9moire vid\u00e9o. Relancez le jeu. S\u00e9lectionner PS5 Pro augmente aussi automatiquement le niveau de d\u00e9tail sur les PC de bureau compatibles.
 help.Resolution|Le mode classique suit l\u2019\u00e9cran. Le mode actualis\u00e9 adapte la r\u00e9solution \u00e0 l\u2019\u00e9cran et \u00e0 la m\u00e9moire, jusqu\u2019\u00e0 1440p. Jeu utilise la r\u00e9solution du jeu. Auto conserve la derni\u00e8re limite de hauteur standard.
 lbl.CameraFov|Champ de vision
 help.CameraFov|Red\u00e9marrez pour ajuster avec F10. 1.0 r\u00e9tablit la valeur initiale.
@@ -242,7 +249,7 @@ help.D_rt_directional_shadows|Ombres du soleil en ray tracing (Series X / PS5 Pr
 help.D_rt_dynamic_shadows|Ombres en ray tracing des \u00e9l\u00e9ments mobiles (Series X / PS5 Pro uniquement). Off est plus rapide.
 help.D_motion_blur|Le flou de mouvement du jeu. D\u00e9sactiv\u00e9 par d\u00e9faut sur tout PC (Profile = off) ; on le r\u00e9tablit.
 help.Vignette|Les bords assombris de l'\u00e9cran. D\u00e9sactiv\u00e9 par d\u00e9faut sur tout PC ; On r\u00e9tablit celui du jeu.
-help.D_upscaler_sharpening|FSR et DLSS. XeSS et la mise \u00e0 l\u2019\u00e9chelle du jeu ignorent ce r\u00e9glage. De 0 % (d\u00e9sactiv\u00e9) \u00e0 100 % par pas de 10 %. Profile utilise la valeur du profil.
+help.D_upscaler_sharpening|FSR et DLSS. XeSS et la mise \u00e0 l\u2019\u00e9chelle du jeu ignorent ce r\u00e9glage. De 0 % (d\u00e9sactiv\u00e9) \u00e0 100 % par pas de 10 %.
 help.RayTracing|L'\u00e9clairage, les reflets et les ombres en ray tracing du jeu. Ce n'est pas un choix du launcher : sans lui, l'\u00e9clairage devient noir.\nOn : celui du jeu. Off : lance le profil Series S, le mode du jeu sans ray tracing (le plus rapide, un peu moins de d\u00e9tail).\nProfile : On avec High end (Series X), Off avec Low end (Series S).
 help.CrashData|Seulement quand le jeu plante ('device removed') : le pilote garde ce que faisait la carte, ainsi le journal nomme le shader fautif. Un peu plus lent. Activez-le, jouez jusqu'au plantage, puis Outils > Enregistrer les journaux et envoyez le zip.
 help.Hdr|Image HDR10 sur un \u00e9cran HDR. Activez d'abord le HDR dans Windows (Param\u00e8tres > Syst\u00e8me > Affichage > Utiliser HDR) ; sans cela, l'image reste SDR.\nMenus et HUD \u00e0 200 nits (Advanced : JAXE_HDR_PAPER_WHITE=80..500). La g\u00e9n\u00e9ration d'images fonctionne avec.
@@ -252,7 +259,7 @@ help.Intro|Choisissez Skip pour passer les vid\u00e9os d\u2019introduction. Pour
 help.Ultimate|On : le jeu re\u00e7oit le contenu de l'\u00e9dition Ultimate (la mise \u00e0 niveau Ultimate et son pack additionnel ; les sauvegardes faites avec en ont besoin). Off : \u00e9dition standard uniquement.
 help.StreamBudget|Quelle part de la m\u00e9moire de la carte le jeu utilise pour charger textures et b\u00e2timents. Auto : sur cartes 10 Go+, g\u00e9r\u00e9 en jouant avec 2 Go de marge sur la taille rapide (3600 Mo Series X, 2000 Mo Series S) ; sur cartes de moins de 10 Go (p. ex. 8 Go), garde un pool fixe (2000 Mo Series S / Low end, ou jusqu'\u00e0 un tiers de la carte en Series X). Choisissez un pas de 100 Mo (1600-6000 Mo) pour r\u00e9gler \u00e0 la main. Sol ou murs flous ou tardifs : choisissez plus. FPS divis\u00e9s par deux apr\u00e8s quelques minutes : choisissez moins.
 help.Mods|On : chaque mod .dll et .asi du dossier mods (Outils > Ouvrir le dossier des mods) se charge au d\u00e9marrage du jeu, ainsi les mods se partagent sans build d\u00e9di\u00e9. Off : aucun n'est charg\u00e9 (pour tester si un mod pose probl\u00e8me).\nEn solo avec le mod de sauvegarde rapide, F5 sauvegarde et F6 charge la partie active. Rel\u00e2chez les deux touches pendant 1 s \u00e0 la reprise. Si VISE en utilise une, les deux raccourcis sont d\u00e9sactiv\u00e9s.
-help.D_exposure|Luminosit\u00e9 de l'image finale par pas (EV) : sous 0 plus sombre, au-dessus de 0 plus clair. Faites glisser le curseur par pas de 0.25 EV (-1.00 \u00e0 +1.00). Profile : celui du profil. Aussi en direct en jeu (F10 > Picture).
+help.D_exposure|Luminosit\u00e9 de l'image finale par pas (EV) : sous 0 plus sombre, au-dessus de 0 plus clair. Faites glisser le curseur par pas de 0.25 EV (-1.00 \u00e0 +1.00). \u00ab Profile \u00bb conserve l\u2019exposition r\u00e9gl\u00e9e dans le jeu (F10 > Picture).
 help.Extra|Pour les tests : paires CL\u00c9=valeur s\u00e9par\u00e9es par ';' (noms JAXE_ uniquement), appliqu\u00e9es en dernier par-dessus tout le reste. Laissez vide sauf indication contraire. Taper un nom JAXE_ propose des variables ; le bouton Variables les liste toutes.
 tool.Compile Shaders|Compiler les shaders
 tooldesc.Compile Shaders|Pr\u00e9pare les shaders connus pour r\u00e9duire les saccades. Le jeu charge toujours le cache au d\u00e9marrage et peut compiler de nouveaux shaders en cours de partie.

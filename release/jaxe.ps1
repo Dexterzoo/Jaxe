@@ -8488,7 +8488,7 @@ function TL($key, $en) {
 # ---- help texts (shown in the help panel while the mouse is over a setting) ----
 $help = @{
     ProfileRules   = "Classic keeps the previous automatic settings. Updated uses the GPU selected by the engine and adjusts detail, output, render scale and frame cap. Manual picks stay in place. Switch back at any time."
-    Console        = "Profile uses Series X. PS5 Pro uses ray-traced shadows and needs the newest engine and more video memory. Selecting PS5 Pro also increases detail automatically on compatible desktops. Try Series S if memory runs short. Restart the game to apply changes."
+    Console        = "Profile chooses Series X or Series S for your PC. PS5 Pro uses ray-traced shadows and needs the newest engine and more video memory. Selecting PS5 Pro also increases detail automatically on compatible desktops. Try Series S if memory runs short. Restart the game to apply changes."
     CameraFov      = "Gameplay field of view. Select 1.0 to restore the original scale. Restart to enable live F10 changes. Default uses your ultrawide options when active. Tight scopes and separate cinematic cameras keep their own view."
     Resolution     = "Classic follows the monitor. Updated fits the display and memory budget, up to 1440p. Monitor allows up to 4K, capped at 1440p below 10 GB VRAM. Game uses the game's own output size. Auto keeps the last standard height limit on wide monitors."
     Upscaler       = "Profile and FSR use stock FSR. Choose an Exact pack explicitly and restart. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR or XeSS. Lite requests a smaller model via OptiScaler. Detail may suffer. Check Home after launch. Other proxy modes take priority."
@@ -8563,7 +8563,7 @@ $help = @{
     D_rt_dynamic_shadows = "Ray-traced shadows of moving objects (Series X or PS5 Pro). Off is faster."
     D_motion_blur = "The game's motion blur. Off by default on every PC (Profile = off); on brings it back."
     Vignette = "The darkened screen edges. Off by default on every PC; On brings the game's own back."
-    D_upscaler_sharpening = "Applies to FSR and DLSS. XeSS and the game's own upscaler ignore this setting. Adjust in 10% steps from 0% (off) to 100%. Profile uses the profile's value."
+    D_upscaler_sharpening = "Applies to FSR and DLSS. XeSS and the game's own upscaler ignore this setting. Adjust in 10% steps from 0% (off) to 100%."
     RayTracing     = "The game's ray-traced lighting, reflections and shadows. Not a launcher choice: with it off the lighting turns black.`nOn: the game's own. Off: runs the Series S profile, the game's own mode without ray tracing (fastest, a little less detail).`nProfile: On with High end (Series X), Off with Low end (Series S)."
     DebugMode      = "For reporting a new problem (crash or not): the game writes everything it can into its log (what each part of the frame cost on the card, pipelines, memory, dropped draws, crash data, every thread's state at 2, 10 and 30 minutes). Slower and big logs: turn it on, play until the problem shows, close the game and send the logs (Tools > Save Logs). Turn it off for normal play."
     CrashReports   = "After a crash, the launcher can send a crash report to the developers of this jaxe build: the newest logs and settings (what you were doing, why it crashed, this PC's graphics card, processor and memory), with your user name, the PC's name and network addresses taken out.`nAsk prompts when the game crashes, or the next time you open the launcher if it was closed. Always sends without asking. Never only offers to save the logs to your desktop."
@@ -8594,7 +8594,7 @@ $help = @{
     LensPrecision = "Tests more precise glare or bloom calculations. Try Glare for shimmering streaks or Bloom for flickering highlights. Default keeps the usual calculations."
     LensExposure = "Tests fixes for flashes when lighting changes. Stabilize transitions adds GPU synchronization and can cost performance. Upscaler auto exposure asks FSR or DLSS to meter the scene. Default follows the game."
     D_lens_flare_intensity = "Scales lens flares and light halos in 5% steps. 100% keeps the selected preset. At 0% the lamps and their beams stay lit. Adjust live in F10 > Picture on build 1.0.2.1."
-    D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Profile: the profile's own. Also live in the game (F10 > Picture)."
+    D_exposure     = "Profile keeps the exposure set in the game under F10 > Picture. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Negative values darken the picture and positive values brighten it."
     SupportPack    = "Auto selects options for the detected CPU, graphics memory and system RAM. Custom lets you choose. Off disables this pack. Restart the game to apply changes."
     PackStorage    = "Keep late-read protection with a manual worker count matching Auto on small CPUs. Auto already has it."
     PackTextures   = "Use 16 MiB texture blocks on 6-8 GB dedicated cards already using compact pools. May increase allocation stalls."
@@ -11762,7 +11762,7 @@ function Restore-ProfileSlot($num) {
 }
 
 # =============================== Graphics, Detail, System ===============================
-$pGr = New-UiPage 'Graphics' "On top of the profile ('Profile' keeps the profile's choice)." 'E7F4' $true
+$pGr = New-UiPage 'Graphics' "Profile lets Jaxe choose settings for your PC. Point at a setting to see the value." 'E7F4' $true
 $sec = New-UiSection $pGr 'Picture'
 Add-Choice $sec 'Automatic profiles' 'ProfileRules' @('Classic', 'Updated') -Combo
 Add-Choice $sec 'Console profile' 'Console' @('Profile', 'Series X', 'Series S', 'PS5 Pro')
@@ -11794,7 +11794,7 @@ Add-Choice $sec 'AMD crash fix' 'CrashFix' @('Auto', 'On (all AMD cards)', 'Off'
 Add-Choice $sec 'Indirect mesh dispatch guard' 'MeshGuard' @('Profile', 'Auto', 'On', 'Off')
 Add-Choice $sec 'Engine' 'Engine' @('Auto', 'Newest', 'RX 6000 build')
 
-$pDe = New-UiPage 'Detail' "The game's own graphics settings, over the profile ('Profile' keeps the profile's)." 'E790' $true
+$pDe = New-UiPage 'Detail' "Profile picks a value for each setting. Point at a setting to see what Jaxe chose." 'E790' $true
 $sec = New-UiSection $pDe 'Textures and world'
 Add-Choice $sec 'Textures' 'D_texture_detail' @('Profile', ($Star + 'full'), '1 level down', '2 levels down')
 Add-Choice $sec 'Texture streaming' 'D_texture_streaming_quality' @('Profile', 'low', 'medium', 'high')
@@ -13641,6 +13641,52 @@ function Get-ValDisplay([string]$key, [string]$v) {
     if ($key -eq 'Language') { return (Get-LangLabel $v) }
     Get-OptDisplay $key $v
 }
+# Show the same preview as the launch dock. Never re-run detection or resolve a
+# second launch on hover, and keep the saved pick separate from its display text.
+function Get-ProfileValueText([string]$key, $preview) {
+    if (!$preview) { return }
+    $game = $preview.Game
+    $envMap = $preview.Env
+    if ($key -like 'D_*') {
+        $value = $game[$key.Substring(2)]
+        if ($key -eq 'D_global_illumination_quality' -and $envMap.JAXE_FULL_SIZE_REFLECTIONS -eq '1') {
+            # Full-size reflections force High for the session, even with default GI on disk.
+            $value = 'high'
+        }
+        # Profile leaves exposure out of the launcher's writes. F10 owns it.
+        if ($key -eq 'D_exposure' -and !$value) { return (TL 'opt.Game' 'Game') }
+        if ($value -in 'low','medium','high','ultra','full','on','off') {
+            $value = $value.Substring(0,1).ToUpperInvariant() + $value.Substring(1)
+        }
+    } else {
+        $value = switch ($key) {
+            'Console' { @{ 'series-x'='Series X'; 'series-s'='Series S'; 'ps5-pro'='PS5 Pro' }[$preview.Cmd[1]] }
+            'Resolution' {
+                if ($game.resolution -eq 'default') { 'default' }
+                else { foreach ($size in $LinkedRes.Keys) { if ($LinkedRes[$size] -eq $game.resolution) { $size; break } } }
+            }
+            'FrameRate' { "$($game.frame_rate) fps" }
+            'Upscaler' { @{ fsr='FSR'; xess='XeSS'; dlss='DLSS'; off='Off' }[$envMap.JAXE_UPSCALER] }
+            'UpscaleQuality' {
+                if ($envMap.JAXE_UPSCALER -eq 'off') { 'Off' }
+                elseif ($game.upscaler_mode -eq 'default') { 'Monitor' }
+                else { foreach ($mode in $LinkedQuality.Keys) { if ($LinkedQuality[$mode] -eq $game.upscaler_mode) { $mode; break } } }
+            }
+            'MeshGuard' {
+                if ($envMap.JAXE_GUARD_MESH_INDIRECT -eq 'reported') { return (TL 'ui.guardReported' 'Reported cases') }
+                if ($envMap.JAXE_GUARD_MESH_INDIRECT -eq '1') { 'On' } else { 'Off' }
+            }
+            'SpeckleFilter' {
+                $filter = if ($envMap.Contains('JAXE_MOTION_DENOISE')) { $envMap.JAXE_MOTION_DENOISE } else { $env:JAXE_MOTION_DENOISE }
+                if ($filter -ceq 'spatial') { return (TL 'ui.spatialOnly' 'Spatial only') }
+                if ($filter -ceq 'motion') { return (TL 'ui.motionOnly' 'Motion only') }
+                if (!$filter -or $filter -eq '0') { 'Off' } else { 'On' }
+            }
+        }
+    }
+    if ($value -eq 'default') { return (TL 'ui.gameDefault' 'Game default') }
+    if ($value) { Get-ValDisplay $key $value }
+}
 function Clear-Desc {
     $script:uiDescKey = $null
     $b = $uiInspBody; $b.Children.Clear()
@@ -13649,7 +13695,7 @@ function Clear-Desc {
     $t = New-Tb (TL 'ui.helpTitle' 'Settings help') 19 'TextBrush' 'SemiBold'; $t.FontFamily = Sty 'Display'; $t.Margin = '0,18,0,0'
     $d = New-Tb (TL 'ui.helpIdle' 'Point at any setting to see what it does, what it is set to and what it was by default.') 13.5 'MutedBrush' -Wrap; $d.Margin = '0,8,0,0'; $d.LineHeight = 21
     $tips = New-Stack; $tips.Margin = '0,26,0,0'
-    foreach ($tp in @(@('E8FB', (TL 'ui.tipProfile' "'Profile' keeps what your profile picks. Change only what you want different.")),
+    foreach ($tp in @(@('E8FB', (TL 'ui.tipProfile' "Profile lets Jaxe choose a value for each setting. Game default means the game chooses.")),
             @('E91F', (TL 'ui.tipDot' 'A dot next to a setting means it differs from the default; the tabs count them.')),
             @('E721', (TL 'ui.tipSearch' 'Ctrl+F searches every setting, tool and fix at once.')))) {
         $g = New-Grid @('Auto', '*'); $g.Margin = '0,0,0,14'
@@ -13674,6 +13720,15 @@ function Set-Desc($key) {
     $base = Get-BaseVal $key
     if ($s.SupportPack -eq 'Auto' -and $key -in 'PackStorage','PackTextures','PackRam','PackApu','PackDsp') { $base = $cur }
     $mod = ($key -ne 'Theme' -and $key -ne 'Language' -and "$cur" -ne "$base")
+    $resolved = if ($cur -eq 'Profile') { Get-ProfileValueText $key $script:inspectorLaunch }
+    # Auto-hide uses a tooltip instead of the sidebar. Refresh it on the same
+    # hover, focus and edit events, including the switch back to a manual value.
+    $tip = $script:uiRows[$key].Border.ToolTip
+    if ($base -eq 'Profile' -and $script:autoHideApplied -and $tip -is [Windows.Controls.ToolTip]) {
+        $title = $labels[$key]
+        if ($resolved) { $title += "`n$(TL 'opt.Profile' 'Profile') $([char]0x2192) $resolved" }
+        $tip.Content.Text = "$title`n`n$($help[$key])"
+    }
     $vg = New-Grid @('*', '10', '*'); $vg.Margin = '0,18,0,0'
     $i = 0
     foreach ($pair in @(@((TL 'ui.now' 'NOW'), $cur, $mod), @((TL 'ui.default' 'DEFAULT'), $base, $false))) {
@@ -13681,8 +13736,14 @@ function Set-Desc($key) {
         Res $vb 'Background' $(if ($pair[2]) { 'AccentFaintBrush' } else { 'Surface2Brush' }); Res $vb 'BorderBrush' $(if ($pair[2]) { 'AccentBrush' } else { 'LineBrush' })
         $vs = New-Stack
         $l1 = New-Tb $pair[0] 10.5 'FaintBrush' 'Bold'
-        $l2 = New-Tb (Get-ValDisplay $key ([string]$pair[1])) 14 $(if ($pair[2]) { 'AccentBrush' } else { 'TextBrush' }) 'SemiBold'; $l2.Margin = '0,3,0,0'; $l2.TextTrimming = 'CharacterEllipsis'
-        $l2.ToolTip = [string]$pair[1]
+        $showValue = $resolved -and $i -eq 0
+        $text = if ($showValue) { $resolved }
+            elseif ($resolved) { TL 'opt.Profile' 'Profile' }
+            else { Get-ValDisplay $key ([string]$pair[1]) }
+        $l2 = New-Tb $text 14 $(if ($pair[2]) { 'AccentBrush' } else { 'TextBrush' }) 'SemiBold'
+        $l2.Margin = '0,3,0,0'
+        if ($showValue) { $l2.TextWrapping = 'Wrap' } else { $l2.TextTrimming = 'CharacterEllipsis' }
+        $l2.ToolTip = if ($resolved) { $text } else { [string]$pair[1] }
         [void](Add-Kids $vs @($l1, $l2)); $vb.Child = $vs
         [void]$vg.Children.Add((Set-Cell $vb ($i * 2))); $i++
     }
@@ -14023,6 +14084,7 @@ function Show-Tier([switch]$FromEdit) {
         Update-FlickerCard $preview
         $preview.Summary
     } catch { '' }
+    $script:inspectorLaunch = $preview
     $script:packSelections = $preview.Env.JAXE_SUPPORT_PACK -split ','
     Update-CpuRamBadge $hw $s.SupportPack $script:packSelections
     foreach ($key in 'PackStorage','PackTextures','PackRam','PackApu','PackDsp') {
