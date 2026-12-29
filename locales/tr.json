@@ -484,7 +484,7 @@
     "setting.volumetrics_lighting_quality.label": "Hacimsel aydınlatma",
     "setting.volumetrics_raymarch_quality.about": "Sis, pus ve bulutların örnekleme kalitesini ayarlar.",
     "setting.volumetrics_raymarch_quality.label": "Hacimsel ışın yürütme kalitesi",
-    "setting.volumetrics_raymarch_resolution_unclamped.about": "Sis varsayılan olarak işleme çözünürlüğünün %100’ünü kullanır. GPU yükünü azaltmak için değeri düşürün. %75 ve %100 düzeylerinde sis kenarları yumuşatılır. Uygulamak için yeniden başlatın.",
+    "setting.volumetrics_raymarch_resolution_unclamped.about": "Varsayılan değer GPU’ya göre işleme çözünürlüğünün %75’i veya %100’üdür. Her ikisi de sis kenarlarını yumuşatır. Düşük değerler GPU yükünü azaltır. Uygulamak için yeniden başlatın.",
     "setting.volumetrics_raymarch_resolution_unclamped.label": "Sis çözünürlüğü",
     "setting.vrs_enabled.about": "Değişken Oranlı Gölgelendirme (VRS).",
     "setting.vrs_enabled.label": "Variable-Rate Shading",

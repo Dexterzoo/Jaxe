@@ -2023,7 +2023,7 @@ fn list_height(s: &State, list: &[usize]) -> usize {
 
 /// The choice a setting's default is, if it is one of them.
 fn default_choice(def: &jaxe_game::settings::Setting) -> Option<usize> {
-    let ours = def.target.layer_default()?;
+    let ours = super::layer_default(def.target)?;
     def.choices.iter().position(|c| c.text == ours)
 }
 
@@ -3985,7 +3985,22 @@ mod display_tests {
         for content in ["[picture]\n", "[picture]\nvolumetrics_raymarch_resolution_unclamped = default\n"] {
             std::fs::write(path, content).unwrap();
             load(path.to_path_buf());
-            assert_eq!(crate::settings::fine_fog_grid(), Some(100));
+            // The test process has no selected adapter. Use the same safe
+            // fallback when a device is unknown and keep Auto on disk.
+            assert_eq!(crate::settings::fine_fog_grid(), Some(75));
+            {
+                let mut locked = state();
+                let s = locked.as_mut().unwrap();
+                let o = s.opts.iter().position(|o| o.def.key == GRID).unwrap();
+                let opt = &s.opts[o];
+                assert_eq!(opt.wanted, None);
+                assert_eq!(opt.text(None), "default (75%)");
+                assert_eq!(default_choice(opt.def), parse(opt.def, "75%").unwrap());
+                camera_slider::edit(s, o, 0, RIGHT);
+                assert_eq!(s.menu.edit, Some(4));
+                camera_slider::edit(s, o, 4, BACK);
+            }
+            assert_eq!(std::fs::read_to_string(path).unwrap(), content);
             let mut block = [0u8; jaxe_game::settings::BLOCK_SIZE];
             // SAFETY: the test owns this whole writable settings block.
             unsafe { crate::settings::applying(block.as_mut_ptr()) };

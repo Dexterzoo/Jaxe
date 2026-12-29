@@ -67,6 +67,16 @@ struct Opt {
     env: Option<(String, f64, bool)>,
 }
 
+// This default is selected after the settings file is read. Keep it out
+// of the saved choice so moving the profile to another GPU works.
+fn layer_default(target: Target) -> Option<&'static str> {
+    if target == Target::FOG_RESOLUTION {
+        Some(if jaxe_gpu::default_fog_percent() == 100 { "100%" } else { "75%" })
+    } else {
+        target.layer_default()
+    }
+}
+
 impl Opt {
     /// The number this run writes, if any.
     fn written(&self) -> Option<f64> {
@@ -75,7 +85,10 @@ impl Opt {
             .map(|e| e.1)
             .or_else(|| self.running.map(|i| self.def.choices[i].value))
             // Both the title flag and the grid hook must see the same default.
-            .or_else(|| (self.def.target == Target::FOG_RESOLUTION).then_some(100.0))
+            .or_else(|| {
+                (self.def.target == Target::FOG_RESOLUTION)
+                    .then(|| f64::from(jaxe_gpu::default_fog_percent()))
+            })
     }
 
     /// When a change takes effect in this run. One of the layer's own
@@ -116,7 +129,7 @@ impl Opt {
     fn text(&self, pick: Pick) -> String {
         match pick {
             Some(i) => self.def.choices[i].text.to_owned(),
-            None if let Some(ours) = self.def.target.layer_default() => format!("default ({ours})"),
+            None if let Some(ours) = layer_default(self.def.target) => format!("default ({ours})"),
             None => match self.title {
                 Some(v) => format!("title ({})", self.number(v)),
                 None => "title".to_owned(),
@@ -128,7 +141,7 @@ impl Opt {
     fn display_text(&self, pick: Pick) -> String {
         match pick {
             Some(i) => display_choice(self.def.target, self.def.choices[i].text),
-            None if let Some(ours) = self.def.target.layer_default() => {
+            None if let Some(ours) = layer_default(self.def.target) => {
                 let default_word = jaxe_core::i18n::text("menu.value.default");
                 let ours_label = match self.def.target {
                     Target::Upscaler | Target::FrameGenerator => {

@@ -72,7 +72,7 @@ pub(super) fn edit(s: &mut State, o: usize, current: usize, act: u32) {
         s.menu.edit = None;
         change(s, o, pick(current));
     } else if act & DIRECTIONS != 0 {
-        // The fog slider has four stops. Its automatic position is 100%.
+        // Start an automatic fog selection at the current GPU default.
         let fog = s.opts[o].def.target == Target::FOG_RESOLUTION;
         let current = if current == 0 && fog {
             index(default_choice(s.opts[o].def))
