@@ -163,6 +163,10 @@ float3 eval_probe_sh(ByteAddressBuffer shBuf, uint shBase, int probeIdx, SHBasis
     return max(0.0f, acc);
 }
 
+#ifdef JAXE_RT_OFF_INDIRECT
+#include "../rt_off_indirect.hlsli"
+#endif
+
 [WaveSize(32)]
 [numthreads(8, 4, 1)]
 void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
@@ -501,27 +505,47 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float invBnW   = 1.0f / (1.0f + wR + wL + wD + wU);
     float3 bnAvg   = (bnC + wR * bnR + wL * bnL + wD * bnD + wU * bnU) * invBnW;
     float bnLenAvg = (length(bnC) + wR * length(bnR) + wL * length(bnL) + wD * length(bnD) + wU * length(bnU)) * invBnW;
+#ifdef JAXE_RT_OFF_INDIRECT
+    float  bentLen = saturate(bnLenAvg);
+    float3 bentVec = gather_direction(bnAvg, N) * bentLen;
+#else
     float3 bentVec = normalize(bnAvg) * bnLenAvg;
     float  bentLen = length(bentVec);
+#endif
 
     float4 cbMain224 = asfloat(cbMain.Load4(min(cbMainBase + 224u, RAW_MAX_OFFSET)));
     float3 shDir   = N;
     float  aoFinal = bentLen;
+#ifdef JAXE_RT_OFF_INDIRECT
+    // lim(1 - aoBlend) = 0 for an open hemisphere. Starting at -1
+    // would zero the constant SH term and double the first-order band.
+    float  coneCos = 0.0f;
+#else
     float  coneCos = -1.0f;
+#endif
     if (bentLen < 1.0f)
     {
         float camScale = asfloat(cbCam.Load(min(cbCamBase + 84u, RAW_MAX_OFFSET))); // +80 .y
         float distT    = saturate(0.0500000007f * camScale * cam68.y * invLinearZ);
         float pExp     = lerp(cbMain224.x, select(isFoliage, cbMain224.y, bentPowDefault), distT);
+#ifdef JAXE_RT_OFF_INDIRECT
+        aoFinal = bentLen > 0.0f ? exp2(pExp * log2(bentLen)) : 0.0f;
+#else
         aoFinal        = exp2(pExp * log2(bentLen));
+#endif
 
         float aoWeight = asfloat(cbMain.Load(min(cbMainBase + 220u, RAW_MAX_OFFSET))); // +208 .w
         float aoBlend  = mad(aoWeight, aoFinal - 1.0f, 1.0f);
         coneCos        = saturate(1.0f - aoBlend);
         if (aoBlend > 0.0f)
         {
+#ifdef JAXE_RT_OFF_INDIRECT
+            float3 bentUnit = bentVec / max(aoFinal, 1.0e-8f);
+            shDir = gather_direction(lerp(bentUnit, N, aoBlend), N);
+#else
             float3 bentUnit = bentVec / aoFinal;
             shDir = normalize(lerp(bentUnit, N, aoBlend));
+#endif
         }
     }
 
@@ -644,7 +668,17 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             float t = saturate(mad(skyCircle.z, dist2D, -skyCircle.w) / (1.0f - skyCircle.w));
             radialFade = mad(t * t, mad(-2.0f, t, 3.0f), 9.99999975e-05f);
         }
+#ifdef JAXE_RT_OFF_INDIRECT
+        // A non-finite lookup would poison the native contribution even at
+        // zero distance weight. Preserve the diffuse already accumulated.
+        if (all((asuint(skyContrib) & 0x7fffffffu) < 0x7f800000u))
+            diffIrr = mad(skyContrib, radialFade, diffIrr);
+        // skyAdd and the probe contribution are already included in diffIrr.
+        diffIrr = repair_indirect(diffIrr, skySample * envSkyTint * skyWeight,
+            saturate(aoFinal) * saturate(min(hTerm, nzWeight)) * saturate(radialFade), distFade);
+#else
         diffIrr = mad(skyContrib, radialFade, diffIrr);
+#endif
     }
 
     float3 diffFinal = (diffIrr * hfTint) * expCur.y;

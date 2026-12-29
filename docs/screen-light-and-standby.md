@@ -12,6 +12,14 @@ Both options inspect the batch headers before preparing geometry. A fully rebuil
 
 With `JAXE_RT=off`, set `JAXE_EMPTY_GATHER=1` to skip empty dispatches in the known lighting chain. This covers zero-dimensional direct grids and zero-maximum indirect calls. An indirect shader that still requires an unavailable host ray structure returns the same bind failure before preparing its arguments. The activity log separates empty and unbound work. Both gathers write diffuse lighting, metadata and specular results, including clears on early exits. Disabling rays alone does not remove these consumers. A positive maximum can still execute. Do not elide such work based on an unobserved GPU counter.
 
+## Automatic RT-off indirect lighting
+
+When the effective RT mode is Off, Jaxe automatically repairs indirect lighting with Experimental lighting Off or with any screen lighting tier selected. It requires a Radeon GPU with the standard descriptor limits and both bundled fixed-parity gathers from the same fast compute or Radeon lighting pack. Older packs, incomplete pairs, incompatible overrides and legacy paths keep their usual shaders. This keeps your RT setting intact. Auto and On keep the ordinary gathers when they are the effective RT mode.
+
+The two passes handle fully open and fully occluded surfaces, skip invalid reflection probes and clear unused specular outputs. If the scene supplies sky lighting, they use its color and visibility to fill a limited amount of missing diffuse light before material tint and exposure. The fill fades into the existing distant lighting. It cannot reconstruct unseen reflections or light a scene with no sky contribution. It leaves lens effects and the water reflection setting alone.
+
+Look for `selected guarded RT-off indirect light for both final gathers` in the log. Set `JAXE_RT_OFF_INDIRECT=0` and restart to disable the repair. Remove the override or set it to `1` and restart to restore automatic selection. Compare the same camera at night with the same exposure, flare intensity and screen lighting tier. Check dark roads, interiors, reflective vehicles and camera motion. Gameplay quality and frame cost remain unverified.
+
 ## Depth-based screen lighting
 
 Choose **Experimental lighting** under **Detail → Lighting and shadows** in the launcher or **F10 → Picture → Detail** in game. Both save `screen_lighting`. Restart the game to apply changes. Profile, Default and Off leave normal lighting in place. Low, Medium and High explicitly turn off host ray tracing for that session and select the matching contact and screen lighting tier. Use an upscaler, SDR and no frame generation. If the screen pass cannot run, host ray tracing stays off for the session.
