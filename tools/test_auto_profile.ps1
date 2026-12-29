@@ -35,6 +35,22 @@ if ($Wpf) {
         . "$fixture\launcher.ps1"
         $script:gameTimer.Stop()
         $script:padTimer.Stop()
+        function Assert-Inspector($key, $expected) {
+            # Use the same row event as a player. Selection changes must refresh the
+            # current inspector without needing a second mouse enter.
+            if ($script:uiDescKey -ne $key) {
+                $row = $script:uiRows[$key]
+                $enter = [Windows.Input.MouseEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, 0)
+                $enter.RoutedEvent = [Windows.Input.Mouse]::MouseEnterEvent
+                $row.Border.RaiseEvent($enter)
+            }
+            $cards = $uiInspBody.Children[2].Children
+            $now = $cards[0].Child.Children[1].Text
+            $base = $cards[1].Child.Children[1].Text
+            if ($script:uiDescKey -ne $key -or $now -cne $expected -or $base -cne (TL 'opt.Profile' 'Profile')) {
+                throw "$key inspector showed '$now' / '$base', expected '$expected' with Profile as the default"
+            }
+        }
         if ($Rdna1) {
             $card = $script:uiProfCards | Where-Object Tag -eq 'RX 5000'
             $other = $script:uiProfCards | Where-Object Tag -eq 'Other'
@@ -201,6 +217,28 @@ if ($Wpf) {
         }
         if ($s.ProfileRules -ne 'Classic') { throw 'New setups must start on Classic' }
         Select-Page $pDe.Index
+        Assert-Inspector D_particle_quality 'Game default'
+        Assert-Inspector D_upscaler_sharpening '100%'
+        Assert-Inspector D_screen_lighting 'Off'
+        $s.AutoHideHelp = 'On'
+        Show-Tier -FromEdit
+        Assert-Inspector D_directional_shadow_quality 'Medium'
+        $tip = $script:uiRows.D_directional_shadow_quality.Border.ToolTip
+        if ($tip.Content.Text -notlike '*Profile*Medium*') { throw 'Profile value missing from hidden sidebar tooltip' }
+        $shadows = $boxes.D_directional_shadow_quality
+        $shadows.SelectedItem = $shadows.Items | Where-Object Tag -eq 'high'
+        Assert-Inspector D_directional_shadow_quality 'high'
+        if ($tip.Content.Text -like '*Medium*') { throw 'Stale Profile tooltip on manual setting' }
+        $s.AutoHideHelp = 'Off'
+        Show-Tier -FromEdit
+        $uiInspBody.Children[3].RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        Assert-Inspector D_directional_shadow_quality 'Medium'
+        $saved = Load-Settings
+        if ($saved.D_directional_shadow_quality -ne 'Profile' -or $shadows.SelectedItem.Tag -ne 'Profile' -or
+            (Get-Launch $hw $saved -ForGame).Game.directional_shadow_quality -ne 'medium') {
+            throw 'The inspector must keep the automatic choice after a reset and reload'
+        }
+        'PASS Profile values in the sidebar, manual override and reset'
         $sim = $boxes.FastSimulation
         if (!$sim -or $sim.Items.Count -ne 4 -or $s.FastSimulation -ne 'Off') { throw 'Missing Fast simulation choices or unsafe default' }
         foreach ($mode in 'Work batches','Background updates','Combined','Off') {
@@ -217,6 +255,9 @@ if ($Wpf) {
         'PASS Fast simulation selection, restart and reset'
         Select-Page $pGr.Index
         $consoleBox = $boxes.Console
+        Assert-Inspector Console 'Series X'
+        Assert-Inspector FrameRate '60 fps'
+        Assert-Inspector Resolution 'Game default'
         $pro = @($consoleBox.Items | Where-Object { $_.Tag -eq 'PS5 Pro' })
         if ($pro.Count -ne 1) { throw 'Missing PS5 Pro console choice' }
         $consoleBox.SelectedItem = $pro[0]
@@ -234,6 +275,7 @@ if ($Wpf) {
         'PASS PS5 Pro selection, restart and reset'
         $boxes.ProfileRules.SelectedIndex = 1
         if ($s.ProfileRules -ne 'Updated') { throw 'Fresh setup could not opt into Updated' }
+        Assert-Inspector Resolution '1440p'
         foreach ($fps in $tuneBox.Items) {
             $s.FrameRate = "$fps"; Set-Val FrameRate; Read-Form
             if ($s.FrameRate -ne "$fps" -or !$LinkedRate.Contains("$fps")) { throw "Tune target $fps became $($s.FrameRate)" }
@@ -243,7 +285,8 @@ if ($Wpf) {
         foreach ($lang in $LangShow.Keys) {
             Initialize-LauncherLanguage $lang
             if ($lang -eq 'English') { continue }
-            foreach ($key in 'ui.gpuSeries','ui.gpuDetected','ui.gpuIdentified','ui.genericActive','lbl.GenericProfile','help.GenericProfile','play.prof.Auto','play.prof.Other',
+            foreach ($key in 'ui.gameDefault','ui.guardReported','ui.spatialOnly','ui.motionOnly','ui.now','ui.default','ui.tipProfile',
+                'ui.gpuSeries','ui.gpuDetected','ui.gpuIdentified','ui.genericActive','lbl.GenericProfile','help.GenericProfile','play.prof.Auto','play.prof.Other',
                 'ui.profLowNote','ui.smallCard','ui.seriesSNoFg','ui.profileReset','lbl.ProfileRules','help.ProfileRules','opt.Classic','opt.Updated','ui.confirmDetect',
                 'sec.Legacy hardware and low memory','lbl.SupportPack','lbl.PackStorage','lbl.PackTextures','lbl.PackRam','lbl.PackApu','lbl.PackDsp','help.SupportPack','help.PackStorage','help.PackTextures','help.PackRam','help.PackApu','help.PackDsp','pack.requested','pack.skipped','pack.autoBadge','pack.ramBadge','opt.Custom',
                 'lbl.ShaderOptimizer','help.ShaderOptimizer','opt.Original','opt.Combined','probe.newest','probe.override','fix.nvidiaMesh.title','fix.nvidiaMesh.desc','ui.fixAuto','ui.fixDisable') {
@@ -255,6 +298,7 @@ if ($Wpf) {
         $before = [IO.File]::ReadAllText($Ini)
         $record = ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t1002:1234`t6144`tno`tAMD Radeon RX 6000")
         Set-RebarStatus $record @{Build=26100; Windows='Windows'; Boot='UEFI'}
+        Assert-Inspector D_texture_streaming_quality 'Low'
         $badge = @($uiProfCards | Where-Object {$_.HardwareBadge.Visibility -eq 'Visible'})
         if ($boxes.AmdNrQuickNr.Items.Count -ne 2 -or $s.FrameRate -ne '45' -or
             $hw.VramGB -ne 6 -or $hw.Gen -ne 'RDNA2' -or $hwT2.Text -ne $hw.Gpu -or
