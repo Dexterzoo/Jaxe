@@ -71,17 +71,19 @@ const KEPT: &[Kept] = &[
     // Tag 20 includes those offsets when enabled. The original RX pack keeps its old keys.
     Kept {
         path: "native.rs",
-        ours: 0x47afa656ba029abb,
+        ours: 0x53209c685b270378,
         upstream: include_str!("../key-sources/v2026.12.18.7/native.rs.txt"),
         upstream_fnv: 0xb95622a16e5d0c34,
     },
+    // NVIDIA 4 GB uses the existing per-program keys for lane pairing, stripped
+    // halves and feed_code. Neither the host selector nor tests alter other programs.
     // RX 6000 quad edges and glass optimization: rules_for includes each
     // trial's source only for selected programs.
     Kept {
         // feed_code keys both sun tile edits when JAXE_SUN_TILE_PACK is active.
         path: "emit/by_hash.rs",
         // rules_for tags WaveWide for both SSR prepasses at every quality.
-        ours: 0xd662e5fa3fafbffd,
+        ours: 0xbdfcf46ef338111e,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },

@@ -1808,12 +1808,36 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         if ($s.D_volumetrics_quality -eq 'Profile') { $game.volumetrics_quality = 'low' }
         if ($s.D_directional_shadow_quality -eq 'Profile') { $game.directional_shadow_quality = 'low' }
     }
+    # Keep the 4 GB test build's smaller scene opt-in. The renderer also checks DXGI.
+    $tiny = $nv4 -and $legacyTrial -and !$ultra -and $extra.JAXE_NVIDIA_4GB -notin '0','off','false' -and
+        ($extra.Contains('JAXE_NVIDIA_4GB') -or $env:JAXE_NVIDIA_4GB -notin '0','off','false')
+    if ($tiny) {
+        $tinyGame = @{
+            local_shadow_quality='low'; grass_lod='0.25'; small_cull_threshold='4'
+            reflection_quality='low'; particle_quality='low'; rt_directional_shadows='low'; rt_dynamic_shadows='off'
+        }
+        if ($dd -eq 100) { $tinyGame.lod_scale = '0.5' }
+        foreach ($k in $tinyGame.Keys) {
+            if (!$s["D_$k"] -or $s["D_$k"] -eq 'Profile') { $game[$k] = $tinyGame[$k] }
+        }
+        $e.JAXE_NVIDIA_4GB = '1'
+        if ($game.screen_lighting -in 'low','medium','high') { $e.JAXE_AMBIENT = '0' }
+        # Extra wins below. Preserve process overrides, including an explicit RT-on session.
+        $trialDefaults = @{
+            JAXE_RT='off'; JAXE_AMBIENT='1'; JAXE_REFLEX_SLEEP='0'; JAXE_SOLID_CABLES='1'
+            JAXE_D3D12_BACKGROUND='0'; JAXE_D3D_BG_IDLE='1'; JAXE_DLSS_PRESET='K'
+            JAXE_SHADOW_DISTANCE='low'
+        }
+        foreach ($k in $trialDefaults.Keys) {
+            if (!$e.Contains($k) -and ![Environment]::GetEnvironmentVariable($k)) { $e[$k] = $trialDefaults[$k] }
+        }
+    }
     $lighterDisplay = $polarisAuto -or $rx5000Auto -or $legacyDisplay -or $nv4
     $console = if ($s.Console -eq 'Profile') { if ($lighterDisplay) { 'Series S' } else { 'Series X' } }
         else { Remove-Star $s.Console }
     if ($oldEngine -and $console -eq 'PS5 Pro') { $console = 'Series X' }
     if ($console -eq 'Ultra PC') { $console = 'Series X' }   # Ultra PC runs the game's native Series X mode
-    $rate = $s.FrameRate
+    $rate = if ($tiny -and $s.FrameRate -eq 'Profile') { '30' } else { $s.FrameRate }
     $res = $s.Resolution
     $uq = $s.UpscaleQuality
     if ($res -in 'Profile','Monitor' -or $uq -eq 'Profile' -or $rate -eq 'Profile') {
@@ -1825,6 +1849,10 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         if ($uq -eq 'Profile') { $uq = $display.Quality }
     }
     $up = & $pick $s.Upscaler 'FSR' 'FSR'
+    # Leave the engine's DLSS -> FSR fallback intact if NGX cannot initialize.
+    if ($tiny -and $s.Upscaler -eq 'Profile' -and $rxAdapter.Gpu -match '\bRTX' -and
+        $s.FrameGen -eq 'Off' -and !$env:JAXE_UPSCALER -and !$extra.Contains('JAXE_UPSCALER') -and
+        [IO.File]::Exists("$Bin\dlss\nvngx_dlss.dll")) { $up = 'DLSS' }
     $lite = $up -eq 'FSR 4.1.2 Lite (Experimental)'
     $ditto = $up -eq 'DittoSR (Experimental)'
     $noExcuse = $up -eq 'NoExcuse-SR'
@@ -1860,7 +1888,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     # Keeping FSR/XeSS on with taa = 0 left the picture black, blurry and pixelated (06.14: upscalers need jittered frames).
     if ($taa -in 'Native TAA (no upscaler)', 'Off' -and $fgPick -eq 'Off') { $up = 'Off' }
     if ($up -in 'FSR', 'XeSS') { $e.JAXE_UPSCALER = $up.ToLower() }
-    else { $e.JAXE_UPSCALER = 'off' }  # Game or Off: none of ours
+    elseif ($up -ne 'DLSS') { $e.JAXE_UPSCALER = 'off' }  # Game or Off: none of ours
     # The render size (upscaler_mode), the FSR version (fsr_version) and the frame generation line (frame_gen) go to
     # the game's settings file, not as switches: the game's F10 menu changes them live and writes them there, and the
     # launcher takes F10's change at its next start (Sync-FromGame); whichever side changed last wins.
@@ -2427,6 +2455,12 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     if ($s.StreamBudget -match '^\d+$') { $budget = [int]$s.StreamBudget }
     elseif ($s.StreamBudget -match '^(\d+) MB') { $budget = [int]$Matches[1] }
     elseif ($s.StreamBudget -like "Game's own*") { $budget = 0 }
+    elseif ($tiny -and $s.StreamBudget -eq 'Auto' -and "$memoryAuto".Trim() -notin '0','off','false' -and
+        !$e.Contains('JAXE_STREAM_AUTO') -and !$env:JAXE_STREAM_AUTO -and
+        !$e.Contains('JAXE_STREAM_FLOOR_MB') -and !$env:JAXE_STREAM_FLOOR_MB) {
+        $budget = 2000
+        if (!$e.Contains('JAXE_STREAM_KEEP_TOTAL') -and !$env:JAXE_STREAM_KEEP_TOTAL) { $e.JAXE_STREAM_KEEP_TOTAL = 1 }
+    }
     if ($budget -gt 0) { $cmd += @('--stream-budget', "$budget") }
     # Testing: JAXE_CARD_BUDGET_MB=<MB> in Extra runs the game as if the card's budget were that (an 8 GB card's ~7000).
     if ("$($e.JAXE_CARD_BUDGET_MB)" -match '^\d+$') { $cmd += @('--card-budget', $Matches[0]) }
@@ -2558,7 +2592,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         }
         $sum += ', BENCHMARK RUN'
     }
-    $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; GpuProfile = $gpuProfile; Nvidia4GB = $nv4; Opti = $opti; AmdNr = $amdnr; Release = $release
+    $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; GpuProfile = $gpuProfile; Nvidia4GB = $nv4; AutoDlss = ($up -eq 'DLSS'); Opti = $opti; AmdNr = $amdnr; Release = $release
         FirstDred = $firstDred; CaptureOnce = $captureOnce; CpuPolicy = $cpuPolicy
         FlickerEngine = $flickerEngine; NvidiaMeshAvailable = $nvidiaMeshAvailable
         LightingAvailable = $lightingAvailable; LightingDefault = $lightingDefault; LightingConflicts = $lightingConflicts }
@@ -2583,7 +2617,7 @@ $LinkedUw = [ordered]@{ 'Off' = 'off'; 'Auto (this monitor)' = 'auto'; '2560x108
 # borderless with its own switches (JAXE_BORDERLESS_SHORT, JAXE_NO_TEARING), kept from the launcher's pick.
 $LinkedDisplay = [ordered]@{ 'Windowed' = 'windowed'; 'Borderless' = 'borderless'; 'Fullscreen' = 'fullscreen' }
 function Get-GameDisplay($w) { if ($LinkedDisplay.Contains("$w")) { $LinkedDisplay["$w"] } else { 'borderless' } }
-$LinkedRate = [ordered]@{ 'Uncapped' = '0'; '30' = '30'; '40' = '40'; '45' = '45'; '60' = '60'; '70' = '70'; '75' = '75'; '90' = '90'; '120' = '120'; '240' = '240' }
+$LinkedRate = [ordered]@{ 'Uncapped' = '0'; '15' = '15'; '20' = '20'; '30' = '30'; '40' = '40'; '45' = '45'; '60' = '60'; '70' = '70'; '75' = '75'; '90' = '90'; '120' = '120'; '240' = '240' }
 $LinkedFov = [ordered]@{ 'Default' = 'default'; '0.8' = '0.8'; '0.85' = '0.85'; '0.9' = '0.9'; '0.95' = '0.95'; '1.0' = '1.0'; '1.05' = '1.05'; '1.1' = '1.1'; '1.15' = '1.15'; '1.2' = '1.2'; '1.25' = '1.25'; '1.3' = '1.3'; '1.35' = '1.35'; '1.4' = '1.4'; '1.45' = '1.45'; '1.5' = '1.5'; '1.55' = '1.55'; '1.6' = '1.6'; '1.65' = '1.65'; '1.7' = '1.7'; '1.75' = '1.75'; '1.8' = '1.8'; '1.85' = '1.85'; '1.9' = '1.9'; '1.95' = '1.95'; '2.0' = '2.0' }
 $LinkedAntiLag = [ordered]@{ 'Off' = 'off'; 'On' = 'on' }
 $LinkedSharpening = @('off', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1.0')
@@ -8601,7 +8635,7 @@ $help = @{
     PackRam        = "Release idle texture read buffers sooner under pressure on PCs with up to 16 GB of RAM."
     PackApu        = "Use one Opus decoding worker on CPUs with up to four fast cores."
     PackDsp        = "Use one reverb worker on CPUs with up to four fast cores. Explicit audio switches take priority."
-    LegacyGpu      = "Auto adds experimental GTX 10 and Vega 56/64 support. Experimental also tries memory and upload tuning, GTX 16 lighting and Polaris shader changes. Off restores the previous behavior. Restart after changing."
+    LegacyGpu      = "Auto adds experimental GTX 10 and Vega 56/64 support. Experimental also tries memory and upload tuning, GTX 16 lighting and Polaris shader changes. On supported 4 GB NVIDIA cards it uses lower detail, 30 FPS, RT off and estimated indirect light. RTX can use installed DLSS. Off restores the previous behavior. Restart after changing."
     GenericProfile = "Use the generic GPU profile on this PC. Switch it off to restore your previous selection. Hardware safety checks still apply."
     Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here. Typing a JAXE_ name suggests switches; the Switches button lists them all."
     AmdNrEnabled      = "Loads AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.32) alongside the game for XeSS frame generation from 2x up to 6x, Mochi / lmxxf / Daniel NeuralHub neural rendering, FSR 4 Fast, RTGI, GI and AMD Look.`nOffline single-player only. Disabled automatically during benchmarks. Requires downloading the AMD-NR Suite once."
@@ -11779,7 +11813,7 @@ Add-Choice $sec 'FSR version' 'FsrVersion' @('Auto', '4.1 (FSR 4)', '3.1 (FSR 3)
 Add-Choice $sec 'Upscale quality' 'UpscaleQuality' @('Profile', 'Native', 'Ultra Quality', 'Quality', 'Balanced', 'Performance', 'Ultra Performance')
 Add-Choice $sec 'TAA anti-aliasing' 'Taa' @('Default', 'Native TAA (no upscaler)', 'On (TAA 1)', 'On (TAA 2)', 'Off')
 $sec = New-UiSection $pGr 'Frame rate'
-Add-Choice $sec 'Frame rate cap' 'FrameRate' @('Profile', '30', '40', '45', '60', '70', '75', '90', '120', '240', 'Uncapped', '30 game, 60 shown')
+Add-Choice $sec 'Frame rate cap' 'FrameRate' @('Profile', '15', '20', '30', '40', '45', '60', '70', '75', '90', '120', '240', 'Uncapped', '30 game, 60 shown')
 Add-Choice $sec 'Frame rate while paused' 'PauseFps' @('Off', '15', '30', '60', '90', '120')
 Add-Choice $sec 'Frame rate while loading' 'LoadingFps' @('Off', '15', '30', '60', '90', '120')
 Add-Choice $sec 'Frame rate in background' 'BackgroundFps' @('Off', '5', '15', '30', '60')
@@ -13666,7 +13700,10 @@ function Get-ProfileValueText([string]$key, $preview) {
                 else { foreach ($size in $LinkedRes.Keys) { if ($LinkedRes[$size] -eq $game.resolution) { $size; break } } }
             }
             'FrameRate' { "$($game.frame_rate) fps" }
-            'Upscaler' { @{ fsr='FSR'; xess='XeSS'; dlss='DLSS'; off='Off' }[$envMap.JAXE_UPSCALER] }
+            'Upscaler' {
+                if ($preview.AutoDlss -and !$envMap.JAXE_UPSCALER) { 'DLSS' }
+                elseif ($envMap.JAXE_UPSCALER) { @{ fsr='FSR'; xess='XeSS'; dlss='DLSS'; off='Off' }[$envMap.JAXE_UPSCALER] }
+            }
             'UpscaleQuality' {
                 if ($envMap.JAXE_UPSCALER -eq 'off') { 'Off' }
                 elseif ($game.upscaler_mode -eq 'default') { 'Monitor' }

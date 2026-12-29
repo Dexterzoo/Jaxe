@@ -100,7 +100,7 @@ pack.requested|Suporte de hardware ({0})
 pack.skipped|Ignorado devido ao hardware, motor ou ajustes.
 lbl.LegacyGpu|Placas de v\u00eddeo antigas
 opt.Experimental|Experimental
-help.LegacyGpu|Auto ativa o suporte experimental para GTX 10 e Vega 56/64. Experimental tamb\u00e9m testa ajustes de mem\u00f3ria, transfer\u00eancias, ilumina\u00e7\u00e3o na GTX 16 e shaders em Polaris. Desligado restaura o comportamento anterior. Reinicie ap\u00f3s alterar.
+help.LegacyGpu|Auto ativa o suporte experimental para GTX 10 e Vega 56/64. Experimental tamb\u00e9m testa ajustes de mem\u00f3ria, transfer\u00eancias, ilumina\u00e7\u00e3o na GTX 16 e shaders em Polaris. Desligado restaura o comportamento anterior. Reinicie ap\u00f3s alterar. Nas placas NVIDIA de 4 GB compat\u00edveis, o modo experimental reduz os detalhes, limita a 30 FPS e estima a luz indireta sem tra\u00e7ado de raios. As RTX podem usar DLSS se instalado.
 lbl.GenericProfile|Perfil gen\u00e9rico de GPU (avan\u00e7ado)
 help.GenericProfile|Usa o perfil gen\u00e9rico neste PC. Desative para restaurar a sele\u00e7\u00e3o anterior. A prote\u00e7\u00e3o do hardware continua ativa.
 play.prof.Auto|Auto\nOs detalhes dependem da mem\u00f3ria de v\u00eddeo e do sistema.

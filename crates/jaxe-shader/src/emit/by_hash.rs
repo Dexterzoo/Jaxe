@@ -402,9 +402,39 @@ fn reflection_rule_enabled(len: usize, fnv: u64) -> bool {
     })
 }
 
+// Only active on the adapter confirmed by DXGI. feed_code keys the exact edited words.
+const NVIDIA_TILES: &[Code] = include!("by_hash/nvidia_tiles.rs");
+// The cable pixel program (PS_Cable_Deferred) draws a wire thinner than a pixel as a line one
+// pixel wide and kills its pixels where screen noise is above the wire's share of that pixel.
+// At a low render size and frame rate the upscaler does not average that noise: wires look
+// dashed. v_fract_f32 (the noise) and v_cmpx_gt_f32 noise, share become
+// v_cmpx_gt_f32 0.25, share: a wire is whole, or gone where it covers under a quarter.
+const SOLID_CABLES: &[Code] = &[Code {
+    len: 2240,
+    fnv: 0x9843_5f7c_a605_b139,
+    from: 0x98,
+    to: 0xa0,
+    words: &[0x7C28_0EFF, 0x3E80_0000],
+    every_host: true,
+}];
+
+fn solid_cables() -> &'static [Code] {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if crate::native::nvidia_4gb()
+        && *ASKED.get_or_init(|| std::env::var("JAXE_SOLID_CABLES").as_deref() == Ok("1"))
+        && !amd_lod_fix(0xd42a_2d8a_9d2c_954a)
+    {
+        SOLID_CABLES
+    } else {
+        &[]
+    }
+}
+
 fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     CODE.iter()
         .chain(lod_fades().map(|(_, code)| code))
+        .chain(solid_cables())
+        .chain(if crate::native::nvidia_4gb() { NVIDIA_TILES } else { &[] })
         .chain(if fog_enabled() { FOG_CODE } else { &[] })
         .chain(fog_fix::history(len, fnv))
         .chain(sun_tiles::rules(len, fnv))
@@ -978,7 +1008,7 @@ pub(super) fn stripped_gone(c: &Container) -> bool {
 }
 
 fn stripped_gone_of(h: u64) -> bool {
-    STRIPPED_GONE.contains(&h)
+    STRIPPED_GONE.contains(&h) || (crate::native::nvidia_4gb() && NVIDIA_SHADOW_HALVES.contains(&h))
 }
 
 /// The hash `c` is known by, as a number (its 16 hex digits).
@@ -998,7 +1028,18 @@ pub(super) fn rule(c: &Container) -> Option<Rule> {
     rule_of(hash(c))
 }
 
+const NVIDIA_SHADOW_PAIRS: &[u64] = include!("by_hash/nvidia_shadow_pairs.rs");
+const NVIDIA_SHADOW_HALVES: &[u64] = include!("by_hash/nvidia_shadow_halves.rs");
+
 fn rule_of(h: u64) -> Option<Rule> {
+    if crate::native::nvidia_4gb() {
+        if NVIDIA_SHADOW_PAIRS.contains(&h) {
+            return Some(Rule::LanePairs);
+        }
+        if NVIDIA_SHADOW_HALVES.contains(&h) {
+            return None;
+        }
+    }
     WHOLE.iter().find(|e| e.0 == h).map(|e| e.1)
 }
 
@@ -1354,4 +1395,36 @@ pub(super) fn road_gradients(hash: u64) -> bool {
         std::env::var("JAXE_ROAD_GRADIENTS").as_deref() != Ok("0")
     });
     hash == 0xd4f7_cbbb_f181_e452 && super::lower::host_is_amd_vendor() && *ENABLED
+}
+
+#[test]
+fn nvidia_4gb_changes_only_named_shadow_and_cable_programs() {
+    // Translation settings are process-wide. Keep other tests on the default host.
+    if std::env::var_os("TEST_NV4_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("TEST_NV4_CHILD", "1")
+            .env("JAXE_SOLID_CABLES", "1")
+            .status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    let keyed = |len, fnv| feed_code(&mut Feed(blake3::Hasher::new()), len, fnv);
+    super::set_host_max_wave(32);
+    for active in [false, true, false] {
+        crate::native::set_nvidia_4gb(active);
+        for &hash in NVIDIA_SHADOW_PAIRS {
+            assert_eq!(rule_of(hash), active.then_some(Rule::LanePairs));
+        }
+        for &hash in NVIDIA_SHADOW_HALVES {
+            assert_eq!(rule_of(hash), (!active).then_some(Rule::LanePairs));
+            assert_eq!(stripped_gone_of(hash), active);
+        }
+        for rule in NVIDIA_TILES.iter().chain(SOLID_CABLES) {
+            assert_eq!(rule.to - rule.from, rule.words.len() * 4);
+            assert!(rule.to <= rule.len);
+            assert_eq!(keyed(rule.len, rule.fnv), active);
+            assert!(!keyed(rule.len + 4, rule.fnv));
+        }
+    }
 }

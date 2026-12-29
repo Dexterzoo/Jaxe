@@ -100,7 +100,7 @@ pack.requested|Hardwareunterst\u00fctzung ({0})
 pack.skipped|Wegen Hardware, Engine oder Einstellungen \u00fcbersprungen.
 lbl.LegacyGpu|\u00c4ltere Grafikkarten
 opt.Experimental|Experimentell
-help.LegacyGpu|Auto aktiviert die experimentelle Unterst\u00fctzung f\u00fcr GTX 10 und Vega 56/64. Experimentell testet zus\u00e4tzlich Speicher, \u00dcbertragungen, GTX-16-Beleuchtung und Polaris-Shader. Aus stellt das bisherige Verhalten wieder her. Nach \u00c4nderungen neu starten.
+help.LegacyGpu|Auto aktiviert die experimentelle Unterst\u00fctzung f\u00fcr GTX 10 und Vega 56/64. Experimentell testet zus\u00e4tzlich Speicher, \u00dcbertragungen, GTX-16-Beleuchtung und Polaris-Shader. Aus stellt das bisherige Verhalten wieder her. Nach \u00c4nderungen neu starten. Auf unterst\u00fctzten NVIDIA-Karten mit 4 GB nutzt der experimentelle Modus weniger Details, 30 FPS und indirektes Licht ohne Raytracing. RTX kann installiertes DLSS nutzen.
 lbl.GenericProfile|Allgemeines GPU-Profil (erweitert)
 help.GenericProfile|Verwendet auf diesem PC das allgemeine Profil. Ausschalten stellt die vorherige Auswahl wieder her. Hardwareschutz bleibt aktiv.
 play.prof.Auto|Auto\nDetails je nach verf\u00fcgbarem Grafik- und Arbeitsspeicher.
