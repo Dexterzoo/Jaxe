@@ -128,7 +128,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_COOP_WEATHER` | [config.rs](../crates/jaxe-coop/src/config.rs), [control.rs](../crates/jaxe-coop/src/control.rs) |
 | `JAXE_COPY_ECL_BATCH` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_COPY_FIRST_USE` | [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
-| `JAXE_COPY_ON_GRAPHICS` | [host.rs](../crates/jaxe-gpu/src/host.rs), [tests.rs](../crates/jaxe-gpu/src/host/mip_tiles/tests.rs) |
+| `JAXE_COPY_ON_GRAPHICS` | [host.rs](../crates/jaxe-gpu/src/host.rs), [geometry_tests.rs](../crates/jaxe-gpu/src/host/geometry_tests.rs), [tests.rs](../crates/jaxe-gpu/src/host/mip_tiles/tests.rs) |
 | `JAXE_COPY_SHARED_BUDGET` | [tests.rs](../crates/jaxe-gpu/src/host/mip_tiles/tests.rs), [stream_copy.rs](../crates/jaxe-gpu/src/host/stream_copy.rs) |
 | `JAXE_COPY_SLAB_REUSE` | [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs) |
 | `JAXE_COPY_TIGHT` | [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs) |
@@ -142,7 +142,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_CULL_FIRST` | [cullfirst.rs](../crates/jaxe-gpu/src/cullfirst.rs) |
 | `JAXE_CULL_TRACE` | [cull_trace.rs](../crates/jaxe-gpu/src/draw/cull_trace.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_D3D12_BACKGROUND` | [host.rs](../crates/jaxe-gpu/src/host.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_D3D12_DEBUG` | [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs), [host.rs](../crates/jaxe-gpu/src/host.rs), [guard.rs](../crates/jaxe-gpu/src/lighting_probe/guard.rs), [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [alias_tests.rs](../crates/jaxe-gpu/src/resource/alias_tests.rs), [host.rs](../crates/jaxe-shader/src/emit/host.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
+| `JAXE_D3D12_DEBUG` | [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs), [host.rs](../crates/jaxe-gpu/src/host.rs), [geometry_tests.rs](../crates/jaxe-gpu/src/host/geometry_tests.rs), [guard.rs](../crates/jaxe-gpu/src/lighting_probe/guard.rs), [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [alias_tests.rs](../crates/jaxe-gpu/src/resource/alias_tests.rs), [host.rs](../crates/jaxe-shader/src/emit/host.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
 | `JAXE_D3D12_DRED` | [host.rs](../crates/jaxe-gpu/src/host.rs), [minmax_watch.rs](../crates/jaxe-gpu/src/minmax_watch.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_D3D12_GBV` | [host.rs](../crates/jaxe-gpu/src/host.rs), [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs) |
 | `JAXE_D3D_BG_IDLE` | [bgidle.rs](../crates/jaxe-gpu/src/bgidle.rs), [jaxe.ps1](../release/jaxe.ps1) |
