@@ -511,6 +511,13 @@ mod sampler {
                 format!("XESS {}", crate::xess::version().unwrap_or_default()),
                 active,
             ),
+            (crate::dlss::FSR, _) if variant == "noexcuse" => {
+                if loaded {
+                    ("NOEXCUSE-SR LOADED".to_owned(), active)
+                } else {
+                    ("NOEXCUSE-SR NOT LOADED".to_owned(), Tone::Dim)
+                }
+            }
             (crate::dlss::FSR, _) if variant == "dittosr" => {
                 if loaded {
                     ("DITTOSR 0.7.1 LOADED".to_owned(), active)
@@ -520,6 +527,7 @@ mod sampler {
             }
             (crate::dlss::FSR, Some(v)) => {
                 let name = match (variant, loaded, major(v)) {
+                    ("fp8-exact", true, "4") => "FSR 4 FP8 EXACT LOADED".to_owned(),
                     ("exact", true, "4") => format!("FSR 4 EXACT ({v})"),
                     ("lite", true, _) => "FSR 4.1.2 LITE REQUESTED".to_owned(),
                     ("nr-exact", true, "4") => "FSR 4 EXACT AMD-NR SET".to_owned(),
@@ -1869,6 +1877,11 @@ mod sampler {
         fn upscaler_shows_provider_separately_from_ffx_input_and_fallback() {
             use crate::dlss::{DLSS, FSR, OWN};
             for (variant, loaded, v, expected) in [
+                ("fp8-exact", true, "4.1.2", "FSR 4 FP8 EXACT LOADED"),
+                ("fp8-exact", false, "4.1.2", "FSR 4 (4.1.2)"),
+                ("fp8-exact", true, "3.1.6", "FSR 3 (3.1.6)"),
+                ("noexcuse", true, "4.1.2", "NOEXCUSE-SR LOADED"),
+                ("noexcuse", false, "4.1.2", "NOEXCUSE-SR NOT LOADED"),
                 ("dittosr", true, "3.1.6", "DITTOSR 0.7.1 LOADED"),
                 ("dittosr", false, "3.1.6", "DITTOSR NOT LOADED"),
                 ("", false, "3.1.6", "FSR 3 (3.1.6)"),

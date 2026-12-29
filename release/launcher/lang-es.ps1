@@ -1,4 +1,9 @@
 @'
+lbl.NoExcuseMode|Modo de NoExcuse-SR
+btn.getNoExcuse|Obtener NoExcuse-SR
+help.NoExcuseMode|Solo RX 6000/7000. Elige el complemento de OptiScaler en el instalador oficial. Pulsa Inicio para configurarlo.
+help.Fp8Exact|Solo RX 9000. Sin un paquete FP8 Exact verificado se usa FSR 4 est\u00e1ndar.
+msg.noExcuseUnavailable|NoExcuse-SR no est\u00e1 disponible. Comprueba el complemento y la cach\u00e9 de sombreadores.
 lbl.FastSimulation|Simulaci\xf3n r\xe1pida
 opt.Work batches|Trabajo en lotes
 opt.Background updates|Actualizaci\xf3n en segundo plano

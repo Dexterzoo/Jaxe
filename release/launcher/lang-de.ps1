@@ -1,4 +1,9 @@
 @'
+lbl.NoExcuseMode|NoExcuse-SR-Modus
+btn.getNoExcuse|NoExcuse-SR holen
+help.NoExcuseMode|Nur RX 6000/7000. Im offiziellen Installer das OptiScaler-Plugin w\u00e4hlen. Pos1 \u00f6ffnet die Einstellungen.
+help.Fp8Exact|Nur RX 9000. Ohne gepr\u00fcftes FP8-Exact-Paket wird normales FSR 4 verwendet.
+msg.noExcuseUnavailable|NoExcuse-SR fehlt. Plugin und Shader-Cache pr\u00fcfen.
 lbl.FastSimulation|Schnelle Simulation
 opt.Work batches|Arbeitspakete
 opt.Background updates|Hintergrundaktualisierung
