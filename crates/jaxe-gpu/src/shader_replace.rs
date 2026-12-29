@@ -303,6 +303,46 @@ fn selected_file<'a>(pack: &'a Files, hash: &str, stage: &'static str, nv4: bool
     pack.get(&(hash.to_owned(), stage))
 }
 
+const INDIRECT_GATHERS: [&str; 2] = ["2dc364df5d3278b8", "940c2635dc1312f4"];
+
+fn indirect_pair(pack: &Files) -> Option<[File; 2]> {
+    let [opaque, skin] = INDIRECT_GATHERS.map(|hash| pack.get(&(hash.to_owned(), "compute")));
+    let (opaque, skin) = (opaque?, skin?);
+    let dir = opaque.path.parent()?;
+    if skin.path.parent()? != dir
+        || !(dir.ends_with("fast-cs") || dir.ends_with("radeon-lighting/finalgather-static"))
+    {
+        return None;
+    }
+    Some([companion(opaque, "rt-off-indirect")?, companion(skin, "rt-off-indirect")?])
+}
+
+// Resolve at the same point as the other adapter-dependent replacements.
+// Standby and transient ray misses must never opt a ray-enabled session in.
+fn indirect_gather(hash: &str) -> Option<&'static File> {
+    use jaxe_shader::emit::{host_is_amd_vendor, view_heap_limit, view_title_limit};
+    let index = INDIRECT_GATHERS.iter().position(|&id| id == hash)?;
+    if !host_is_amd_vendor() || view_heap_limit() != 999_999 || view_title_limit() != 606_782 {
+        return None;
+    }
+    static PAIR: OnceLock<Option<[File; 2]>> = OnceLock::new();
+    let pair = PAIR.get_or_init(|| {
+        if !crate::frame_work::ray_setting().is_some_and(|s| s.trim().eq_ignore_ascii_case("off"))
+            || std::env::var_os("JAXE_RT_OFF_INDIRECT").is_some_and(|v| v != "1")
+        {
+            return None;
+        }
+        let pair = indirect_pair(files());
+        if pair.is_some() {
+            tracing::info!("selected guarded RT-off indirect light for both final gathers");
+        } else {
+            tracing::warn!("RT-off indirect light needs a matched pair of bundled gather shaders");
+        }
+        pair
+    });
+    pair.as_ref().map(|p| &p[index])
+}
+
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     let nv4 = jaxe_shader::native::nvidia_4gb()
@@ -312,6 +352,11 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
     // The Polaris translations already emulate mesh output and ray misses.
     // Gate both apply() and without_translation() before adding any bindings.
     let legacy = crate::barriers::legacy::enabled();
+    if stage == "compute" && !legacy && !jaxe_shader::emit::ray_misses()
+        && let Some(gather) = indirect_gather(hash)
+    {
+        return Some(gather);
+    }
     if stage == "compute"
         && contact_quality().is_some()
         && POLARIS_MISSES.lines().any(|s| s == hash)
@@ -412,6 +457,10 @@ pub(crate) fn reduced_volume(hash: &str, dxil: &[u8]) -> bool {
 }
 
 fn volume_variant(base: &File) -> Option<File> {
+    companion(base, "volume-work")
+}
+
+fn companion(base: &File, folder: &str) -> Option<File> {
     if base.digest_set
         || base.measured.is_some()
         || base.interface.is_some()
@@ -424,7 +473,7 @@ fn volume_variant(base: &File) -> Option<File> {
     let path = base
         .path
         .parent()?
-        .join("volume-work")
+        .join(folder)
         .join(&key[..16])
         .join(base.path.file_name()?);
     let (_, variant) = load(&path).ok()?;
@@ -433,6 +482,33 @@ fn volume_variant(base: &File) -> Option<File> {
         && variant.allows_wave64 == base.allows_wave64
         && variant.bytes != base.bytes)
         .then_some(variant)
+}
+
+#[test]
+#[ignore = "requires cargo build -p jaxe and JAXE_TEST_SHADER_PACK pointing to target"]
+fn indirect_gathers_need_both_bundled_shaders() {
+    let root = PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_PACK").unwrap())
+        .join("shader-replace");
+    for dir in [root.join("fast-cs"), root.join("radeon-lighting/finalgather-static")] {
+        let mut pack = Files::new();
+        for hash in INDIRECT_GATHERS {
+            assert!(indirect_pair(&pack).is_none());
+            let (key, file) = load(&dir.join(format!("{hash}.compute.dxil"))).unwrap();
+            pack.insert(key, file);
+        }
+        let pair = indirect_pair(&pack).expect("matched opaque and skin gathers");
+        for (hash, variant) in INDIRECT_GATHERS.into_iter().zip(pair) {
+            let key = (hash.to_owned(), "compute");
+            assert_eq!(variant.bindings, pack[&key].bindings);
+            assert_ne!(variant.bytes, pack[&key].bytes);
+            pack.get_mut(&key).unwrap().bytes[20] ^= 1;
+            assert!(indirect_pair(&pack).is_none());
+            pack.get_mut(&key).unwrap().bytes[20] ^= 1;
+        }
+        let key = (INDIRECT_GATHERS[1].to_owned(), "compute");
+        pack.get_mut(&key).unwrap().path = root.join("custom.compute.dxil");
+        assert!(indirect_pair(&pack).is_none());
+    }
 }
 
 #[test]

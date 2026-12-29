@@ -250,10 +250,6 @@ fn replacements() {
         &repo.join("shaders").join("replace").join("finalgather"),
         &repo.join("target").join("shader-replace").join("finalgather-static"),
     );
-    lighting_variants(
-        &repo.join("shaders").join("replace"),
-        &repo.join("target").join("shader-replace"),
-    );
     // Variants read in place of a replacement by a launch switch (the final pass with the title's vignette:
     // JAXE_VIGNETTE=on).
     replacements_in(
@@ -276,6 +272,10 @@ fn replacements() {
     replacements_in(
         &repo.join("shaders").join("replace").join("fast-cs"),
         &repo.join("target").join("shader-replace").join("fast-cs"),
+    );
+    lighting_variants(
+        &repo.join("shaders").join("replace"),
+        &repo.join("target").join("shader-replace"),
     );
 }
 
@@ -424,6 +424,26 @@ fn lighting_variants(src: &Path, root: &Path) {
             "finalgather-static",
             &["JAXE_GI_CLEAR=1", "JAXE_AGE_GUARD=1", "JAXE_GI_HALF_CLEAR=1"],
         );
+        // Match only the two shipped fixed-parity layouts. A user-supplied
+        // replacement or an instrumented capture must keep its own program.
+        for pack in [root.join("fast-cs"), out.join("finalgather-static")] {
+            let base = std::fs::read(pack.join(format!("{hash}.compute.dxil")))
+                .expect("base final gather DXIL");
+            let key = blake3::hash(&base).to_hex();
+            compile_variant(
+                &compiler,
+                "finalgather",
+                hash,
+                &pack.join("rt-off-indirect").join(&key[..16]),
+                &[
+                    "JAXE_FIXED_PARITY=1",
+                    "JAXE_GI_CLEAR=1",
+                    "JAXE_AGE_GUARD=1",
+                    "JAXE_GI_HALF_CLEAR=1",
+                    "JAXE_RT_OFF_INDIRECT=1",
+                ],
+            );
+        }
     }
     for hash in ["34fb51b8a0312e82", "f0c91b4d2578f5bf"] {
         build(

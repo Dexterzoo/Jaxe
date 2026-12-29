@@ -661,3 +661,71 @@ fn reflection_and_scattering_reach_only_the_requested_tiers() {
         assert_eq!(pixel & 0xff00 != 0, quality == "high", "{quality} scattering");
     }
 }
+
+#[test]
+#[ignore = "uses an isolated D3D12 adapter"]
+fn bright_line_does_not_repeat_down_a_dark_surface() {
+    let h = super::host().unwrap();
+    let device = Arc::new(Device::new(h).unwrap());
+    let fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+    // At 1440p the old High gather copied a thin lamp 10, 32, ... 162 rows
+    // down a flat surface. Use a narrow strip at the same vertical resolution.
+    let params = parameters([64, 1440], [10000.0, 0.15], 0.55858, true).unwrap();
+    let stride = params[2] as usize / 4;
+    let size = params[2] as u64 * 1440;
+    let lamp = 720 * stride + 32;
+    let (upload, ptr) = h.upload_buffer(Pool::Upload, 2 * size + HEADER).unwrap();
+    let result = h.read_back_buffer(Pool::ReadBack, size).unwrap();
+    // SAFETY: the upload contains color and depth planes separated by the header.
+    unsafe {
+        let rgb = std::slice::from_raw_parts_mut(ptr.cast::<u32>(), 1440 * stride);
+        rgb.fill(0x81000000);
+        rgb[lamp - 8..=lamp + 8].fill(0x810000ff);
+        std::ptr::copy_nonoverlapping(params.as_ptr().cast::<u8>(), ptr.add(size as usize), 32);
+        std::slice::from_raw_parts_mut(
+            ptr.add((size + HEADER) as usize).cast::<f32>(),
+            1440 * stride,
+        )
+        .fill(0.01);
+        upload.Unmap(0, None);
+    }
+    for quality in ["medium", "high"] {
+        let dims = shape(fmt, 64, 1440, quality).unwrap();
+        let work = Work::new(h, device.clone(), fmt, dims).unwrap();
+        let before = h.new_list().unwrap();
+        let after = h.new_list().unwrap();
+        // SAFETY: submit the complete input, wait for compute on the direct
+        // queue, then read the finished output before reusing the buffer.
+        let column: Vec<u32> = unsafe {
+            before
+                .list
+                .CopyBufferRegion(&work.src, 0, &upload, 0, 2 * size + HEADER);
+            before.close();
+            h.execute(&[&before]);
+            let lighting = work.send(h);
+            after.list.CopyBufferRegion(&result, 0, &work.dst, 0, size);
+            after.close();
+            lighting.wait(h);
+            h.execute(&[&after]);
+            let mut mapped = std::ptr::null_mut();
+            result.Map(0, None, Some(&mut mapped)).unwrap();
+            let pixels = (0..=180)
+                .map(|dy| mapped.cast::<u32>().add(lamp + dy * stride).read())
+                .collect();
+            result.Unmap(0, Some(&D3D12_RANGE::default()));
+            pixels
+        };
+        let copies: Vec<_> = column
+            .iter()
+            .enumerate()
+            .skip(5)
+            .filter(|&(_, v)| *v != 0x81000000)
+            .map(|(dy, v)| (dy, v & 255))
+            .collect();
+        assert!(column[0] & 255 >= 245, "{quality} lamp dimmed");
+        assert!(
+            copies.is_empty(),
+            "{quality} repeated lamp (row offset, red): {copies:?}"
+        );
+    }
+}
