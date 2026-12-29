@@ -20004,7 +20004,8 @@ impl Host {
         // generates before it, unless the frame is read back at once. An
         // HDR10 chain is supported; the SDR way down from a refused HDR10
         // chain is not.
-        let read_now = crate::capture::wanted(frame) || crate::capture::listed(frame);
+        let replay_path = crate::planes::replay::requested(frame);
+        let read_now = replay_path.is_some() || crate::capture::wanted(frame) || crate::capture::listed(frame);
         let laid: Vec<crate::dlssfg::Over> = over
             .iter()
             .map(|plane| (plane.0, plane.2, plane.5))
@@ -20118,6 +20119,12 @@ impl Host {
             // Its card time under its own name; it goes with the
             // submission made of it below (`crate::cardzones::layer`).
             crate::cardzones::layer(list, false, "layer: the present's copy");
+            let mut stream = replay_path.filter(|_| !warp).and_then(|path| {
+                crate::planes::replay::Capture::begin(
+                    self, copy, path, [width, height], format,
+                    std::iter::once((base.0,base.2)).chain(over.iter().map(|p| (p.0,p.2))),
+                )
+            });
             let reads = if whole {
                 crate::barriers::ACCESS_COPY_SOURCE
             } else {
@@ -20211,6 +20218,9 @@ impl Host {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                 list.CopyResource(&back, &base.0.texture);
             }
+            if whole && let Some(s) = &mut stream {
+                s.copied(self, copy, &back);
+            }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 if !whole {
@@ -20240,6 +20250,9 @@ impl Host {
                         sample.as_ref().map(|s| s.draw(hud_free)),
                     );
                     let displayed = picture.record(self, list, &back, size, format);
+                    if let Some(s) = &mut stream {
+                        s.scene(self, copy, &back, picture, displayed);
+                    }
                     if displayed {
                         turn = sample.as_ref().map(|s| s.turn);
                     }
@@ -20303,8 +20316,8 @@ impl Host {
                     }
                 }
                 if !composed {
-                    for plane in &over {
-                        crate::planes::record(
+                    for (i, plane) in over.iter().enumerate() {
+                        let displayed = crate::planes::record(
                             self,
                             list,
                             &back,
@@ -20314,6 +20327,9 @@ impl Host {
                             plane.2,
                             true,
                         );
+                        if let Some(s) = &mut stream {
+                            s.overlay(self, copy, &back, i + 1, displayed);
+                        }
                     }
                 }
             }
@@ -20444,6 +20460,9 @@ impl Host {
             }
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
+            }
+            if let Some(s) = stream {
+                s.finish();
             }
             {
                 let _zone = jaxe_tracy::zone!("swap chain Present");

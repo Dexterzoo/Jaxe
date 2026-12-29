@@ -76,6 +76,8 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_CAPTURE` | [capture.rs](../crates/jaxe-gpu/src/capture.rs) |
 | `JAXE_CAPTURE_BC1` | [replay.rs](../crates/jaxe-gpu/src/gpu_decode/replay.rs) |
 | `JAXE_CAPTURE_FRAMES` | [capture.rs](../crates/jaxe-gpu/src/capture.rs) |
+| `JAXE_CAPTURE_PLANES` | [replay.rs](../crates/jaxe-gpu/src/planes/replay.rs) |
+| `JAXE_CAPTURE_PLANES_AT` | [replay.rs](../crates/jaxe-gpu/src/planes/replay.rs) |
 | `JAXE_CAPTURE_WORLD` | [capture.rs](../crates/jaxe-gpu/src/capture.rs) |
 | `JAXE_CAPTURE_WORLD_EVERY` | [capture.rs](../crates/jaxe-gpu/src/capture.rs) |
 | `JAXE_CARD_BUDGET_MB` | [jaxe.ps1](../release/jaxe.ps1) |
