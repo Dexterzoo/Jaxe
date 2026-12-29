@@ -117,6 +117,12 @@ ui.motionOnly|Solo movimiento
 ui.now|ACTUAL
 ui.default|POR DEFECTO
 ui.profileReset|Elegir una tarjeta restablece los ajustes del perfil. Las correcciones dependen de la GPU real.
+lbl.GraphicsDriver|Controlador gr\u00e1fico
+opt.DX12 (Default)|DX12 (Predeterminado)
+opt.RADV (Experimental)|RADV (Experimental)
+help.GraphicsDriver|DX12 usa el controlador instalado. RADV es experimental para AMD en Windows y puede usar m\u00e1s memoria. Extrae el paquete en bin\\radv. F1 muestra el controlador activo bajo el perfil de GPU.
+msg.radvHardware|RADV requiere una GPU AMD y el motor est\u00e1ndar m\u00e1s reciente. Elige DX12 o actualiza la selecci\u00f3n del motor.
+msg.radvPackage|Extrae el paquete RADV completo en bin\\radv o elige DX12 en Gr\u00e1ficos.
 lbl.ProfileRules|Perfiles autom\u00e1ticos
 opt.Classic|Cl\u00e1sico
 opt.Updated|Actualizado

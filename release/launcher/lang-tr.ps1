@@ -111,6 +111,12 @@ ui.guardReported|Bildirilen durumlar
 ui.spatialOnly|Yaln\u0131zca uzamsal
 ui.motionOnly|Yaln\u0131zca hareket
 ui.profileReset|Kart se\u00e7imi profil ayarlar\u0131n\u0131 s\u0131f\u0131rlar. GPU d\u00fczeltmeleri ger\u00e7ek donan\u0131ma g\u00f6re uygulan\u0131r.
+lbl.GraphicsDriver|Grafik s\u00fcr\u00fcc\u00fcs\u00fc
+opt.DX12 (Default)|DX12 (Varsay\u0131lan)
+opt.RADV (Experimental)|RADV (Deneysel)
+help.GraphicsDriver|DX12 y\u00fckl\u00fc s\u00fcr\u00fcc\u00fcy\u00fc kullan\u0131r. RADV, Windows\u2019ta AMD i\u00e7in deneyseldir ve daha fazla bellek kullanabilir. Paketi bin\\radv klas\u00f6r\u00fcne \u00e7\u0131kar\u0131n. F1 etkin s\u00fcr\u00fcc\u00fcy\u00fc GPU profilinin alt\u0131nda g\u00f6sterir.
+msg.radvHardware|RADV i\u00e7in AMD GPU ve en yeni standart motor gerekir. DX12 veya en yeni motoru se\u00e7in.
+msg.radvPackage|RADV paketinin tamam\u0131n\u0131 bin\\radv klas\u00f6r\u00fcne \u00e7\u0131kar\u0131n veya Grafik b\u00f6l\u00fcm\u00fcnde DX12 se\u00e7in.
 lbl.ProfileRules|Otomatik profiller
 opt.Classic|Klasik
 opt.Updated|G\u00fcncel

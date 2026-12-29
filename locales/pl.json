@@ -248,6 +248,7 @@
     "perf.disk_game": "DYSK GRY",
     "perf.disk_shared": "JEDEN DYSK",
     "perf.gpu_profile": "PROFIL GPU",
+    "perf.gpu_driver": "STEROWNIK GPU",
     "perf.heaps_free": "wolne w stertach",
     "perf.likely_cpu": "Prawdopodobny limit CPU",
     "perf.likely_gpu": "Prawdopodobny limit GPU",

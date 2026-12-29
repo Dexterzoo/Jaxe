@@ -117,6 +117,12 @@ ui.motionOnly|Nur Bewegung
 ui.now|JETZT
 ui.default|STANDARD
 ui.profileReset|Die Kartenauswahl setzt Profileinstellungen zur\u00fcck. GPU-Korrekturen richten sich nach deiner Hardware.
+lbl.GraphicsDriver|Grafiktreiber
+opt.DX12 (Default)|DX12 (Standard)
+opt.RADV (Experimental)|RADV (Experimentell)
+help.GraphicsDriver|DX12 verwendet den installierten Treiber. RADV ist f\u00fcr AMD unter Windows experimentell und kann mehr Speicher belegen. Treiberpaket nach bin\\radv entpacken. F1 zeigt den aktiven Treiber unter dem GPU-Profil.
+msg.radvHardware|RADV erfordert eine AMD-GPU und die neueste Standard-Engine. DX12 oder die neueste Engine ausw\u00e4hlen.
+msg.radvPackage|RADV-Treiberpaket vollst\u00e4ndig nach bin\\radv entpacken oder unter Grafik DX12 w\u00e4hlen.
 lbl.ProfileRules|Automatische Profile
 opt.Classic|Klassisch
 opt.Updated|Aktualisiert

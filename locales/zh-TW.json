@@ -251,6 +251,7 @@
     "perf.disk_game": "遊戲碟",
     "perf.disk_shared": "共用磁碟",
     "perf.gpu_profile": "GPU 設定檔",
+    "perf.gpu_driver": "GPU 驅動程式",
     "perf.heaps_free": "堆積可用空間",
     "perf.likely_cpu": "可能受 CPU 限制",
     "perf.likely_gpu": "可能受 GPU 限制",

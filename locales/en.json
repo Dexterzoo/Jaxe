@@ -249,6 +249,7 @@
     "perf.disk_game": "GAME DISK",
     "perf.disk_shared": "SHARED DISK",
     "perf.gpu_profile": "GPU PROFILE",
+    "perf.gpu_driver": "GPU DRIVER",
     "perf.heaps_free": "heaps' free space",
     "perf.likely_cpu": "Likely CPU limit",
     "perf.likely_gpu": "Likely GPU limit",

@@ -1733,7 +1733,7 @@ impl HostPipeline {
                     &std::env::var("JAXE_MESH_BARRIER").unwrap_or_default(),
                     || {
                         !crate::barriers::legacy::enabled()
-                            && !crate::host::on_wine()
+                            && !jaxe_shader::emit::on_vkd3d()
                             && host.is_amd()
                             && affected_adapter(&host.adapter_name())
                     },

@@ -137,6 +137,85 @@ function Use-Engine($hw, $s) {
     }
     $script:Exe = Select-PlayEngine $hw $s
 }
+# Windows resolves D3D12 and DXGI before Rust starts. Use a second executable
+# directory for RADV. Never swap DLLs in bin or rewrite the driver (Mesa keys
+# its pipeline cache on the DLL timestamp). Both Play and Compile use this path.
+function Get-DriverEngine($settings, $engine) {
+    if ($settings.GraphicsDriver -eq 'RADV (Experimental)') { return (Join-Path $Bin 'radv\jaxe.exe') }
+    return $engine
+}
+
+function Sync-RadvRuntimeFile([string]$source, [string]$target) {
+    if ([IO.File]::Exists($target)) {
+        if ([IO.File]::GetAttributes($target) -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected link at $target" }
+        if ((Get-Sha256 $target) -eq (Get-Sha256 $source)) { return }
+    }
+    # Keep the last working copy intact on interrupted updates. Replace the
+    # directory entry instead of writing through a possible hard link.
+    $temp = "$target.$([guid]::NewGuid().ToString('N')).tmp"
+    [IO.File]::Copy($source, $temp)
+    try {
+        if ([IO.File]::Exists($target)) { [IO.File]::Replace($temp, $target, [NullString]::Value) }
+        else { [IO.File]::Move($temp, $target) }
+    } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
+}
+
+function Initialize-DriverEngine($settings, $engine, $adapter) {
+    $selected = Get-DriverEngine $settings $engine
+    if ($selected -eq $engine) {
+        if ([IO.File]::Exists("$Bin\vulkan_radeon.dll") -and [IO.File]::Exists("$Bin\d3d12.dll")) {
+            throw 'A manual RADV install is overriding DX12. Move the seven RADV driver files from bin to bin\radv and retry.'
+        }
+        return $engine
+    }
+    if (!$adapter.IsAMD -or $engine -ne $ExeMain -or $script:IrradianceLimit) {
+        $reason = 'RADV requires an AMD GPU and the newest standard engine. Select DX12 or change the engine to Newest.'
+        if ($NoGui) { throw $reason }
+        throw (TL 'msg.radvHardware' $reason)
+    }
+    $folder = [IO.Path]::GetDirectoryName($selected)
+    $missing = 'RADV needs the optional Windows driver pack in bin\radv. Extract the complete pack there or select DX12 in Graphics.'
+    if (!$NoGui) { $missing = TL 'msg.radvPackage' $missing }
+    if (![IO.Directory]::Exists($folder) -or ([IO.File]::GetAttributes($folder) -band [IO.FileAttributes]::ReparsePoint)) { throw $missing }
+    $manifest = Join-Path $folder 'sha256.json'
+    $hashes = $null
+    if ([IO.File]::Exists($manifest)) {
+        if ([IO.File]::GetAttributes($manifest) -band [IO.FileAttributes]::ReparsePoint) { throw $missing }
+        $hashes = [IO.File]::ReadAllText($manifest) | ConvertFrom-Json -ErrorAction Stop
+        if (!$hashes) { throw $missing }
+    }
+    foreach ($dll in 'd3d12.dll','d3d12core.dll','dxgi.dll','amdxc64.dll','vulkan-1.dll','vulkan_radeon.dll','z-1.dll') {
+        $path = Join-Path $folder $dll
+        if (![IO.File]::Exists($path) -or ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -or
+            ![IO.FileInfo]::new($path).Length -or ($hashes -and (!$hashes.$dll -or (Get-Sha256 $path) -ne $hashes.$dll))) { throw "$missing ($dll)" }
+    }
+    $sdk = Join-Path $folder 'D3D12'
+    if ([IO.Directory]::CreateDirectory($sdk).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw $missing }
+    Sync-RadvRuntimeFile $engine $selected
+    Sync-RadvRuntimeFile "$Bin\D3D12\D3D12Core.dll" "$sdk\D3D12Core.dll"
+    foreach ($file in 'D3D12\d3d12SDKLayers.dll','vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll','steam_api64.dll') {
+        if ([IO.File]::Exists("$Bin\$file")) { Sync-RadvRuntimeFile "$Bin\$file" "$folder\$file" }
+    }
+    return $selected
+}
+
+# Match the selected Radeon, not the newest file in DriverStore (which can
+# belong to an iGPU). The optional FSR 4 provider must be installed and signed.
+function Get-RadvFsrProvider($adapter) {
+    $store = [IO.Path]::Combine([Environment]::SystemDirectory, 'DriverStore\FileRepository\')
+    $display = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\0*'
+    $cards = @(Get-ItemProperty -Path $display -ErrorAction SilentlyContinue | Where-Object {
+        $_.DriverDesc -eq $adapter.Gpu -and (!$adapter.DriverVersion -or $_.DriverVersion -eq $adapter.DriverVersion)
+    })
+    if ($cards.Count -ne 1) { return }
+    foreach ($driver in $cards[0].UserModeDriverName) {
+        if (!$driver -or ![IO.Path]::IsPathRooted($driver)) { continue }
+        $file = [IO.Path]::Combine([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($driver)), 'amdxcffx64.dll')
+        if ($file.StartsWith($store, [StringComparison]::OrdinalIgnoreCase) -and $file.Length -lt 1024 -and
+            [IO.File]::Exists($file) -and (Get-AuthenticodeSignature -LiteralPath $file).Status -eq 'Valid') { return $file }
+    }
+}
+
 function Select-PlayEngine($hw, $s) {
     if (Test-OldEngine $hw $s) { return $ExeRx6000 }
     return $ExeMain
@@ -505,7 +584,7 @@ $Defaults = [ordered]@{
     LensEffects = 'Native'; StarburstStrength = '100%'; GhostStrength = '100%'
     LensBloom = 'Native'; LensPrecision = 'Default'; LensExposure = 'Default'
     ShadowDistance = 'Auto'; ShadowCascades = 'Auto'
-    GameDir = ''; ProfileRules = 'Classic'; Profile = 'Auto'; GenericProfile = 'Off'; LegacyGpu = 'Auto'
+    GameDir = ''; GraphicsDriver = 'DX12 (Default)'; ProfileRules = 'Classic'; Profile = 'Auto'; GenericProfile = 'Off'; LegacyGpu = 'Auto'
     SupportPack = 'Auto'; PackStorage = 'Off'; PackTextures = 'Off'; PackRam = 'Off'; PackApu = 'Off'; PackDsp = 'Off'
     Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Profile'; Compile = 'Smooth'; ModMenu = 'Off'; Window = 'Borderless'
@@ -751,7 +830,7 @@ function Get-ProfileDisplay($hw, $s, $bounds = [System.Windows.Forms.Screen]::Pr
 # Save the automatic choices, not a snapshot of the first Windows adapter.
 # Get-Launch resolves them after the GPU check and on later hardware changes.
 function Reset-AutoSettings($s) {
-    foreach ($key in 'ProfileRules','Profile','GenericProfile','LegacyGpu','SupportPack','PackStorage','PackTextures','PackRam','PackApu','PackDsp','Console','Resolution','Upscaler','UpscaleQuality','Taa','FsrVersion',
+    foreach ($key in 'GraphicsDriver','ProfileRules','Profile','GenericProfile','LegacyGpu','SupportPack','PackStorage','PackTextures','PackRam','PackApu','PackDsp','Console','Resolution','Upscaler','UpscaleQuality','Taa','FsrVersion',
         'FrameRate','FrameGen','AmdNrFgMode','AntiLag','Compile','ShaderOptimizer','CrashFix','CrashData','Window','StreamBudget','SpeckleFilter') {
         $s[$key] = $Defaults[$key]
     }
@@ -2592,7 +2671,14 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         }
         $sum += ', BENCHMARK RUN'
     }
+    if ($s.GraphicsDriver -eq 'RADV (Experimental)') {
+        $sum += ', RADV (Experimental)'
+        if (!$e.JAXE_SHADER_REPLACE) { $e.JAXE_SHADER_REPLACE = Join-Path $Bin 'shader-replace' }
+        if (!$e.JAXE_SDL_PATH) { $e.JAXE_SDL_PATH = $Bin }
+        if (!$e.JAXE_MNK_BINDINGS -and [IO.File]::Exists("$Bin\bindings.ini")) { $e.JAXE_MNK_BINDINGS = "$Bin\bindings.ini" }
+    }
     $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; GpuProfile = $gpuProfile; Nvidia4GB = $nv4; AutoDlss = ($up -eq 'DLSS'); Opti = $opti; AmdNr = $amdnr; Release = $release
+        DriverAdapter = @{ Gpu=$rxAdapter.Gpu; IsAMD=$rxAdapter.IsAMD; DriverVersion=$rxAdapter.DriverVersion }
         FirstDred = $firstDred; CaptureOnce = $captureOnce; CpuPolicy = $cpuPolicy
         FlickerEngine = $flickerEngine; NvidiaMeshAvailable = $nvidiaMeshAvailable
         LightingAvailable = $lightingAvailable; LightingDefault = $lightingDefault; LightingConflicts = $lightingConflicts }
@@ -5525,6 +5611,7 @@ function Get-RecipeId($settings, $hw, $engineHash) {
     $inputs = @('launch-v1',$TitleId,$game.FullName,$game.Length,$game.LastWriteTimeUtc.Ticks,
         $DataRoot,$Cache,$hw.Gpu,$engineHash,$settings.Extra,$settings.Mods,$settings.Multiplayer,
         $settings.ModMenu,$settings.Kerosene,$settings.Engine,$(foreach ($k in $ModCatalog.Keys) { $settings[$k] })) -join [char]0
+    if ($settings.GraphicsDriver -eq 'RADV (Experimental)') { $inputs += [string][char]0 + 'RADV' }
     if ($settings.Kerosene -eq 'On' -and $settings.KeroseneChannel -eq 'Latest upstream') {
         $inputs += [string][char]0 + 'Latest upstream'
     }
@@ -5577,7 +5664,7 @@ function Restore-PlayRecipe($settings, $hw) {
 }
 
 function Get-LaunchPreview($settings, $hw, $launch, $engine, $arguments, [switch]$Resolved) {
-    if (!$engine) { $engine = Select-PlayEngine $hw $settings }
+    if (!$engine) { $engine = Get-DriverEngine $settings (Select-PlayEngine $hw $settings) }
     if (!$launch) { $launch = Get-Launch $hw $settings -ForGame }
     $game = [IO.Path]::Combine($settings.GameDir,$GameExeName)
     $hash = if ([IO.File]::Exists($game)) {
@@ -5802,6 +5889,8 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     # this launch. Otherwise Set-StreamPolicy sees stale values as overrides.
     Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $l = Get-Launch $hw $s -ForGame:(!$TuneInput -and !$s.Contains('_Bench')) -Menus @{ Vise = $viseDeployed; Kerosene = $keroInstalled }
+    try { $driverEngine = Initialize-DriverEngine $s $Exe $l.DriverAdapter }
+    catch { if ($NoGui) { throw }; Show-Msg $_.Exception.Message 'OK' 'Error' | Out-Null; return }
     $l.Env.Remove('JAXE_SAVE_IDENTITIES')
     if ($script:IdentityHome -and !$TuneInput -and !$s.Contains('_Bench') -and !$l.Env.JAXE_DATA_DIR) {
         $l.Env.JAXE_SAVE_IDENTITIES = Get-IdentityList
@@ -6020,7 +6109,7 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
         $preview = @{Summary=$l.Summary; Game=[ordered]@{}}
         foreach ($key in $l.Game.Keys) { $preview.Game[$key] = $l.Game[$key] }
         Set-GameSettings $preview.Game -SettingsRoot $settingsRoot -Recovery:($Replay -or [bool]$plan.Retry) -PreviewOnly
-        $lines = @(Get-LaunchPreview $s $hw $preview $Exe $a -Resolved)
+        $lines = @(Get-LaunchPreview $s $hw $preview $driverEngine $a -Resolved)
         if (!(Confirm-LaunchPreview $lines)) { return }
     }
     Set-GameSettings $l.Game -TuneStep:([bool]$TuneInput) -SettingsRoot $settingsRoot -Recovery:($Replay -or [bool]$plan.Retry)
@@ -6037,7 +6126,7 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
         elseif ($l.Env.JAXE_INPUT_SCRIPT) { 'script' } else { 'play' }
     @("$($hw.Cpu) | $($hw.Threads) threads | $($hw.RamGB) GB RAM | $($hw.Gpu) $($hw.Gen) $($hw.VramGB) GB", $l.Summary,
         "cpuPolicy=$($l.CpuPolicy) vendor=$($hw.CpuVendor) cores=$($hw.CpuLayout.Cores) fastest=$($hw.CpuLayout.Fast) fastThreads=$($hw.CpuLayout.FastThreads) classes=$($hw.CpuLayout.Classes)",
-        "engine=$Exe sha256=$engineHash rxStamp=$rxStamp flareControl=$hasFlare",
+        "engine=$driverEngine sha256=$engineHash rxStamp=$rxStamp flareControl=$hasFlare",
         "release=$runRelease mode=$mode startedUtc=$([DateTime]::UtcNow.ToString('u').Replace(' ','T'))",
         "shaderDirectory=$shaderPath", "command: $($l.Cmd -join ' ')") +
         @($shadowTest | Where-Object { $_ }) +
@@ -6063,11 +6152,18 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     }
     # The log is the engine's output (stdout and stderr), as the reference launcher kept it.
     $record = !$s.Contains('_Bench') -and !$TuneInput
+    $setProvider = $driverEngine -ne $Exe -and !$env:RADV_FSR4_DLL
     try {
-        $gameProcess = Start-Process -FilePath $Exe -WorkingDirectory $Root -ArgumentList $a -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -ErrorAction Stop
+        if ($setProvider) {
+            try { $env:RADV_FSR4_DLL = Get-RadvFsrProvider $l.DriverAdapter }
+            catch { Write-Verbose "RADV FSR 4 provider unavailable. $_" }
+        }
+        $gameProcess = Start-Process -FilePath $driverEngine -WorkingDirectory $Root -ArgumentList $a -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -ErrorAction Stop
     } catch {
         if ($record) { Write-PlayHistory "$log.err" 'failed' $l }
         throw
+    } finally {
+        if ($setProvider) { $env:RADV_FSR4_DLL = $null }
     }
     if (!$gameProcess) {
         if ($record) { Write-PlayHistory "$log.err" 'failed' $l }
@@ -6079,7 +6175,7 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     $gameProcess | Add-Member -NotePropertyName JaxeRunLog -NotePropertyValue "$log.err"
     if ($s.Contains('_Bench')) {
         $gameProcess | Add-Member -NotePropertyName JaxeBenchDir -NotePropertyValue $l.Env.JAXE_DRIVE_DIR
-        $gameProcess | Add-Member -NotePropertyName JaxeBenchExe -NotePropertyValue $Exe
+        $gameProcess | Add-Member -NotePropertyName JaxeBenchExe -NotePropertyValue $driverEngine
     }
     if ($plan) { $gameProcess | Add-Member -NotePropertyName JaxeRecovery -NotePropertyValue $plan }
     if ($record) { Write-PlayHistory "$log.err" 'started' $l }
@@ -8074,6 +8170,8 @@ function Start-Compile {
     $l = Get-Launch $hw $s
     foreach ($k in $l.Env.Keys) { Set-Item "env:$k" ([string]$l.Env[$k]) }
     $env:JAXE_LAUNCHER_DIR = $Root
+    try { $driverEngine = Initialize-DriverEngine $s $Exe $l.DriverAdapter }
+    catch { Show-Msg $_.Exception.Message 'OK' 'Error' | Out-Null; return }
     $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = $DataRoot; $env:JAXE_GAME_DIR = $s.GameDir
     $redirect = @{}
     try {
@@ -8092,7 +8190,7 @@ function Start-Compile {
         try { $compileHash = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256 -ErrorAction Stop).Hash }
         catch { Write-Verbose 'Compiler hash unavailable' }
     }
-    try { $p = Start-Process -FilePath $Exe -ArgumentList 'precompile' -WorkingDirectory $Root -PassThru -ErrorAction Stop @redirect }
+    try { $p = Start-Process -FilePath $driverEngine -ArgumentList 'precompile' -WorkingDirectory $Root -PassThru -ErrorAction Stop @redirect }
     catch {
         $reason = $_.Exception.GetBaseException()
         if ($reason.NativeErrorCode -eq 1223 -or $reason.HResult -eq 0x800704C7) {
@@ -8636,6 +8734,7 @@ $help = @{
     PackApu        = "Use one Opus decoding worker on CPUs with up to four fast cores."
     PackDsp        = "Use one reverb worker on CPUs with up to four fast cores. Explicit audio switches take priority."
     LegacyGpu      = "Auto adds experimental GTX 10 and Vega 56/64 support. Experimental also tries memory and upload tuning, GTX 16 lighting and Polaris shader changes. On supported 4 GB NVIDIA cards it uses lower detail, 30 FPS, RT off and estimated indirect light. RTX can use installed DLSS. Off restores the previous behavior. Restart after changing."
+    GraphicsDriver = "DX12 uses your installed driver. RADV is experimental for AMD on Windows. Extract the optional driver pack into bin\radv. The first launch prepares driver pipelines and can use more memory. Switch back to DX12 on the next launch. Check GPU Driver under GPU Profile in F1."
     GenericProfile = "Use the generic GPU profile on this PC. Switch it off to restore your previous selection. Hardware safety checks still apply."
     Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here. Typing a JAXE_ name suggests switches; the Switches button lists them all."
     AmdNrEnabled      = "Loads AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.32) alongside the game for XeSS frame generation from 2x up to 6x, Mochi / lmxxf / Daniel NeuralHub neural rendering, FSR 4 Fast, RTGI, GI and AMD Look.`nOffline single-player only. Disabled automatically during benchmarks. Requires downloading the AMD-NR Suite once."
@@ -11753,7 +11852,7 @@ function Update-SlotButtons {
 function Save-ProfileSlot($num) {
     Read-Form
     $set = [ordered]@{}
-    foreach ($k in ($choices.Keys | Where-Object { $_ -notin 'Theme','Language','AutoHideHelp','GenericProfile','LegacyGpu','SupportPack','PackStorage','PackTextures','PackRam','PackApu','PackDsp' } | Sort-Object)) { $set[$k] = [string]$s[$k] }
+    foreach ($k in ($choices.Keys | Where-Object { $_ -notin 'Theme','Language','AutoHideHelp','GraphicsDriver','GenericProfile','LegacyGpu','SupportPack','PackStorage','PackTextures','PackRam','PackApu','PackDsp' } | Sort-Object)) { $set[$k] = [string]$s[$k] }
     if ($set.CrashData -eq 'Next game') { $set.Remove('CrashData') }
     $extra = Get-UserSwitches $xt.Text
     try {
@@ -11783,7 +11882,7 @@ function Restore-ProfileSlot($num) {
         }
         foreach ($prop in $slot.Settings.PSObject.Properties) {
             $k = $prop.Name; $v = [string]$prop.Value
-            if ($k -in 'Theme','Language','AutoHideHelp','GenericProfile','LegacyGpu','SupportPack','PackStorage','PackTextures','PackRam','PackApu','PackDsp' -or -not $choices.Contains($k)) { continue }
+            if ($k -in 'Theme','Language','AutoHideHelp','GraphicsDriver','GenericProfile','LegacyGpu','SupportPack','PackStorage','PackTextures','PackRam','PackApu','PackDsp' -or -not $choices.Contains($k)) { continue }
             $ok = ($choices[$k] -contains $v) -or (@($choices[$k] | Where-Object { (Remove-Star $_) -eq (Remove-Star $v) }).Count -gt 0) -or ($k -eq 'StreamBudget' -and $v -match '^\d+(\s*MB)?$')
             if ($ok) { $s[$k] = $v; Set-Val $k }
         }
@@ -11798,6 +11897,7 @@ function Restore-ProfileSlot($num) {
 # =============================== Graphics, Detail, System ===============================
 $pGr = New-UiPage 'Graphics' "Profile lets Jaxe choose settings for your PC. Point at a setting to see the value." 'E7F4' $true
 $sec = New-UiSection $pGr 'Picture'
+Add-Choice $sec 'Graphics driver' 'GraphicsDriver' @('DX12 (Default)', 'RADV (Experimental)') -Combo
 Add-Choice $sec 'Automatic profiles' 'ProfileRules' @('Classic', 'Updated') -Combo
 Add-Choice $sec 'Console profile' 'Console' @('Profile', 'Series X', 'Series S', 'PS5 Pro')
 Add-Choice $sec 'Resolution' 'Resolution' (@('Profile', 'Monitor', 'Game', '4K', '1440p', '1080p', '936p', '720p') + @($LinkedUw.Keys | Where-Object { $_ -ne 'Off' })) -Combo
@@ -12582,7 +12682,7 @@ function Get-PortableSlots($inputSlots) {
         if (!$item.Settings) { continue }
         $values = [ordered]@{}
         foreach ($p in $item.Settings.PSObject.Properties) {
-            if ($choices.Contains($p.Name) -and $p.Name -notin 'CrashReports','CrashData','GenericProfile','LegacyGpu','SupportPack','PackStorage','PackTextures','PackRam','PackApu','PackDsp' -and [string]$p.Value -in $choices[$p.Name]) {
+            if ($choices.Contains($p.Name) -and $p.Name -notin 'CrashReports','CrashData','GraphicsDriver','GenericProfile','LegacyGpu','SupportPack','PackStorage','PackTextures','PackRam','PackApu','PackDsp' -and [string]$p.Value -in $choices[$p.Name]) {
                 $values[$p.Name] = [string]$p.Value
             }
         }

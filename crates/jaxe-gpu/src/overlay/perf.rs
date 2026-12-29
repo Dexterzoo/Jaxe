@@ -484,6 +484,19 @@ mod sampler {
         )
     }
 
+    // Show the runtime in this process, including manual installs and Wine.
+    // A Vulkan loader by itself does not mean the game uses RADV.
+    fn graphics_driver() -> &'static str {
+        if !jaxe_shader::emit::on_vkd3d() {
+            return "DX12 (native)";
+        }
+        // SAFETY: name is NUL terminated. This only inspects an already loaded module.
+        let radv = unsafe {
+            windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(c"vulkan_radeon.dll".as_ptr().cast())
+        };
+        if !radv.is_null() { "RADV (experimental)" } else { "vkd3d-proton" }
+    }
+
     fn module_loaded(key: &str) -> bool {
         std::env::var_os(key).is_some_and(|path| {
             use std::os::windows::ffi::OsStrExt;
@@ -1759,6 +1772,7 @@ mod sampler {
                 .find(|name| name.eq_ignore_ascii_case(profile.trim()))
                 .unwrap_or("Other");
                 rows.push(line(jaxe_core::i18n::text("perf.gpu_profile"), profile, VALUE));
+                rows.push(line(jaxe_core::i18n::text("perf.gpu_driver"), graphics_driver(), VALUE));
                 rows.push(line("RT", rt_line.0, rt_line.1));
                 let nr_shown = std::env::var("JAXE_NR_SHOWN").unwrap_or_default();
                 let nr_loaded = !nr_shown.is_empty() && module_loaded("JAXE_NR_PROXY");

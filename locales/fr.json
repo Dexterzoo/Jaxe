@@ -252,6 +252,7 @@
     "perf.disk_game": "DISQUE JEU",
     "perf.disk_shared": "DISQUE",
     "perf.gpu_profile": "PROFIL GPU",
+    "perf.gpu_driver": "PILOTE GPU",
     "perf.heaps_free": "espace libre tas",
     "perf.likely_cpu": "Limite probable du CPU",
     "perf.likely_gpu": "Limite probable du GPU",

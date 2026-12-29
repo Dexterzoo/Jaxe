@@ -252,6 +252,7 @@
     "perf.disk_game": "SPIEL-LW.",
     "perf.disk_shared": "LAUFWERK",
     "perf.gpu_profile": "GPU-PROFIL",
+    "perf.gpu_driver": "GPU-TREIBER",
     "perf.heaps_free": "Heap frei",
     "perf.likely_cpu": "Vermutlich CPU-Limit",
     "perf.likely_gpu": "Vermutlich GPU-Limit",

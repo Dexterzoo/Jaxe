@@ -249,6 +249,7 @@
     "perf.disk_game": "OYUN DİSKİ",
     "perf.disk_shared": "ORTAK DİSK",
     "perf.gpu_profile": "GPU PROFİLİ",
+    "perf.gpu_driver": "GPU SÜRÜCÜSÜ",
     "perf.heaps_free": "yığın boş alan",
     "perf.likely_cpu": "Olası CPU sınırı",
     "perf.likely_gpu": "Olası GPU sınırı",

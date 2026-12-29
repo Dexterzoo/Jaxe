@@ -8833,7 +8833,7 @@ impl Line {
 
 fn check_relay_completion(
     completed: [u64; 2],
-    wine: bool,
+    vkd3d: bool,
     query: impl FnOnce() -> windows::core::Result<()>,
 ) -> windows::core::Result<()> {
     // Native GetCompletedValue reports UINT64_MAX on removal. For normal
@@ -8845,7 +8845,7 @@ fn check_relay_completion(
         return Err(DXGI_ERROR_DEVICE_REMOVED.into());
     }
     // vkd3d-proton can report ordinary fence values after device loss.
-    if wine {
+    if vkd3d {
         return query();
     }
     Ok(())
@@ -12976,9 +12976,11 @@ impl Host {
                 })
                 .collect();
             if let Some(first) = flights.first() {
-                if let Err(reason) = check_relay_completion(completed, on_wine(), || {
-                    relay_device_status(&self.device, first.number)
-                }) {
+                if let Err(reason) =
+                    check_relay_completion(completed, jaxe_shader::emit::on_vkd3d(), || {
+                        relay_device_status(&self.device, first.number)
+                    })
+                {
                     // A removed device's fences read as reached (vkd3d-proton
                     // with its fault report and breadcrumbs off), so these are
                     // every flight the line held, the ones the card finished
@@ -22435,7 +22437,7 @@ mod in_flight_tests {
         assert_eq!(line().lists, 0);
         assert!(!relay_report().contains("landing targets"));
         eprintln!("{} landed submission {number}", host.adapter_name());
-        if !on_wine() {
+        if !jaxe_shader::emit::on_vkd3d() {
             assert_eq!(RELAY_QUERIES.load(Ordering::Relaxed), 0);
         }
     }

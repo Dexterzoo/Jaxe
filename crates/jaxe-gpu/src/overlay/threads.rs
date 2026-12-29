@@ -675,8 +675,11 @@ fn full_panel_avoids_guessing_at_the_cap_or_under_mixed_load() {
     let gpu = panel(0, 99.0, Some(40.0));
     let series = if vsync == "1" { "GTX 16xx" } else { "RX 9000" };
     assert!(
-        gpu.windows(5)
-            .any(|s| s == ["PROFILE", "SERIES X", "GPU PROFILE", series, "RT"])
+        gpu.windows(7).any(|s| {
+            s[..5] == ["PROFILE", "SERIES X", "GPU PROFILE", series, "GPU DRIVER"]
+                && matches!(s[5].as_str(), "DX12 (native)" | "RADV (experimental)" | "vkd3d-proton")
+                && s[6] == "RT"
+        })
     );
     assert!(gpu.iter().any(|s| s == "~16.5 ms"));
     if vsync == "1" {
