@@ -765,7 +765,7 @@ fn control_choice_count(s: &State, row: ControlRow) -> usize {
         ControlRow::ResetDefaults => 4,
         ControlRow::Profiles => 1 + 2 * PROFILE_SLOTS + 4,
         ControlRow::SaveSlots => s.menu.labels.slots.len().max(1),
-        ControlRow::SaveIdentity => 1 + 2 * save_identities().len(),
+        ControlRow::SaveIdentity => 1 + 3 * save_identities().len(),
         ControlRow::Sensitivity => SENS_STEPS.len(),
         ControlRow::Bind(_) => 0,
     }
@@ -818,6 +818,10 @@ fn control_edit_choice_text(s: &State, row: ControlRow, idx: usize) -> String {
         })
         .to_owned(),
         ControlRow::SaveSlots => s.menu.labels.summary(idx),
+        ControlRow::SaveIdentity if idx > 2 * save_identities().len() => {
+            let name = &save_identities()[idx - 1 - 2 * save_identities().len()].1;
+            jaxe_core::i18n::format("menu.live.switch", &[name])
+        }
         ControlRow::SaveIdentity if idx > save_identities().len() => {
             let name = &save_identities()[idx - 1 - save_identities().len()].1;
             jaxe_core::i18n::format("menu.live.copy", &[name])
@@ -885,6 +889,12 @@ fn apply_preset(s: &mut State, preset: usize) -> usize {
 
 fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
     use crate::modules::xgamesave::sessions::{self, Action};
+    if row == ControlRow::SaveIdentity && idx > 2 * save_identities().len() {
+        if let Some((id, name)) = save_identities().get(idx - 2 * save_identities().len() - 1) {
+            sessions::start(Action::Switch(id.clone(), name.clone()));
+        }
+        return;
+    }
     if row == ControlRow::SaveIdentity && idx > save_identities().len() {
         if let Some((id, _)) = save_identities().get(idx - save_identities().len() - 1) {
             sessions::start(Action::Copy(id.clone()));

@@ -173,6 +173,7 @@
     "menu.live.restore": "Neuesten Stand als Kopie laden",
     "menu.live.export": "Spielstand jetzt exportieren",
     "menu.live.copy": "Kopie von {0} spielen",
+    "menu.live.switch": "Jetzt zu {0} wechseln (neu laden)",
     "menu.portable.restore": "ZIP laden",
     "menu.portable.about": "ZIP startet neu. Live-Kopien liegen in LocalAppData unter jaxe/portable. Danach einen Spielstand laden.",
     "menu.page.reset": "Seite zurücksetzen? Enter / Esc",

@@ -172,6 +172,7 @@
     "menu.live.restore": "載入最新存檔副本",
     "menu.live.export": "立即匯出存檔",
     "menu.live.copy": "使用 {0} 的副本",
+    "menu.live.switch": "立即切換至 {0}（重新讀檔）",
     "menu.portable.restore": "還原 ZIP",
     "menu.portable.about": "ZIP 會重新啟動。即時快照位於 LocalAppData 下的 jaxe/portable。切換後請讀檔。",
     "menu.page.reset": "重設本頁？Enter / Esc",

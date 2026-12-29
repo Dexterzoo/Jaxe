@@ -170,6 +170,7 @@
     "menu.live.restore": "Son kaydın kopyasını yükle",
     "menu.live.export": "Şimdi dışa aktar",
     "menu.live.copy": "{0} kopyasında oyna",
+    "menu.live.switch": "{0} profiline geç (kaydı yükle)",
     "menu.portable.restore": "ZIP geri yükle",
     "menu.portable.about": "ZIP yeniden başlatır. Anlık kayıtlar LocalAppData içinde jaxe/portable altındadır. Sonra kaydı yükleyin.",
     "menu.page.reset": "Sayfa sıfırlansın mı? Enter / Esc",

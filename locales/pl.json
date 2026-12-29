@@ -169,6 +169,7 @@
     "menu.live.restore": "Wczytaj najnowszą kopię",
     "menu.live.export": "Eksportuj zapis teraz",
     "menu.live.copy": "Graj na kopii {0}",
+    "menu.live.switch": "Przełącz na {0} (wczytaj zapis)",
     "menu.portable.restore": "Przywróć ZIP",
     "menu.portable.about": "ZIP uruchamia grę ponownie. Kopie w LocalAppData w jaxe/portable. Wczytaj zapis po zmianie.",
     "menu.page.reset": "Zresetować stronę? Enter / Esc",

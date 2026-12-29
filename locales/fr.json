@@ -173,6 +173,7 @@
     "menu.live.restore": "Charger une copie du dernier export",
     "menu.live.export": "Exporter maintenant",
     "menu.live.copy": "Jouer sur une copie de {0}",
+    "menu.live.switch": "Passer à {0} (recharger la partie)",
     "menu.portable.restore": "Restaurer ZIP",
     "menu.portable.about": "Le ZIP redémarre le jeu. Copies dans LocalAppData, jaxe/portable. Rechargez une sauvegarde.",
     "menu.page.reset": "Réinitialiser la page ? Entrée / Échap",
