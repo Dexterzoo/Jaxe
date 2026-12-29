@@ -129,6 +129,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_COPY_ECL_BATCH` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_COPY_FIRST_USE` | [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
 | `JAXE_COPY_ON_GRAPHICS` | [host.rs](../crates/jaxe-gpu/src/host.rs), [geometry_tests.rs](../crates/jaxe-gpu/src/host/geometry_tests.rs), [tests.rs](../crates/jaxe-gpu/src/host/mip_tiles/tests.rs) |
+| `JAXE_COPY_QUEUE_TILES` | [host.rs](../crates/jaxe-gpu/src/host.rs), [sparse.rs](../crates/jaxe-gpu/src/sparse.rs). Geometry mappings, unmaps and piece uploads use the independent copy queue together by default, including during startup. Set `0` for graphics. Direct uploads always use the shared graphics queue. Other upload classes keep the `JAXE_COPY_ON_GRAPHICS` policy. |
 | `JAXE_COPY_SHARED_BUDGET` | [tests.rs](../crates/jaxe-gpu/src/host/mip_tiles/tests.rs), [stream_copy.rs](../crates/jaxe-gpu/src/host/stream_copy.rs) |
 | `JAXE_COPY_SLAB_REUSE` | [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs) |
 | `JAXE_COPY_TIGHT` | [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs) |
@@ -618,6 +619,8 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_SOLID_CABLES` | [by_hash.rs](../crates/jaxe-shader/src/emit/by_hash.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_SOUND_PACERS` | [waits.rs](../crates/jaxe-hle/src/modules/waits.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_SOUND_THREADS` | [audio.rs](../crates/jaxe-hle/src/modules/audio.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_SPARSE_IDLE_MS` | [sparse.rs](../crates/jaxe-gpu/src/sparse.rs) |
+| `JAXE_SPARSE_UNMAP_BATCH` | [sparse.rs](../crates/jaxe-gpu/src/sparse.rs) |
 | `JAXE_SPLIT_JOINS` | [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [probe.rs](../crates/jaxe-shader/tests/probe.rs) |
 | `JAXE_SPLIT_PRESENT` | [stream_work.rs](../crates/jaxe-gpu/src/stream_work.rs) |
 | `JAXE_SPLIT_UNREAD` | [indirect.rs](../crates/jaxe-gpu/src/indirect.rs) |
