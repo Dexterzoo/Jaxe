@@ -218,6 +218,7 @@
     "quick.run": "Benchmark",
     "quick.unlock": "Erfolg-ID",
     "quick.workers": "Aufnahmethreads (Neustart)",
+    "quick.translators": "Übersetzungsthreads (Neustart)",
     "quick.default": "Standard",
     "quick.rays": "Strahlabfragen (Sitzung)",
     "quick.focus": "Tiefensch\u00e4rfe",

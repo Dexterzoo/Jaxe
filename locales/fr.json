@@ -218,6 +218,7 @@
     "quick.run": "Test",
     "quick.unlock": "Succès nº",
     "quick.workers": "Threads de rendu (redémarrage)",
+    "quick.translators": "Traduction des listes (redémarrage)",
     "quick.default": "Par défaut",
     "quick.rays": "Rayons (session)",
     "quick.focus": "Profondeur de champ",

@@ -217,6 +217,7 @@
     "quick.run": "效能測試",
     "quick.unlock": "成就編號",
     "quick.workers": "命令錄製執行緒（下次啟動）",
+    "quick.translators": "命令清單轉譯執行緒（下次啟動）",
     "quick.default": "預設",
     "quick.rays": "光線查詢（本次執行）",
     "quick.focus": "\u666f\u6df1",

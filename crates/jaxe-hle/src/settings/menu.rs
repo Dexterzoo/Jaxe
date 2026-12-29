@@ -3242,7 +3242,7 @@ mod reflection_tests {
         assert_eq!(s.menu.page, TAB_QUICK);
         assert_eq!(s.menu.cursor[TAB_QUICK], PROFILE_SLOTS + 5);
         assert!(!screenfx::is_off(Vignette));
-        for index in [1, 3, 4, 5] {
+        for index in [1, 3, 4, 5, 6] {
             s.menu.cursor[TAB_QUICK] = PROFILE_SLOTS + index;
             act_on(&mut s, CONFIRM);
         }
@@ -3252,6 +3252,8 @@ mod reflection_tests {
         assert_eq!(frame_work::depth_of_field(), Some(true));
         assert!(frame_work::wire());
         assert_eq!(jaxe_core::config::recording_choice(), Some(5));
+        assert_eq!(jaxe_core::config::translation_choice(), Some(1));
+        assert_eq!(std::fs::read_to_string(dir.join("translation-workers.txt")).unwrap(), "1");
         // A failed worker save must not silently apply just the session changes.
         let workers = dir.join("recording-workers.txt");
         std::fs::remove_file(&workers).unwrap();
@@ -3262,6 +3264,7 @@ mod reflection_tests {
         assert_eq!(jaxe_core::config::recording_choice(), Some(5));
         assert!(screenfx::is_off(Vignette));
         assert!(frame_work::wire());
+        assert_eq!(jaxe_core::config::translation_choice(), Some(1));
         std::fs::remove_dir(&workers).unwrap();
         key(&mut s, &[0x11, 8]);
         key(&mut s, &[13]);

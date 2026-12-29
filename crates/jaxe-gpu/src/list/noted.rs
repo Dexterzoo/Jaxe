@@ -57,7 +57,8 @@ pub(crate) fn on() -> bool {
             .map_or(processors >= 8, |v| matches!(v.trim(), "1" | "on" | "true" | "yes"))
             && crate::host::host().is_some();
         if on {
-            let asked = std::env::var("JAXE_NOTED_THREADS").ok().and_then(|v| v.trim().parse().ok());
+            let asked = std::env::var("JAXE_NOTED_THREADS").ok()
+                .and_then(|v| v.trim().parse().ok()).or_else(jaxe_core::config::translation_choice);
             let n = threads(asked, processors);
             for i in 0..n {
                 let can_yield = i + 1 == n && n > 1 && asked.is_none();
@@ -116,6 +117,8 @@ struct Line {
 struct Job(usize, Arc<Stream>);
 static JOBS: Mutex<VecDeque<Job>> = Mutex::new(VecDeque::new());
 static GIVEN: Condvar = Condvar::new();
+
+mod admission;
 /// Streams' memory, to be used again.
 static SPARE: Mutex<Vec<Vec<u64>>> = Mutex::new(Vec::new());
 
@@ -282,6 +285,7 @@ pub(crate) fn submitted(lists: &[This]) {
         return;
     }
     let began = std::time::Instant::now();
+    let _admission = admission::Demand::begin(lists);
     let mut sample = profile::Submission::begin();
     for &this in lists.iter().rev().filter(|l| !l.is_null()) {
         COUNTS[1].fetch_add(u64::from(sample.run(|| run_line(this, stream(this)))), Relaxed);
@@ -315,7 +319,7 @@ fn worker(can_yield: bool) {
         let Job(this, s) = {
             let mut jobs = lock(&JOBS);
             loop {
-                match jobs.pop_front() {
+                match admission::take(&mut jobs) {
                     Some(job) => break job,
                     None => jobs = GIVEN.wait(jobs).unwrap_or_else(|e| e.into_inner()),
                 }

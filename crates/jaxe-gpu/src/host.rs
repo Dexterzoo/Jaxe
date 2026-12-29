@@ -16,6 +16,7 @@ pub(crate) mod mip_tiles;
 mod print_screen;
 pub(crate) mod refill;
 pub(crate) mod stream_copy;
+mod ordered_send;
 mod streaming;
 
 /// `JAXE_SEND_AS_PREPARED`: a submission's lists go to the queue in groups, each once
@@ -10337,6 +10338,7 @@ impl Host {
         if count == 0 {
             return;
         }
+        stream_copy::account(|| (0..count).fold(0u64, |sum, i| sum.saturating_add(get(i).5)));
         COPY_STATS[0].fetch_add(1, Ordering::Relaxed);
         COPY_STATS[if count == 1 { 1 } else { 2 }].fetch_add(count as u64, Ordering::Relaxed);
         if !self.direct_uploads && self.uploads_on_graphics() {
@@ -13901,6 +13903,16 @@ impl Host {
         crate::submitzones::to(crate::submitzones::Place::Plan);
         let was_working = working(true);
         submitting(1, runs.len());
+        stream_copy::account(|| {
+            runs.iter().fold(0u64, |bytes, l| {
+                l.deferred().backs.iter().fold(bytes, |sum, &(_, _, [row, rows, pitch])| {
+                    let bytes = if rows == 0 || row == 0 { 0 } else {
+                        (rows - 1).saturating_mul(pitch).saturating_add(row)
+                    };
+                    sum.saturating_add(bytes as u64)
+                })
+            })
+        });
         // Flights in the air ([`late`]): a submission that is waited for
         // settles them first, one sent ahead only if preparing it reads
         // what they write.
@@ -14609,7 +14621,13 @@ impl Host {
                 // thread queued it: the lists may read what any of them
                 // copies.
                 self.behind_copies(queue);
-                self.send_groups(&mut submitted, queue, &lists, &ends)
+                if let Some(sent) = ordered_send::dispatch(self, *submitted, queue, &lists, &ends) {
+                    let (next, result) = sent;
+                    *submitted = next;
+                    result
+                } else {
+                    self.send_groups(&mut submitted, queue, &lists, &ends)
+                }
             });
             self.card_sent(queue);
             objdirect_cut.fire();

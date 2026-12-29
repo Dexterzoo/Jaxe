@@ -1669,6 +1669,8 @@ impl ReadyKey {
         }
     }
 }
+mod disk_rows;
+
 fn cached_rows(
     key: ReadyKey,
     layout: &jaxe_formats::texture::Layout,
@@ -1685,7 +1687,11 @@ fn cached_rows(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
     };
-    let hit = lock().lookup(&key, total as usize);
+    let mut hit = lock().lookup(&key, total as usize);
+    let disk = if hit.is_none() { disk_rows::cache(&key, total) } else { None };
+    if let Some((worker, id)) = &disk {
+        hit = worker.get(id, total as usize);
+    }
     let bytes = if let Some(b) = hit {
         if mip {
             crate::frame_work::note(crate::frame_work::RowsHit);
@@ -1702,6 +1708,9 @@ fn cached_rows(
             return false;
         }
         let b = Arc::new(b);
+        if let Some((worker, id)) = disk {
+            worker.store(id, b.clone());
+        }
         lock().insert(key, b.clone());
         b
     };

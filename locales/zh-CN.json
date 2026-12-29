@@ -218,6 +218,7 @@
     "quick.run": "基准测试",
     "quick.unlock": "成就编号",
     "quick.workers": "命令录制线程（下次启动）",
+    "quick.translators": "命令列表转换线程（下次启动）",
     "quick.default": "默认",
     "quick.rays": "光线查询（本次运行）",
     "quick.focus": "\u666f\u6df1",

@@ -4,7 +4,7 @@ use super::*;
 
 static BOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const SLOT: u32 = 606_785;
-const WORDS: usize = guard::WORDS;
+const WORDS: usize = guard::WORDS + 4;
 const SIZE: u64 = WORDS as u64 * 4;
 pub(super) type Counters = [u32; WORDS];
 pub(super) type Pair = [Option<Counters>; 2];
@@ -176,6 +176,13 @@ pub(super) fn record(row: &mut Frame, key: &str, data: Counters, frame: u64) {
             );
         }
     }
+    if hash == "940c2635dc1312f4" {
+        for i in 0..4 {
+            let at = guard::WORDS + i;
+            row.values.insert(format!("probe_stats_{hash}_atlas_lod{i}"),
+                b[at].wrapping_sub(a[at]) as f32);
+        }
+    }
     row.branch_stats.remove(tag);
 }
 
@@ -250,4 +257,17 @@ mod tests {
         assert_eq!(f.branch_stats.len(), 1);
         assert!(decode(&[0; 16]).is_none());
     }
+}
+
+#[test]
+fn atlas_lod_counts_require_both_shader_samples() {
+    let mut row = Frame::default();
+    let mut counts = [0; WORDS];
+    counts[guard::WORDS + 2] = 9;
+    record(&mut row, "probe_stats_940c2635dc1312f4_dispatch3_after", counts, 3);
+    assert!(row.values.is_empty());
+    counts[guard::WORDS + 2] = 2;
+    record(&mut row, "probe_stats_940c2635dc1312f4_dispatch3_before", counts, 3);
+    assert_eq!(row.values["probe_stats_940c2635dc1312f4_atlas_lod2"], 7.0);
+    assert_eq!(row.values["probe_stats_940c2635dc1312f4_atlas_lod1"], 0.0);
 }

@@ -894,6 +894,14 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             float res1 = (float)(8u >> ((uint)mip1 & 31u));
             float2 uv1 = mad(8.0f * clamp(octUV * res1, 0.5f, res1 - 0.5f), 1.0f / res1, tileXY) * invAtlasSize;
             float3 s1rgb = probeAtlasTex.SampleLevel(s0, uv1, mip1).xyz;
+#ifdef JAXE_LIGHTING_STATS
+            // Explicit LOD requests at the two executed atlas samples.
+            // Keep the slot wave-uniform even across divergent pixels.
+            [unroll] for (uint level = 0u; level < 4u; ++level)
+            {
+                LIGHT_COUNT(70u + level, uint(mip0 == float(level)) + uint(mip1 == float(level)));
+            }
+#endif
 
             float3 specRGB = lerp(s0rgb, s1rgb, mipFrac);
             if (sp == 0u)
