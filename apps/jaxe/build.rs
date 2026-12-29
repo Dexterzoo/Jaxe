@@ -265,6 +265,11 @@ fn replacements() {
         &repo.join("shaders").join("replace").join("shader-work"),
         &repo.join("target").join("shader-replace").join("shader-work"),
     );
+    // Keep the 32-lane NVIDIA classifiers out of the default shader set.
+    replacements_in(
+        &repo.join("shaders").join("replace").join("nvidia"),
+        &repo.join("target").join("shader-replace").join("nvidia"),
+    );
     // Opt-in structured -O3 / native Wave32 compute replacements (`JAXE_FAST_COMPUTE_SHADERS=1`).
     // Ported from victory-bogdy V2.4 (`vb-engine`, GPL-3.0-or-later) and `larp-sousa` (upstream #6164,
     // GPL-3.0-or-later).

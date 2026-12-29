@@ -3513,6 +3513,13 @@ fn create() -> windows::core::Result<Host> {
         let discrete = discrete_device(&device);
         crate::cardmem::auto::init(bytes, discrete);
         let rx_name = desc.map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
+        let nv4 = crate::legacy_gpu::mode() == crate::legacy_gpu::Mode::Experimental
+            && std::env::var("JAXE_NVIDIA_4GB").as_deref() == Ok("1")
+            && crate::legacy_gpu::nvidia_4gb(vendor, &rx_name, discrete, bytes);
+        jaxe_shader::native::set_nvidia_4gb(nv4);
+        if nv4 {
+            tracing::info!("NVIDIA 4 GB experimental renderer enabled");
+        }
         if crate::legacy_gpu::mode() == crate::legacy_gpu::Mode::Experimental {
             let card = compat.map(|p| p.card)
                 .or_else(|| crate::legacy_gpu::card(vendor, &rx_name))
@@ -17147,7 +17154,16 @@ impl HostList {
         let (buffer, data) = self
             .budget
             .get_or_init(|| {
-                let (b, d) = host()?.shared_buffer(Pool::Bind, 256)?;
+                let host = host()?;
+                if !crate::heaps::copies::lists_packed(host) {
+                    let (b, d) = host.shared_buffer(Pool::Bind, 256)?;
+                    return Some((b, d as usize));
+                }
+                let (b, d) = host.shared_scratch(Pool::Bind, 256)?;
+                // SAFETY: the mapping of 256 bytes, in no submission yet. A
+                // piece holds what its last taker left, and the first
+                // submission counts these words before it zeroes them.
+                unsafe { d.write_bytes(0, 256) };
                 Some((b, d as usize))
             })
             .as_ref()?;
@@ -17227,7 +17243,9 @@ impl HostList {
         if !draw_fast() {
             self.list.cast::<ID3D12GraphicsCommandList2>().ok()?;
         }
-        let buffer = host()?.uav_buffer(Pool::Bind, 256)?;
+        let host = host()?;
+        let buffer = crate::heaps::copies::list_buffer(host, 256)
+            .or_else(|| host.uav_buffer(Pool::Bind, 256))?;
         name(&buffer, || "indirect budget".to_owned());
         Some(buffer)
     }
@@ -17323,30 +17341,29 @@ impl HostList {
     /// list. Smaller buffers replaced mid-list stay alive until
     /// [`HostList::reset`].
     pub(crate) fn indirect_scratch(&self, size: u64) -> Option<ID3D12Resource> {
-        let needed = size.max(64 << 10);
         let mut slot = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((buffer, cap)) = &*slot
-            && *cap >= needed
+            && *cap >= size
         {
             return Some(buffer.clone());
         }
         let prev = slot.as_ref().map_or(0, |(_, cap)| *cap);
-        let alloc = prev
-            .saturating_mul(2)
-            .max(needed)
-            .next_multiple_of(64 << 10);
+        let host = host()?;
+        let alloc = arguments_room(prev, size, crate::heaps::copies::lists_packed(host))?;
         // A piece of a heap of ours (`crate::heaps`): a clamp writes a place
         // of it before the execution it is for fetches there.
-        let host = host()?;
-        let buffer = crate::heaps::buffer(
-            &host.device,
-            crate::heaps::Kind::Card,
-            Pool::Bind,
-            alloc,
-            D3D12_RESOURCE_STATE_COMMON,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-        )
-        .or_else(|| host.uav_buffer(Pool::Bind, alloc))?;
+        let buffer = crate::heaps::copies::list_buffer(host, alloc)
+            .or_else(|| {
+                crate::heaps::buffer(
+                    &host.device,
+                    crate::heaps::Kind::Card,
+                    Pool::Bind,
+                    alloc,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                )
+            })
+            .or_else(|| host.uav_buffer(Pool::Bind, alloc))?;
         name(&buffer, || format!("indirect arguments {alloc:#x}"));
         let old = slot.replace((buffer.clone(), alloc));
         drop(slot);
@@ -23596,4 +23613,30 @@ fn rdna4_idle_geometry_unmap_orders_the_next_copy() {
     }
     assert_eq!(gpu.log_messages(), None);
     assert_eq!(*gpu.first_validation_error.lock().unwrap(), None);
+}
+
+/// The bytes of a list's next argument buffer ([`HostList::indirect_scratch`]):
+/// room for `size`, at least twice the last one's (`prev`). In 4 KiB pages
+/// where lists are `packed` and it stays under 64 KiB, else in steps of that.
+fn arguments_room(prev: u64, size: u64, packed: bool) -> Option<u64> {
+    const STEP: u64 = 64 << 10;
+    let room = prev.saturating_mul(2).max(size).max(1);
+    if packed && room < STEP {
+        room.checked_next_multiple_of(4 << 10)
+    } else {
+        room.checked_next_multiple_of(STEP)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_lists_arguments_grow_from_one_page_only_where_packed() {
+    const K: u64 = 1 << 10;
+    assert_eq!(arguments_room(0, u64::MAX, true), None);
+    let packed = |prev, size| arguments_room(prev, size, true).unwrap();
+    assert_eq!([packed(0, 96), packed(4 * K, 4 * K + 96)], [4 * K, 8 * K]);
+    assert_eq!([packed(0, 20 * K + 4), packed(32 * K, 33 * K)], [24 * K, 64 * K]);
+    assert_eq!([packed(0, 61 * K), packed(0, 64 * K + 4)], [64 * K, 128 * K]);
+    let before = |prev, size| arguments_room(prev, size, false).unwrap();
+    assert_eq!([before(0, 96), before(64 * K, 65 * K)], [64 * K, 128 * K]);
 }

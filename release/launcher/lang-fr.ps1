@@ -100,7 +100,7 @@ pack.requested|Prise en charge du mat\u00e9riel ({0})
 pack.skipped|Ignor\u00e9 selon le mat\u00e9riel, le moteur ou les r\u00e9glages.
 lbl.LegacyGpu|Anciennes cartes graphiques
 opt.Experimental|Exp\u00e9rimental
-help.LegacyGpu|Auto active la prise en charge exp\u00e9rimentale des GTX 10 et Vega 56/64. Exp\u00e9rimental teste aussi la m\u00e9moire, les transferts, l\u2019\u00e9clairage sur GTX 16 et les shaders Polaris. D\u00e9sactiv\u00e9 r\u00e9tablit le comportement pr\u00e9c\u00e9dent. Red\u00e9marrez apr\u00e8s modification.
+help.LegacyGpu|Auto active la prise en charge exp\u00e9rimentale des GTX 10 et Vega 56/64. Exp\u00e9rimental teste aussi la m\u00e9moire, les transferts, l\u2019\u00e9clairage sur GTX 16 et les shaders Polaris. D\u00e9sactiv\u00e9 r\u00e9tablit le comportement pr\u00e9c\u00e9dent. Red\u00e9marrez apr\u00e8s modification. Sur les cartes NVIDIA de 4 Go compatibles, le mode exp\u00e9rimental r\u00e9duit les d\u00e9tails, limite \u00e0 30 FPS et estime la lumi\u00e8re indirecte sans lancer de rayons. Les RTX peuvent utiliser DLSS si disponible.
 lbl.GenericProfile|Profil GPU g\u00e9n\u00e9rique (avanc\u00e9)
 help.GenericProfile|Utilise le profil g\u00e9n\u00e9rique sur ce PC. D\u00e9sactivez-le pour r\u00e9tablir le choix pr\u00e9c\u00e9dent. Les protections mat\u00e9rielles restent actives.
 play.prof.Auto|Auto\nLe niveau de d\u00e9tail d\u00e9pend de la m\u00e9moire vid\u00e9o et syst\u00e8me.

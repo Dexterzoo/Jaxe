@@ -98,7 +98,7 @@ pack.requested|Donan\u0131m deste\u011fi ({0})
 pack.skipped|Donan\u0131m, motor veya ayarlar nedeniyle atland\u0131.
 lbl.LegacyGpu|Eski ekran kartlar\u0131
 opt.Experimental|Deneysel
-help.LegacyGpu|Otomatik, GTX 10 ve Vega 56/64 i\u00e7in deneysel deste\u011fi a\u00e7ar. Deneysel mod ayr\u0131ca bellek, aktar\u0131m, GTX 16 ayd\u0131nlatmas\u0131 ve Polaris g\u00f6lgelendirici ayarlar\u0131n\u0131 dener. Kapal\u0131 \u00f6nceki davran\u0131\u015f\u0131 geri getirir. De\u011fi\u015fiklikten sonra yeniden ba\u015flat\u0131n.
+help.LegacyGpu|Otomatik, GTX 10 ve Vega 56/64 i\u00e7in deneysel deste\u011fi a\u00e7ar. Deneysel mod ayr\u0131ca bellek, aktar\u0131m, GTX 16 ayd\u0131nlatmas\u0131 ve Polaris g\u00f6lgelendirici ayarlar\u0131n\u0131 dener. Kapal\u0131 \u00f6nceki davran\u0131\u015f\u0131 geri getirir. De\u011fi\u015fiklikten sonra yeniden ba\u015flat\u0131n. Desteklenen 4 GB NVIDIA kartlarda deneysel mod ayr\u0131nt\u0131lar\u0131 azalt\u0131r, 30 FPS s\u0131n\u0131r\u0131 koyar ve dolayl\u0131 \u0131\u015f\u0131\u011f\u0131 \u0131\u015f\u0131n izleme olmadan hesaplar. RTX kartlar kuruluysa DLSS kullanabilir.
 lbl.GenericProfile|Genel GPU profili (geli\u015fmi\u015f)
 help.GenericProfile|Bu bilgisayarda genel profili kullan\u0131r. Kapat\u0131nca \u00f6nceki se\u00e7ime d\u00f6ner. Donan\u0131m korumalar\u0131 etkin kal\u0131r.
 play.prof.Auto|Otomatik\nAyr\u0131nt\u0131 d\u00fczeyi ekran kart\u0131 ve sistem belle\u011fine g\u00f6re belirlenir.

@@ -920,3 +920,16 @@ pub mod heathaze {
         }
     }
 }
+
+
+/// Configured from the active adapter before translation. Offline and Auto
+/// translations retain the shared rules even with a stale launcher setting.
+static NVIDIA_4GB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_nvidia_4gb(active: bool) {
+    NVIDIA_4GB.store(active, std::sync::atomic::Ordering::Release);
+}
+
+pub fn nvidia_4gb() -> bool {
+    NVIDIA_4GB.load(std::sync::atomic::Ordering::Acquire)
+}

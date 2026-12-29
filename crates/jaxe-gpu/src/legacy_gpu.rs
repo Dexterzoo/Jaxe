@@ -44,6 +44,27 @@ fn model(name: &str, prefix: &str, allowed: &[&str]) -> bool {
     allowed.contains(&number) && matches!(&token[number.len()..], "" | "TI" | "M" | "SUPER")
 }
 
+/// Require the physical DXGI adapter as well as the launcher's opt-in. A
+/// software memory limit or the Classic Windows 4 GB reading is insufficient.
+pub(crate) fn nvidia_4gb(vendor: u32, name: &str, discrete: bool, bytes: u64) -> bool {
+    let n = name.trim_end_matches('\0').to_ascii_uppercase();
+    vendor == 0x10de && discrete && (3584..4608).contains(&(bytes >> 20))
+        && (model(&n, "GTX", &["1050", "1630", "1650"]) || model(&n, "RTX", &["3050"]))
+}
+
+#[test]
+fn nvidia_4gb_excludes_spoofed_budgets_and_other_adapters() {
+    for name in ["GTX 1050 Ti", "GTX 1630", "GTX 1650 SUPER", "RTX 3050 Ti Laptop GPU"] {
+        assert!(nvidia_4gb(0x10de, name, true, 4095 << 20));
+        for gb in [0, 3, 5, 6, 8, 16] {
+            assert!(!nvidia_4gb(0x10de, name, true, gb << 30));
+        }
+        assert!(!nvidia_4gb(0x1002, name, true, 4 << 30));
+        assert!(!nvidia_4gb(0x10de, name, false, 4 << 30));
+    }
+    assert!(!nvidia_4gb(0x10de, "RTX 30500", true, 4 << 30));
+}
+
 pub(crate) fn card(vendor: u32, name: &str) -> Option<Card> {
     let n = name.trim_end_matches('\0').to_ascii_uppercase();
     match vendor {

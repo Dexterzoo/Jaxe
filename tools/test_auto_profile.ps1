@@ -484,6 +484,12 @@ if ($Wpf) {
         if (!$detected.IsChecked -or $detected.DescTb.Text -notlike '*/ NVIDIA 4 GB' -or
             $detected.HardwareBadge.Visibility -ne 'Visible') { throw 'Missing NVIDIA 4 GB hardware card' }
         'PASS detected NVIDIA 4 GB profile card'
+        foreach ($fps in '15','20') {
+            $s.FrameRate = $fps; Set-Val FrameRate; Read-Form
+            if ($s.FrameRate -ne $fps -or $LinkedRate[$fps] -ne $fps) { throw "Low frame cap $fps did not round trip" }
+        }
+        $s.FrameRate = 'Profile'; Set-Val FrameRate
+        'PASS low frame caps round trip'
         foreach ($model in 'GTX 1060','GTX 1080','GTX 1080 Ti') {
             $adapter = @{Gpu="NVIDIA GeForce $model"; Kind='discrete'; DedicatedMB=8192; Pci='10de:1b80'}
             Set-RebarStatus $adapter $system
@@ -872,6 +878,30 @@ try {
     Assert-Pick ('1800' -in (Get-Launch $card $pick -ForGame).Cmd) 'advanced streaming opt-out survives experimental selection'
     $pick.Extra = 'JAXE_LEGACY_GPU=off'
     Assert-Pick ('1800' -in (Get-Launch $card $pick -ForGame).Cmd) 'advanced GPU opt-out survives experimental selection'
+    $trial = @{} + $Defaults
+    $trial.LegacyGpu = 'Experimental'
+    $rtx = @{Gpu='NVIDIA GeForce RTX 3050 Laptop GPU'; Gen='Other'; IsAMD=$false; VramGB=4; RamGB=16; Threads=8}
+    # Presence check only. Never load the dummy model.
+    [void][IO.Directory]::CreateDirectory("$Root\stub\dlss")
+    $Bin = "$Root\stub"
+    [IO.File]::WriteAllBytes("$Bin\dlss\nvngx_dlss.dll", [byte[]]@())
+    $dlss = Get-Launch $rtx $trial -ForGame
+    Assert-Pick ($dlss.AutoDlss -and !$dlss.Env.Contains('JAXE_UPSCALER') -and $dlss.Summary -like '*DLSS*') 'RTX uses automatic DLSS with engine fallback'
+    $trial.Upscaler='FSR'; $trial.D_screen_lighting='medium'
+    $manual = Get-Launch $rtx $trial -ForGame
+    Assert-Pick ($manual.Env.JAXE_UPSCALER -eq 'fsr' -and !$manual.AutoDlss -and $manual.Env.JAXE_AMBIENT -eq '0') 'manual FSR and screen lighting win'
+    $Bin = $Root
+    $trial = @{} + $Defaults
+    $trial.LegacyGpu='Experimental'; $trial.MemoryManagement='Off'
+    Assert-Pick ('--stream-budget' -notin (Get-Launch $rtx $trial -ForGame).Cmd) 'memory management Off skips tiny pool'
+    $trial.MemoryManagement='Auto'; $trial.Extra='JAXE_STREAM_FLOOR_MB=1600'
+    Assert-Pick ('--stream-budget' -notin (Get-Launch $rtx $trial -ForGame).Cmd) 'manual floor skips tiny pool'
+    $trial.Extra=''
+    foreach ($capacity in 0,3,6,8) {
+        $rtx.VramGB=$capacity
+        $safe = Get-Launch $rtx $trial -ForGame
+        Assert-Pick (!$safe.Env.Contains('JAXE_NVIDIA_4GB') -and !$safe.Env.Contains('JAXE_AMBIENT')) "Experimental excludes $capacity GB"
+    }
     foreach ($model in 'GTX 1050 Ti','GTX 1630','GTX 1650 SUPER','RTX 3050 Laptop GPU','RTX 3050 Ti Laptop GPU') {
         $card = @{Gpu="NVIDIA GeForce $model"; Gen='Other'; IsAMD=$false; VramGB=4; RamGB=16; Threads=8}
         foreach ($rules in 'Classic','Updated') {
@@ -884,6 +914,24 @@ try {
                     $l.Env.JAXE_UPSCALER -eq 'fsr' -and $l.Game.texture_detail -eq '2 levels down' -and $l.Game.upscaler_mode -eq 'performance' -and
                     $l.Env.JAXE_COMPACT_HEAPS -eq '1') "NVIDIA 4 GB $model $rules Play=$play"
             }
+            Assert-Pick (!$l.Env.Contains('JAXE_NVIDIA_4GB') -and !$l.Env.Contains('JAXE_AMBIENT')) "NVIDIA $model Auto stays on the standard renderer"
+            $pick.LegacyGpu = 'Experimental'
+            foreach ($play in $true,$false) {
+                $l = Get-Launch $card $pick -ForGame:$play
+                Assert-Pick ($l.Env.JAXE_NVIDIA_4GB -eq '1' -and $l.Env.JAXE_RT -eq 'off' -and
+                    $l.Env.JAXE_AMBIENT -eq '1' -and $l.Env.JAXE_REFLEX_SLEEP -eq '0' -and
+                    $l.Game.local_shadow_quality -eq 'low' -and $l.Game.lod_scale -eq '0.5' -and
+                    $l.Game.grass_lod -eq '0.25' -and $l.Game.small_cull_threshold -eq '4' -and
+                    $l.Game.frame_rate -eq '30' -and '2000' -in $l.Cmd -and $l.Env.JAXE_STREAM_KEEP_TOTAL -eq '1' -and
+                    $l.Env.JAXE_UPSCALER -eq 'fsr') "NVIDIA 4 GB $model $rules Experimental Play=$play"
+            }
+            $pick.D_lod_scale='1.5'; $pick.StreamBudget='2100'; $pick.FrameRate='20'
+            $pick.Extra='JAXE_RT=on;JAXE_AMBIENT=0;JAXE_REFLEX_SLEEP=1'
+            $l = Get-Launch $card $pick -ForGame
+            Assert-Pick ($l.Game.lod_scale -eq '1.5' -and $l.Game.frame_rate -eq '20' -and '2100' -in $l.Cmd -and
+                $l.Env.JAXE_RT -eq 'on' -and $l.Env.JAXE_AMBIENT -eq '0' -and $l.Env.JAXE_REFLEX_SLEEP -eq '1') "NVIDIA $model manual controls"
+            $pick = @{} + $Defaults
+            $pick.ProfileRules = $rules
             $pick.Console='Series X'; $pick.Resolution='1080p'; $pick.D_texture_detail='full'
             $pick.Extra='JAXE_COMPACT_HEAPS=0'
             $l = Get-Launch $card $pick -ForGame
@@ -1090,6 +1138,11 @@ try {
     if ($failures.Count) { throw "$($failures.Count) profile checks failed" }
 } finally {
     [IO.File]::Delete($Ini)
+    if ([IO.Directory]::Exists("$Root\stub\dlss")) {
+        [IO.File]::Delete("$Root\stub\dlss\nvngx_dlss.dll")
+        [IO.Directory]::Delete("$Root\stub\dlss")
+        [IO.Directory]::Delete("$Root\stub")
+    }
     if ([IO.Directory]::Exists("$Root\logs")) { [IO.Directory]::Delete("$Root\logs") }
     [IO.Directory]::Delete($Root)
 }
