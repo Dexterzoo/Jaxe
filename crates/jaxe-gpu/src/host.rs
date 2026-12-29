@@ -10,6 +10,7 @@
 mod diagnostic_tests;
 #[cfg(test)]
 mod feedback_probe;
+mod screen_light;
 mod frame_schedule;
 pub(crate) mod hitches;
 pub(crate) mod mip_tiles;
@@ -18907,6 +18908,7 @@ struct Presenter {
     ahead: Vec<(HostList, u64)>,
     // Same retirement index as the base copy. Both lists execute on DIRECT.
     panels: Vec<HostList>,
+    lights: [Option<std::sync::Arc<screen_light::Work>>; 3],
     hwnd: HWND,
     meter: Meter,
     /// The display the window is on, followed across presents.
@@ -20099,7 +20101,10 @@ impl Host {
                 None
             };
             if prepared.is_some() { crate::frame_lab::activated("overlay"); }
-            let panel = slot.filter(|_| prepared.is_some() && crate::stream_work::split_present())
+            let light = slot.filter(|&i| i < 3 && whole && over.is_empty() && !read_now
+                    && !told_hdr && p.schedule.native() && !crate::xefg::presents())
+                .and_then(|i| screen_light::prepare(self, &mut p.lights[i], format, width, height));
+            let panel = slot.filter(|_| light.is_some() || (prepared.is_some() && crate::stream_work::split_present()))
                 .and_then(|i| {
                     while p.panels.len() <= i {
                         let panel = self.new_list().ok()?;
@@ -20209,6 +20214,9 @@ impl Host {
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                 list.CopyResource(&back, &base.0.texture);
+                if panel.is_some() && let Some(work) = &light {
+                    work.input(list, &base.0.texture);
+                }
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -20363,9 +20371,16 @@ impl Host {
                 if self.execute_own(copy) == 0 {
                     fail(format_args!("present copy submission failed"));
                 }
-                crate::frame_lab::activated("present");
+                if prepared.is_some() && crate::stream_work::split_present() {
+                    crate::frame_lab::activated("present");
+                }
                 panel.reset();
                 crate::cardzones::layer(&panel.list, false, "layer: present overlay");
+                if let Some(work) = light {
+                    work.send(self);
+                    work.output(&panel.list, &back);
+                    panel.hold(Box::new(work));
+                }
                 (panel, &panel.list)
             } else {
                 (copy, list)
@@ -20651,6 +20666,7 @@ impl Host {
                 copy,
                 ahead: Vec::new(),
                 panels: Vec::new(),
+                lights: Default::default(),
                 hwnd,
                 meter: Meter::new(),
                 follow: crate::hdr::Follow::new(),

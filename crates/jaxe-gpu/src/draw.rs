@@ -9908,6 +9908,11 @@ impl State {
             );
             return Err("no host pipeline");
         };
+        if kind == DISPATCH && max == 0 && p.compute
+            && p.stages.first().is_some_and(|s| crate::lighting::skip_gather(&s.shader.hash, max))
+        {
+            return Ok(());
+        }
         // Indirect rectangles (the title's tiled lighting, 256
         // indirect draws a frame, makes their corners from the vertex
         // number) are completed by the pipeline's geometry stage: the

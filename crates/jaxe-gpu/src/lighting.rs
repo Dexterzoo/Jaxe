@@ -310,7 +310,39 @@ pub(crate) fn kept_whole() {
     COUNTS[5].fetch_add(1, Relaxed);
 }
 
+static EMPTY_GATHERS: AtomicU64 = AtomicU64::new(0);
+
+fn empty_gather(hash: &str, max: u32, no_rt: bool) -> bool {
+    max == 0 && no_rt && gather(hash)
+}
+
+pub(crate) fn skip_gather(hash: &str, max: u32) -> bool {
+    static ENABLE: OnceLock<bool> = OnceLock::new();
+    if max != 0 || !empty_gather(hash, max, *ENABLE.get_or_init(|| {
+        std::env::var("JAXE_RT").is_ok_and(|s| s.eq_ignore_ascii_case("off"))
+            && std::env::var("JAXE_EMPTY_GATHER").as_deref() == Ok("1")
+    })) {
+        return false;
+    }
+    EMPTY_GATHERS.fetch_add(1, Relaxed);
+    true
+}
+
+#[test]
+fn only_zero_max_gathers_can_be_elided_without_reading_the_gpu_counter() {
+    for hash in ["940c2635dc1312f4", "2dc364df5d3278b8"] {
+        assert!(empty_gather(hash, 0, true));
+        assert!(!empty_gather(hash, 1, true));
+        assert!(!empty_gather(hash, 0, false));
+    }
+    assert!(!empty_gather("f22a76fcb967ee59", 0, true));
+}
+
 pub(crate) fn report() {
+    let empty = EMPTY_GATHERS.swap(0, Relaxed);
+    if empty != 0 {
+        tracing::info!(empty, "zero-maximum indirect gathers skipped");
+    }
     crate::lighting_probe::report();
     let [
         shadow,

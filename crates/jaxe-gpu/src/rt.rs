@@ -4252,19 +4252,49 @@ fn standby_orders_submissions_even_when_recording_order_differs() {
     assert!(slots.finish_build(42, &other.submitted()));
 }
 
+// Retained TLAS jobs can read any BLAS, and repeated destinations can
+// depend on earlier writes in the same batch. Leave both cases intact.
+fn independent_batch(jobs: impl Iterator<Item = (u64, bool, bool)>) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut any = false;
+    for (dest, top, skip) in jobs {
+        if (top && !skip) || !seen.insert(dest) {
+            return false;
+        }
+        any |= skip;
+    }
+    any
+}
+
+#[test]
+fn mixed_standby_keeps_unknown_dependencies() {
+    let can = |jobs: [(u64, bool, bool); 2]| independent_batch(jobs.into_iter());
+    assert!(can([(1, false, false), (2, true, true)]));
+    assert!(can([(1, false, true), (2, false, false)]));
+    assert!(!can([(1, false, true), (2, true, false)]));
+    assert!(!can([(1, false, true), (1, false, false)]));
+}
+
 fn suspend_dynamic(jobs: &mut Vec<Job>) {
-    if !crate::frame_work::PAUSE_RAYS.load(Ordering::Acquire)
-        || !standby_enabled()
-        || !jobs
-            .iter()
-            .all(|job| suspendible(job.top, job.flags, !job.posts.is_empty()))
-    {
+    if !crate::frame_work::PAUSE_RAYS.load(Ordering::Acquire) || !standby_enabled() {
         return;
+    }
+    let eligible = |job: &Job| suspendible(job.top, job.flags, !job.posts.is_empty());
+    if !jobs.iter().all(eligible) {
+        static MIXED: OnceLock<bool> = OnceLock::new();
+        if !crate::perf_flags::trial(&MIXED, "JAXE_RT_STANDBY_MIXED")
+            || !independent_batch(jobs.iter().map(|j| (j.dest, j.top, eligible(j))))
+        {
+            return;
+        }
     }
     // Never replay pointers to old geometry or scratch. Removing the source
     // invalidates live address tables and sends the next fresh update through
     // the existing update-without-source full build path (including Radeon).
-    for job in jobs.drain(..) {
+    jobs.retain(|job| {
+        if !eligible(job) {
+            return true;
+        }
         let old = map().as_mut().and_then(|m| gone(m, job.dest));
         if job.top {
             TOP_BUILT.store(false, Ordering::Release);
@@ -4277,7 +4307,8 @@ fn suspend_dynamic(jobs: &mut Vec<Job>) {
         }
         drop(old);
         SUSPENDED[usize::from(job.top)].fetch_add(1, Ordering::Relaxed);
-    }
+        false
+    });
 }
 
 #[test]
