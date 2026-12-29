@@ -78,7 +78,7 @@ fn write(root: &Path, (id, data): &Row) -> std::io::Result<()> {
 }
 impl Cache {
     fn start() -> Option<Self> {
-        if std::env::var("JAXE_BC7_DISK").as_deref() != Ok("1") {
+        if std::env::var_os("JAXE_BC7_DISK").is_some_and(|value| value != "1") {
             return None;
         }
         let (tx, rx) = mpsc::sync_channel::<Row>(4);
