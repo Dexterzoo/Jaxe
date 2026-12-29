@@ -197,6 +197,8 @@ With the current engine, **Skip** reads missing `Player` and `SettingsProfileSet
 
 **How does Updated choose?** It uses lighter detail below 10 GB of video memory or 15 GB of system RAM, on selected mobile GPUs, and when memory is unknown. Output is normally 1080p. It drops to 936p or 720p on smaller screens and goes up to 1440p with at least 16 GB of VRAM on the higher detail tier. The frame cap is 40 FPS below 12 logical processors and 60 otherwise.
 
+**Profile** and **FSR** use stock FSR even when an Exact pack is installed. For offline play, choose [INT8 Exact, FP8 Exact or NoExcuse-SR](docs/native-fsr-exact.md) under **Graphics → Upscaling → Upscaler** and restart. Each requires a separate compatible installation. Choose **FSR** and restart to switch back.
+
 At 1080p on a 1080p desktop, an 8 GB RX 7600 and a 12 GB RX 7700 XT both use FSR Quality. A wider desktop can lower the scale on the lighter tier. Choose a specific **Resolution** or **Upscale quality** under **Graphics** to override it. New automatic selections follow the hardware on restart. Manual settings and changes made in F10 stay in place. If an earlier launcher saved a fixed resolution, set **Resolution → Profile** to let the launcher choose that value again.
 
 On Ryzen PCs with 8–16 logical processors, the current engine starts with CPU balancing enabled. To compare it with the original settings, leave **Shader build threads** on **Auto**, clear **Advanced switches** and run the standard benchmark twice under the same conditions. The launcher [compares both laps](docs/cpu.md) and remembers the result.

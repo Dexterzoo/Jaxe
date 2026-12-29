@@ -1,8 +1,9 @@
-# Inert text fixtures only. Exercise the launcher's actual environment assignment.
+# Exercise the launcher's actual environment assignment without loading any runtime.
+param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [string]$Fp8Package)
 $ErrorActionPreference = 'Stop'
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile(
-    (Join-Path $PSScriptRoot '..\release\jaxe.ps1'), [ref]$null, [ref]$errors)
+    (Resolve-Path -LiteralPath $Launcher).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw "$errors" }
 foreach ($node in $ast.EndBlock.Statements) {
     if ($node -is [Management.Automation.Language.FunctionDefinitionAst]) {
@@ -57,12 +58,35 @@ try {
         'LoadAsiPlugins=false' -notin [IO.File]::ReadAllLines("$optiSrc\OptiScaler.ini")) { throw 'OptiScaler bundle mismatch or ASI enabled by default' }
     if ($StockFsr412Hash -notmatch '^[a-f0-9]{64}$' -or
         !([IO.File]::ReadAllText("$PSScriptRoot\confirm_fp8_exact.py").Contains($StockFsr412Hash))) { throw 'Stock FSR digest mismatch' }
+    $int8 = 'FSR 4 INT8 Exact (RX 6000/7000)'
     $Defaults.GameDir = $Root
     $s = Load-Settings
-    if ($s.NativeFsrExact -ne 'Auto') { throw 'New installations must default to Auto' }
+    if ($s.Upscaler -ne 'Profile') { throw 'New installations must use Profile' }
+    if ($Fp8Package) {
+        # Inspect a staged runtime through the launcher. No DLL loads or writes to the package.
+        & {
+            $Bin = Join-Path (Resolve-Path -LiteralPath $Fp8Package).Path 'bin'
+            $hw = $hw.Clone()
+            $hw.Gpu = 'AMD Radeon RX 9070 XT'
+            $hw.Gen = Get-GpuGeneration $hw.Gpu
+            $s = Load-Settings
+            foreach ($pick in 'Profile','FSR 4 FP8 Exact (RX 9000)','FSR') {
+                $s.Upscaler = $pick
+                $l = Get-Launch $hw $s -ForGame
+                if ($pick -like '*FP8*') {
+                    Assert-Route "$Bin\fsr-exact\rx9000" 'reviewed FP8 pack'
+                    if ($l.Env.JAXE_UPSCALER_VARIANT -ne 'fp8-exact') { throw 'FP8 label missing' }
+                } else {
+                    Assert-Route "$Bin\fsr" "stock $pick with installed FP8"
+                    if ($l.Env.JAXE_UPSCALER_VARIANT) { throw 'Unexpected FP8 label' }
+                }
+            }
+            'Staged RX 9000 stock, FP8 Exact and stock passed'
+        }
+    }
     [IO.File]::WriteAllText($Ini, "GameDir=$Root")
     $s = Load-Settings
-    if ($s.NativeFsrExact -ne 'Auto') { throw 'Existing profiles must default to Auto' }
+    if ($s.Upscaler -ne 'Profile') { throw 'Missing upscaler must inherit Profile' }
     if ($s.NoExcuseMode -ne 'Quality') { throw 'Missing NoExcuse mode must request Quality' }
     [IO.File]::AppendAllText($Ini, [Environment]::NewLine + 'NoExcuseMode=unknown')
     if ((Load-Settings).NoExcuseMode -ne 'Quality') { throw 'Invalid NoExcuse mode must request Quality' }
@@ -72,11 +96,13 @@ try {
     $s = Load-Settings
     $l = Get-Launch $hw $s -ForGame
     Assert-Route $stock 'missing files'
-    if ($l.Summary -match 'FSR Exact files') { throw 'Auto reported an absent optional pack' }
-    $s.NativeFsrExact = 'On'
-    Assert-Route $stock 'missing with explicit On'
-    if ($l.Summary -notmatch 'FSR Exact files') { throw 'On did not report the missing runtime' }
-    $s.NativeFsrExact = 'Auto'
+    if ($l.Summary -match 'FSR Exact files') { throw 'Stock reported an absent optional pack' }
+    $s.Upscaler = $int8
+    $l = Get-Launch $hw $s -ForGame
+    Assert-Route $stock 'missing INT8'
+    if ($l.Summary -notmatch 'FSR Exact files') { throw 'Missing INT8 pack was not reported' }
+    $s.Upscaler = 'FSR'
+    $l = Get-Launch $hw $s -ForGame
     [void][IO.Directory]::CreateDirectory($fast)
     foreach ($part in 'loader','framegeneration','upscaler') {
         $file = "amd_fidelityfx_${part}_dx12.dll"
@@ -86,21 +112,57 @@ try {
     $StockFsr412Hash = Get-Sha256 "$stock\$file"
     $dll = "$fast\$file"
     [IO.File]::WriteAllText($dll, 'exact')
-    Assert-Route $stock 'unknown DLL'
     $NativeFsrHashes['rx7000'] = Get-Sha256 $dll
-    Assert-Route $fast 'Auto with matching RX 7000 runtime'
+    Assert-Route $stock 'plain FSR with matching RX 7000 runtime'
+    $s.Upscaler = 'Profile'
+    $l = Get-Launch $hw $s -ForGame
+    Assert-Route $stock 'Profile with matching RX 7000 runtime'
+    foreach ($old in 'Auto','Off','On','unknown') {
+        [IO.File]::WriteAllLines($Ini, [string[]]@("GameDir=$Root",'Upscaler=FSR',"NativeFsrExact=$old"))
+        $s = Load-Settings
+        $l = Get-Launch $hw $s -ForGame
+        if ($old -eq 'On') {
+            if ($s.Upscaler -ne $int8) { throw 'Explicit On lost' }
+            Assert-Route $fast 'legacy On migrated'
+        } else {
+            Assert-Route $stock "legacy $old stays stock"
+        }
+    }
+    foreach ($pick in 'XeSS','NoExcuse-SR','FSR 4 FP8 Exact (RX 9000)') {
+        [IO.File]::WriteAllLines($Ini, [string[]]@("GameDir=$Root","Upscaler=$pick",'NativeFsrExact=On'))
+        if ((Load-Settings).Upscaler -ne $pick) { throw "Legacy On replaced $pick" }
+    }
+    [IO.File]::WriteAllLines($Ini, [string[]]@("GameDir=$Root",'Upscaler=FSR','FsrVersion=3.1 (FSR 3)','NativeFsrExact=On'))
+    $s = Load-Settings
+    if ($s.Upscaler -ne 'FSR') { throw 'Legacy On replaced FSR 3' }
+    $s.Upscaler = $int8
+    Save-Settings $s
+    $s = Load-Settings
+    $l = Get-Launch $hw $s -ForGame
+    if ($l.Game.fsr_version -ne '4.1' -or $l.Opti) { throw 'INT8 did not request native FSR 4' }
+    Assert-Route $fast 'selected INT8 Exact'
     if ($l.Env.JAXE_UPSCALER_VARIANT -ne 'exact' -or $l.Env.JAXE_UPSCALER_MODULE -ne $dll) { throw 'Exact overlay identity missing' }
-    $s.NativeFsrExact = 'Off'
+    $s.Upscaler = 'FSR'
     Save-Settings $s
     $s = Load-Settings
     $l = Get-Launch $hw $s -ForGame
     Assert-Route $stock 'saved opt-out survives restart'
-    if ($l.Env.JAXE_UPSCALER_VARIANT) { throw 'Exact label survived opt-out' }
-    $s.NativeFsrExact = 'Auto'
-    Save-Settings $s
-    $s = Load-Settings
+    if ($l.Env.JAXE_UPSCALER_VARIANT -or $l.Game.fsr_version -ne '3.1') { throw 'Saved version or provider not restored' }
+    $s.Upscaler = $int8
+    $s.FsrVersion = 'Auto'
     $l = Get-Launch $hw $s -ForGame
-    Assert-Route $fast 'restored Auto'
+    [IO.File]::WriteAllText($dll, 'unknown')
+    Assert-Route $stock 'unknown DLL'
+    [IO.File]::WriteAllText($dll, 'exact')
+    foreach ($key in 'JAXE_FSR_PATH','JAXE_NATIVE_NR','JAXE_FSR_VERSION') {
+        $l.Env[$key] = '3.1'
+        Assert-Route $stock "INT8 skipped for $key"
+        $l.Env.Remove($key)
+    }
+    $s.Multiplayer = 'On'
+    Assert-Route $stock 'INT8 offline only'
+    $s.Multiplayer = 'Off'
+    Assert-Route $fast 'restored INT8'
     $hw.IsAMD = $false
     Assert-Route $stock 'invalid vendor'
     $hw.IsAMD = $true
@@ -130,10 +192,9 @@ try {
     $l.Env.Remove('JAXE_RECOVERY_SESSION')
     $hw.Gen = 'RDNA4'
     $hw.Gpu = 'AMD Radeon RX 9070 XT'
-    Assert-Route $stock 'FP8'
+    Assert-Route $stock 'INT8 cannot activate on RX 9000'
     $s.Upscaler = 'FSR 4 FP8 Exact (RX 9000)'
     $s.FsrVersion = '3.1 (FSR 3)'
-    $s.NativeFsrExact = 'Off'
     Save-Settings $s
     $s = Load-Settings
     $l = Get-Launch $hw $s -ForGame
@@ -162,7 +223,6 @@ try {
     $s.Multiplayer = 'Off'
     $hw.Gen = 'RDNA3'
     $hw.Gpu = 'AMD Radeon RX 7600'
-    $s.NativeFsrExact = 'Auto'
     Assert-Route $stock 'FP8 cannot activate another Exact pack'
     $hw.Gen = 'RDNA4'
     $hw.Gpu = 'AMD Radeon RX 9070 XT'
@@ -370,7 +430,7 @@ try {
     $hw.Gen = 'RDNA3'
     $hw.Gpu = 'AMD Radeon RX 7600'
     'NoExcuse-SR provider, modes and fallback passed'
-    foreach ($choice in 'NoExcuse-SR','FSR 4 FP8 Exact (RX 9000)') {
+    foreach ($choice in $int8,'NoExcuse-SR','FSR 4 FP8 Exact (RX 9000)') {
         foreach ($version in '4.1','default','3.1','off') {
             $s.Upscaler = $choice
             $s.FsrVersion = '3.1 (FSR 3)'
@@ -388,15 +448,13 @@ try {
     $s.Upscaler = 'FSR'
     $s.FsrVersion = '4.1 (FSR 4)'
     $l = Get-Launch $hw $s -ForGame
-    Assert-Route $fast 'explicit 4.1'
+    Assert-Route $stock 'explicit FSR 4.1'
+    $s.Upscaler = $int8
+    $l = Get-Launch $hw $s -ForGame
+    Assert-Route $fast 'explicit INT8'
     $l.Env.JAXE_UPSCALER = 'xess'
     Assert-Route $stock 'XeSS'
     $l.Env.JAXE_UPSCALER = 'fsr'
-    $s.NativeFsrExact = 'Off'
-    Assert-Route $stock 'disabled'
-    $s.NativeFsrExact = 'On'
-    Assert-Route $fast 'explicit On'
-    $s.NativeFsrExact = 'Auto'
     [IO.File]::WriteAllText("$fast\amd_fidelityfx_loader_dx12.dll", 'stale')
     Assert-Route $stock 'stale loader'
     $hw = @{Gen='RDNA2'; IsAMD=$true; Gpu='AMD Radeon RX 6800 XT'}
@@ -407,6 +465,11 @@ try {
     Assert-Route $stock 'wrong family hash'
     $NativeFsrHashes['rx6000'] = Get-Sha256 $dll
     Assert-Route $other 'RX 6000'
+    $s.Upscaler = 'Profile'
+    $l = Get-Launch $hw $s -ForGame
+    Assert-Route $stock 'RX 6000 Profile with installed pack'
+    $s.Upscaler = $int8
+    $l = Get-Launch $hw $s -ForGame
     [IO.File]::WriteAllText("$other\extra.dll", 'extra')
     Assert-Route $stock 'unexpected sibling'
     'Native FSR Exact routing passed'

@@ -494,7 +494,7 @@ function Get-Hardware {
 }
 
 $Defaults = [ordered]@{
-    NativeFsrExact = 'Auto'
+    NativeFsrExact = 'Off' # Legacy key. Only the Upscaler dropdown selects a provider now.
     NoExcuseMode = 'Quality'
     KeroseneChannel = 'Jaxe managed'
     ShaderOptimizer = 'Auto'
@@ -602,6 +602,11 @@ function Load-Settings {
     if ($s.SupportPack -eq 'On') { $s.SupportPack = 'Custom' }
     if ($s.SupportPack -notin 'Auto','Custom','Off') { $s.SupportPack = 'Off' }
     if ($s.KeroseneChannel -ne 'Latest upstream') { $s.KeroseneChannel = 'Jaxe managed' }
+    # Migrate an explicit native Exact request once. Auto never expressed a provider choice.
+    if ($s.NativeFsrExact -eq 'On' -and $s.Upscaler -in 'Profile','FSR' -and $s.FsrVersion -in 'Auto','4.1 (FSR 4)') {
+        $s.Upscaler = 'FSR 4 INT8 Exact (RX 6000/7000)'
+    }
+    $s.NativeFsrExact = 'Off'
     if ($s.NoExcuseMode -notin 'Quality','Balanced','Performance') { $s.NoExcuseMode = 'Quality' }
     if ($s.FlickerProtection -notin 'Auto','Off','Aggressive') { $s.FlickerProtection = 'Auto' }
     if ($s.FastSimulation -notin 'Work batches','Background updates','Combined') { $s.FastSimulation = 'Off' }
@@ -1822,10 +1827,10 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $lite = $up -eq 'FSR 4.1.2 Lite (Experimental)'
     $ditto = $up -eq 'DittoSR (Experimental)'
     $noExcuse = $up -eq 'NoExcuse-SR'
-    $fp8 = $up -eq 'FSR 4 FP8 Exact (RX 9000)'
+    $nativeExact = $up -in 'FSR 4 INT8 Exact (RX 6000/7000)','FSR 4 FP8 Exact (RX 9000)'
     # Keep the saved version for when the player switches back.
-    $fsrVersion = if ($lite -or $noExcuse -or $fp8) { '4.1 (FSR 4)' } else { $s.FsrVersion }
-    if ($lite -or $ditto -or $noExcuse -or $fp8) { $up = 'FSR' }
+    $fsrVersion = if ($lite -or $noExcuse -or $nativeExact) { '4.1 (FSR 4)' } else { $s.FsrVersion }
+    if ($lite -or $ditto -or $noExcuse -or $nativeExact) { $up = 'FSR' }
     # 30 game, 60 shown: the game runs at its own 30 (its clock steps in 1/30 s, so above 30 everything runs fast),
     # FSR frame generation shows 60. Needs an upscaler of ours; frame generation set here unless one was picked.
     $fg30 = $rate -eq '30 game, 60 shown'
@@ -2673,7 +2678,7 @@ function Sync-FromGameNow {
             $picks = [ordered]@{}
             if ($f10 -eq 'off') { $picks['Upscaler'] = 'Game' }
             elseif ($f10 -eq 'default') {
-                if ($s.Upscaler -in 'FSR 4.1.2 Lite (Experimental)','DittoSR (Experimental)','NoExcuse-SR','FSR 4 FP8 Exact (RX 9000)') { $picks['Upscaler'] = 'FSR' }
+                if ($s.Upscaler -in 'FSR 4.1.2 Lite (Experimental)','DittoSR (Experimental)','NoExcuse-SR','FSR 4 INT8 Exact (RX 6000/7000)','FSR 4 FP8 Exact (RX 9000)') { $picks['Upscaler'] = 'FSR' }
                 $picks['FsrVersion'] = 'Auto'
             }
             elseif ($LinkedFsr.Values -contains $f10) { $picks['Upscaler'] = 'FSR'; $picks['FsrVersion'] = @($LinkedFsr.Keys | Where-Object { $LinkedFsr[$_] -eq $f10 })[0] }
@@ -5586,13 +5591,16 @@ function Confirm-LaunchPreview([string[]]$lines) {
     $dlg.Win.ShowDialog() -eq $true
 }
 
-# Cyboman dll-2026-11-22, full Exact only. Never replace the shared stock runtime.
+# Cyboman dll-2026-11-22 for RX 6000/7000. Never replace the shared stock runtime.
 $NativeFsrHashes = @{
     rx6000 = '08dfca86c15bb1d4e8d12740e68df6f054f12434f0d9d254a76387b86a621ea0'
     rx7000 = 'bc0d8dafcebc44f89b98febcd45442f02231f9a5d68f3265b364a04efb96b067'
 }
-# A reviewed local FP8 build is pinned outside the provider directory by tools/confirm_fp8_exact.py.
+# A separate approval takes precedence over the known 4.1.2R4 build.
 function Get-Fp8Pin {
+    if (!(Test-Path -LiteralPath "$Root\fp8-exact.sha256" -ErrorAction Stop)) {
+        return '036aaf8898da9d08bcfe985f391e64cf8f6dd2ece9e69525c161d5fdf7e05681'
+    }
     $file = Get-Item -LiteralPath "$Root\fp8-exact.sha256" -Force -ErrorAction Stop
     if ($file.PSIsContainer -or $file.Length -gt 68 -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint) { return '' }
     $pin = [IO.File]::ReadAllText($file.FullName).Trim()
@@ -5602,8 +5610,9 @@ function Get-Fp8Pin {
 function Resolve-NativeFsrPath($settings, $hardware, $launch) {
     $stock = "$Bin\fsr"
     $fp8 = $settings.Upscaler -eq 'FSR 4 FP8 Exact (RX 9000)'
-    if ($settings.Upscaler -eq 'NoExcuse-SR' -or (!$fp8 -and $settings.NativeFsrExact -notin 'Auto','On') -or
-        $settings.AmdNrEnabled -eq 'On' -or
+    if (!$fp8 -and $settings.Upscaler -ne 'FSR 4 INT8 Exact (RX 6000/7000)') { return $stock }
+    if ($settings.AmdNrEnabled -eq 'On' -or $settings.Multiplayer -eq 'On' -or
+        $launch.Env.JAXE_NATIVE_NR -or $launch.Env.JAXE_FSR_PATH -or
         $launch.AmdNr -or $launch.Opti -or $script:OwnOpti -or
         $launch.Env.JAXE_UPSCALER -ne 'fsr' -or $launch.Game.fsr_version -ne '4.1' -or
         (Test-Path -LiteralPath "$Bin\OptiScaler.ini") -or
@@ -5611,8 +5620,7 @@ function Resolve-NativeFsrPath($settings, $hardware, $launch) {
 
     if (!$hardware.IsAMD) { return $stock }
     if ($fp8) {
-        if ($hardware.Gen -ne 'RDNA4' -or $hardware.Gpu -notmatch '\bRX\s*9\d{3}' -or
-            $settings.Multiplayer -eq 'On' -or $launch.Env.JAXE_NATIVE_NR -or $launch.Env.JAXE_FSR_PATH) {
+        if ($hardware.Gen -ne 'RDNA4' -or $hardware.Gpu -notmatch '\bRX\s*9\d{3}') {
             $launch.Summary += ', FP8 Exact skipped (offline RX 9000 only)'
             return $stock
         }
@@ -5625,8 +5633,6 @@ function Resolve-NativeFsrPath($settings, $hardware, $launch) {
     # limited to these three files and require matching companions after Jaxe updates.
     $folder = "$Bin\fsr-exact\$family"
     try {
-        # Missing optional packs are normal for Auto. Explicit On also reports an absent pack.
-        if (!$fp8 -and $settings.NativeFsrExact -eq 'Auto' -and ![IO.Directory]::Exists($folder)) { return $stock }
         foreach ($dir in "$Bin\fsr-exact",$folder) {
             if ((Get-Item -LiteralPath $dir -Force -ErrorAction Stop).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'linked folder' }
         }
@@ -8470,12 +8476,12 @@ $help = @{
     Console        = "Profile uses Series X. PS5 Pro uses ray-traced shadows and needs the newest engine and more video memory. Selecting PS5 Pro also increases detail automatically on compatible desktops. Try Series S if memory runs short. Restart the game to apply changes."
     CameraFov      = "Gameplay field of view. Select 1.0 to restore the original scale. Restart to enable live F10 changes. Default uses your ultrawide options when active. Tight scopes and separate cinematic cameras keep their own view."
     Resolution     = "Classic follows the monitor. Updated fits the display and memory budget, up to 1440p. Monitor allows up to 4K, capped at 1440p below 10 GB VRAM. Game uses the game's own output size. Auto keeps the last standard height limit on wide monitors."
-    Upscaler       = "Profile uses FSR. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR or XeSS. Lite requests a smaller model via OptiScaler. Detail may suffer. Check Home after launch. Other proxy modes take priority."
+    Upscaler       = "Profile and FSR use stock FSR. Choose an Exact pack explicitly and restart. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR or XeSS. Lite requests a smaller model via OptiScaler. Detail may suffer. Check Home after launch. Other proxy modes take priority."
     NoExcuseMode   = 'RX 6000/7000 only. Choose the OptiScaler plugin in the official installer. Home opens its controls.'
     Fp8Exact       = 'RX 9000 only. Requires a verified FP8 Exact pack. Missing files use standard FSR 4.'
     DittoSR        = 'DittoSR needs the separate 0.7.1 DLL and offline play.'
     UpscaleQuality = "Internal render resolution scale before FSR or XeSS upscaling:`n- Native (1.0x): Full output resolution (anti-aliasing only $([char]0x2014) sharpest image, highest GPU cost)`n- Ultra Quality (0.77x / 1.3x scale): Near-native clarity with a modest FPS boost`n- Quality (0.67x / 1.5x scale): 2/3 per axis (1440p -> 960p, 4K -> 1440p) $([char]0x2014) best balance`n- Balanced (0.58x / 1.72x scale): Good middle ground for demanding scenes`n- Performance (0.50x / 2.0x scale): Half resolution per axis (1080p -> 540p, 4K -> 1080p)`n- Ultra Performance (0.33x / 3.0x scale): One-third per axis $([char]0x2014) maximum FPS, softest image`nWith FSR or XeSS, Profile chooses the scale based on your GPU and display."
-    NativeFsrExact = "Auto uses a separately installed Cyboman Exact upscaler in bin\fsr-exact\rx6000 or rx7000 for FSR 4. AMD-NR and OptiScaler take priority. On also reports a missing pack in the launch summary. Off uses stock. Restart the game."
+    NativeFsrExact = 'RX 6000/7000 only. Requires a separate INT8 Exact pack. Missing or changed files use stock FSR 4. Restart after switching.'
     FsrVersion     = "Auto requests FSR 4.1 for upscaling. The available version depends on the driver. FSR 2x frame generation uses 3.1 outside the RX 9000 series. Choosing 3.1 also requests that version on RX 9000."
     Taa            = "The game's built-in temporal anti-aliasing (TAA).`nDefault: the game's own setting (recommended with FSR or XeSS).`nNative TAA (no upscaler): renders at full output resolution using the game's TAA with FSR and XeSS off (unless frame generation is on).`nOn (TAA 1) / On (TAA 2): forces TAA mode 1 or 2 while keeping your chosen upscaler.`nOff: turns TAA off at native resolution (turns FSR/XeSS off while frame generation is off, since FSR/XeSS needs jittered frames)."
     FrameRate      = "Classic caps the game at 60 FPS. Updated caps it at 40 FPS below 12 logical processors and 60 FPS otherwise. The 30/60 mode uses frame generation to show extra frames."
@@ -10645,6 +10651,7 @@ function Get-HelpHint([string]$key) {
         return "$(Get-OptDisplay $key 'Quality') = FSR4+   /   $(Get-OptDisplay $key 'Balanced') = FSR4-   /   $(Get-OptDisplay $key 'Performance') = FSR4- Lite"
     }
     if ($key -eq 'Upscaler' -and $s.Upscaler -eq 'NoExcuse-SR') { return $help.NoExcuseMode }
+    if ($key -eq 'Upscaler' -and $s.Upscaler -eq 'FSR 4 INT8 Exact (RX 6000/7000)') { return $help.NativeFsrExact }
     if ($key -eq 'Upscaler' -and $s.Upscaler -eq 'FSR 4 FP8 Exact (RX 9000)') { return $help.Fp8Exact }
     if ($key -eq 'Upscaler' -and $s.Upscaler -eq 'DittoSR (Experimental)') { return $help.DittoSR }
     $h = [string]$help[$key]
@@ -10803,7 +10810,7 @@ function Invoke-RowChanged([string]$key) {
     $s[$key] = Get-Val $boxes[$key]
     # Keep manual choices consistent with Get-Launch. Only an explicit edit
     # resolves a conflict, so opening a saved profile leaves it untouched.
-    if ($s.Taa -in 'Native TAA (no upscaler)', 'Off' -and $s.Upscaler -in 'FSR', 'XeSS', 'FSR 4.1.2 Lite (Experimental)', 'DittoSR (Experimental)', 'NoExcuse-SR', 'FSR 4 FP8 Exact (RX 9000)') {
+    if ($s.Taa -in 'Native TAA (no upscaler)', 'Off' -and $s.Upscaler -in 'FSR', 'XeSS', 'FSR 4.1.2 Lite (Experimental)', 'DittoSR (Experimental)', 'NoExcuse-SR', 'FSR 4 INT8 Exact (RX 6000/7000)', 'FSR 4 FP8 Exact (RX 9000)') {
         if ($key -eq 'Upscaler') { $s.Taa = 'Default'; Set-Val 'Taa' }
         elseif ($key -eq 'Taa' -and $s.FrameGen -eq 'Off') { $s.Upscaler = 'Off'; Set-Val 'Upscaler' }
     }
@@ -11750,10 +11757,9 @@ Add-Choice $sec 'HDR paper white (nits)' 'HdrPaperWhite' @('100', '150', '200', 
 Add-Choice $sec 'Texture filtering' 'Anisotropy' @('Game', '4x', '8x', '16x', '16x (all textures)')
 Add-Choice $sec 'V-Sync' 'VSync' @('Off', 'On')
 $sec = New-UiSection $pGr 'Upscaling'
-Add-Choice $sec 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'FSR 4.1.2 Lite (Experimental)', 'DittoSR (Experimental)', 'NoExcuse-SR', 'FSR 4 FP8 Exact (RX 9000)', 'XeSS', 'Off') -Combo
+Add-Choice $sec 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'FSR 4.1.2 Lite (Experimental)', 'DittoSR (Experimental)', 'NoExcuse-SR', 'FSR 4 INT8 Exact (RX 6000/7000)', 'FSR 4 FP8 Exact (RX 9000)', 'XeSS', 'Off') -Combo
 Add-Choice $sec 'NoExcuse-SR mode' 'NoExcuseMode' @('Quality','Balanced','Performance') -Combo
 Add-Choice $sec 'FSR version' 'FsrVersion' @('Auto', '4.1 (FSR 4)', '3.1 (FSR 3)')
-Add-Choice $sec 'Native FSR 4 Exact (RX 6000/7000)' 'NativeFsrExact' @('Auto', 'Off', 'On')
 Add-Choice $sec 'Upscale quality' 'UpscaleQuality' @('Profile', 'Native', 'Ultra Quality', 'Quality', 'Balanced', 'Performance', 'Ultra Performance')
 Add-Choice $sec 'TAA anti-aliasing' 'Taa' @('Default', 'Native TAA (no upscaler)', 'On (TAA 1)', 'On (TAA 2)', 'Off')
 $sec = New-UiSection $pGr 'Frame rate'
@@ -13554,7 +13560,7 @@ function Update-GlobalSearch($query) {
                 if (!$r.SearchText) {
                     $r.SearchText = ("$($labels[$r.Key]) $($help[$r.Key]) $(T ('sec.' + $sec.Title))").ToLower()
                     if ($r.Key -eq 'LensEffects') { $r.SearchText += ' starburst streaks ghosts bloom flare glare precision exposure' }
-                    if ($r.Key -eq 'Upscaler') { $r.SearchText += ' dittosr noexcuse-sr noexcuse sr fp8 exact rx 9000' }
+                    if ($r.Key -eq 'Upscaler') { $r.SearchText += ' dittosr noexcuse-sr noexcuse sr int8 exact rx 6000 rx 7000 fp8 exact rx 9000' }
                     if ($r.Key -eq 'AmdNrQuickNr') { $r.SearchText += ' dlss 5 dlss5 mochi amd-nr' }
                 }
                 $hit = if ($r.Key -eq 'NoExcuseMode') { $s.Upscaler -eq 'NoExcuse-SR' }
@@ -13676,7 +13682,7 @@ function Set-Desc($key) {
     $sep = New-Object Windows.Controls.Border; $sep.Height = 1; $sep.Margin = '0,20,0,18'; Res $sep 'Background' 'LineBrush'
     [void]$b.Children.Add($sep)
     $txt = [string]$help[$key]
-    if ($key -eq 'Upscaler' -and $s.Upscaler -in 'NoExcuse-SR','FSR 4 FP8 Exact (RX 9000)') { $txt = Get-HelpHint $key }
+    if ($key -eq 'Upscaler' -and $s.Upscaler -in 'NoExcuse-SR','FSR 4 INT8 Exact (RX 6000/7000)','FSR 4 FP8 Exact (RX 9000)') { $txt = Get-HelpHint $key }
     if ($key -eq 'Upscaler' -and $s.Upscaler -eq 'DittoSR (Experimental)') {
         $txt = "$($help.DittoSR)`nbin\OptiScaler\custom\DittoSR\ffx\amd_fidelityfx_dx12.dll`n$txt"
     }
@@ -13982,8 +13988,8 @@ function Show-Tier([switch]$FromEdit) {
     $smallCardBtn.Visibility = if ($small -and ($s.Console -ne 'Series S' -or $s.FrameGen -ne 'Off' -or
         $s.AmdNrFgMode -ne 'Off' -or $s.FrameRate -eq '30 game, 60 shown')) { 'Visible' } else { 'Collapsed' }
     $script:uiProfNote.Visibility = $(if ($low) { 'Visible' } else { 'Collapsed' })
-    foreach ($fsrKey in 'FsrVersion','NativeFsrExact') {
-        if ($boxes[$fsrKey]) { $boxes[$fsrKey].IsEnabled = $s.Upscaler -notin 'FSR 4.1.2 Lite (Experimental)','DittoSR (Experimental)','NoExcuse-SR','FSR 4 FP8 Exact (RX 9000)' }
+    if ($boxes['FsrVersion']) {
+        $boxes['FsrVersion'].IsEnabled = $s.Upscaler -notin 'FSR 4.1.2 Lite (Experimental)','DittoSR (Experimental)','NoExcuse-SR','FSR 4 INT8 Exact (RX 6000/7000)','FSR 4 FP8 Exact (RX 9000)'
     }
     if ($boxes['UpscaleQuality']) { $boxes['UpscaleQuality'].IsEnabled = $s.Upscaler -notin 'Off','Game' }
     if ($boxes['Upscaler']) { $script:uiRows.Upscaler.Hint.Text = Get-HelpHint 'Upscaler' }

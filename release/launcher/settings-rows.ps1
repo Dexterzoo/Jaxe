@@ -111,7 +111,7 @@ function Initialize-SettingRow($rec) {
         $script:getNoExcuseButton = $button
         Update-NoExcuseView
     }
-    if ($key -in 'FsrVersion','NativeFsrExact') { $rec.Ctl.IsEnabled = $s.Upscaler -notin 'FSR 4.1.2 Lite (Experimental)','DittoSR (Experimental)','NoExcuse-SR','FSR 4 FP8 Exact (RX 9000)' }
+    if ($key -eq 'FsrVersion') { $rec.Ctl.IsEnabled = $s.Upscaler -notin 'FSR 4.1.2 Lite (Experimental)','DittoSR (Experimental)','NoExcuse-SR','FSR 4 INT8 Exact (RX 6000/7000)','FSR 4 FP8 Exact (RX 9000)' }
     if ($key -eq 'UpscaleQuality') { $rec.Ctl.IsEnabled = $s.Upscaler -notin 'Off','Game' }
     if ($key -eq 'ShaderOptimizer') { Update-ShaderOptimizerView (Select-PlayEngine $hw $s) }
     if ($key -eq 'LensEffects') { Update-LensEffectsView }
