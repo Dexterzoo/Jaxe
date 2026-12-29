@@ -60,13 +60,13 @@ try {
     $boxes.Upscaler.SelectedIndex = $dittoIndex
     Assert-Ui ($script:uiRows.Upscaler.Hint.Text -match '0\.7\.1') 'Show required DittoSR version'
     Assert-Ui ($s.Upscaler -eq $choices.Upscaler[$dittoIndex] -and $s.Taa -eq 'Default' -and
-        !$boxes.FsrVersion.IsEnabled -and !$boxes.NativeFsrExact.IsEnabled -and $boxes.UpscaleQuality.IsEnabled) 'DittoSR controls'
+        !$boxes.FsrVersion.IsEnabled -and $boxes.UpscaleQuality.IsEnabled) 'DittoSR controls'
     Read-Form
     Save-Settings $s
     $loaded = Load-Settings
     Assert-Ui ((Get-Launch $hw $loaded).Opti.Mode -eq 'dittosr') 'Saved DittoSR selection reaches launch'
     $boxes.Upscaler.SelectedIndex = [array]::IndexOf($choices.Upscaler, 'Off')
-    Assert-Ui ($boxes.FsrVersion.IsEnabled -and $boxes.NativeFsrExact.IsEnabled -and $s.Upscaler -eq 'Off' -and
+    Assert-Ui ($boxes.FsrVersion.IsEnabled -and $s.Upscaler -eq 'Off' -and
         $script:uiRows.Upscaler.Hint.Text -notmatch '0\.7\.1') 'Leave DittoSR'
     'DittoSR search, translations, controls and saved launch selection passed'
     foreach ($lang in $LangShow.Keys) {
@@ -75,6 +75,17 @@ try {
         }
     }
     $hw.Gpu = 'AMD Radeon RX 7600'
+    $int8 = [array]::IndexOf($choices.Upscaler, 'FSR 4 INT8 Exact (RX 6000/7000)')
+    Assert-Ui ($int8 -ge 0 -and !$script:uiRows.NativeFsrExact) 'Exact belongs only in Upscaler'
+    $boxes.Taa.SelectedIndex = [array]::IndexOf($choices.Taa, 'Off')
+    $boxes.Upscaler.SelectedIndex = $int8
+    Read-Form
+    Save-Settings $s
+    $loaded = Load-Settings
+    $pick = Get-Launch $hw $loaded
+    Assert-Ui ($loaded.Upscaler -eq $choices.Upscaler[$int8] -and $loaded.Taa -eq 'Default' -and
+        !$boxes.FsrVersion.IsEnabled -and $script:uiRows.Upscaler.Hint.Text -match 'INT8' -and
+        $pick.Game.fsr_version -eq '4.1' -and !$pick.Opti) 'Saved INT8 selection reaches native FSR 4'
     $nx = [array]::IndexOf($choices.Upscaler, 'NoExcuse-SR')
     $fp = [array]::IndexOf($choices.Upscaler, 'FSR 4 FP8 Exact (RX 9000)')
     Assert-Ui ($nx -ge 0 -and $fp -ge 0) 'Missing Radeon choices'
@@ -95,9 +106,9 @@ try {
     Assert-Ui ($pick.Opti.Mode -eq 'noexcuse' -and $pick.Opti.SrMode -eq 2) 'Performance reaches NoExcuse-SR'
     $boxes.Upscaler.SelectedIndex = $fp
     Assert-Ui ($script:uiRows.NoExcuseMode.Border.Visibility -eq 'Collapsed' -and
-        $script:uiRows.Upscaler.Hint.Text -match 'RX 9000' -and !$boxes.NativeFsrExact.IsEnabled) 'FP8 controls'
+        $script:uiRows.Upscaler.Hint.Text -match 'RX 9000' -and !$boxes.FsrVersion.IsEnabled) 'FP8 controls'
     $boxes.Upscaler.SelectedIndex = [array]::IndexOf($choices.Upscaler, 'FSR')
-    Assert-Ui ($boxes.NativeFsrExact.IsEnabled -and $boxes.FsrVersion.IsEnabled -and
+    Assert-Ui ($boxes.FsrVersion.IsEnabled -and
         $script:uiRows.NoExcuseMode.Border.Visibility -eq 'Collapsed') 'Regular FSR restored'
     'Radeon upscaler UI and persistence passed'
     $script:nrAutoPrompted = $false

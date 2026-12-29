@@ -706,6 +706,25 @@ try {
             $env:JAXE_FSR_PATH -ne $stock -or 'Dx12Upscaler=NoExcuse-SR' -cnotin [IO.File]::ReadAllLines("$Bin\OptiScaler.ini")) {
             throw 'Play lost NoExcuse-SR'
         }
+        $int8 = "$Bin\fsr-exact\rx7000"
+        [void][IO.Directory]::CreateDirectory($int8)
+        foreach ($part in 'loader','framegeneration') {
+            Copy-Item -LiteralPath "$stock\amd_fidelityfx_$($part)_dx12.dll" -Destination $int8
+        }
+        [IO.File]::WriteAllText("$int8\$file", 'verified INT8')
+        $NativeFsrHashes.rx7000 = Get-Sha256 "$int8\$file"
+        foreach ($pick in 'Profile','FSR 4 INT8 Exact (RX 6000/7000)','FSR') {
+            $s.Upscaler = $pick
+            [void](Start-Game $s $hw)
+            if ($pick -like '*INT8*') {
+                if ($env:JAXE_FSR_PATH -ne $int8 -or $env:JAXE_UPSCALER_VARIANT -ne 'exact' -or
+                    $env:JAXE_UPSCALER_MODULE -ne "$int8\$file" -or 'game: fsr_version = 4.1' -notin $runs[-1]) { throw 'Play lost INT8 Exact' }
+            } elseif ($env:JAXE_FSR_PATH -ne $stock -or $env:JAXE_UPSCALER_VARIANT -or $env:JAXE_UPSCALER_MODULE) {
+                throw "Play leaked a modified provider into $pick"
+            }
+        }
+        $s.Upscaler = 'NoExcuse-SR'
+        [void](Start-Game $s $hw)
         $hw.Gen = 'RDNA4'
         $hw.Gpu = 'RX 9070 XT'
         $s.Upscaler = 'FSR 4 FP8 Exact (RX 9000)'
