@@ -38,6 +38,34 @@ pub enum ShaderError {
     Unsupported { offset: usize, what: &'static str },
 }
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(crate) static DIRECT_CUBE_BYPASS_HITS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static CUBE_DIRECTION_FALLBACK_HITS: AtomicU64 = AtomicU64::new(0);
+
+/// `(bypassed, fallback)` counts for cube-direction lowering since process start.
+pub fn cube_bypass_counts() -> (u64, u64) {
+    (
+        DIRECT_CUBE_BYPASS_HITS.load(Ordering::Relaxed),
+        CUBE_DIRECTION_FALLBACK_HITS.load(Ordering::Relaxed),
+    )
+}
+
+pub(crate) fn compute_sources(polaris: bool, work: bool) -> Vec<&'static str> {
+    if polaris {
+        OWN_SOURCES
+            .iter()
+            .map(|&(_, text)| text)
+            .chain([include_str!("emit/mesh_emu.rs"), include_str!("emit/bary.rs")])
+            .collect()
+    } else {
+        OWN_SOURCES
+            .iter()
+            .map(|&(path, text)| key_sources::for_shader_work(path, text, work))
+            .collect()
+    }
+}
+
 /// The translator's own sources, by which translations kept on disk tell
 /// whether this translator made them (`jaxe-gpu` `shader_cache`): a
 /// rebuild that changed no file here keeps them (the fork jaxe-amd,
@@ -56,17 +84,11 @@ pub fn sources() -> &'static [&'static str] {
     // translator source without the native backend's compatibility aliases.
     if emit::compatibility() != 0 {
         static POLARIS_SOURCES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-        return POLARIS_SOURCES.get_or_init(|| OWN_SOURCES.iter().map(|&(_, text)| text)
-            .chain([include_str!("emit/mesh_emu.rs"), include_str!("emit/bary.rs")]).collect());
+        return POLARIS_SOURCES.get_or_init(|| compute_sources(true, work));
     }
     static SOURCES: [std::sync::OnceLock<Vec<&'static str>>; 2] =
         [const { std::sync::OnceLock::new() }; 2];
-    SOURCES[usize::from(work)].get_or_init(|| {
-        OWN_SOURCES
-            .iter()
-            .map(|&(path, text)| key_sources::for_shader_work(path, text, work))
-            .collect()
-    })
+    SOURCES[usize::from(work)].get_or_init(|| compute_sources(false, work))
 }
 
 /// The translator's own sources ([`sources`]), by path.
@@ -167,6 +189,7 @@ pub const SWITCHES: &[&str] = &[
     "JAXE_SMEM_VEC",
     "JAXE_SPLIT_JOINS",
     "JAXE_COHERENT_VIEWS",
+    "JAXE_CUBE_BYPASS",
     "JAXE_RDNA_FLOAT",
     "JAXE_UNIFORM_LOADS",
     "JAXE_KILLS_GO_ON",
