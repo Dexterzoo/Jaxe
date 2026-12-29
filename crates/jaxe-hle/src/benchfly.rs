@@ -2334,6 +2334,30 @@ mod tests {
     }
 }
 
+/// Only probe on a normal launcher Play. Repeat sparsely so the bounded
+/// launch history can still see confirmation in a long session's log tail.
+pub(crate) fn check_play_entry() {
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+    static LAST: OnceLock<Option<std::sync::Mutex<(Instant, u8)>>> = OnceLock::new();
+    let Some(state) = LAST.get_or_init(|| {
+        (std::env::var("JAXE_PLAY_ENTRY").as_deref() == Ok("1") && !on())
+            .then(|| std::sync::Mutex::new((Instant::now(), 0)))
+    }) else { return };
+    let Ok(mut state) = state.try_lock() else { return };
+    let interval = if state.1 == 3 { 30 } else { 1 };
+    if state.0.elapsed() < Duration::from_secs(interval) { return; }
+    state.0 = Instant::now();
+    if position().is_some() {
+        state.1 = (state.1 + 1).min(3);
+        if state.1 == 3 {
+            tracing::info!("play world confirmed");
+        }
+    } else {
+        state.1 = 0;
+    }
+}
+
 pub(crate) fn position() -> Option<[f32; 3]> {
     let (_, t) = look().ok()?.checked().ok()?;
     let p = world(t.local, t.cell);

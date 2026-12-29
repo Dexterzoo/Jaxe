@@ -531,7 +531,10 @@ try {
     if (!$session.JaxeRecovery) { throw 'Play did not track the configuration' }
     $boot = '2026-12-19T15:00:00.000Z  INFO jaxe_gpu::session: boot stage=title elapsed_ms=400'
     $frames = @(1..3 | ForEach-Object { "2026-12-19T15:00:0$_.000Z  INFO jaxe_gpu::host: 30.0 fps, 33.3 ms/frame (test), 7000 draws/frame" })
-    [IO.File]::WriteAllLines($session.JaxeRunLog, [string[]](@($boot) + $frames))
+    Complete-PlayRecovery $session.JaxeRecovery ((@($boot) + $frames) -join "`n") 0
+    if ($session.JaxeRecovery.Good) { throw 'Loading frames alone saved a recovery recipe' }
+    $world = '2026-12-19T15:00:04.000Z  INFO jaxe_hle::benchfly: play world confirmed'
+    [IO.File]::WriteAllLines($session.JaxeRunLog, [string[]](@($boot,$world) + $frames))
     Write-PlayHistory $session.JaxeRunLog 'exited' $null 1 $session.JaxeRecovery
     if (![IO.File]::Exists($session.JaxeRecovery.Path)) { throw 'Sustained gameplay was lost on a later crash' }
     if ([IO.File]::ReadAllText($session.JaxeRecovery.Path) -match 'JAXE_|GameDir|TesterKey') { throw 'Unsafe recovery snapshot' }

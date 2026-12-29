@@ -542,6 +542,9 @@ fn used_bytes(root: &Path) -> u64 {
         .sum()
 }
 
+pub(crate) mod sessions;
+
+#[derive(Clone)]
 struct Provider {
     root: PathBuf,
     startup: StartupProfile,
@@ -962,7 +965,10 @@ extern "system" fn initialize_async(
     let result = if saves.parent().is_none_or(|p| p.as_os_str().is_empty()) {
         Err(NO_ACCESS)
     } else {
-        Provider::open(&saves, text(config).as_deref()).map(|p| xasync::bytes(give(p)))
+        Provider::open(&saves, text(config).as_deref()).map(|p| {
+            sessions::register(&p);
+            xasync::bytes(give(p))
+        })
     };
     xasync::finished_with(block, (&raw const INIT).cast(), result)
 }
@@ -984,7 +990,7 @@ extern "system" fn quota_async(
 ) -> HRESULT {
     let result = get(provider)
         .ok_or(E_INVALIDARG)
-        .map(|p| xasync::bytes(p.remaining() as i64));
+        .map(|p| xasync::bytes(sessions::active(p).remaining() as i64));
     xasync::finished_with(block, (&raw const QUOTA_CALL).cast(), result)
 }
 extern "system" fn quota_result(_: This, block: *mut AsyncBlock, out: *mut i64) -> HRESULT {
@@ -998,7 +1004,7 @@ extern "system" fn delete_async(
     block: *mut AsyncBlock,
 ) -> HRESULT {
     let hr = match (get(provider), text(name)) {
-        (Some(p), Some(name)) if valid_container(&name) => delete(p, &name),
+        (Some(p), Some(name)) if valid_container(&name) => delete(&sessions::active(p), &name),
         (Some(_), Some(_)) => INVALID_CONTAINER_NAME,
         _ => E_INVALIDARG,
     };
@@ -1024,7 +1030,7 @@ extern "system" fn container_info(
     if !valid_container(&name) {
         return INVALID_CONTAINER_NAME;
     }
-    report(p, |n| n == name, context, callback);
+    report(&sessions::active(p), |n| n == name, context, callback);
     S_OK
 }
 
@@ -1037,7 +1043,7 @@ extern "system" fn enumerate_containers(
     let (Some(p), Some(callback)) = (get(provider), callback) else {
         return E_INVALIDARG;
     };
-    report(p, |_| true, context, callback);
+    report(&sessions::active(p), |_| true, context, callback);
     S_OK
 }
 
@@ -1054,7 +1060,7 @@ extern "system" fn create_container(
     if !valid_container(&name) {
         return INVALID_CONTAINER_NAME;
     }
-    put(out, give(p.container(&name)))
+    put(out, give(sessions::active(p).container(&name)))
 }
 extern "system" fn close_container(_: This, container: *mut Container) {
     take(container);

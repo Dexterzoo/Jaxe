@@ -355,6 +355,7 @@ pub(crate) fn input_with_rebind(
     let Some(s) = guard.as_mut() else {
         return false;
     };
+    crate::benchfly::check_play_entry();
     let f2 = raw_vks.contains(&0x71);
     let pressed_f2 = f2 && !s.menu.f2_down;
     s.menu.f2_down = f2;
@@ -759,11 +760,12 @@ fn control_choice_count(s: &State, row: ControlRow) -> usize {
         | ControlRow::MenuMouse
         | ControlRow::Quit
         | ControlRow::Restart => 2,
-        ControlRow::VehicleAutoCenter | ControlRow::Prompts | ControlRow::Portable => 3,
+        ControlRow::VehicleAutoCenter | ControlRow::Prompts => 3,
+        ControlRow::Portable => if save_identities().is_empty() { 3 } else { 5 },
         ControlRow::ResetDefaults => 4,
-        ControlRow::Profiles => 1 + 2 * PROFILE_SLOTS,
+        ControlRow::Profiles => 1 + 2 * PROFILE_SLOTS + 4,
         ControlRow::SaveSlots => s.menu.labels.slots.len().max(1),
-        ControlRow::SaveIdentity => 1 + save_identities().len(),
+        ControlRow::SaveIdentity => 1 + 2 * save_identities().len(),
         ControlRow::Sensitivity => SENS_STEPS.len(),
         ControlRow::Bind(_) => 0,
     }
@@ -816,6 +818,10 @@ fn control_edit_choice_text(s: &State, row: ControlRow, idx: usize) -> String {
         })
         .to_owned(),
         ControlRow::SaveSlots => s.menu.labels.summary(idx),
+        ControlRow::SaveIdentity if idx > save_identities().len() => {
+            let name = &save_identities()[idx - 1 - save_identities().len()].1;
+            jaxe_core::i18n::format("menu.live.copy", &[name])
+        }
         ControlRow::SaveIdentity => idx
             .checked_sub(1)
             .and_then(|i| save_identities().get(i))
@@ -828,9 +834,14 @@ fn control_edit_choice_text(s: &State, row: ControlRow, idx: usize) -> String {
                 "menu.restart.cancel",
                 "menu.portable.export",
                 "menu.portable.restore",
+                "menu.live.export",
+                "menu.live.restore",
             ][idx],
         )
         .to_owned(),
+        ControlRow::Profiles if idx > 2 * PROFILE_SLOTS => {
+            jaxe_core::i18n::text(PRESETS[idx - 1 - 2 * PROFILE_SLOTS]).to_owned()
+        }
         ControlRow::Profiles => match profile_action(idx) {
             Some((true, slot)) => shortcuts::named(s, slot, "menu.profile.save"),
             Some((false, slot)) => shortcuts::named(s, slot, "menu.profile.load"),
@@ -846,7 +857,52 @@ fn control_edit_choice_text(s: &State, row: ControlRow, idx: usize) -> String {
     }
 }
 
+const PRESETS: [&str; 4] = ["menu.live.quality", "menu.live.balanced", "menu.live.performance", "menu.live.latency"];
+
+fn apply_preset(s: &mut State, preset: usize) -> usize {
+    let mut changed = 0;
+    for o in 0..s.opts.len() {
+        let opt = &s.opts[o];
+        if opt.env.is_some() {
+            continue;
+        }
+        let value = match opt.def.key {
+            "reflection_quality" | "global_illumination_quality" | "volumetrics_raymarch_quality" =>
+                ["high", "medium", "low", "low"][preset],
+            "lighting_quality" | "directional_shadow_quality" => ["high", "medium", "medium", "low"][preset],
+            "motion_blur" | "frame_gen" if preset == 3 => "off",
+            _ => continue,
+        };
+        if let Some(i) = opt.def.choices.iter().position(|c| c.text == value)
+            && opt.wanted != Some(i)
+        {
+            change(s, o, Some(i));
+            changed += 1;
+        }
+    }
+    changed
+}
+
 fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
+    use crate::modules::xgamesave::sessions::{self, Action};
+    if row == ControlRow::SaveIdentity && idx > save_identities().len() {
+        if let Some((id, _)) = save_identities().get(idx - save_identities().len() - 1) {
+            sessions::start(Action::Copy(id.clone()));
+        }
+        return;
+    }
+    if row == ControlRow::Portable && matches!(idx, 3 | 4) {
+        sessions::start(if idx == 3 { Action::Export } else { Action::Restore });
+        return;
+    }
+    if row == ControlRow::Profiles && idx > 2 * PROFILE_SLOTS {
+        let at = idx - 2 * PROFILE_SLOTS - 1;
+        if let Some(key) = PRESETS.get(at) {
+            let n = apply_preset(s, at);
+            s.menu.note = Some(format!("{} ({n})", jaxe_core::i18n::text(key)));
+        }
+        return;
+    }
     if matches!(
         row,
         ControlRow::Restart | ControlRow::SaveIdentity | ControlRow::Portable
@@ -1685,16 +1741,16 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
         ),
         ControlRow::SaveIdentity => (
             jaxe_core::i18n::text("menu.identity.label"),
-            save_identities()
-                .first()
-                .map(|(_, name)| name.clone())
+            crate::modules::xgamesave::sessions::label()
+                .or_else(|| save_identities().first().map(|(_, name)| name.clone()))
                 .unwrap_or_default(),
-            "restart",
+            "action",
             jaxe_core::i18n::text("menu.identity.about"),
         ),
         ControlRow::Portable => (
             jaxe_core::i18n::text("menu.portable.label"),
-            jaxe_core::i18n::text("menu.restart.choose").to_owned(),
+            crate::modules::xgamesave::sessions::portable_label()
+                .unwrap_or_else(|| jaxe_core::i18n::text("menu.restart.choose").to_owned()),
             "action",
             jaxe_core::i18n::text("menu.portable.about"),
         ),
@@ -3160,6 +3216,19 @@ mod profile_tests {
 mod reflection_tests {
     use super::*;
     use crate::settings::{Opt, ours, ours_status, parse};
+
+    #[test]
+    fn builtins_change_picture_values_without_using_named_slots() {
+        let mut s = reflection_state();
+        s.path.set_file_name(format!("jaxe-builtins-{}.ini", std::process::id()));
+        for (i, expected) in ["high", "medium", "low", "low"].into_iter().enumerate() {
+            apply_control_edit(&mut s, ControlRow::Profiles, 2 * PROFILE_SLOTS + i + 1);
+            let opt = s.opts.iter().find(|o| o.def.key == "global_illumination_quality").unwrap();
+            assert_eq!(opt.def.choices[opt.wanted.unwrap()].text, expected);
+            assert!(std::fs::read_to_string(&s.path).unwrap().contains(&format!("global_illumination_quality = {expected}")));
+        }
+        std::fs::remove_file(s.path).unwrap();
+    }
 
     fn reflection_state() -> State {
         State {
