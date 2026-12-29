@@ -18,7 +18,7 @@ static STALLS: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
 const MIB: u64 = 1 << 20;
 
-fn profile(bytes: u64, discrete: bool) -> u8 {
+pub(super) fn profile(bytes: u64, discrete: bool) -> u8 {
     if !discrete || bytes == 0 {
         return 0;
     }

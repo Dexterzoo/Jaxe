@@ -3,7 +3,11 @@ use super::*;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::Instant;
 
+mod panel;
+pub(super) use panel::display_changed;
+
 struct Job {
+    frame: u64,
     chain: IDXGISwapChain3,
     flags: DXGI_PRESENT,
     done: SyncSender<(windows::core::HRESULT, Instant, Instant)>,
@@ -22,6 +26,7 @@ pub(super) struct Schedule {
     submitted: u64,
     sender: Option<SyncSender<Job>>,
     pending: Option<Pending>,
+    auto_vrr: bool,
     vrr: Option<std::time::Duration>,
     last: Option<Instant>,
 }
@@ -30,48 +35,77 @@ fn target(number: u64, depth: u64) -> u64 {
     number.saturating_sub(depth - 1)
 }
 
-// Tearing support alone says nothing about a particular panel. Only use
-// a user-supplied ceiling and stay three frames/s below the upper edge.
-fn vrr_interval(
+// Tearing is a prerequisite. Automatic pacing also requires an advertised range.
+#[derive(Debug, PartialEq)]
+enum Pacing {
+    Off,
+    Auto,
+    Manual(std::time::Duration),
+}
+
+fn interval(hz: f64) -> std::time::Duration {
+    std::time::Duration::from_secs_f64(1.0 / (hz - 3.0))
+}
+
+fn pacing(
     native: bool,
     tearing: bool,
     synced: bool,
+    measuring: bool,
     ceiling: Option<&str>,
-) -> Option<std::time::Duration> {
-    let hz = ceiling?.trim().parse::<f64>().ok()?;
-    (native && tearing && !synced && (48.0..=1000.).contains(&hz))
-        .then(|| std::time::Duration::from_secs_f64(1.0 / (hz - 3.0)))
+) -> Pacing {
+    if !native || !tearing || synced || measuring {
+        return Pacing::Off;
+    }
+    let value = ceiling.unwrap_or("auto").trim();
+    if value.eq_ignore_ascii_case("auto") {
+        return Pacing::Auto;
+    }
+    match value.parse::<f64>() {
+        Ok(hz) if (48.0..=1000.).contains(&hz) => Pacing::Manual(interval(hz)),
+        _ => Pacing::Off,
+    }
 }
 
 #[test]
-fn vrr_requires_a_native_unsynced_chain_and_an_explicit_range() {
-    for hz in [None, Some("0"), Some("NaN"), Some("47")] {
-        assert!(vrr_interval(true, true, false, hz).is_none());
+fn vrr_defaults_to_auto_on_native_unsynced_play_only() {
+    for hz in [None, Some("auto")] {
+        assert_eq!(pacing(true, true, false, false, hz), Pacing::Auto);
+        assert_eq!(pacing(true, true, false, true, hz), Pacing::Off);
+    }
+    for hz in ["0", "off", "NaN", "47", "1001"] {
+        assert_eq!(pacing(true, true, false, false, Some(hz)), Pacing::Off);
     }
     for (native, tear, sync) in [
         (false, true, false),
         (true, false, false),
         (true, true, true),
     ] {
-        assert!(vrr_interval(native, tear, sync, Some("144")).is_none());
+        for hz in [None, Some("144")] {
+            assert_eq!(pacing(native, tear, sync, false, hz), Pacing::Off);
+        }
     }
     assert_eq!(
-        vrr_interval(true, true, false, Some("144"))
-            .unwrap()
-            .as_micros(),
-        7092
+        pacing(true, true, false, false, Some("144")),
+        Pacing::Manual(std::time::Duration::from_secs_f64(1.0 / 141.0))
     );
+    assert_eq!(pacing(true, true, false, true, Some("144")), Pacing::Off);
 }
 
 impl Schedule {
     pub(super) fn pace(&mut self, generated: bool) {
-        let Some(interval) = self.vrr else {
-            return;
-        };
         if generated {
             self.last = None;
             return;
         }
+        if self.auto_vrr && panel::changed() {
+            self.vrr = panel::ceiling().map(interval);
+            self.last = None;
+            tracing::info!(vrr = ?self.vrr, "display changed, updating automatic pacing");
+        }
+        let Some(interval) = self.vrr else {
+            return;
+        };
         if let Some(last) = self.last {
             let remaining = interval.saturating_sub(last.elapsed());
             if !remaining.is_zero() {
@@ -103,22 +137,37 @@ impl Schedule {
                     .spawn(move || {
                         while let Ok(job) = rx.recv() {
                             let at = Instant::now();
+                            #[cfg(feature = "diagnostics")]
+                            let timing = crate::mip_trace::span(crate::mip_trace::Kind::Present, 0);
                             // SAFETY: caller waits for this result before it next touches the chain.
                             let hr = unsafe { job.chain.Present(0, job.flags) };
-                            let _ = job.done.send((hr, at, Instant::now()));
+                            let finished = Instant::now();
+                            #[cfg(feature = "diagnostics")]
+                            drop(timing);
+                            present_csv::record(job.frame, true, true, finished.saturating_duration_since(at), hr.0);
+                            let _ = job.done.send((hr, at, finished));
                         }
                     })
                     .ok()?;
                 Some(tx)
             })
             .flatten();
-        let vrr = vrr_interval(
+        let pacing = pacing(
             native,
             TEARING.load(Ordering::Relaxed),
             vsync(),
+            std::env::var("JAXE_DRIVE_BENCH").is_ok_and(|s| s.trim() == "1")
+                || crate::frame_lab::rotating()
+                || (cfg!(feature = "bench") && std::env::var_os("JAXE_BENCH_DISPLAY_HZ").is_some()),
             std::env::var("JAXE_VRR_HZ").ok().as_deref(),
         );
+        let vrr = match pacing {
+            Pacing::Off => None,
+            Pacing::Manual(target) => Some(target),
+            Pacing::Auto => panel::ceiling().map(interval),
+        };
         tracing::info!(
+            ?pacing,
             ?vrr,
             depth,
             fences = fence.is_some(),
@@ -131,6 +180,7 @@ impl Schedule {
             submitted: 0,
             sender,
             pending: None,
+            auto_vrr: pacing == Pacing::Auto,
             vrr,
             last: None,
         }
@@ -201,6 +251,7 @@ impl Schedule {
         let called = Instant::now();
         if sender
             .send(Job {
+                frame: crate::frame::current(),
                 chain: chain.clone(),
                 flags: present_flags(),
                 done,

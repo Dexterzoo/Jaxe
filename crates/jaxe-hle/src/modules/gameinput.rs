@@ -232,9 +232,6 @@ pub(super) fn camera_key_down(vk: u8, lparam: isize) {
     }
 }
 
-pub(crate) use native_mouse::on_foot_held;
-#[cfg(test)]
-pub(crate) use native_mouse::user_wants_capture_for_tests;
 pub use native_mouse::{
     MapDragStep, adjust_mouse_sensitivity, apply_effective_capture, cached_radial_wheel_active,
     has_pending_menu_hover, is_map_dragging, is_ui_map_button_held, map_drag_invert,
@@ -248,6 +245,9 @@ pub use native_mouse::{
     pending_mouse_delta, take_menu_hover_cursor_if_moved, take_mouse_delta_for_block, toggle_user_mouse_capture,
     ui_cursor_norm,
 };
+pub(crate) use native_mouse::{map_reticle_active, on_foot_held, set_map_reticle_active};
+#[cfg(test)]
+pub(crate) use native_mouse::{test_driver_motion, test_map_confirm, user_wants_capture_for_tests};
 
 pub fn monotonic_us() -> u64 {
     now()
@@ -642,13 +642,14 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static TWO_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static SWALLOW_TWO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // Check generic, left and right Ctrl only on a shortcut press.
+    let ctrl = || {
+        keys.iter()
+            .any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3))
+    };
     let held = keys.iter().any(|k| k.virtual_key == key);
     if HELD.swap(held, Ordering::Relaxed) != held && held {
-        // Ctrl: either one, or the generic code (0x11, 0xA2, 0xA3).
-        if keys
-            .iter()
-            .any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3))
-        {
+        if ctrl() {
             jaxe_gpu::perflog::mark();
         } else {
             jaxe_gpu::overlay::perf::toggle();
@@ -661,15 +662,8 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     let was_two = TWO_HELD.swap(two, Ordering::Relaxed);
     if !two {
         SWALLOW_TWO.store(false, Ordering::Relaxed);
-    } else if shift && !was_two && !mnk::capturing_rebind() {
-        if keys
-            .iter()
-            .any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3))
-        {
-            jaxe_gpu::screenshot::request_file();
-        } else {
-            jaxe_gpu::screenshot::request();
-        }
+    } else if shift && !was_two && !ctrl() && !mnk::capturing_rebind() {
+        jaxe_gpu::screenshot::request();
         SWALLOW_TWO.store(true, Ordering::Relaxed);
     }
     let swallow_two = SWALLOW_TWO.load(Ordering::Relaxed);
@@ -681,6 +675,51 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 fn perf_vk(name: Option<&str>) -> u8 {
     const F1: u8 = 0x70;
     name.and_then(mouse::parse_vk).unwrap_or(F1)
+}
+
+#[cfg(test)]
+#[test]
+fn ctrl_shift_two_passes_through_and_only_shift_two_requests_a_copy() {
+    // Isolate the key edges and the pending capture from other input tests.
+    const CHILD: &str = "JAXE_TEST_SCREENSHOT_KEYS";
+    if std::env::var_os(CHILD).is_some() {
+        jaxe_core::logging::init();
+        let key = |virtual_key| KeyState {
+            virtual_key,
+            ..KeyState::default()
+        };
+        let two = key(b'2');
+        for (ctrl, shift) in [(0x11, 0x10), (0xa2, 0xa0), (0xa3, 0xa1)] {
+            let chord = [key(ctrl), key(shift), two];
+            assert_eq!(perf_key(chord.to_vec()), chord);
+            // Releasing Ctrl with 2 still down isn't a new press.
+            assert_eq!(perf_key(chord[1..].to_vec()), chord[1..]);
+            perf_key(Vec::new());
+        }
+        let shift = key(0xa0);
+        assert_eq!(perf_key(vec![shift, two]), [shift]);
+        assert_eq!(perf_key(vec![shift, two]), [shift]);
+        jaxe_core::logging::flush();
+        return;
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--nocapture",
+            "--exact",
+            "modules::gameinput::ctrl_shift_two_passes_through_and_only_shift_two_requests_a_copy",
+        ])
+        .env(CHILD, "1")
+        .env_remove("JAXE_PERF_KEY")
+        .env("JAXE_LOG", "info")
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&child.stderr);
+    assert!(child.status.success(), "{log}");
+    assert_eq!(
+        log.matches("screenshot: asked (Shift+2)").count(),
+        1,
+        "{log}"
+    );
 }
 
 #[cfg(test)]

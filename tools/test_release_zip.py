@@ -1,5 +1,6 @@
 """Run with python -B tools/test_release_zip.py."""
 
+import hashlib
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -66,6 +67,17 @@ class ReleaseZip(unittest.TestCase):
 
     def test_slashes_extract_nested_files(self):
         self.assertEqual(self.check_layout("bin/jaxe.exe", "docs/café.txt"), 6)
+
+    def test_bundled_prone_needs_the_archive_pinned_by_the_launcher(self):
+        digest = hashlib.sha256(b"fixture").hexdigest()
+        launcher = ("AddProne = @{ Name = 'Prone Firing'\n"
+                    f"    Pin = @{{ Tag = 'v1.0.1'; Packed = '{digest}' }} }}").encode()
+        with self.assertRaisesRegex(ValueError, "AddProne"):
+            self.check_layout(launcher=launcher)
+        self.assertEqual(self.check_layout("bin/jaxe.exe", "preinstalled/AddProne.zip", launcher=launcher), 6)
+        with self.assertRaisesRegex(ValueError, "AddProne"):
+            self.check_layout("bin/jaxe.exe", "preinstalled/AddProne.zip",
+                              launcher=launcher.replace(digest.encode(), b"0" * 64))
 
     def test_retired_radio_is_rejected_but_prone_is_allowed(self):
         for member in ("preinstalled/AddSpotify.zip", "PREINSTALLED/addspotify.ZIP", "bin/mods/zSpotifyRadioTrial.dll",

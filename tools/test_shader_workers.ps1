@@ -9,7 +9,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
 if ($errors) { throw ($errors -join "`n") }
 foreach ($node in $ast.EndBlock.Statements) {
     if (($node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-         $node.Name -in 'Get-LinkedFrameGen','Set-StreamPolicy','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Select-PlayEngine','Test-MeshGuardGpu','Test-WantOldEngine','Set-UploadPolicy','Get-CpuLayout','Get-IntelModel','Get-CpuWorkerPlan','Get-CpuBalance','Set-LearnedFsrScale','Get-Launch','Set-ReflectionSettings','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
+         $node.Name -in 'Get-LinkedFrameGen','Set-StreamPolicy','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Select-PlayEngine','Test-MeshGuardGpu','Test-WantOldEngine','Set-UploadPolicy','Get-CpuLayout','Get-IntelModel','Get-CpuWorkerPlan','Get-CpuBalance','Set-LearnedFsrScale','Get-HardwareSupport','Get-Launch','Set-ReflectionSettings','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
             'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
             'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex') -or
         ($node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
@@ -165,6 +165,15 @@ Set-TestCpu GenuineIntel 'Intel(R) Core(TM) Ultra 7 155H' 16 22 6 8
 Assert-Workers 'Intel hybrid' 10 0 0 5
 $hw.RamGB = 16
 Assert-Workers 'Intel hybrid' 10 0 0 4
+if ((Get-Launch $hw $Defaults).Env.JAXE_DSTORAGE_AUTO_WORKERS -ne 4) {
+    throw 'Automatic hybrid storage budget was indistinguishable from a manual worker count'
+}
+$Defaults.Extra = 'JAXE_DSTORAGE_WORKERS=4;JAXE_STREAM_GUARD=0;JAXE_STREAM_FIFO=0;JAXE_STREAM_COOPERATE=1'
+$map = (Get-Launch $hw $Defaults).Env
+if ($map.Contains('JAXE_DSTORAGE_AUTO_WORKERS') -or $map.JAXE_STREAM_GUARD -ne '0' -or
+    $map.JAXE_STREAM_FIFO -ne '0' -or $map.JAXE_STREAM_COOPERATE -ne '1') {
+    throw 'Explicit streaming overrides were lost'
+}
 $Defaults.Extra = 'JAXE_DSTORAGE_WORKERS=7;JAXE_PRELOAD_CPU=2'
 $map = (Get-Launch $hw $Defaults).Env
 if ($map.JAXE_DSTORAGE_WORKERS -ne '7' -or $map.Contains('JAXE_PRELOAD_THREADS') -or

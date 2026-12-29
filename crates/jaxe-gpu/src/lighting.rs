@@ -310,8 +310,93 @@ pub(crate) fn kept_whole() {
     COUNTS[5].fetch_add(1, Relaxed);
 }
 
+static EMPTY_LIGHTING: AtomicU64 = AtomicU64::new(0);
+static UNBOUND_LIGHTING: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Prune {
+    Empty,
+    Unbound,
+}
+
+// Never guess a GPU counter from a CPU address. For a positive maximum
+// the only early exit is the same unavailable RTAS that bind would reject.
+fn redundant(hash: &str, empty: bool, no_rt: bool, unbound: impl FnOnce() -> bool) -> Option<Prune> {
+    if !no_rt || chain_role(hash).is_none() {
+        return None;
+    }
+    if empty {
+        return Some(Prune::Empty);
+    }
+    unbound().then_some(Prune::Unbound)
+}
+
+fn extended(hash: &str, empty: bool, unbound: impl FnOnce() -> bool) -> Option<Prune> {
+    // Match exact known programs only. Reflection history and bilateral
+    // names can belong to unrelated work. Never infer a zero GPU count.
+    if chain_role(hash).is_none() && reflection_role(hash, &[]).is_none()
+        && !crate::shader_replace::VOLUME_PROGRAMS.lines().any(|id| id == hash)
+    {
+        return None;
+    }
+    if empty { return Some(Prune::Empty); }
+    unbound().then_some(Prune::Unbound)
+}
+
+#[test]
+fn extra_light_pruning_keeps_live_resolves_and_unknown_programs() {
+    for hash in ["71883e40620a567a", "7168dd781ca7efb9", "63381c3250b287fa"] {
+        assert_eq!(extended(hash, false, || false), None);
+        assert_eq!(extended(hash, true, || unreachable!()), Some(Prune::Empty));
+        assert_eq!(extended(hash, false, || true), Some(Prune::Unbound));
+        assert_eq!(redundant(hash, true, true, || unreachable!()), None);
+    }
+    assert_eq!(extended("unknown", true, || unreachable!()), None);
+}
+
+pub(crate) fn direct_pruning() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::trial(&ON, "JAXE_PRUNE_LIGHTING")
+}
+
+pub(crate) fn prune(hash: &str, empty: bool, unbound: impl FnOnce() -> bool) -> Option<Prune> {
+    static ENABLE: OnceLock<bool> = OnceLock::new();
+    let enabled = *ENABLE.get_or_init(|| {
+        crate::frame_work::ray_setting().is_some_and(|s| s.eq_ignore_ascii_case("off"))
+            && std::env::var("JAXE_EMPTY_GATHER").as_deref() == Ok("1")
+    });
+    let why = if enabled && direct_pruning() {
+        extended(hash, empty, unbound)?
+    } else {
+        redundant(hash, empty, enabled, unbound)?
+    };
+    match why {
+        Prune::Empty => &EMPTY_LIGHTING,
+        Prune::Unbound => &UNBOUND_LIGHTING,
+    }.fetch_add(1, Relaxed);
+    Some(why)
+}
+
+#[test]
+fn prune_only_empty_or_unbindable_lighting_work() {
+    for hash in ["940c2635dc1312f4", "2dc364df5d3278b8", "f22a76fcb967ee59",
+                 "b48d48f8304e5bd3", "6bb493a39685ddcc", "34fb51b8a0312e82"] {
+        assert_eq!(redundant(hash, true, true, || unreachable!()), Some(Prune::Empty));
+        assert_eq!(redundant(hash, false, true, || true), Some(Prune::Unbound));
+        assert_eq!(redundant(hash, false, true, || false), None);
+        assert_eq!(redundant(hash, true, false, || unreachable!()), None);
+        assert_eq!(redundant(hash, false, false, || unreachable!()), None);
+    }
+    assert_eq!(redundant("unknown", true, true, || unreachable!()), None);
+    assert_eq!(redundant("unknown", false, true, || unreachable!()), None);
+}
+
 pub(crate) fn report() {
-    crate::lighting_probe::report();
+    let empty = EMPTY_LIGHTING.swap(0, Relaxed);
+    let unbound = UNBOUND_LIGHTING.swap(0, Relaxed);
+    if empty != 0 || unbound != 0 {
+        tracing::info!(empty, unbound, "redundant RT-off lighting work skipped");
+    }
     let [
         shadow,
         denoise,

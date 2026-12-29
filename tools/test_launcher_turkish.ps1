@@ -52,6 +52,8 @@ try {
     }
     Assert-Ui (!$script:uiRows['AddSpotify'] -and $script:uiRows['AddProne']) 'Unexpected community mod rows'
     $dict = $script:i18n[$LangTr]
+    Assert-Ui ($dict['help.AddLeonida'] -match 'Community License 1.0' -and $dict['help.AddLeonida'] -match 'Geovannisz/leonida-exchange') 'Outdated Leonida credits'
+    Assert-Ui (($dict['msg.restoreBundledMod'] -f 'AddProne').Contains('preinstalled\AddProne.zip')) 'Missing offline recovery path'
     foreach ($page in $pFx,$pNr,$pTo) {
         Select-Page $page.Index
         $expected = $dict["nav.$($page.Key)"]
@@ -63,7 +65,7 @@ try {
     $s.Engine = 'Newest'
     $s.LensEffects = 'Native'
     Update-LensEffectsView
-    foreach ($key in 'KeroseneChannel','LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','Resolution','CameraFov','ShaderOptimizer','MemoryManagement') {
+    foreach ($key in 'FastSimulation','KeroseneChannel','LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','Resolution','CameraFov','ShaderOptimizer','MemoryManagement') {
         $row = $script:uiRows[$key]
         Select-Page $row.Page.Index
         Assert-Ui ($row.Label.Text -eq $dict["lbl.$key"]) "Wrong label for $key"
@@ -72,7 +74,8 @@ try {
     }
     foreach ($language in $LangShow.Keys) {
         Initialize-LauncherLanguage $language
-        foreach ($k in 'help.KeroseneChannel','pkg.menuWarning','pkg.menuForce','tool.Restore managed Kerosene') {
+        foreach ($k in 'lbl.FastSimulation','help.FastSimulation','opt.Work batches','opt.Background updates','opt.Combined',
+            'help.NativeFsrExact','help.Fp8Exact','help.KeroseneChannel','pkg.menuWarning','pkg.menuForce','tool.Restore managed Kerosene') {
             Assert-Ui ($language -eq 'English' -or $script:i18n[$language][$k]) "Missing $k in $language"
         }
         $guide = $script:i18n[$language]['help.Window']
@@ -80,6 +83,13 @@ try {
         Assert-Ui ($hint -match 'Fullscreen' -and $hint -match 'Borderless') "Missing fullscreen alias in $language"
         Assert-Ui ($guide -match 'Windowed' -and $guide -match 'Alt\+Enter') "Missing window toggle in $language"
     }
+    Select-Page $pMo.Index
+    Select-Page $pGr.Index
+    $exact = 'FSR 4 INT8 Exact (RX 6000/7000)'
+    if ($Mode -eq 'restart') { Assert-Ui ($s.Upscaler -eq $exact) 'Saved INT8 selection lost' }
+    $boxes.Upscaler.SelectedIndex = [array]::IndexOf($choices.Upscaler, $exact)
+    Read-Form
+    Assert-Ui ($s.Upscaler -eq $exact -and $script:uiRows.Upscaler.Hint.Text -eq $dict['help.NativeFsrExact']) 'INT8 hint'
     Select-Page $pMo.Index
     $channel = $boxes.KeroseneChannel
     $expected = if ($Mode -eq 'restart') { 'Latest upstream' } else { 'Jaxe managed' }

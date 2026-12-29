@@ -38,6 +38,7 @@ use jaxe_gpu::mips::Destination;
 mod destinations;
 mod stats;
 mod store;
+mod streaming;
 
 use stats::{Phase, Served, Stamp};
 
@@ -491,6 +492,7 @@ type QueueRef = *const Instance<Queue>;
 
 /// Every queue's requests, run by a pool of workers.
 struct Scheduler {
+    streaming: streaming::Policy,
     // Reserve an entire batch in one step. The queue gate linearizes
     // submissions on a lane, independent lanes may finish preparing in parallel.
     sequence: std::sync::Arc<AtomicU64>,
@@ -508,6 +510,8 @@ const COST: [u64; 3] = [100, 10, 1];
 const STAGING: u64 = 32 << 20;
 
 struct Lanes {
+    realtime_fifo: bool,
+    poll_skips: u8,
     decoding: usize,
     decode_limit: usize,
     lanes: HashMap<u64, Lane>,
@@ -589,6 +593,9 @@ struct Ordered {
 
 /// A queue's requests in the scheduler.
 struct Lane {
+    // Keep high and realtime in the same weighted class, but distinguish
+    // priority 2 for ordering within the realtime group.
+    realtime: bool,
     stage: Option<std::sync::Arc<Mutex<Stage>>>,
     class: usize,
     // A batch can span multiple submits. Only a status ends it.
@@ -635,13 +642,17 @@ unsafe impl Send for Job {}
 /// even one worker could start.
 fn scheduler() -> Option<&'static Scheduler> {
     static SCHEDULER: OnceLock<Option<Scheduler>> = OnceLock::new();
-    static STARTED: std::sync::Once = std::sync::Once::new();
+    static STARTED: OnceLock<usize> = OnceLock::new();
     let scheduler = SCHEDULER
         .get_or_init(|| {
             let sequence = std::sync::Arc::new(AtomicU64::new(0));
+            let streaming = streaming::Policy::detect();
             Some(Scheduler {
+                streaming,
                 sequence: sequence.clone(),
                 lanes: Mutex::new(Lanes {
+                    realtime_fifo: streaming.fifo,
+                    poll_skips: 0,
                     lanes: HashMap::new(),
                     destinations: Default::default(),
                     next_id: 0,
@@ -671,21 +682,26 @@ fn scheduler() -> Option<&'static Scheduler> {
             })
         })
         .as_ref()?;
-    STARTED.call_once(|| {
-        let workers = workers();
-        let started = (0..workers)
-            .filter(|&i| {
-                std::thread::Builder::new()
-                    .name(format!("dstorage {i}"))
-                    .spawn(move || work(scheduler, i))
-                    .is_ok()
-            })
-            .count();
+    let started = STARTED.get_or_init(|| {
+        let mut started = 0;
+        for _ in 0..workers() {
+            // Reserve slot zero for the first successful spawn, even if an
+            // earlier attempt failed. It owns the early priority boost.
+            let reader = started;
+            match std::thread::Builder::new()
+                .name(format!("dstorage {reader}"))
+                .spawn(move || work(scheduler, reader))
+            {
+                Ok(_) => started += 1,
+                Err(error) => tracing::warn!(%error, "dstorage: worker did not start"),
+            }
+        }
         tracing::info!(workers = started, "dstorage: workers");
         #[cfg(feature = "diagnostics")]
         jaxe_gpu::on_report(stats::report);
+        started
     });
-    Some(scheduler)
+    (*started != 0).then_some(scheduler)
 }
 
 impl Scheduler {
@@ -915,10 +931,12 @@ fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
 fn workers() -> usize {
     static WORKERS: OnceLock<usize> = OnceLock::new();
     *WORKERS.get_or_init(|| {
-        let all = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let all = jaxe_gpu::work::visible_processors().unwrap_or(4);
         let asked = std::env::var("JAXE_DSTORAGE_WORKERS").ok();
+        let launcher = std::env::var("JAXE_DSTORAGE_AUTO_WORKERS").ok();
         let baseline = dstorage_workers_for(total_ram_gib(), all);
-        let workers = workers_from(asked.as_deref(), all, baseline);
+        let requested = streaming::worker_override(all, asked.as_deref(), launcher.as_deref());
+        let workers = workers_from(requested, all, baseline);
         tracing::info!(
             workers,
             all,
@@ -968,16 +986,16 @@ fn set_priority(priority: i32) {
     }
 }
 
+static REALTIME_STARTS: AtomicU64 = AtomicU64::new(0);
+static POLL_PASSES: AtomicU64 = AtomicU64::new(0);
+static EARLY_BOOSTS: AtomicU64 = AtomicU64::new(0);
+
 fn work(scheduler: &'static Scheduler, reader: usize) {
     if std::env::var("JAXE_DSTORAGE_PARALLEL_READS").as_deref() != Ok("0") {
         READER_SLOT.set(reader);
     }
     let (base, adaptive) = priority();
-    let leaders = if std::thread::available_parallelism().is_ok_and(|n| n.get() > 12) {
-        2
-    } else {
-        1
-    };
+    let policy = scheduler.streaming;
     set_priority(base);
     let sample = jaxe_gpu::overlay::hardware_log();
     let frame_trace = jaxe_gpu::frame_trace::enabled();
@@ -998,18 +1016,27 @@ fn work(scheduler: &'static Scheduler, reader: usize) {
         if sample {
             stats::slow::begin();
         }
-        let active = read_priority(
+        let decision = policy.read(reader, job.class, queued);
+        let pressure = decision.cooperate.then(jaxe_gpu::work::late_read);
+        let ordinary = read_priority(
             base,
-            adaptive && reader < leaders,
+            adaptive && reader < policy.leaders,
             job.class,
             job.backlog,
             queued,
         );
+        let active = if decision.boost && ordinary < 1 {
+            EARLY_BOOSTS.fetch_add(1, Ordering::Relaxed);
+            1
+        } else {
+            ordinary
+        };
         if active != base {
             set_priority(active);
         }
         let started = frame_trace.then(std::time::Instant::now);
         let result = execute(&job.request, job.into.as_ref());
+        drop(pressure);
         if active != base {
             set_priority(base);
         }
@@ -1075,17 +1102,20 @@ fn defer_decode(class: usize, slack: u32, backlog: usize, age: Duration) -> bool
 
 impl Lanes {
     /// Starts the next read of the class with the least virtual time, from
-    /// its lane that has started the fewest bytes, if the staging buffer
+    /// its lane that has started the fewest bytes (or the selected
+    /// realtime head with FIFO enabled), if the staging buffer
     /// has room for it (or nothing else holds any).
     fn start(&mut self) -> Option<Job> {
         // The class and lane tie-breaks are lexicographic. One traversal
         // gives the same order as selecting a class and then scanning again.
         let mut deferred = false;
+        let mut oldest = None;
+        let mut polled = None;
         let selected = self
             .lanes
             .iter()
             .filter_map(|(&id, l)| {
-                let (_, r, at, _) = l.reads.front()?;
+                let &(seq, ref r, at, _) = l.reads.front()?;
                 if self.decoding >= self.decode_limit
                     && r.options & BCPACK != 0
                     && defer_decode(
@@ -1098,13 +1128,24 @@ impl Lanes {
                     deferred = true;
                     return None;
                 }
-                Some((
-                    self.clock[l.class],
-                    l.class,
-                    l.clock,
-                    l.reads.front()?.0,
-                    id,
-                ))
+                if self.realtime_fifo && l.realtime {
+                    let key = (seq, id);
+                    if oldest.is_none_or(|first| key < first) {
+                        oldest = Some(key);
+                    }
+                    // A first poll consumes the demand token. An earlier
+                    // status waiting on running reads cannot need this head.
+                    if self.poll_skips < 3
+                        && polled.is_none_or(|first| key < first)
+                        && l.statuses.front().is_some_and(|(end, status)| {
+                            *end > seq && status.entry().demand.load(Ordering::Acquire) == 0
+                        })
+                    {
+                        polled = Some(key);
+                    }
+                    return None;
+                }
+                Some((self.clock[l.class], l.class, l.clock, seq, id))
             })
             .min();
         if deferred {
@@ -1113,7 +1154,13 @@ impl Lanes {
             self.starved = true;
             jaxe_gpu::work::deferred_decode();
         }
-        let (_, class, _, _, mut id) = selected?;
+        // Compete against other classes and high-priority lanes with the
+        // chosen head's own clock, never a later lane's unused credit.
+        let realtime = polled.or(oldest).map(|(seq, id)| {
+            let lane = &self.lanes[&id];
+            (self.clock[lane.class], lane.class, lane.clock, seq, id)
+        });
+        let (_, class, _, _, mut id) = selected.into_iter().chain(realtime).min()?;
         let mut staging = staging_bytes(&self.lanes.get(&id)?.reads.front()?.1);
         if self.staged > 0 && self.staged + staging > self.staging {
             self.starved = true;
@@ -1140,6 +1187,15 @@ impl Lanes {
         }
         let lane = self.lanes.get_mut(&id)?;
         let (seq, request, queued, into) = lane.reads.pop_front()?;
+        if self.realtime_fifo && lane.realtime {
+            REALTIME_STARTS.fetch_add(1, Ordering::Relaxed);
+            if oldest == Some((seq, id)) {
+                self.poll_skips = 0;
+            } else if polled == Some((seq, id)) {
+                self.poll_skips += 1;
+                POLL_PASSES.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         lane.running.insert(seq, request.address_destination());
         self.staged += staging;
         self.decoding += usize::from(request.options & BCPACK != 0);
@@ -1277,6 +1333,7 @@ impl Lane {
                     ..Default::default()
                 }))
             }),
+            realtime: priority == 2,
             class: priority.clamp(-1, 1).wrapping_add(1) as usize,
             texture_batch: false,
             capacity: usize::from(capacity),
@@ -2110,13 +2167,30 @@ fn into_destination(
     let _zone = jaxe_tracy::zone!("dstorage: into the destination");
     match into {
         Some(Destination::Title) => {}
-        Some(Destination::Buffer(_)) => {
-            // SAFETY: the buffer holds the request's `destination_size`
-            // bytes, at least `len`, and the request's hold keeps them until
-            // it has run.
+        Some(Destination::Buffer(hold)) => {
+            #[cfg(feature = "diagnostics")]
+            let _timing = jaxe_gpu::mip_trace::span(
+                jaxe_gpu::mip_trace::Kind::Storage,
+                u64::from(request.destination_size),
+            );
+            // landed() credits the whole held range, even for short sources,
+            // cache hits and decodes. Fresh allocations already have zero tails.
+            let size = request.destination_size as usize;
+            if len > size {
+                return Err(E_INVALIDARG);
+            }
+            // SAFETY: enqueue registered this entire range and the hold keeps
+            // it live. Concurrent requests own disjoint destinations.
             let out =
-                unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
-            return fill(out).map(drop);
+                unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), size) };
+            let written = fill(&mut out[..len])?;
+            if written > len {
+                return Err(E_INVALIDARG);
+            }
+            if hold.reused() {
+                out[written..].fill(0);
+            }
+            return Ok(());
         }
         // (None: a page destination, which `execute` fails before.)
         Some(Destination::Refused) | None => return Err(E_INVALIDARG),
@@ -2267,6 +2341,171 @@ mod queue_tests {
     }
 
     #[test]
+    fn a_reused_mip_zeros_short_storage_destinations_and_keeps_adjacent_parts() {
+        use jaxe_gpu::mips;
+        const SIZE: usize = 256 << 10;
+        if std::env::var_os("JAXE_TEST_SHORT_MIP").is_none() {
+            for (pool, demand) in [
+                ("default", "default"),
+                ("0", "0"),
+                ("0", "1"),
+                ("1", "0"),
+                ("1", "1"),
+                ("off", "off"),
+            ] {
+                let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+                cmd.args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env("JAXE_TEST_SHORT_MIP", "1");
+                if pool == "default" {
+                    cmd.env_remove("JAXE_MIP_READ_POOL")
+                        .env_remove("JAXE_MIP_DEMAND_ZERO");
+                } else {
+                    cmd.env("JAXE_MIP_READ_POOL", pool)
+                        .env("JAXE_MIP_DEMAND_ZERO", demand);
+                }
+                let child = cmd.output().unwrap();
+                let output = String::from_utf8_lossy(&child.stdout);
+                assert!(
+                    child.status.success() && output.contains("1 passed"),
+                    "pool={pool} demand={demand} {output} {}",
+                    String::from_utf8_lossy(&child.stderr)
+                );
+            }
+            return;
+        }
+        let open = |size| {
+            let handle = mips::hand_out(&mips::Range {
+                kind: mips::Kind::Whole,
+                texinfo: 0,
+                class: 0,
+                desc: [0; 14],
+                first: 0,
+                size,
+                cpu_read: true,
+                shifted: false,
+                content: None,
+            });
+            let at = mips::read_into(handle, 0, size);
+            mips::issued(handle);
+            (handle, at)
+        };
+        let (old, ptr) = open(SIZE as u64);
+        let previous = mips::destination(ptr as usize, SIZE);
+        let delayed = mips::destination(ptr as usize, SIZE);
+        // SAFETY: this test is the sole writer until landing the request.
+        unsafe { ptr.write_bytes(0xa5, SIZE) };
+        mips::landed(previous, true);
+        mips::release(old);
+        // Even after the map retires the read, an outstanding request can
+        // keep its storage alive. A second allocation must be disjoint.
+        let (other, second) = open(SIZE as u64);
+        assert_ne!(ptr, second);
+        let cancelled = mips::destination(second as usize, SIZE);
+        std::thread::spawn(move || drop(delayed)).join().unwrap();
+        let (handle, at) = open((SIZE - 16) as u64);
+        mips::landed(cancelled, false);
+        assert!(!mips::reads_pending(other));
+        mips::release(other);
+        let part = (SIZE - 16) / 2;
+        let a = mips::destination(at as usize, part);
+        let b = mips::destination(at as usize + part, part);
+        let Destination::Buffer(hold) = &a else {
+            panic!("missing transient buffer")
+        };
+        let pooled = !matches!(
+            std::env::var("JAXE_MIP_READ_POOL").as_deref(),
+            Ok("0" | "off")
+        );
+        assert_eq!(hold.reused(), pooled);
+        if pooled {
+            assert_eq!(at, ptr);
+        }
+        let src = [7u8; 17];
+        let mut r = Request {
+            options: MEMORY_SOURCE,
+            destination: at.cast(),
+            _page_offset: 0,
+            destination_size: part as u32,
+            source: src.as_ptr().cast(),
+            offset: 0,
+            source_size: src.len() as u32,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        assert!(execute(&r, Some(&a)).is_ok());
+        r.destination = at.wrapping_add(part).cast();
+        // A stored or decoded result can also be shorter than its output slice.
+        into_destination(&r, Some(&b), part, |out| {
+            out[..3].fill(42);
+            Ok(3)
+        })
+        .unwrap();
+        // SAFETY: both synchronous writes ended, both holds are live.
+        let bytes = unsafe { std::slice::from_raw_parts(at, 2 * part) };
+        assert_eq!(&bytes[..17], &src);
+        assert!(bytes[17..part].iter().all(|&b| b == 0));
+        assert_eq!(&bytes[part..part + 3], &[42; 3]);
+        assert!(bytes[part + 3..].iter().all(|&b| b == 0));
+        mips::landed(b, true);
+        assert!(mips::reads_pending(handle));
+        mips::landed(a, true);
+        assert!(!mips::reads_pending(handle));
+        mips::release(handle);
+    }
+
+    #[test]
+    fn a_failed_mip_fill_returns_the_error_and_retires_the_read() {
+        use jaxe_gpu::mips;
+        let handle = mips::hand_out(&mips::Range {
+            kind: mips::Kind::Whole,
+            texinfo: 0,
+            class: 0,
+            desc: [0; 14],
+            first: 0,
+            size: 32,
+            cpu_read: true,
+            shifted: false,
+            content: None,
+        });
+        let at = mips::read_into(handle, 0, 32);
+        mips::issued(handle);
+        let hold = mips::destination(at as usize, 32);
+        let r = Request {
+            options: MEMORY_SOURCE,
+            destination: at.cast(),
+            _page_offset: 0,
+            destination_size: 32,
+            source: std::ptr::null(),
+            offset: 0,
+            source_size: 0,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        let result = into_destination(&r, Some(&hold), 32, |out| {
+            out[..5].fill(42);
+            Err(E_INVALIDARG)
+        });
+        assert_eq!(result, Err(E_INVALIDARG));
+        assert_eq!(
+            into_destination(&r, Some(&hold), 32, |_| Ok(33)),
+            Err(E_INVALIDARG)
+        );
+        mips::landed(hold, result.is_ok());
+        assert!(!mips::reads_pending(handle));
+        assert!(matches!(
+            mips::destination(at as usize, 32),
+            Destination::Title
+        ));
+        mips::release(handle);
+    }
+
+    #[test]
     fn storage_worker_budget_reserves_small_cpu_capacity_and_honors_overrides() {
         for (threads, expected) in [
             (1, 1), (4, 2), (8, 2), (11, 2), (12, 3), (13, 3), (15, 3),
@@ -2310,9 +2549,10 @@ mod queue_tests {
         assert_eq!(e.demand.load(Ordering::Acquire), 0);
     }
 
-    #[test]
-    fn staging_bypass_keeps_lane_order_and_resumes_the_blocked_read() {
-        let mut lanes = Lanes {
+    fn test_scheduler() -> Lanes {
+        Lanes {
+            realtime_fifo: false,
+            poll_skips: 0,
             lanes: HashMap::new(),
             destinations: Default::default(),
             next_id: 0,
@@ -2331,28 +2571,107 @@ mod queue_tests {
             clock: [1_000, 0, 0],
             now: 0,
             lane_now: [0; 3],
-        };
+        }
+    }
+
+    fn add_reads(lanes: &mut Lanes, id: u64, priority: i8, options: Vec<u64>) {
+        let mut lane = Lane::new(priority, 8);
+        for options in options {
+            // This fixture only schedules reads, no file or destination is accessed.
+            let r = Request {
+                options: options | PAGE_DESTINATION,
+                destination: std::ptr::null_mut(),
+                _page_offset: 0,
+                destination_size: 8,
+                source: std::ptr::null(),
+                offset: 0,
+                source_size: 8,
+                intermediate_size: 0,
+                tag: 0,
+                name: std::ptr::null(),
+            };
+            lane.unsubmitted
+                .push(Command::Read(QueuedRequest::new(r), None));
+        }
+        lanes.lanes.insert(id, lane);
+        lanes.submit(id);
+    }
+
+    #[test]
+    fn realtime_starts_in_submission_order_despite_unequal_lane_credit() {
+        let mut lanes = test_scheduler();
+        lanes.realtime_fifo = true;
+        add_reads(&mut lanes, 1, 2, vec![0, 0]);
+        add_reads(&mut lanes, 2, 2, vec![0]);
+        assert_eq!(lanes.start().unwrap().seq, 0);
+        assert_eq!(lanes.start().unwrap().seq, 1);
+    }
+
+    #[test]
+    fn realtime_preserves_high_priority_credit_and_staging_bypass() {
+        let mut lanes = test_scheduler();
+        lanes.realtime_fifo = true;
+        add_reads(&mut lanes, 1, 2, vec![0, ZLIB]);
+        add_reads(&mut lanes, 2, 2, vec![0]);
+        add_reads(&mut lanes, 3, 1, vec![0]);
+        assert_eq!(lanes.start().unwrap().lane, 1);
+        // High priority can use its own credit even though the next realtime
+        // request has to wait for staging space.
+        assert_eq!(lanes.start().unwrap().lane, 3);
+        assert!(lanes.start().is_none());
+        lanes.skip_blocked = true;
+        assert_eq!(lanes.start().unwrap().lane, 2);
+        lanes.staged = 0;
+        assert_eq!(lanes.start().unwrap().seq, 1);
+    }
+
+    #[test]
+    fn byte_rotation_survives_opt_out_and_non_realtime_priorities() {
+        for (priority, fifo) in [(2, false), (1, true), (0, true), (-1, true)] {
+            let mut lanes = test_scheduler();
+            lanes.realtime_fifo = fifo;
+            add_reads(&mut lanes, 1, priority, vec![0, 0]);
+            add_reads(&mut lanes, 2, priority, vec![0]);
+            assert_eq!(lanes.start().unwrap().seq, 0);
+            assert_eq!(lanes.start().unwrap().seq, 2);
+        }
+    }
+
+    #[test]
+    fn polled_realtime_status_can_pass_three_reads_then_fifo_resumes() {
+        let mut lanes = test_scheduler();
+        lanes.realtime_fifo = true;
+        add_reads(&mut lanes, 1, 2, vec![0, 0]);
+        add_reads(&mut lanes, 2, 2, vec![0; 4]);
+        let array = Instance::create(
+            Object::new("test status", &STATUS_VTABLE),
+            StatusArray { entries: vec![StatusEntry::new()].into_boxed_slice() },
+        ).cast();
+        let status = Status { array, index: 0, submitted: Stamp::now() };
+        status.entry().enqueue(2);
+        lanes.lanes.get_mut(&2).unwrap().unsubmitted.push(Command::Status(status));
+        lanes.submit(2);
+        let first = lanes.start().unwrap();
+        assert_eq!(first.seq, 0);
+        // Keep the caller's reference through the final completion check.
+        add_ref_instance(array);
+        assert!(!is_complete(array, 0));
+        for expected in [2, 3, 4, 1, 5] {
+            let job = lanes.start().unwrap();
+            assert_eq!(job.seq, expected);
+            lanes.finish(&job, Ok(()));
+        }
+        assert_eq!(status_result(array, 0), S_OK);
+        release(array);
+        lanes.finish(&first, Ok(()));
+        assert!(lanes.start().is_none());
+    }
+
+    #[test]
+    fn staging_bypass_keeps_lane_order_and_resumes_the_blocked_read() {
+        let mut lanes = test_scheduler();
         for (id, priority, options) in [(1, 0, vec![ZLIB, 0]), (2, 0, vec![0]), (3, -1, vec![0])] {
-            let mut lane = Lane::new(priority, 8);
-            for options in options {
-                // This fixture only schedules reads, no file or destination is accessed.
-                let r = Request {
-                    options: options | PAGE_DESTINATION,
-                    destination: std::ptr::null_mut(),
-                    _page_offset: 0,
-                    destination_size: 8,
-                    source: std::ptr::null(),
-                    offset: 0,
-                    source_size: 8,
-                    intermediate_size: 0,
-                    tag: 0,
-                    name: std::ptr::null(),
-                };
-                lane.unsubmitted
-                    .push(Command::Read(QueuedRequest::new(r), None));
-            }
-            lanes.lanes.insert(id, lane);
-            lanes.submit(id);
+            add_reads(&mut lanes, id, priority, options);
         }
         assert!(lanes.start().is_none());
         lanes.skip_blocked = true;
@@ -2374,10 +2693,14 @@ mod queue_tests {
     static QUEUE_TEST: Mutex<()> = Mutex::new(());
 
     fn queue_for_test() -> *mut Instance<Queue> {
+        test_queue_with_priority(0)
+    }
+
+    fn test_queue_with_priority(priority: i8) -> *mut Instance<Queue> {
         let desc = QueueDesc {
             source_type: 0,
             capacity: 8,
-            priority: 0,
+            priority,
             name: std::ptr::null(),
             unknown: 1,
         };
@@ -2487,6 +2810,59 @@ mod queue_tests {
     }
 
     #[test]
+    #[ignore = "isolated 4C/8T process, manual 2 readers or Auto, optional support pack"]
+    fn support_worker_policy_completes_real_batches() {
+        let _guard = QUEUE_TEST.lock().unwrap();
+        assert_eq!(jaxe_gpu::work::visible_processors(), Some(8));
+        assert_eq!(crate::modules::placement::fast_core_count(), Some(4));
+        let policy = scheduler().unwrap().streaming;
+        assert_eq!(workers(), 2);
+        let manual = std::env::var("JAXE_DSTORAGE_WORKERS").ok();
+        let enabled = matches!(manual.as_deref(), None | Some("" | "auto"))
+            || jaxe_core::support::requested("storage");
+        let late = policy.read(0, 2, Duration::from_millis(8));
+        eprintln!("workers=2 manual={manual:?} {policy:?}");
+        assert_eq!((late.boost, late.cooperate), (enabled, enabled));
+        let before = REALTIME_STARTS.load(Ordering::Relaxed);
+        exercise_priority([6, 16].into_iter(), false, 2);
+        assert!(REALTIME_STARTS.load(Ordering::Relaxed) >= before + 22);
+    }
+
+    #[test]
+    #[ignore = "isolated automatic pool with six visible cores and six or twelve logical processors"]
+    fn six_visible_cores_use_automatic_scheduling_and_complete_reads() {
+        let _guard = QUEUE_TEST.lock().unwrap();
+        let threads = jaxe_gpu::work::visible_processors().unwrap();
+        let cores = crate::modules::placement::fast_core_count();
+        let scheduler = scheduler().unwrap();
+        let policy = scheduler.streaming;
+        println!("threads={threads} fast_cores={cores:?} workers={} {policy:?}", workers());
+        assert_eq!(cores, Some(6));
+        assert!(matches!(threads, 6 | 12));
+        assert_eq!(workers(), if threads == 6 { 2 } else { 3 });
+        assert!(scheduler.lock().realtime_fifo);
+        let late = policy.read(0, 2, Duration::from_millis(8));
+        assert!(late.boost && late.cooperate);
+        let before = REALTIME_STARTS.load(Ordering::Relaxed);
+        exercise_priority([6, 16].into_iter(), false, 2);
+        assert!(REALTIME_STARTS.load(Ordering::Relaxed) >= before + 22);
+    }
+
+    #[test]
+    fn realtime_workers_publish_only_completed_batches() {
+        let _guard = QUEUE_TEST.lock().unwrap();
+        let before = REALTIME_STARTS.load(Ordering::Relaxed);
+        exercise_priority([1, 0, 3, 6, 16].into_iter(), false, 2);
+        let fifo = scheduler().unwrap().lock().realtime_fifo;
+        if std::env::var_os("JAXE_STREAM_FIFO").is_none() {
+            assert!(fifo);
+        }
+        if fifo {
+            assert!(REALTIME_STARTS.load(Ordering::Relaxed) >= before + 26);
+        }
+    }
+
+    #[test]
     fn storage_workers_publish_only_completed_batches() {
         let _guard = QUEUE_TEST.lock().unwrap();
         exercise([0, 1, 2, 6, 16, 1, 0].into_iter().cycle().take(224), false);
@@ -2511,7 +2887,11 @@ mod queue_tests {
     }
 
     fn exercise(counts: impl Iterator<Item = usize>, broadcast: bool) {
-        let queue = queue_for_test();
+        exercise_priority(counts, broadcast, 0);
+    }
+
+    fn exercise_priority(counts: impl Iterator<Item = usize>, broadcast: bool, priority: i8) {
+        let queue = test_queue_with_priority(priority);
         let mut raw = std::ptr::null_mut();
         assert_eq!(
             create_status_array(

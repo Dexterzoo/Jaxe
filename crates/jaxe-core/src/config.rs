@@ -88,6 +88,17 @@ pub fn next_recording_choice() -> Result<()> {
         Some(_) => 0,
         None => 5,
     };
+    save_recording_choice(n)
+}
+
+pub fn reset_recording_choice() -> Result<()> {
+    if recording_choice().is_some() {
+        save_recording_choice(0)?;
+    }
+    Ok(())
+}
+
+fn save_recording_choice(n: usize) -> Result<()> {
     let root = Config::load()?.data_dir;
     std::fs::create_dir_all(&root)?;
     std::fs::write(root.join("recording-workers.txt"), n.to_string())?;
@@ -95,6 +106,40 @@ pub fn next_recording_choice() -> Result<()> {
         .get()
         .unwrap()
         .store(n, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+/// Independent next-start setting for the host's list translators.
+static TRANSLATORS: std::sync::OnceLock<std::sync::atomic::AtomicUsize> =
+    std::sync::OnceLock::new();
+fn translators() -> &'static std::sync::atomic::AtomicUsize {
+    TRANSLATORS.get_or_init(|| std::sync::atomic::AtomicUsize::new(read_translators().unwrap_or(0)))
+}
+
+pub fn translation_choice() -> Option<usize> {
+    let n = translators().load(std::sync::atomic::Ordering::Relaxed);
+    (n != 0).then_some(n)
+}
+
+fn read_translators() -> Option<usize> {
+    let path = Config::load()
+        .ok()?
+        .data_dir
+        .join("translation-workers.txt");
+    std::fs::read_to_string(path)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|n| (1..=32).contains(n))
+}
+
+pub fn save_translation_choice(n: usize) -> Result<()> {
+    anyhow::ensure!(n <= 32, "invalid translation pool size");
+    let dir = Config::load()?.data_dir;
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("translation-workers.txt"), n.to_string())?;
+    translators().store(n, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 

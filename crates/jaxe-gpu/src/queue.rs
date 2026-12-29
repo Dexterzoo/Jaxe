@@ -520,7 +520,13 @@ impl Ahead {
         self.lists
     }
 
-    pub(crate) fn run(self) {
+    pub(crate) fn prepare(&self) -> Vec<crate::host::CardInputs> {
+        self.head.iter().map(|(lists, order)| {
+            crate::host::prepare_card_inputs(lists, order)
+        }).collect()
+    }
+
+    pub(crate) fn run(self, prepared: Vec<crate::host::CardInputs>) {
         let this = self.queue as This;
         let Some(host) = crate::host::host() else {
             return;
@@ -531,8 +537,9 @@ impl Ahead {
         } else {
             (Vec::new(), self.head)
         };
+        let mut prepared = prepared.into_iter();
         for (taken, order) in now {
-            host.execute_late(taken, order, self.to, [0; 2]);
+            host.execute_prepared(taken, order, self.to, [0; 2], prepared.next());
         }
         if let Some(rx) = self.remaining {
             let Ok(rest) = rx.recv() else {
@@ -1095,6 +1102,8 @@ extern "system" fn release(this: This) -> u32 {
 /// Runs the lists' host lists and waits for them (decision 0007). A queue
 /// that waits for a fence keeps them until the fence is reached.
 extern "system" fn execute(this: This, count: u32, lists: *const This) {
+    #[cfg(feature = "diagnostics")]
+    let _timing = crate::mip_trace::span(crate::mip_trace::Kind::Submit, u64::from(count));
     if lists.is_null() {
         return;
     }

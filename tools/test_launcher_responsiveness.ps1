@@ -207,7 +207,7 @@ try {
     Assert-Ui ($border.Background.Opacity -eq 0) 'Reduced motion hover exit'
     $script:uiNoAnim = $motion
     $boxes.Taa.SelectedIndex = 1
-    $boxes.Upscaler.SelectedIndex = 2
+    $boxes.Upscaler.SelectedIndex = [array]::IndexOf($choices.Upscaler, 'FSR')
     Read-Form
     Save-Settings $s
     $reloaded = Load-Settings
@@ -218,11 +218,11 @@ try {
     $boxes.Taa.SelectedIndex = 4
     Read-Form
     Assert-Ui ($s.Upscaler -eq 'Off' -and (Get-Launch $hw $s).Game.taa -eq '0') 'TAA Off selected last wins'
-    $boxes.Upscaler.SelectedIndex = 3
+    $boxes.Upscaler.SelectedIndex = [array]::IndexOf($choices.Upscaler, 'XeSS')
     Read-Form
     Assert-Ui ($s.Taa -eq 'Default' -and (Get-Launch $hw $s).Env.JAXE_UPSCALER -eq 'xess') 'Manual XeSS replaces TAA Off'
     $boxes.Taa.SelectedIndex = 3
-    $boxes.Upscaler.SelectedIndex = 2
+    $boxes.Upscaler.SelectedIndex = [array]::IndexOf($choices.Upscaler, 'FSR')
     Read-Form
     Assert-Ui ($s.Taa -eq 'On (TAA 2)' -and (Get-Launch $hw $s).Game.taa -eq '2') 'Manual FSR preserves compatible TAA'
     $boxes.Taa.SelectedIndex = 0
@@ -344,8 +344,19 @@ try {
     [IO.File]::WriteAllText("$dir\yours\backup", 'mine')
     [IO.File]::WriteAllText("$dir\version.txt", 'v1')
     [IO.File]::WriteAllText("$dir\files\mods\prone-firing.asi", 'plugin')
-    Assert-Ui (Set-Addon AddProne $true) 'Fixture deployment failed'
+    Assert-Ui ($Defaults.AddProne -eq 'Off' -and $s.AddProne -eq 'Off') 'Prone Firing must be opt-in'
+    Assert-Ui (Set-Addons $s $false) 'Default mod deployment failed'
+    Assert-Ui (![IO.File]::Exists("$fixture\mods\prone-firing.asi")) 'Default deployed Prone Firing'
+    $s.AddProne = 'On'; Set-Val 'AddProne'
+    Read-Form
+    Save-Settings $s
+    $savedMods = Load-Settings
+    Assert-Ui ($savedMods.AddProne -eq 'On') 'Prone Firing opt-in lost on reload'
+    Assert-Ui (Set-Addons $savedMods $false) 'Fixture deployment failed'
+    Assert-Ui ([IO.File]::Exists("$fixture\mods\prone-firing.asi")) 'Opt-in failed without VISE'
     Update-AddonButton AddProne
+    Assert-Ui ($script:addonButtons.AddProne.Visibility -eq 'Collapsed') 'Bundled mod offers a network update'
+    Assert-Ui ($script:addonButtons.AddEmotes.Visibility -eq 'Visible') 'Optional mod lost its install button'
     $delete = $script:deleteButtons.AddProne
     Assert-Ui ($delete.Visibility -eq 'Visible') 'Missing community Delete button'
     $script:gameOpen = $true
@@ -364,6 +375,7 @@ try {
     Click-ModButton $delete
     Read-Form
     Assert-Ui ($s.AddProne -eq 'Off' -and (Get-Content $Ini) -contains 'AddProne=Off') 'Deleted mod would reinstall'
+    Assert-Ui ($script:addonButtons.AddProne.Visibility -eq 'Visible' -and $script:addonButtons.AddProne.ToolTip -match 'AddProne.zip') 'Deleted mod cannot be installed offline'
     Assert-Ui (!(Get-AddonVersion AddProne) -and ![IO.File]::Exists("$fixture\mods\prone-firing.asi") -and $delete.Visibility -eq 'Collapsed') 'Managed mod still installed'
     Assert-Ui ([IO.File]::Exists("$dir\yours\backup")) 'Lost manual backup'
     function Show-Msg { throw "Unexpected message $args" }
@@ -423,7 +435,10 @@ try {
     [IO.File]::WriteAllText("$fixture\compiler.ps1", @'
 [IO.File]::WriteAllText("$PSScriptRoot\compiler-opt.txt", "$env:JAXE_PROBE_OPT")
 Start-Sleep -Milliseconds 500  # Let the launcher poll the empty log before the first progress line.
-if ([IO.File]::Exists("$PSScriptRoot\finishing.txt")) {
+if ([IO.File]::Exists("$PSScriptRoot\summary.txt")) {
+    # Both lines can arrive between two polls of the last line.
+    [Console]::WriteLine("precompile: Preparing pipelines 4 / 4  100% in 0.3s`ndone: 4 pipeline jobs processed in 1.1s including cache writes")
+} elseif ([IO.File]::Exists("$PSScriptRoot\finishing.txt")) {
     [Console]::WriteLine('precompile: Preparing pipelines 4 / 4  100% in 1.0s')
 } else {
     [Console]::WriteLine('precompile: Preparing shaders 1 / 4  25% | Preparing pipelines 0 / 9  0%')
@@ -442,7 +457,10 @@ exit [int][IO.File]::ReadAllText("$PSScriptRoot\compiler-exit.txt")
         }
         Initialize-SettingRow $script:uiRows.ShaderOptimizer
         $compileTool = @($script:compileTools)[0]
-        foreach ($exit in 0, 5) {
+        foreach ($phase in 'count', 'summary', 'partial') {
+            $exit = if ($phase -eq 'partial') { 5 } else { 0 }
+            if ($phase -eq 'summary') { [IO.File]::WriteAllText("$fixture\summary.txt", '') }
+            else { [IO.File]::Delete("$fixture\summary.txt") }
             if ($exit -eq 0) { [IO.File]::WriteAllText("$fixture\finishing.txt", '') }
             else { [IO.File]::Delete("$fixture\finishing.txt") }
             [IO.File]::Delete("$fixture\compiler-exit.txt")
@@ -467,7 +485,7 @@ exit [int][IO.File]::ReadAllText("$PSScriptRoot\compiler-exit.txt")
             try { Start-Compile } finally { $probe.Stop() }
             $seen = $script:compileSeen
             $expectedPart = if ($exit -eq 0) { 1 } else { 0.25 }
-            Assert-Ui ($seen -and $seen.Bar -eq 'Visible' -and $seen.Overlay -eq 'Collapsed' -and $seen.Part -eq $expectedPart) 'Compile progress must not cover the settings'
+            Assert-Ui ($seen -and $seen.Bar -eq 'Visible' -and $seen.Overlay -eq 'Collapsed' -and $seen.Part -eq $expectedPart) "Missing or incorrect inline compile progress at $phase"
             Assert-Ui (!$seen.Play -and !$seen.Tool -and !$seen.Browse -and !$seen.Job -and $seen.StillLocked) 'Play, tools and downloads must wait for the compiler'
             Assert-Ui ($seen.Row -and $seen.Edited -eq 'Original' -and $s.ShaderOptimizer -eq 'Original') 'Settings must accept edits during a compile'
             Assert-Ui ([IO.File]::ReadAllText("$fixture\compiler-opt.txt") -eq 'auto') 'The compiler must keep the switches it started with'

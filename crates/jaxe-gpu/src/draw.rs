@@ -10,6 +10,7 @@
 
 pub(crate) mod cull_trace;
 mod mesh_pair;
+pub(crate) mod native_roots;
 mod ret_b;
 pub(crate) mod vrs;
 
@@ -592,6 +593,7 @@ pub(crate) struct State {
     // Live RET-B scratch bytes in this recording. Nonzero retains dynamic leases until reset.
     ret_b_bytes: u64,
     reflection: Option<Box<(u64, crate::reflection::Pair)>>,
+    fog: crate::fog::Pending,
     pipeline: usize,
     /// View heap, sampler heap.
     heaps: [usize; 2],
@@ -3396,8 +3398,10 @@ impl State {
     ) {
         use crate::host::Reuse;
         self.reflection = None;
+        self.fog = Default::default();
         let State {
             reflection: _,
+            fog: _,
             ret_b_bytes,
             pipeline,
             heaps,
@@ -3797,7 +3801,8 @@ impl State {
         }
         match crate::pipeline::quad_pipeline(self.pipeline as This) {
             // (the same geometry stage, or none, as the draw was checked for)
-            Some(v) if v.rects == p.rects && v.mesh == p.mesh => {
+            Some(v) if v.rects == p.rects && v.mesh == p.mesh
+                && v.mesh_emu.is_some() == p.mesh_emu.is_some() => {
                 #[cfg(feature = "diagnostics")]
                 quad_count(QuadN::Variant, 1);
                 self.quad_bits = pixels;
@@ -3872,6 +3877,37 @@ impl State {
             at.serial = at.serial.wrapping_add(1);
         }
         set(self.roots(compute), slot, Root::Table(handle));
+    }
+
+    // The draw state's live roots are the cache. A list reset, bind point
+    // change or intervening constant/table write cannot leave a stale hit.
+    // Always consume a fresh table fill, even at an identical GPU handle.
+    #[inline]
+    pub(crate) fn same_root_view(&self, compute: bool, slot: u32, address: u64, size: u64) -> bool {
+        matches!(self.roots_ref(compute).get(slot as usize),
+            Some(Root::View(a, n)) if (*a, *n) == (address, size))
+    }
+
+    #[inline]
+    pub(crate) fn same_root_table(&self, compute: bool, slot: u32, handle: u64) -> bool {
+        let i = slot as usize;
+        matches!(self.roots_ref(compute).get(i), Some(Root::Table(h)) if *h == handle)
+            && self.table_slots[usize::from(compute)].get(i)
+                .is_some_and(|s| s.table == handle && s.described != Described::None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn native_state_probe(&self) -> (u32, f32, i32, Option<f32>, Option<u32>) {
+        (self.topology, self.viewports[0].Width, self.scissors[0].left,
+         self.blend.map(|b| b[2]), self.stencil)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recorded_constant(&self, compute: bool, slot: usize, i: usize) -> Option<u32> {
+        match self.roots_ref(compute).get(slot)? {
+            Root::Constants(c) => c.get(i).copied(),
+            _ => None,
+        }
     }
 
     #[inline]
@@ -4373,6 +4409,11 @@ impl State {
             );
             return Err(Miss::Kind);
         }
+        if p.mesh_emu.is_some() {
+            // Published since the caller chose the native path (`mesh_runs_as_compute`): its
+            // graphics half has no mesh stage. The next draw takes the compute path.
+            return Err(Miss::Pending);
+        }
         if p.rects && self.topology != RECTANGLES {
             // Its geometry stage would turn each triangle into a rectangle.
             once!("rectangle pipeline: drawn with another topology");
@@ -4868,7 +4909,12 @@ impl State {
             ));
             // The instance arrays of the top levels bound to the structure views (`crate::rt`).
             let mut arrays = [None; jaxe_shader::emit::sites::RTAS_VIEWS as usize];
-            for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
+            let done = self.bind_cached(list, compute, host_compute, &stage.native_reads);
+            let cbvs = stage.root_cbvs.len();
+            for (views, srv) in [
+                (&stage.root_cbvs[done.min(cbvs)..], false),
+                (&stage.root_srvs[done.saturating_sub(cbvs)..], true),
+            ] {
                 for &(slot, param) in views {
                     if srv && slot == jaxe_shader::emit::SLOT_MEMORY {
                         // Ours: the directory of title memory by address.
@@ -5951,6 +5997,26 @@ impl State {
         true
     }
 
+    // Take the first half up front. A dropped or failed second dispatch
+    // must not leave the pair armed for a later use of the same table.
+    fn pending_fog(&mut self) -> Option<crate::fog::Pending> {
+        crate::fog::enabled().then(|| std::mem::take(&mut self.fog))
+    }
+
+    fn smooth_fog(&mut self, list: &HostList, p: &HostPipeline, mut prior: crate::fog::Pending) {
+        let Some(stage) = p.stages.first() else { return };
+        let hash = stage.shader.hash.as_str();
+        if crate::fog::layout(hash).is_none() {
+            return;
+        }
+        let Some(&Root::Table(table)) = self.compute.get(1) else { return };
+        let t = stage.translated();
+        if prior.after(list, hash, table, t.replaced, &t.used) {
+            self.after_foreign(list);
+        }
+        self.fog = prior;
+    }
+
     fn phone_light(&mut self, list: &HostList, p: &HostPipeline) {
         let Some(stage) = p.stages.first() else {
             return;
@@ -5992,6 +6058,7 @@ impl State {
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, threads: bool) {
+        let fog = self.pending_fog();
         if crate::perf_flags::stage_barriers() {
             list.stages.shader(true);
         }
@@ -6048,6 +6115,22 @@ impl State {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
         }
+        let empty = [x, y, z].contains(&0);
+        if (empty || crate::lighting::direct_pruning())
+            && let Some(stage) = p.stages.first()
+            && let Some(why) = crate::lighting::prune(&stage.shader.hash, empty, || {
+                !crate::rt::armed() && (stage.heap_structures || stage.root_srvs.iter()
+                    .any(|&(slot, _)| jaxe_shader::emit::sites::is_rtas_slot(slot)))
+            })
+        {
+            if why == crate::lighting::Prune::Unbound {
+                crate::lighting::dispatch(list, &stage.shader, false);
+                lost_draw(self.pipeline, Miss::Bind);
+            } else {
+                crate::frame_work::note(crate::frame_work::Empty);
+            }
+            return;
+        }
         if crate::frame_work::enabled()
             && empty_pass([x, y, z], crate::rt::rays_found(), || {
                 p.stages
@@ -6073,6 +6156,17 @@ impl State {
         let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
         if !self.reflection_dispatch(list, p, crate::reflection::Work::Direct([x, y, z]), prior) {
             lost_draw(self.pipeline, Miss::Reflection);
+            return;
+        }
+        // The stand-in for the traced indirect light (`JAXE_AMBIENT`, with `JAXE_RT=off`): in place of
+        // the resolve, which without rays only blends leftovers of memory with its own last frame.
+        let ambient = (crate::ambient::on() && ![x, y, z].contains(&0))
+            .then(|| p.stages.first().and_then(|s| crate::ambient::role(&s.shader.hash)))
+            .flatten();
+        if ambient == Some(crate::ambient::Role::Resolve) && self.ambient(list, p, crate::ambient::Role::Resolve) {
+            self.host_compute_lost();
+            crate::lighting::after_dispatch(list, p);
+            DISPATCHED.add(1);
             return;
         }
         #[cfg(feature = "diagnostics")]
@@ -6129,6 +6223,9 @@ impl State {
             }
         }
         if x != 0 && y != 0 && z != 0 {
+            if let Some(prior) = fog {
+                self.smooth_fog(list, p, prior);
+            }
             self.phone_light(list, p);
         }
         note_rt_source(p, "direct");
@@ -6144,7 +6241,79 @@ impl State {
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
+        if ambient == Some(crate::ambient::Role::Radiance) && self.ambient(list, p, crate::ambient::Role::Radiance) {
+            self.host_compute_lost();
+        }
         DISPATCHED.add(1);
+    }
+
+    /// After a dispatch of `p`, one of the title's programs the stand-in for the traced indirect
+    /// light follows (`crate::ambient`, `role`), or in place of it (the resolve): the views it
+    /// takes, from the tables the dispatch reads, and two slots of the bound view heap for its own. Whether it recorded anything
+    /// (it set its own compute root signature and pipeline then).
+    fn ambient(&mut self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
+        use crate::ambient::{DEPTH, LIGHT, RADIANCE, Role};
+        if !crate::ambient::ready(role) {
+            return false;
+        }
+        let Some(t) = p.stages.first().map(|s| s.translated()) else {
+            return false;
+        };
+        // The title's view at a place the program reads as `kind`.
+        let roots = self.roots_ref(true);
+        let view_at = |kind: ResourceType, (slot, offset): (u8, u32)| {
+            t.used.iter().find(|u| u.kind == kind && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == (slot, offset))?;
+            let Some(&Root::Table(table)) = roots.get(usize::from(slot)) else {
+                return None;
+            };
+            crate::descriptor::view(table.checked_add(u64::from(offset) * 4)?)
+        };
+        let at = if role == Role::Resolve { LIGHT } else { RADIANCE };
+        let Some(image) = crate::ambient::image(role, view_at(ResourceType::Uav, at).as_ref()) else {
+            return false;
+        };
+        let depth = match role {
+            Role::Resolve => match crate::ambient::depth(view_at(ResourceType::Srv, DEPTH).as_ref(), image.size) {
+                Some(depth) => Some(depth),
+                None => return false,
+            },
+            Role::Radiance => None,
+        };
+        let mut others: Vec<crate::ambient::Seen> = Vec::new();
+        if role == Role::Resolve {
+            for u in t.used.iter().filter(|u| u.kind == ResourceType::Uav && u.root == RootType::Table) {
+                let view = view_at(ResourceType::Uav, (u.slot, u.table_offset_dwords));
+                if let Some(other) = view.as_ref().and_then(crate::ambient::other_image)
+                    && !std::iter::once(&image).chain(&others).any(|s| std::sync::Arc::ptr_eq(&s.texture, &other.texture))
+                {
+                    others.push(other);
+                }
+            }
+        }
+        let Some(heap) = (self.heaps[0] != 0).then(|| crate::descriptor::heap(self.heaps[0] as This)) else {
+            return false;
+        };
+        let Some(host) = heap.host() else {
+            return false;
+        };
+        let heap_key = std::ptr::from_ref(heap) as usize;
+        let (Some(srv), Some(uav)) = (self.single(heap_key, host), self.single(heap_key, host)) else {
+            once!("indirect light's stand-in: no free slot in the view heap, not run");
+            return false;
+        };
+        let slots = [srv, uav].map(|i| (host.cpu(i), host.gpu_handle(i)));
+        // Acquire every descriptor before changing the pipeline. On exhaustion
+        // the original resolve must still produce its complete set of outputs.
+        let mut wipes = Vec::with_capacity(others.len());
+        for other in others {
+            let Some(i) = self.single(heap_key, host) else { return false };
+            wipes.push((other, (host.cpu(i), host.gpu_handle(i))));
+        }
+        if !crate::ambient::after(list, role, &image, depth.as_ref(), slots) {
+            return false;
+        }
+        crate::ambient::wipe(list, &wipes);
+        true
     }
 
     /// With the pass recorder on (`crate::passrec`), before an execution of
@@ -7393,8 +7562,23 @@ impl State {
                 self.topology_set = false;
                 self.set_topology(list, self.topology);
             }
+            if complete.is_ok() && !jaxe_shader::emit::emulate_mesh() {
+                static FIRST: std::sync::Once = std::sync::Once::new();
+                FIRST.call_once(|| tracing::info!(
+                    pipeline = %p.name, indirect = indirect.is_some(),
+                    "RDNA3 mesh compute draw recorded"
+                ));
+            }
             complete
         }
+    }
+
+    /// The bound pipeline's mesh program was translated as compute on a host with mesh
+    /// shaders (`JAXE_MESH_COMPUTE`): its host pipeline has no mesh stage to dispatch.
+    fn mesh_runs_as_compute(&self) -> bool {
+        jaxe_shader::emit::mesh_compute_enabled()
+            && crate::pipeline::published_host(self.pipeline as This)
+                .is_some_and(|p| p.mesh_emu.is_some())
     }
 
     pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32, ret_b_direct: bool) {
@@ -7420,7 +7604,27 @@ impl State {
         };
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
-        if jaxe_shader::emit::emulate_mesh() {
+        // The targeted trial mixes native and compute pipelines on one device.
+        // Resolve once before choosing a path so a pending PSO cannot race the choice.
+        let targeted = crate::pipeline::host::waxman::compute_candidate(self.pipeline as This)
+            && !crate::pipeline::is_skipped(self.pipeline as This);
+        let as_compute = if targeted {
+            let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+                self.reflection = None;
+                if crate::perf_flags::stage_barriers() {
+                    list.stages.shader(false);
+                }
+                self.queried(list, false);
+                lost_draw(self.pipeline, crate::pipeline::missing_cause(self.pipeline as This));
+                #[cfg(feature = "diagnostics")]
+                dropped(self.pipeline);
+                return;
+            };
+            p.mesh_emu.is_some()
+        } else {
+            jaxe_shader::emit::emulate_mesh() || self.mesh_runs_as_compute()
+        };
+        if as_compute {
             // This branch bypasses prepare_for, including its draw boundary.
             self.reflection = None;
             if crate::perf_flags::stage_barriers() {
@@ -9792,6 +9996,7 @@ impl State {
         arguments: u64,
         count: Option<u64>,
     ) -> Result<(), &'static str> {
+        let fog = self.pending_fog();
         if crate::perf_flags::stage_barriers() {
             list.stages.shader(kind == 2);
         }
@@ -9830,6 +10035,21 @@ impl State {
             );
             return Err("no host pipeline");
         };
+        if kind == DISPATCH && p.compute
+            && let Some(stage) = p.stages.first()
+            && let Some(why) = crate::lighting::prune(&stage.shader.hash, max == 0, || {
+                !crate::rt::armed() && (stage.heap_structures || stage.root_srvs.iter()
+                    .any(|&(slot, _)| jaxe_shader::emit::sites::is_rtas_slot(slot)))
+            })
+        {
+            if why == crate::lighting::Prune::Unbound {
+                // Preserve the same bind failure and diagnostics as the late path.
+                crate::lighting::dispatch(list, &stage.shader, false);
+                crate::pipeline::attribute(source_pipeline, Miss::Bind);
+                return Err("compute bind failed");
+            }
+            return Ok(());
+        }
         // Indirect rectangles (the title's tiled lighting, 256
         // indirect draws a frame, makes their corners from the vertex
         // number) are completed by the pipeline's geometry stage: the
@@ -9965,12 +10185,26 @@ impl State {
             // it is executed (its barrier to execute-indirect after the
             // write, passed through, or its wait for the writer's value: a
             // barrier at the start of the host list after it, `crate::list`
-            // `cut`). Only split dispatches and explicitly guarded mesh
-            // draws use scratch. Single-record validation skips the budget.
+            // `cut`). Split work, guarded RT and guarded mesh draws use scratch.
+            use jaxe_shader::emit::rdna4;
             let mut mesh_check = None;
+            let mut rt_checked = false;
             let bounded = if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset))
                     .map(|(scratch, at)| (Cow::Owned(scratch), at))
+            } else if kind == DISPATCH && max != 0 && rdna4::enabled(rdna4::DISPATCH)
+                && let Some(stage) = p.stages.first()
+                && crate::indirect::guard_rt(&stage.shader.hash, stage.heap_structures || stage.plan.structures)
+            {
+                let count = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
+                let checked = crate::indirect::bound_rt(list, (&args.buffer, offset), stride, max, count);
+                rt_checked = checked.is_some();
+                if rt_checked {
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    FIRST.call_once(|| tracing::info!(hash = %stage.shader.hash, stride, max,
+                        "RDNA4: recorded indirect RT argument guard"));
+                }
+                checked.map(|(scratch, at)| (Cow::Owned(scratch), at))
             } else if kind == MESH
                 && max != 0
                 && crate::indirect::mesh_guard_enabled()
@@ -10041,7 +10275,7 @@ impl State {
             // Diagnostics: whether a record executed as made by its count's
             // bound asks more than the host runs.
             #[cfg(feature = "diagnostics")]
-            let checked = exempt.is_some() && {
+            let checked = !rt_checked && exempt.is_some() && {
                 let tag = p
                     .stages
                     .first()
@@ -10051,7 +10285,7 @@ impl State {
             #[cfg(not(feature = "diagnostics"))]
             let checked = false;
             // (A clamp or a check bound its own compute pipeline and root.)
-            if parts.is_some() || mesh_check.is_some() || checked {
+            if parts.is_some() || mesh_check.is_some() || rt_checked || checked {
                 self.host_pipeline = 0;
                 self.host_depth_bias = None;
                 self.host_roots[1] = 0;
@@ -10384,6 +10618,9 @@ impl State {
             }
         };
         if kind == DISPATCH {
+            if let Some(prior) = fog && max == 1 && count.is_none() && stride == 12 {
+                self.smooth_fog(list, p, prior);
+            }
             self.phone_light(list, p);
             note_rt_source(p, "indirect");
             crate::lighting::after_dispatch(list, p);
@@ -11243,7 +11480,9 @@ pub(crate) fn scissors(list: &HostList, rects: &[RECT]) {
 
 pub(crate) fn blend_factor(list: &HostList, factor: Option<&[f32; 4]>) {
     // SAFETY: an open list.
-    unsafe { list.list.OMSetBlendFactor(factor) };
+    // A null reset can reach the driver unchanged. Supply D3D12's default
+    // explicitly while keeping the caller's optional state for replay.
+    unsafe { list.list.OMSetBlendFactor(Some(factor.unwrap_or(&[1.; 4]))) };
 }
 
 pub(crate) fn stencil_ref(list: &HostList, reference: u32) {
