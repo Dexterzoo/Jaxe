@@ -237,6 +237,26 @@ impl Shader {
                 Ok(t) => {
                     let applied = crate::shader_replace::apply(&self.hash, self.stage, &mut t.host);
                     t.replaced = applied.is_some();
+                    // After cache lookup and replacement selection. Private DXIL
+                    // lives only in this shader and its byte-keyed PSOs.
+                    if !without && !t.replaced && self.stage == "pixel"
+                        && crate::mip_samples::selected(&self.hash)
+                    {
+                        let input = if self.opposite_focus {
+                            crate::nodof::variant(&self.container, &self.hash, true)
+                        } else {
+                            crate::nodof::container(&self.container, &self.hash)
+                        };
+                        let _permit = compile::translation();
+                        let slot = jaxe_shader::emit::heap_view_slot() + crate::mip_samples::OFFSET;
+                        match jaxe_shader::emit::translate_with_mip_counters(&input, slot) {
+                            Ok(variant) => {
+                                tracing::info!(hash = %self.hash, slot, "counting explicit-LOD pixel samples");
+                                t.host = variant;
+                            }
+                            Err(error) => tracing::warn!(?error, "mip counters unavailable, using normal shader"),
+                        }
+                    }
                     t.packed_strands = crate::shader_replace::packed_solver(&self.hash, applied);
                     if without && applied.is_none() {
                         done = Err(

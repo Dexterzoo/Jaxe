@@ -2689,7 +2689,12 @@ fn rt_off_indirect_reaches_both_gather_pipelines() {
         let base = std::fs::read(pack.join(&name)).unwrap();
         let expected = if active {
             let hash = blake3::hash(&base).to_hex();
-            std::fs::read(pack.join("rt-off-indirect").join(&hash[..16]).join(name)).unwrap()
+            let folder = if std::env::var("JAXE_TEST_EXPECT_WORLD").as_deref() == Ok("1") {
+                "rt-off-world"
+            } else {
+                "rt-off-indirect"
+            };
+            std::fs::read(pack.join(folder).join(&hash[..16]).join(name)).unwrap()
         } else {
             base
         };
@@ -2707,4 +2712,45 @@ fn rt_off_indirect_reaches_both_gather_pipelines() {
         }
     }
     panic!("missing gather samples {ids:?}");
+}
+
+#[test]
+#[ignore = "isolated D3D12 process, JAXE_TEST_SHADER_CACHE and matching DXIL validator"]
+fn eligible_cached_pixel_shader_validates_and_builds_a_graphics_pipeline() {
+    use crate::mip_samples::{OFFSET, requested, selected};
+    use jaxe_shader::{Container, FourCC, HwStage};
+    use jaxe_shader::emit::{self, host::{Host, stub_vs}, validator::Validator};
+    crate::shader_replace::open().unwrap();
+    crate::host::host().unwrap();
+    crate::descriptor::host::probe_view_limit();
+    let adapter = Host::new().unwrap();
+    let mut validator = Validator::load(Validator::default_path().as_deref()).unwrap();
+    let data = std::fs::read(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap()).unwrap();
+    let mut records = data.strip_prefix(b"VICPSHD1").unwrap();
+    while let Some((size, rest)) = records.split_first_chunk::<4>() {
+        let (input, next) = rest.split_at(u32::from_le_bytes(*size) as usize);
+        records = next;
+        let digest = blake3::hash(input).to_hex();
+        let hash = &digest[..16];
+        if requested() && !selected(hash) { continue; }
+        let container = Container::parse(input).unwrap();
+        let Some(part) = container.part(FourCC::DXIL) else { continue };
+        let Ok(programs) = jaxe_shader::native_programs(part.data) else { continue };
+        if !programs.iter().any(|p| p.stage == HwStage::Ps) { continue; }
+        let slot = emit::heap_view_slot() + OFFSET;
+        let Ok(mut counted) = emit::translate_with_mip_counters(input, slot) else { continue };
+        let regular = emit::translate(input).unwrap();
+        assert_ne!(counted.dxil, regular.dxil);
+        if requested() {
+            let shader = super::shader("pixel", input);
+            let used = shader.translated().unwrap();
+            assert!(!used.replaced);
+            assert_eq!(blake3::hash(&used.host.dxil), blake3::hash(&counted.dxil));
+        }
+        validator.validate(&mut counted.dxil).unwrap();
+        adapter.pipeline(&stub_vs(&counted).unwrap(), &counted).unwrap();
+        println!("eligible pixel shader {hash}");
+        return;
+    }
+    panic!("no eligible pixel shader");
 }

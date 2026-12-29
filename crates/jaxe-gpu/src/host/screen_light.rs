@@ -12,6 +12,8 @@ use windows::{
     core::Interface,
 };
 
+pub(crate) mod replay;
+
 const SOURCE: &str = include_str!("screen_light.hlsl");
 
 // Capture the depth subresource while the upscaler owns it. A submitted
@@ -567,10 +569,12 @@ fn compute_between_two_direct_submissions_preserves_alpha_and_black() {
                 h.execute(&[&before]);
                 let lighting = work.send(h);
                 let after = h.new_list().unwrap();
+                let snapshot = replay::snapshot(h, &work, &after.list).unwrap();
                 after.list.CopyBufferRegion(&result, 0, &work.dst, 0, size);
                 after.close();
                 lighting.wait(h);
                 h.execute(&[&after]);
+                replay::check_capture(work.shape, snapshot);
                 let mut mapped = std::ptr::null_mut();
                 result.Map(0, None, Some(&mut mapped)).unwrap();
                 let pixel = mapped.cast::<u32>().add(6 * 64 + 8).read();

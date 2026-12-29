@@ -1,5 +1,6 @@
 // Run both real FinalGather kernels against controlled inputs. Requires D3D12
 // SM 6.6 and Wave32. Pass the original fast-cs file and its matched companion.
+// Optionally pass the matching rt-off-world variant as a third file.
 // cl /nologo /std:c++17 /EHsc tools/test_rt_off_indirect.cpp d3d12.lib dxgi.lib
 #include <array>
 #include <cmath>
@@ -34,7 +35,7 @@ enum Case { Missing, InvalidDepth, Empty, Bright, NoSky, BlackSky, Shaded, Dista
     HalfExposure, SkyPixel, HotSky, Packed, DisabledSpec, Shifted, Indoor, JustBelow, JustAbove, Closed,
     Directional, DirectionalBelow, InvalidSky, IndoorWall, NoLayersOdd, Count };
 int main(int argc, char **argv) {
-    if (argc != 3) return 2;
+    if (argc != 3 && argc != 4) return 2;
     ComPtr<IDXGIFactory6> dxgi;
     check(CreateDXGIFactory1(IID_PPV_ARGS(&dxgi)));
     ComPtr<IDXGIAdapter1> adapter;
@@ -77,8 +78,8 @@ int main(int argc, char **argv) {
     ComPtr<ID3D12Fence> fence;
     check(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
     U serial = 0;
-    Samples out[2][Count]{};
-    for (U version : {0u, 1u}) {
+    Samples out[3][Count]{};
+    for (U version = 0; version < U(argc - 1); ++version) {
         std::ifstream stream(argv[version + 1], std::ios::binary);
         std::vector<char> code((std::istreambuf_iterator<char>(stream)), {});
         if (code.empty()) return 2;
@@ -175,6 +176,8 @@ int main(int argc, char **argv) {
             }
             probe[0] = 8 | (8 << 13); probe[1] = f(c == InvalidDepth ? -1.f : 1.f);
             probe[2] = 0xff8080;
+            // Valid interior lookup even with a uniform test sky.
+            tile[2224/4] = tile[2228/4] = f(.5f);
             tile[2264/4] = f(-1); tile[2764/4] = f(1);
             cam[8/4] = f(.5f); cam[16/4] = cam[32/4] = f(1); cam[48/4] = f(-1);
             view[84/4] = f(1); view[192/4] = f(c == Shifted ? 960.f : 0.f);
@@ -291,6 +294,27 @@ int main(int argc, char **argv) {
     expect(std::abs(packedRed - nearValue) < .0001f, "packed diffuse matches unpacked");
     for (U index : {1, 2, 3, 5}) expect(b[SkyPixel][index].r == 0, "sky pixel clear");
     expect(b[DisabledSpec][1].r == 0 && b[DisabledSpec][2].r == 0, "disabled specular clear");
+    if (argc == 4) {
+        auto &world = out[2];
+        float aerial = world[Missing][3].r - nearValue;
+        expect(aerial > 0 && aerial < .01f, "bounded camera ray contribution");
+        for (U layer : {1, 2}) {
+            float reflected = world[Missing][layer].r;
+            expect(reflected > 0 && reflected < .05f, "missing probe reflects sky");
+            expect(std::abs(world[Missing][layer].b * 3 - reflected) < .00001f, "reflected sky hue");
+            for (U i : {Bright, Empty, DisabledSpec, SkyPixel})
+                expect(!memcmp(&b[i][layer], &world[i][layer], sizeof(Pixel)), "live or disabled specular unchanged");
+        }
+        for (U i : {NoSky, BlackSky, InvalidSky, Closed, IndoorWall, SkyPixel})
+            for (U layer : {1, 2, 3})
+                expect(!memcmp(&b[i][layer], &world[i][layer], sizeof(Pixel)), "no light leak");
+        for (U c = 0; c < Count; ++c) {
+            for (U index : {0, 5})
+                expect(!memcmp(&b[c][index], &world[c][index], sizeof(Pixel)), "metadata and half data unchanged");
+        }
+        expect(world[HalfExposure][3].r == world[Missing][3].r * .5f, "world exposure once");
+        expect(world[Shifted][3].r == world[Missing][3].r, "uniform sky during pan");
+    }
     printf("%d failures\n", failures);
     return failures != 0;
 }

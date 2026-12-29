@@ -17,6 +17,7 @@ use super::{VIEW_TAG, View, slots::Slots, view_at};
 use crate::host::host;
 
 pub(crate) struct HostHeap {
+    samples: Option<std::sync::Arc<crate::mip_samples::Counters>>,
     pub(crate) heap: ID3D12DescriptorHeap,
     cpu: usize,
     /// The heap's first shader-visible handle (`GetGPUDescriptorHandleForHeapStart`).
@@ -626,7 +627,11 @@ impl HostHeap {
             dynamic_base + SINGLES + STAGED
         };
         // The dynamic slots that are never handed out.
-        let fixed = if !sampler && crate::indirect::mesh_probes_enabled() {
+        let samples = !sampler && crate::mip_samples::requested()
+            && dynamic_base == jaxe_shader::emit::heap_view_slot();
+        let fixed = if samples {
+            crate::mip_samples::OFFSET + 1
+        } else if !sampler && crate::indirect::mesh_probes_enabled() {
             // The heap view, loop and lighting reports, then one slot per mesh probe.
             3 + crate::mesh_report::PROBES.len() as u32
         } else if !sampler && crate::lighting_probe::stats::requested() {
@@ -638,6 +643,7 @@ impl HostHeap {
             1
         };
         let h = HostHeap {
+            samples: samples.then(|| crate::mip_samples::Counters::new(dynamic_base - 1)).flatten(),
             heap,
             cpu,
             gpu,
@@ -718,6 +724,14 @@ impl HostHeap {
             crate::loopreport::show(&h, dynamic_base);
             crate::lighting_probe::stats::show(&h, dynamic_base);
             crate::mesh_report::show(&h, dynamic_base);
+            if samples {
+                let slot = dynamic_base + crate::mip_samples::OFFSET;
+                if let Some(counters) = &h.samples {
+                    counters.show(&h, slot);
+                } else {
+                    h.null_raw_uav_at(slot);
+                }
+            }
         }
         Some(h)
     }
@@ -1775,6 +1789,9 @@ impl HostHeap {
             crate::host::shown_after_let_go(resource, index, "kept by the slot");
         }
         let slot = self.kept.get(index as usize)?;
+        if let Some(samples) = &self.samples {
+            samples.unbind(index);
+        }
         let has = resource.is_some();
         let old = std::mem::replace(
             &mut *slot.lock().unwrap_or_else(|e| e.into_inner()),
@@ -1800,6 +1817,9 @@ impl HostHeap {
                 .is_some_and(|k| k.as_raw() == resource.as_raw())
             {
                 return;
+            }
+            if let Some(samples) = &self.samples {
+                samples.unbind(index);
             }
             let old = kept.replace(resource.clone());
             self.kept_flag[index as usize].store(true, std::sync::atomic::Ordering::Relaxed);
@@ -2313,6 +2333,7 @@ impl HostHeap {
                 });
             }
             // With the bytes a raw buffer view begins early by.
+            let mut observed = None;
             let kept = if later {
                 None
             } else if let Some(title) = super::structure_address(&view) {
@@ -2340,7 +2361,10 @@ impl HostHeap {
                     (Some(_), Some(m)) => crate::texevents::slot_made(m),
                     (Some(_), None) => {}
                 }
-                event.map(|(kept, _)| (kept, 0))
+                event.map(|(kept, hosted)| {
+                    observed = hosted.sampled_at.clone();
+                    (kept, 0)
+                })
             } else {
                 make(&view, self.cpu(index))
             };
@@ -2375,6 +2399,9 @@ impl HostHeap {
                     .unwrap_or(0),
             );
             let release = self.replace_kept(index, kept.flatten());
+            if let (Some(samples), Some(stamp)) = (&self.samples, observed) {
+                samples.bind(index, stamp);
+            }
             // The event path can reset the key if its texture is unavailable.
             fast.store(made[index as usize], std::sync::atomic::Ordering::Release);
             drop(made);

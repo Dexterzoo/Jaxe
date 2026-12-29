@@ -191,7 +191,7 @@ pub(crate) fn started() -> bool {
 /// Enqueues `work` in FIFO order behind previously queued calls.
 fn push(work: Work) {
     if !started() {
-        run(work);
+        run(work, Vec::new());
         return;
     }
     let mut line = lock();
@@ -266,11 +266,47 @@ fn wait_all(why: Drain) {
     );
 }
 
-fn run(work: Work) {
+fn run(work: Work, inputs: Vec<crate::host::CardInputs>) {
     match work {
-        Work::Lists(ahead) => ahead.run(),
+        Work::Lists(ahead) => ahead.run(inputs),
         Work::Call(call) => call(),
     }
+}
+
+fn dequeue() -> (Work, Instant) {
+    let mut line = lock();
+    loop {
+        if let Some(entry) = line.queue.pop_front() {
+            return entry;
+        }
+        line = GIVEN.wait(line).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+type Prepared = (Work, Instant, Vec<crate::host::CardInputs>);
+
+fn prepare_one((work, at): (Work, Instant)) -> Prepared {
+    let inputs = match &work {
+        Work::Lists(ahead) => ahead.prepare(),
+        Work::Call(_) => Vec::new(),
+    };
+    (work, at, inputs)
+}
+
+// A rendezvous gives exactly one batch of lookahead. Neither popping nor
+// handing over an entry counts as completion for drain, Release or Present.
+fn preparer() -> Option<std::sync::mpsc::Receiver<Prepared>> {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if !crate::perf_flags::trial(&ON, "JAXE_PREPARE_AHEAD") {
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(0);
+    std::thread::Builder::new().name("jaxe-prepare".into()).spawn(move || {
+        WORKER.set(true);
+        crate::host::frame_thread();
+        while tx.send(prepare_one(dequeue())).is_ok() {}
+    }).map_err(|e| tracing::warn!(%e, "using single submission worker")).ok()?;
+    Some(rx)
 }
 
 /// Worker loop for `jaxe-submit-ahead`: executes queued calls in strict FIFO order.
@@ -278,27 +314,19 @@ fn worker() {
     WORKER.set(true);
     crate::host::frame_thread();
     crate::perf_flags::submit_priority();
+    let prepared = preparer();
     loop {
+        let (work, at, inputs) = if let Some(rx) = &prepared {
+            rx.recv().unwrap_or_else(|_| crate::host::fail(format_args!("preparation worker stopped")))
+        } else {
+            let (work, at) = dequeue();
+            (work, at, Vec::new())
+        };
         #[cfg(feature = "diagnostics")]
-        let _worker;
-        let (work, at) = {
-            let mut line = lock();
-            while line.queue.is_empty() {
-                line = GIVEN.wait(line).unwrap_or_else(|e| e.into_inner());
-            }
-            let Some((work, at)) = line.queue.pop_front() else {
-                continue;
-            };
-            // The one worker finishes each job before taking the next.
-            #[cfg(feature = "diagnostics")]
-            {
-                _worker = if matches!(&work, Work::Lists(_)) {
-                    crate::mip_trace::span(crate::mip_trace::Kind::Worker, line.done + 1)
-                } else {
-                    None
-                };
-            }
-            (work, at)
+        let _worker = if matches!(&work, Work::Lists(_)) {
+            crate::mip_trace::span(crate::mip_trace::Kind::Worker, DONE.load(SeqCst) + 1)
+        } else {
+            None
         };
         let delay = at.elapsed().as_micros() as u64;
         add(RUNS, 1);
@@ -331,7 +359,7 @@ fn worker() {
         } else {
             None
         };
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(work))).is_err() {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(work, inputs))).is_err() {
             // Mirror the title-thread FFI boundary where unwinding is impossible.
             tracing::error!(
                 "submit ahead (JAXE_SUBMIT_AHEAD): a queued title call panicked on jaxe-submit-ahead; aborting"

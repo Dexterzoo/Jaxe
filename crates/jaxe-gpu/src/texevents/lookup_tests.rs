@@ -9,6 +9,7 @@ pub(super) fn unmaterialized(shape: &Shape) -> Arc<Hosted> {
         first_tiled: 0,
         paint_selected: AtomicBool::new(false),
         bound_at: AtomicU64::new(0),
+        sampled_at: None,
         kind: MIP_HANDLE,
         ready: AtomicBool::new(false),
         sent: AtomicU64::new(0),

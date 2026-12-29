@@ -20,6 +20,7 @@ pub(crate) mod mip_tiles;
 mod print_screen;
 pub(crate) mod refill;
 pub(crate) mod stream_copy;
+mod transfer_lanes;
 mod streaming;
 
 /// `JAXE_SEND_AS_PREPARED`: a submission's lists go to the queue in groups, each once
@@ -7999,11 +8000,61 @@ static CARD_ORDER: [std::sync::atomic::AtomicU64; 10] =
 static RECHECK: [std::sync::atomic::AtomicU64; 9] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 9];
 
+/// Only immutable metadata of detached lists may cross the preparation
+/// boundary. Step addresses are identity keys into the owned vectors.
+/// Flight, memory ownership and fence decisions stay on the ordered sender.
+pub(crate) struct CardInputs(Vec<PlanItem>, SubmissionWrites);
+
+#[cfg(test)]
+impl CardInputs {
+    pub(crate) fn check_steps(&self, lists: &[crate::list::Detached], order: &[usize]) {
+        assert_eq!(self.0.len(), order.len());
+        for (i, (&index, item)) in order.iter().zip(&self.0).enumerate() {
+            let steps = lists[index].host().deferred();
+            assert_eq!(item.list, i);
+            assert_eq!(item.at, &steps.copies[0] as *const Step as usize);
+            assert_eq!(item.kind, 0);
+        }
+    }
+}
+
+pub(crate) fn prepare_card_inputs(lists: &[crate::list::Detached], order: &[usize]) -> CardInputs {
+    let runs: Vec<_> = order.iter().map(|&i| lists[i].host()).collect();
+    let mut inputs = CardInputs(Vec::new(), SubmissionWrites::default());
+    scan_card_inputs(&runs, &mut inputs.0, &mut inputs.1);
+    inputs
+}
+
+fn scan_card_inputs(runs: &[&HostList], items: &mut Vec<PlanItem>, gpu_writes: &mut SubmissionWrites) {
+    use std::sync::Arc;
+    for (i, list) in runs.iter().enumerate() {
+        for step in &list.deferred().copies {
+            let at = step as *const Step as usize;
+            let item = |kind, from, len, src, shadow| PlanItem { list: i, at, kind, from, to: from + len, src, shadow };
+            items.push(match step {
+                &Step::Copy(dst, src, len, _) => item(0, dst, len, src, None),
+                &Step::Fill(dst, src, len, _) => item(1, src, len, dst, None),
+                Step::Refresh(shadow, address, len, _) => item(2, *address, *len, 0, Some(shadow.clone())),
+                Step::Exact(shadow, address, len, _) => item(3, *address, *len, 0, Some(shadow.clone())),
+                &Step::HostRead(src, len, _) => item(3, src, len, 0, None),
+                Step::GpuWrite(shadow, address, len) => {
+                    // The list holds this shadow throughout planning. Only
+                    // its identity and byte range participate in conflicts.
+                    gpu_writes.record(Arc::as_ptr(shadow) as usize, i, *address, *address + *len);
+                    item(4, *address, *len, 0, None)
+                }
+                Step::Run(_) => item(5, 0, 0, 0, None),
+                Step::Host(_) => continue,
+            });
+        }
+    }
+}
+
 /// Before a submission sent ahead is checked against the flights: which of
 /// its steps the card can do in queue order instead ([`copy_late`],
 /// [`refresh_late`]); and, with [`fill_late`], counts its fills that meet
 /// a flight's writes now.
-fn plan_card_order(runs: &[&HostList]) {
+fn plan_card_order(runs: &[&HostList], prepared: Option<CardInputs>) {
     let _zone = jaxe_tracy::zone!("plan_card_order");
     use std::sync::Arc;
     PLANNED.with(|p| p.borrow_mut().clear());
@@ -8047,26 +8098,11 @@ fn plan_card_order(runs: &[&HostList]) {
             reads.clear();
             writes.clear();
             let any_written = |from: usize, to: usize| touches(written, from, to);
-            for (i, list) in runs.iter().enumerate() {
-                for step in &list.deferred().copies {
-                    let at = step as *const Step as usize;
-                    let item = |kind, from, len, src, shadow| PlanItem { list: i, at, kind, from, to: from + len, src, shadow };
-                    items.push(match step {
-                        &Step::Copy(dst, src, len, _) => item(0, dst, len, src, None),
-                        &Step::Fill(dst, src, len, _) => item(1, src, len, dst, None),
-                        Step::Refresh(shadow, address, len, _) => item(2, *address, *len, 0, Some(shadow.clone())),
-                        Step::Exact(shadow, address, len, _) => item(3, *address, *len, 0, Some(shadow.clone())),
-                        &Step::HostRead(src, len, _) => item(3, src, len, 0, None),
-                        Step::GpuWrite(shadow, address, len) => {
-                            // The list holds this shadow throughout planning. Only
-                            // its identity and byte range participate in conflicts.
-                            gpu_writes.record(Arc::as_ptr(shadow) as usize, i, *address, *address + *len);
-                            item(4, *address, *len, 0, None)
-                        }
-                        Step::Run(_) => item(5, 0, 0, 0, None),
-                        Step::Host(_) => continue,
-                    });
-                }
+            if let Some(CardInputs(prepared, index)) = prepared {
+                *items = prepared;
+                *gpu_writes = index;
+            } else {
+                scan_card_inputs(runs, items, gpu_writes);
             }
             if items.iter().any(|t| t.kind == 5) {
                 items.clear();
@@ -9509,13 +9545,7 @@ fn read_backs(list: &HostList) {
         unsafe {
             if buffer.Map(0, None, Some(&mut data)).is_ok() && !data.is_null() {
                 let from = data.cast::<u8>().cast_const();
-                for line in 0..*rows {
-                    std::ptr::copy_nonoverlapping(
-                        from.add(line * row.next_multiple_of(256)),
-                        (*at as *mut u8).add(line * pitch),
-                        *row,
-                    );
-                }
+                transfer_lanes::readback(*at, from as usize, *row, *rows, *pitch);
                 buffer.Unmap(0, None);
             }
         }
@@ -13411,7 +13441,7 @@ impl Host {
     /// Runs closed lists and waits for them, and with [`late`] for
     /// everything sent to the card before them, which is settled first.
     pub(crate) fn execute(&self, runs: &[&HostList]) {
-        let _ = self.submit(runs, false, false, crate::queues::GRAPHICS, [0; 2], false);
+        let _ = self.submit(runs, false, false, crate::queues::GRAPHICS, [0; 2], false, None);
     }
 
     /// Host queue `queue` runs nothing sent to it from here on before the
@@ -14072,6 +14102,17 @@ impl Host {
         queue: usize,
         after: [u64; 2],
     ) {
+        self.execute_prepared(lists, order, queue, after, None);
+    }
+
+    pub(crate) fn execute_prepared(
+        &self,
+        lists: Vec<crate::list::Detached>,
+        order: Vec<usize>,
+        queue: usize,
+        after: [u64; 2],
+        inputs: Option<CardInputs>,
+    ) {
         if order.is_empty() {
             crate::list::recycle(lists, &order);
             return;
@@ -14083,7 +14124,7 @@ impl Host {
             let runs: Vec<&HostList> = order.iter().map(|&i| lists[i].host()).collect();
             // Every detached list occurs at least once in `order`; any extra
             // entry reuses the same native recording within this call.
-            self.submit(&runs, true, false, queue, after, order.len() == lists.len())
+            self.submit(&runs, true, false, queue, after, order.len() == lists.len(), inputs)
         };
         let Some((submitted, sent)) = sent else {
             // (Not reached: a submission sent ahead always comes back.)
@@ -14183,7 +14224,7 @@ impl Host {
     fn execute_own(&self, list: &HostList) -> u64 {
         late_threads();
         let Some((submitted, sent)) =
-            self.submit(&[list], true, true, crate::queues::GRAPHICS, [0; 2], false)
+            self.submit(&[list], true, true, crate::queues::GRAPHICS, [0; 2], false, None)
         else {
             return 0;
         };
@@ -14273,6 +14314,7 @@ impl Host {
         queue: usize,
         after: [u64; 2],
         unique: bool,
+        inputs: Option<CardInputs>,
     ) -> Option<(std::sync::MutexGuard<'a, [u64; 2]>, Sent)> {
         if !own && !runs.is_empty() && crate::stream_work::frame_gate() {
             frame_schedule::first_submission();
@@ -14316,7 +14358,7 @@ impl Host {
         // settles them first, one sent ahead only if preparing it reads
         // what they write.
         if late {
-            plan_card_order(runs);
+            plan_card_order(runs, inputs);
         } else {
             PLANNED.with(|p| p.borrow_mut().clear());
         }
@@ -18558,7 +18600,11 @@ fn copy_mapped_bytes(dst: *mut u8, src: *const u8, len: usize, title_dst: bool) 
     // Into title memory: through the kernel (its protection is the
     // title's, or ours just given back; `crate::safecopy` reads in place
     // only into memory of ours).
-    let whole = read_to(src, dst, len, !title_dst);
+    let whole = if !title_dst && len >= transfer_lanes::MIN_BYTES {
+        transfer_lanes::upload(src as usize, dst as usize, len)
+    } else {
+        read_to(src, dst, len, !title_dst)
+    };
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(
         crate::copystat::C::MoveUs,
@@ -18970,8 +19016,6 @@ fn read(src: *const u8, dst: *mut u8, len: usize) -> bool {
 /// [`read`]; in place ([`crate::safecopy`]) only with `in_place` (the
 /// destination is memory of ours) and where the source is known readable.
 fn read_to(src: *const u8, dst: *mut u8, len: usize, in_place: bool) -> bool {
-    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // In place, with no call into the system (`crate::safecopy`), where
     // the source is known readable; else the kernel, as before.
     if in_place && crate::safecopy::read(src, dst, len) {
@@ -18981,6 +19025,12 @@ fn read_to(src: *const u8, dst: *mut u8, len: usize, in_place: bool) -> bool {
         crate::safecopy::not_in_place(0, len);
         crate::safecopy::step_read(crate::safecopy::how::TITLE_DST);
     }
+    read_via_kernel(src, dst, len)
+}
+
+fn read_via_kernel(src: *const u8, dst: *mut u8, len: usize) -> bool {
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut done = 0;
     // SAFETY: the destination is mapped writable memory of `len` bytes; the
     // kernel checks the source.
@@ -20452,6 +20502,7 @@ impl Host {
         // whether FSR/DLSS FG or XeSS FG uses it (never carried to a later frame).
         let hudless = crate::hudless::presented(&base.0.texture);
         let plain = read_now || out == Some(crate::hdr::Out::Sdr);
+        crate::mip_samples::poll();
         let light_depth = screen_light::take();
         if crate::dlssfg::present(
             self,
@@ -20691,6 +20742,9 @@ impl Host {
                     list.CopyResource(&back, &base.0.texture);
                 }
             }
+            let light_capture = lit.as_ref().and_then(|(work, _)| {
+                screen_light::replay::capture(self, work, list, frame)
+            });
             let lighting = lit.map(|(work, completion)| {
                 copy.hold(Box::new(work));
                 completion
@@ -20943,6 +20997,10 @@ impl Host {
             }
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);
+            }
+            if let Some(capture) = light_capture {
+                // Only arm a readback after the output submission succeeds.
+                retire(capture.arm());
             }
             if let Some(s) = stream {
                 s.finish();

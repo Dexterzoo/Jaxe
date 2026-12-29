@@ -6115,12 +6115,20 @@ impl State {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
         }
-        if [x, y, z].contains(&0)
-            && p.stages.first().is_some_and(|s| {
-                crate::lighting::prune(&s.shader.hash, true, || false).is_some()
+        let empty = [x, y, z].contains(&0);
+        if (empty || crate::lighting::direct_pruning())
+            && let Some(stage) = p.stages.first()
+            && let Some(why) = crate::lighting::prune(&stage.shader.hash, empty, || {
+                !crate::rt::armed() && (stage.heap_structures || stage.root_srvs.iter()
+                    .any(|&(slot, _)| jaxe_shader::emit::sites::is_rtas_slot(slot)))
             })
         {
-            crate::frame_work::note(crate::frame_work::Empty);
+            if why == crate::lighting::Prune::Unbound {
+                crate::lighting::dispatch(list, &stage.shader, false);
+                lost_draw(self.pipeline, Miss::Bind);
+            } else {
+                crate::frame_work::note(crate::frame_work::Empty);
+            }
             return;
         }
         if crate::frame_work::enabled()

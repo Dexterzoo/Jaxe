@@ -124,7 +124,7 @@ mod rect;
 mod relay;
 mod sampler;
 mod sampler_feedback;
-pub use sampler_feedback::{SamplerFeedback, translate_with_sampler_feedback};
+pub use sampler_feedback::{SamplerFeedback, translate_with_mip_counters, translate_with_sampler_feedback};
 mod shader;
 pub mod sites;
 

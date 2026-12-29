@@ -331,13 +331,45 @@ fn redundant(hash: &str, empty: bool, no_rt: bool, unbound: impl FnOnce() -> boo
     unbound().then_some(Prune::Unbound)
 }
 
+fn extended(hash: &str, empty: bool, unbound: impl FnOnce() -> bool) -> Option<Prune> {
+    // Match exact known programs only. Reflection history and bilateral
+    // names can belong to unrelated work. Never infer a zero GPU count.
+    if chain_role(hash).is_none() && reflection_role(hash, &[]).is_none()
+        && !crate::shader_replace::VOLUME_PROGRAMS.lines().any(|id| id == hash)
+    {
+        return None;
+    }
+    if empty { return Some(Prune::Empty); }
+    unbound().then_some(Prune::Unbound)
+}
+
+#[test]
+fn extra_light_pruning_keeps_live_resolves_and_unknown_programs() {
+    for hash in ["71883e40620a567a", "7168dd781ca7efb9", "63381c3250b287fa"] {
+        assert_eq!(extended(hash, false, || false), None);
+        assert_eq!(extended(hash, true, || unreachable!()), Some(Prune::Empty));
+        assert_eq!(extended(hash, false, || true), Some(Prune::Unbound));
+        assert_eq!(redundant(hash, true, true, || unreachable!()), None);
+    }
+    assert_eq!(extended("unknown", true, || unreachable!()), None);
+}
+
+pub(crate) fn direct_pruning() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::trial(&ON, "JAXE_PRUNE_LIGHTING")
+}
+
 pub(crate) fn prune(hash: &str, empty: bool, unbound: impl FnOnce() -> bool) -> Option<Prune> {
     static ENABLE: OnceLock<bool> = OnceLock::new();
     let enabled = *ENABLE.get_or_init(|| {
         crate::frame_work::ray_setting().is_some_and(|s| s.eq_ignore_ascii_case("off"))
             && std::env::var("JAXE_EMPTY_GATHER").as_deref() == Ok("1")
     });
-    let why = redundant(hash, empty, enabled, unbound)?;
+    let why = if enabled && direct_pruning() {
+        extended(hash, empty, unbound)?
+    } else {
+        redundant(hash, empty, enabled, unbound)?
+    };
     match why {
         Prune::Empty => &EMPTY_LIGHTING,
         Prune::Unbound => &UNBOUND_LIGHTING,
