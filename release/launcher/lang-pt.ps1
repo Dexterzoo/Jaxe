@@ -154,6 +154,7 @@ lbl.D_small_cull_threshold|Objetos pequenos
 lbl.D_directional_shadow_quality|Sombras
 lbl.D_reflection_quality|Reflexos
 lbl.D_full_size_glass|Reflexos no vidro em resolu\u00e7\u00e3o total
+lbl.D_screen_lighting|Ilumina\u00e7\u00e3o experimental
 lbl.D_full_size_water|Reflexos na \u00e1gua em resolu\u00e7\u00e3o total
 lbl.D_global_illumination_quality|Ilumina\u00e7\u00e3o global
 lbl.D_volumetrics_quality|N\u00e9voa e nuvens
@@ -231,6 +232,7 @@ help.D_small_cull_threshold|Com n\u00fameros maiores, objetos pequenos e distant
 help.D_directional_shadow_quality|Detalhe das sombras do sol. Grande custo de GPU no ultra.
 help.D_reflection_quality|Ultra ativa a ilumina\u00e7\u00e3o global alta e os filtros de reflexo da pintura dos carros em resolu\u00e7\u00e3o total. Vidro e \u00e1gua t\u00eam ajustes separados.
 help.D_full_size_glass|Os reflexos no vidro perdem as sombras e podem apresentar blocos. Requer reflexos em Ultra e ilumina\u00e7\u00e3o global alta. Desativado por padr\u00e3o. Pode reduzir o FPS. Reinicie o jogo. Apenas na vers\u00e3o 1.0.2.1.
+help.D_screen_lighting|Desligada mant\u00e9m a ilumina\u00e7\u00e3o normal. Os outros n\u00edveis desativam o tra\u00e7ado de raios. Use upscaling e SDR sem gera\u00e7\u00e3o de quadros. M\u00e9dio adiciona reflexos e Alto tamb\u00e9m dispers\u00e3o. Reinicie o jogo.
 help.D_full_size_water|Requer reflexos em Ultra e ilumina\u00e7\u00e3o global alta. Desativado por padr\u00e3o. Pode reduzir o FPS. Reinicie o jogo. Apenas na vers\u00e3o 1.0.2.1.
 help.D_global_illumination_quality|Com reflexos em Ultra, esta op\u00e7\u00e3o fica travada em Alta. Qualidade da luz rebatida. Low \u00e9 mais r\u00e1pido, mas pisca; medium (o do pr\u00f3prio Low end) n\u00e3o. Ultra n\u00e3o \u00e9 oferecido: enche os reflexos de pontos coloridos.
 help.D_volumetrics_quality|N\u00e9voa, nuvens e feixes de luz. Grande custo de GPU em high e ultra.

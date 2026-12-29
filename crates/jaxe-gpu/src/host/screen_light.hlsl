@@ -96,8 +96,9 @@ void main(uint3 id:SV_DispatchThreadID, uint lane:SV_GroupIndex, uint3 tile:SV_G
         }
     }
     if (tier>=3) {
-        // Eight scattering samples between the viewer and the surface.
-        // Projected neighbouring light is occluded by intervening depth.
+        // Screen colour belongs to the surface behind each tap. Reject sky,
+        // disjoint surfaces and out-of-frame taps before integrating light.
+        // Use the probe depth range so silhouettes keep their own lighting.
         float stepLength = min(200.0,length(pos))/8.0;
         float transmittance = 1;
         float3 scatter = 0;
@@ -105,9 +106,11 @@ void main(uint3 id:SV_DispatchThreadID, uint lane:SV_GroupIndex, uint3 tile:SV_G
             float t = (k+0.5)/8.0;
             int2 q = p - int2(0, int(t*height*0.12));
             float density = 0.0015*exp(-abs(pos.y*t)*0.02);
-            float extinction = exp(-stepLength*density);
-            float visible = distanceAt(q,grid,planes) > z*t ? 1.0 : 0.0;
-            scatter += transmittance*(1.0-extinction)*visible*light(q);
+            float depth = distanceAt(q,grid,planes);
+            float weightAtTap = q.y >= 0 && depth < planes.y*0.999 && depth > z*t
+                ? saturate(1.0-abs(depth-z)*8.0/z) : 0.0;
+            float extinction = exp(-stepLength*density*weightAtTap);
+            scatter += transmittance*(1.0-extinction)*light(q);
             transmittance *= extinction;
         }
         result = result*transmittance + scatter;

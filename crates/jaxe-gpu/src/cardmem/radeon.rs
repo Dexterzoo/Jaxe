@@ -146,7 +146,10 @@ pub(crate) fn init(
                     bytes,
                     free(),
                     crate::host::memory_headroom().map_or(0, |(ram, commit)| ram.min(commit)),
-                    |k| std::env::var(k).ok(),
+                    |k| match k {
+                        "JAXE_RT" => crate::frame_work::ray_setting(),
+                        _ => std::env::var(k).ok(),
+                    },
                 )
             });
             jaxe_shader::emit::set_rx6000_compute(tuning.compute);

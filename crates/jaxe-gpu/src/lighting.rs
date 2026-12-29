@@ -334,7 +334,7 @@ fn redundant(hash: &str, empty: bool, no_rt: bool, unbound: impl FnOnce() -> boo
 pub(crate) fn prune(hash: &str, empty: bool, unbound: impl FnOnce() -> bool) -> Option<Prune> {
     static ENABLE: OnceLock<bool> = OnceLock::new();
     let enabled = *ENABLE.get_or_init(|| {
-        std::env::var("JAXE_RT").is_ok_and(|s| s.eq_ignore_ascii_case("off"))
+        crate::frame_work::ray_setting().is_some_and(|s| s.eq_ignore_ascii_case("off"))
             && std::env::var("JAXE_EMPTY_GATHER").as_deref() == Ok("1")
     });
     let why = redundant(hash, empty, enabled, unbound)?;

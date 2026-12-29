@@ -14,7 +14,9 @@ With `JAXE_RT=off`, set `JAXE_EMPTY_GATHER=1` to skip empty dispatches in the kn
 
 ## Depth-based screen lighting
 
-Use `JAXE_RT=off` and `JAXE_SCREEN_LIGHT=1` with an active upscaler and no frame generation. Select `JAXE_NO_RT_LIGHTING`.
+Choose **Experimental lighting** under **Detail → Lighting and shadows** in the launcher or **F10 → Picture → Detail** in game. Both save `screen_lighting`. Restart the game to apply changes. Profile, Default and Off leave normal lighting in place. Low, Medium and High explicitly turn off host ray tracing for that session and select the matching contact and screen lighting tier. Use an upscaler, SDR and no frame generation. If the screen pass cannot run, host ray tracing stays off for the session.
+
+Advanced switches take precedence. An explicit RT-on setting or `JAXE_SCREEN_LIGHT=0` blocks the saved preset. To use the manual path, set `JAXE_RT=off` and `JAXE_SCREEN_LIGHT=1`. An explicit `JAXE_NO_RT_LIGHTING` sets the tier. Remove overrides to follow the saved choice.
 
 - **Low** interpolates the nearest four radiance probes on a grid spaced four pixels apart. Adjacent tiles share a border and weight incoming light by scene depth.
 - **Medium** reconstructs surface normals from depth and marches a reflected ray up to eight steps.

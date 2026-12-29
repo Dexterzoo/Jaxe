@@ -212,8 +212,11 @@ pub(crate) fn contact_quality() -> Option<&'static str> {
     *CHOICE.get_or_init(|| {
         quality(
             (jaxe_shader::emit::legacy_gpu() && jaxe_shader::emit::ray_misses())
-                || std::env::var("JAXE_RT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")),
-            std::env::var("JAXE_NO_RT_LIGHTING").ok().as_deref(),
+                || crate::frame_work::ray_setting().is_some_and(|v| v.trim().eq_ignore_ascii_case("off")),
+            std::env::var("JAXE_NO_RT_LIGHTING")
+                .ok()
+                .as_deref()
+                .or_else(|| crate::frame_work::screen_tier()),
         )
     })
 }

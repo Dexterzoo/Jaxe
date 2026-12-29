@@ -272,7 +272,7 @@ fn polaris_smoke_disables_host_rt_and_uses_direct_lists() {
 fn make_ready() -> Option<Ready> {
     let _zone = jaxe_tracy::zone!("ray tracing: set-up");
     // `JAXE_RT=off`: no host ray tracing, as on a card without it (the launcher's Ray tracing Off).
-    if std::env::var("JAXE_RT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")) {
+    if crate::frame_work::ray_setting().is_some_and(|v| v.trim().eq_ignore_ascii_case("off")) {
         tracing::info!("host ray tracing: off (JAXE_RT=off)");
         return None;
     }

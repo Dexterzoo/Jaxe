@@ -324,6 +324,8 @@
     "setting.full_size_glass.label": "Tam çözünürlükte cam",
     "setting.full_size_reflections.about": "Yüksek GI ile araç boyasında tam çözünürlüklü yansımalar. Cam ve su ayrı ayarlanır. FPS düşebilir. Yalnızca 1.0.2.1.",
     "setting.full_size_reflections.label": "Tam boyutlu yansımalar",
+    "setting.screen_lighting.about": "Kapalı seçeneği normal aydınlatmayı korur. Diğer düzeyler ışın izlemeyi kapatır. Ölçekleme ve SDR kullanın, kare üretimini kapatın. Orta düzey yansıma, yüksek düzey ayrıca ışık saçılması ekler. Oyunu yeniden başlatın.",
+    "setting.screen_lighting.label": "Deneysel aydınlatma",
     "setting.full_size_water.about": "Su yansımaları için tam boyutlu yansımalar ve yüksek GI gerekir. FPS düşebilir. Yalnızca 1.0.2.1.",
     "setting.full_size_water.label": "Tam çözünürlükte su",
     "setting.fur_display_quality.about": "Kürk görüntü kalitesi.",

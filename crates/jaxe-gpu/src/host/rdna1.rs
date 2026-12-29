@@ -193,7 +193,7 @@ impl Profile {
         if self.card != Card::Rdna1 {
             let rt = !legacy
                 && self.rt
-                && !std::env::var("JAXE_RT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"));
+                && !crate::frame_work::ray_setting().is_some_and(|v| v.trim().eq_ignore_ascii_case("off"));
             jaxe_shader::emit::set_legacy_gpu(self.mesh(), self.bary, self.wave64_only, rt);
             if self.mesh() {
                 crate::mesh_emu::set_legacy(self.vram_mb);

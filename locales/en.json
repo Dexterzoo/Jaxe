@@ -324,6 +324,8 @@
     "setting.full_size_glass.label": "Full-size glass reflections",
     "setting.full_size_reflections.about": "At High GI, trace car paint at full render size. Glass and water have separate switches. May lower FPS. Build 1.0.2.1 only.",
     "setting.full_size_reflections.label": "Full-size reflections",
+    "setting.screen_lighting.about": "Off keeps normal lighting. Low, Medium and High disable ray tracing. Use an upscaler, SDR and no frame generation. Medium adds reflections and High adds scattering. Restart to apply.",
+    "setting.screen_lighting.label": "Experimental lighting",
     "setting.full_size_water.about": "With full-size reflections and High GI, trace water at full render size. May lower FPS. Build 1.0.2.1 only.",
     "setting.full_size_water.label": "Full-size water reflections",
     "setting.fur_display_quality.about": "Quality of fur.",

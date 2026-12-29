@@ -326,6 +326,8 @@
     "setting.full_size_glass.label": "全尺寸玻璃反射",
     "setting.full_size_reflections.about": "全域光照設為高時，以完整算繪解析度追蹤車漆反射。玻璃和水面可分別設定。可能降低影格率。僅限 1.0.2.1。",
     "setting.full_size_reflections.label": "全尺寸反射",
+    "setting.screen_lighting.about": "關閉時保留一般光照。其他等級會關閉光線追蹤。請啟用超解析度和 SDR，關閉畫格生成。中等增加反射，高等還會增加光散射。重新啟動遊戲後生效。",
+    "setting.screen_lighting.label": "實驗性光照",
     "setting.full_size_water.about": "需啟用全尺寸反射並將全域光照設為高。以完整算繪解析度追蹤水面反射。可能降低影格率。僅限 1.0.2.1。",
     "setting.full_size_water.label": "全尺寸水面反射",
     "setting.fur_display_quality.about": "毛髮顯示品質。",

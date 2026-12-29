@@ -154,6 +154,7 @@ lbl.D_small_cull_threshold|Petits objets
 lbl.D_directional_shadow_quality|Ombres
 lbl.D_reflection_quality|Reflets
 lbl.D_full_size_glass|Reflets sur verre en pleine r\u00e9solution
+lbl.D_screen_lighting|\u00c9clairage exp\u00e9rimental
 lbl.D_full_size_water|Reflets sur l\u2019eau en pleine r\u00e9solution
 lbl.D_global_illumination_quality|\u00c9clairage global
 lbl.D_volumetrics_quality|Brume et nuages
@@ -231,6 +232,7 @@ help.D_small_cull_threshold|Avec des nombres plus \u00e9lev\u00e9s, les petits o
 help.D_directional_shadow_quality|D\u00e9tail des ombres du soleil. Gros co\u00fbt GPU en ultra.
 help.D_reflection_quality|Ultra active l\u2019\u00e9clairage global \u00e9lev\u00e9 et les filtres pour les reflets de carrosserie en pleine r\u00e9solution. Le verre et l\u2019eau se r\u00e8glent s\u00e9par\u00e9ment.
 help.D_full_size_glass|Les ombres manquent dans les reflets du verre et des blocs peuvent appara\u00eetre. Requiert les reflets en Ultra et un \u00e9clairage global \u00e9lev\u00e9. D\u00e9sactiv\u00e9 par d\u00e9faut. Peut r\u00e9duire les FPS. Red\u00e9marrez le jeu. Version 1.0.2.1 uniquement.
+help.D_screen_lighting|D\u00e9sactiv\u00e9 conserve l\u2019\u00e9clairage normal. Les autres niveaux d\u00e9sactivent le ray tracing. Utilisez la mise \u00e0 l\u2019\u00e9chelle et le SDR sans g\u00e9n\u00e9ration d\u2019images. Moyen ajoute les reflets et \u00c9lev\u00e9 la diffusion. Red\u00e9marrez le jeu.
 help.D_full_size_water|Requiert les reflets en Ultra et un \u00e9clairage global \u00e9lev\u00e9. D\u00e9sactiv\u00e9 par d\u00e9faut. Peut r\u00e9duire les FPS. Red\u00e9marrez le jeu. Version 1.0.2.1 uniquement.
 help.D_global_illumination_quality|Les reflets en Ultra imposent un \u00e9clairage global \u00e9lev\u00e9. Qualit\u00e9 de la lumi\u00e8re rebondie. Low est plus rapide mais scintille ; medium (celui du Low end) non. Ultra n'est pas propos\u00e9 : il pars\u00e8me les reflets de points color\u00e9s.
 help.D_volumetrics_quality|Brume, nuages et rayons de lumi\u00e8re. Gros co\u00fbt GPU en high et ultra.

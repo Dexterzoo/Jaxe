@@ -327,6 +327,8 @@
     "setting.full_size_glass.label": "Verre en pleine résolution",
     "setting.full_size_reflections.about": "Avec la GI élevée, reflets de carrosserie en pleine résolution. Verre et eau réglables séparément. Peut réduire les FPS. Version 1.0.2.1.",
     "setting.full_size_reflections.label": "Reflets pleine résolution",
+    "setting.screen_lighting.about": "Désactivé conserve l’éclairage normal. Les autres niveaux désactivent le ray tracing. Utilisez la mise à l’échelle et le SDR sans génération d’images. Moyen ajoute les reflets et Élevé la diffusion. Redémarrez le jeu.",
+    "setting.screen_lighting.label": "Éclairage expérimental",
     "setting.full_size_water.about": "Reflets de l’eau en pleine résolution avec les reflets pleine résolution et la GI élevée. Peut réduire les FPS. Version 1.0.2.1.",
     "setting.full_size_water.label": "Eau en pleine résolution",
     "setting.fur_display_quality.about": "Qualité de la fourrure.",

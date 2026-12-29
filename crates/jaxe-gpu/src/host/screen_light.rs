@@ -78,8 +78,9 @@ fn reset_drops_an_unsubmitted_capture_but_keeps_submitted_depth() {
 pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("JAXE_SCREEN_LIGHT").as_deref() == Ok("1")
-            && std::env::var("JAXE_RT").is_ok_and(|s| s.eq_ignore_ascii_case("off"))
+        (crate::frame_work::screen_tier().is_some()
+            || std::env::var("JAXE_SCREEN_LIGHT").as_deref() == Ok("1"))
+            && crate::frame_work::ray_setting().is_some_and(|s| s.eq_ignore_ascii_case("off"))
             && !crate::queues::one()
             && crate::queues::hw_compute()
     })
@@ -601,6 +602,10 @@ fn reflection_and_scattering_reach_only_the_requested_tiers() {
     let stride = params[2] as usize / 4;
     let size = params[2] as u64 * 65;
     let center = 32 * stride + 32;
+    // A black surface below a blue strip of sky and a distant object.
+    // Neither source is part of the receiver's local scattering field.
+    let sky = center + 16;
+    let far = center - 16;
     let (upload, ptr) = h.upload_buffer(Pool::Upload, 2 * size + HEADER).unwrap();
     let result = h.read_back_buffer(Pool::ReadBack, size).unwrap();
     // SAFETY: one mapped allocation holds both full planes plus the header.
@@ -610,6 +615,8 @@ fn reflection_and_scattering_reach_only_the_requested_tiers() {
         rgb[center + 2] = 0x810000ff;
         for offset in 1..=8 {
             rgb[center - offset * stride] = 0x8100ff00;
+            rgb[sky - offset * stride] = 0x81ff0000;
+            rgb[far - offset * stride] = 0x81ff0000;
         }
         std::ptr::copy_nonoverlapping(params.as_ptr().cast::<u8>(), ptr.add(size as usize), 32);
         let depth = std::slice::from_raw_parts_mut(
@@ -618,6 +625,10 @@ fn reflection_and_scattering_reach_only_the_requested_tiers() {
         depth.fill(0.01);
         depth[center + 1] = 0.00975;
         depth[center - 1] = 0.0105;
+        for offset in 1..=8 {
+            depth[sky - offset * stride] = 0.0;
+            depth[far - offset * stride] = 0.002;
+        }
         upload.Unmap(0, None);
     }
     for quality in ["low", "medium", "high"] {
@@ -627,7 +638,7 @@ fn reflection_and_scattering_reach_only_the_requested_tiers() {
         let after = h.new_list().unwrap();
         // SAFETY: copy the complete immutable input and wait on the graphics
         // queue before reading the matching compute result back to the CPU.
-        let pixel = unsafe {
+        let [pixel, below_sky, below_far] = unsafe {
             before.list.CopyBufferRegion(&work.src, 0, &upload, 0, 2 * size + HEADER);
             before.close();
             h.execute(&[&before]);
@@ -638,11 +649,13 @@ fn reflection_and_scattering_reach_only_the_requested_tiers() {
             h.execute(&[&after]);
             let mut mapped = std::ptr::null_mut();
             result.Map(0, None, Some(&mut mapped)).unwrap();
-            let pixel = mapped.cast::<u32>().add(center).read();
+            let pixel = [center, sky, far].map(|i| mapped.cast::<u32>().add(i).read());
             result.Unmap(0, Some(&D3D12_RANGE::default()));
             pixel
         };
-        println!("{quality} center {pixel:08x}");
+        println!("{quality} center {pixel:08x} sky {below_sky:08x} far {below_far:08x}");
+        assert_eq!(below_sky, 0x81000000, "{quality} sky leaked onto foreground");
+        assert_eq!(below_far, 0x81000000, "{quality} distant light leaked onto foreground");
         assert_eq!(pixel >> 24, 0x81);
         assert_eq!(pixel & 255 != 0, quality != "low", "{quality} reflection");
         assert_eq!(pixel & 0xff00 != 0, quality == "high", "{quality} scattering");

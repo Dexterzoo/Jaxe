@@ -323,6 +323,8 @@
     "setting.full_size_glass.label": "Pełne odbicia na szkle",
     "setting.full_size_reflections.about": "Przy wysokim GI odbicia na lakierze mają pełną rozdzielczość. Szkło i woda mają osobne opcje. Może obniżyć FPS. Tylko 1.0.2.1.",
     "setting.full_size_reflections.label": "Odbicia w pełnej skali",
+    "setting.screen_lighting.about": "Po wyłączeniu działa zwykłe oświetlenie. Pozostałe poziomy wyłączają śledzenie promieni. Użyj skalowania i SDR bez generowania klatek. Średni dodaje odbicia, wysoki także rozpraszanie światła. Uruchom grę ponownie.",
+    "setting.screen_lighting.label": "Oświetlenie eksperymentalne",
     "setting.full_size_water.about": "Pełna rozdzielczość odbić na wodzie wymaga pełnych odbić i wysokiego GI. Może obniżyć FPS. Tylko 1.0.2.1.",
     "setting.full_size_water.label": "Pełne odbicia na wodzie",
     "setting.fur_display_quality.about": "Jakość futra.",

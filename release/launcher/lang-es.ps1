@@ -154,6 +154,7 @@ lbl.D_small_cull_threshold|Objetos peque\u00f1os
 lbl.D_directional_shadow_quality|Sombras
 lbl.D_reflection_quality|Reflejos
 lbl.D_full_size_glass|Reflejos en cristal a resoluci\u00f3n completa
+lbl.D_screen_lighting|Iluminaci\u00f3n experimental
 lbl.D_full_size_water|Reflejos en agua a resoluci\u00f3n completa
 lbl.D_global_illumination_quality|Iluminaci\u00f3n global
 lbl.D_volumetrics_quality|Niebla y nubes
@@ -231,6 +232,7 @@ help.D_small_cull_threshold|Con n\u00fameros m\u00e1s altos, los objetos peque\u
 help.D_directional_shadow_quality|Detalle de las sombras del sol. Gran coste de GPU en ultra.
 help.D_reflection_quality|Ultra activa la iluminaci\u00f3n global alta y los filtros para reflejos de la carrocer\u00eda a resoluci\u00f3n completa. El cristal y el agua se ajustan por separado.
 help.D_full_size_glass|Faltan sombras en los reflejos del cristal y pueden verse bloques. Requiere reflejos en Ultra e iluminaci\u00f3n global en Alta. El perfil lo desactiva. Puede reducir los FPS. Reinicia el juego. Solo para 1.0.2.1.
+help.D_screen_lighting|Desactivada conserva la iluminaci\u00f3n normal. Los dem\u00e1s niveles desactivan el trazado de rayos. Usa reescalado y SDR sin generaci\u00f3n de fotogramas. Medio a\u00f1ade reflejos y Alto tambi\u00e9n dispersi\u00f3n. Reinicia el juego.
 help.D_full_size_water|Requiere reflejos en Ultra e iluminaci\u00f3n global en Alta. El perfil lo desactiva. Puede reducir los FPS. Reinicia el juego. Solo para 1.0.2.1.
 help.D_global_illumination_quality|Con reflejos en Ultra, este ajuste se fija en Alta. Calidad de la luz rebotada. Low es m\u00e1s r\u00e1pido pero parpadea; medium (el propio de Low end) no. Ultra no se ofrece: llena los reflejos de puntos de colores.
 help.D_volumetrics_quality|Niebla, nubes y haces de luz. Gran coste de GPU en high y ultra.

@@ -81,7 +81,7 @@ fn window(site: &Site, size: usize) -> Option<std::ops::Range<usize>> {
 pub(super) unsafe fn install(hash: &str, base: usize, size: usize) -> Result<(), String> {
     if !enabled(
         hash,
-        std::env::var("JAXE_RT").ok().as_deref(),
+        jaxe_gpu::frame_work::ray_setting().as_deref(),
         jaxe_core::config::frame_feature("JAXE_NO_RT_PRUNE"),
     ) {
         return Ok(());

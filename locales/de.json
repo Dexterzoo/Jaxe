@@ -327,6 +327,8 @@
     "setting.full_size_glass.label": "Glas in voller Auflösung",
     "setting.full_size_reflections.about": "Bei hoher GI spiegelt Autolack in voller Auflösung. Glas und Wasser sind separat wählbar. Kann FPS senken. Nur 1.0.2.1.",
     "setting.full_size_reflections.label": "Vollauflösende Reflexionen",
+    "setting.screen_lighting.about": "Aus behält die normale Beleuchtung bei. Jede andere Stufe deaktiviert Raytracing. Upscaler und SDR verwenden, Frame-Generierung ausschalten. Mittel ergänzt Reflexionen, Hoch auch Lichtstreuung. Neustart erforderlich.",
+    "setting.screen_lighting.label": "Experimentelle Beleuchtung",
     "setting.full_size_water.about": "Wasserreflexionen in voller Auflösung bei hoher GI und vollen Reflexionen. Kann FPS senken. Nur 1.0.2.1.",
     "setting.full_size_water.label": "Wasser in voller Auflösung",
     "setting.fur_display_quality.about": "Qualität von Fell.",

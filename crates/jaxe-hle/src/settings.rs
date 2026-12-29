@@ -401,6 +401,7 @@ fn env(s: &Setting) -> Option<(String, f64, bool)> {
         | Target::Ultrawide
         | Target::AntiLag
         | Target::DualSense
+        | Target::ScreenLighting
         | Target::InterfaceColour => s
             .choices
             .iter()
@@ -504,7 +505,7 @@ fn ours(target: Target, value: Option<f64>) {
             }
         }
         // The launcher gives the mod its size at the next start (from the file).
-        Target::Ultrawide => {}
+        Target::Ultrawide | Target::ScreenLighting => {}
         Target::AntiLag => jaxe_gpu::antilag::ask(value.map(|v| v >= 0.5)),
         Target::InterfaceColour => jaxe_gpu::overlay::ask_colour(value.map(|v| v.round().clamp(0.0, 8.0) as u8)),
         // The frame-rate cap: the title's field, and the layer's own cap beside it (`jaxe_gpu::frame`), which holds the
@@ -627,7 +628,7 @@ fn ours_status(target: Target) -> String {
         Target::FrameGenerator => jaxe_gpu::dlssfg::status(),
         Target::FsrVersion => jaxe_gpu::dlss::status(),
         Target::FrameGen => jaxe_gpu::dlssfg::line_status(),
-        Target::Ultrawide | Target::InterfaceColour => String::new(),
+        Target::Ultrawide | Target::ScreenLighting | Target::InterfaceColour => String::new(),
         Target::AntiLag if jaxe_gpu::antilag::driver_disable_failed() => {
             jaxe_core::i18n::text("status.antilag_refused").to_owned()
         }
@@ -897,6 +898,12 @@ pub fn load(path: PathBuf) {
             ),
         }
     }
+    // Resolve the restart-only choice before applying options that may open the GPU.
+    if let Some(o) = opts.iter().find(|o| o.def.target == Target::ScreenLighting)
+        && let Some(i) = o.wanted
+    {
+        jaxe_gpu::frame_work::select_screen_lighting(o.def.choices[i].text);
+    }
     reflection_startup(&mut opts);
     launcher_colour::settle(&path, &mut file, &mut opts);
     // F10 > Pad keeps its choices in pad.ini beside this file; nothing read it back, so vibration, layout, dead zone
@@ -1154,6 +1161,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FullSizeReflections
             | Target::FullSizeGlass
             | Target::FullSizeWater
+            | Target::ScreenLighting
             | Target::RainFix
             | Target::Language => None,
         }
@@ -1212,6 +1220,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FullSizeReflections
             | Target::FullSizeGlass
             | Target::FullSizeWater
+            | Target::ScreenLighting
             | Target::RainFix
             | Target::Language => {}
         }
