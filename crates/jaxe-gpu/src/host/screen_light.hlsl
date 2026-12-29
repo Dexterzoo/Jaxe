@@ -24,17 +24,18 @@ float3 ray(int2 p, float tangent) {
     return float3((2.0*(float2(p)+0.5)-float2(width,height))*(tangent/height), 1.0);
 }
 
-// A tile contributes four radiance probes. Depth weighting reduces leakage
-// through silhouettes. Every lane, including the edge padding, reaches sync.
-groupshared float4 probes[4];
+// Share a one-probe border with adjacent tiles. Every pixel interpolates
+// the same global 4-pixel lattice, including pixels on either side of a seam.
+// Even the lanes outside an odd-sized output must reach the group barrier.
+groupshared float4 probes[16];
 [numthreads(8,8,1)]
 void main(uint3 id:SV_DispatchThreadID, uint lane:SV_GroupIndex, uint3 tile:SV_GroupID) {
     uint4 grid = src.Load4(height*pitch);
     float3 camera = asfloat(src.Load3(height*pitch+16));
     float2 planes = camera.xy;
     float tangent = camera.z;
-    if (lane < 4) {
-        int2 q = int2(tile.xy)*8 + int2(lane&1,lane>>1)*4 + 2;
+    if (lane < 16) {
+        int2 q = int2(tile.xy)*8 + int2(lane&3,lane>>2)*4 - 2;
         probes[lane] = float4(light(q),distanceAt(q,grid,planes));
     }
     GroupMemoryBarrierWithGroupSync();
@@ -49,23 +50,34 @@ void main(uint3 id:SV_DispatchThreadID, uint lane:SV_GroupIndex, uint3 tile:SV_G
     float3 eye = ray(p,tangent);
     float3 pos = eye*z;
     int2 px = p+int2(1,0), py = p+int2(0,1);
-    float3 dx = ray(px,tangent)*distanceAt(px,grid,planes) - pos;
-    float3 dy = ray(py,tangent)*distanceAt(py,grid,planes) - pos;
-    float3 n = normalize(cross(dy,dx));
     float3 c = light(p);
     float3 irradiance = 0;
     float weight = 0;
+    float2 cell = (float2(id.xy & 7) + 2.0)*0.25;
+    uint2 base = uint2(cell);
+    float2 blend = frac(cell);
     [unroll] for (uint j=0; j<4; ++j) {
-        float4 probe = probes[j];
-        float w = saturate(1.0-abs(probe.w-z)*8.0/z);
+        uint2 corner = uint2(j&1, j>>1);
+        uint2 sampleAt = base + corner;
+        float4 probe = probes[sampleAt.y*4 + sampleAt.x];
+        float2 spatial = lerp(1.0-blend, blend, float2(corner));
+        float w = spatial.x*spatial.y*saturate(1.0-abs(probe.w-z)*8.0/z);
         irradiance += probe.rgb*w;
         weight += w;
     }
-    irradiance /= max(1.0,weight);
+    irradiance /= max(0.25,weight);
     float3 result = c + 0.09*irradiance*(1.0-c);
     // Project the reflected eye ray back into the image. Only accept a
     // nearby surface crossing, never a clamped border or offscreen sample.
     if (tier>=2) {
+        // Choose derivatives on the nearer depth plane at silhouettes.
+        int2 mx = p-int2(1,0), my = p-int2(0,1);
+        float zp = distanceAt(px,grid,planes), zm = distanceAt(mx,grid,planes);
+        float3 dx = abs(zp-z) <= abs(zm-z) ? ray(px,tangent)*zp-pos : pos-ray(mx,tangent)*zm;
+        zp = distanceAt(py,grid,planes);
+        zm = distanceAt(my,grid,planes);
+        float3 dy = abs(zp-z) <= abs(zm-z) ? ray(py,tangent)*zp-pos : pos-ray(my,tangent)*zm;
+        float3 n = normalize(cross(dy,dx));
         float3 r = reflect(normalize(eye),n);
         uint steps = tier==3 ? 16 : 8;
         float stride = max(0.01,z*0.015);

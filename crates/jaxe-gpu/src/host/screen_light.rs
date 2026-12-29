@@ -23,17 +23,56 @@ struct Plane {
     render: [u32; 2],
 }
 static POOL: std::sync::Mutex<Vec<Arc<Plane>>> = std::sync::Mutex::new(Vec::new());
-#[derive(Default)]
-struct Pending {
-    recorded: Vec<(usize, Arc<Plane>)>,
-    ready: Option<Arc<Plane>>,
+struct Pending<T> {
+    recorded: Vec<(usize, T)>,
+    ready: Option<T>,
 }
-fn pending() -> std::sync::MutexGuard<'static, Pending> {
-    static STATE: OnceLock<std::sync::Mutex<Pending>> = OnceLock::new();
-    STATE
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+impl<T> Pending<T> {
+    fn new() -> Self {
+        Self { recorded: Vec::new(), ready: None }
+    }
+
+    fn discard(&mut self, key: usize) {
+        self.recorded.retain(|(k, _)| *k != key);
+    }
+
+    fn submit(&mut self, key: usize) {
+        if let Some(i) = self.recorded.iter().position(|(k, _)| *k == key) {
+            self.ready = Some(self.recorded.remove(i).1);
+        }
+    }
+}
+
+type Captures = Pending<Arc<Plane>>;
+static STATE: OnceLock<std::sync::Mutex<Captures>> = OnceLock::new();
+fn pending() -> std::sync::MutexGuard<'static, Captures> {
+    STATE.get_or_init(|| std::sync::Mutex::new(Captures::new()))
+        .lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// A list address can be used again without another upscaler dispatch.
+// Only unpublished captures belong to the recording being discarded.
+pub(crate) fn discard(key: usize) {
+    if let Some(state) = STATE.get() {
+        state.lock().unwrap_or_else(|e| e.into_inner()).discard(key);
+    }
+}
+
+#[test]
+fn reset_drops_an_unsubmitted_capture_but_keeps_submitted_depth() {
+    let mut p = Pending::new();
+    p.recorded.extend([(10, 1), (20, 2)]);
+    p.discard(10);
+    p.submit(10);
+    assert_eq!(p.ready, None);
+    p.submit(20);
+    p.discard(20);
+    assert_eq!(p.ready.take(), Some(2));
+    p.submit(20);
+    assert_eq!(p.ready.take(), None);
+    p.recorded.push((10, 3));
+    p.submit(10);
+    assert_eq!(p.ready, Some(3));
 }
 
 pub(crate) fn enabled() -> bool {
@@ -154,7 +193,7 @@ pub(crate) fn record(
     d: &crate::dlssfg::Dispatched,
 ) -> Option<()> {
     // Drop a recording that was reset and never submitted.
-    pending().recorded.retain(|(k, _)| *k != key);
+    discard(key);
     let source = crate::resource::host_resource(d.depth)?;
     // SAFETY: the title owns the depth named by this dispatch.
     let desc = unsafe { source.GetDesc() };
@@ -208,13 +247,7 @@ pub(crate) fn submitted(lists: &[crate::object::This]) {
     }
     let mut state = pending();
     for &list in lists {
-        if let Some(i) = state
-            .recorded
-            .iter()
-            .position(|(key, _)| *key == list as usize)
-        {
-            state.ready = Some(state.recorded.remove(i).1);
-        }
+        state.submit(list as usize);
     }
 }
 
@@ -245,6 +278,21 @@ impl Device {
         Some(Self { pass, queue })
     }
 }
+// The consumer owns the wait. Other graphics submissions are free to run
+// until the list that actually copies the shaded buffer is ready to submit.
+#[must_use]
+pub(super) struct Completion(ID3D12Fence, u64);
+impl Completion {
+    pub(super) fn wait(self, h: &Host) {
+        let gfx = &h.queues[crate::queues::GRAPHICS];
+        // SAFETY: send queued the compute signal before handing out this token.
+        unsafe {
+            gfx.Wait(&self.0, self.1)
+                .unwrap_or_else(|e| fail(format_args!("lighting output fence {e}")));
+        }
+    }
+}
+
 pub(super) struct Work {
     device: Arc<Device>,
     shape: [u32; 4],
@@ -345,7 +393,7 @@ impl Work {
             list.CopyTextureRegion(&Self::texture(back), 0, 0, 0, &self.buffer(&self.dst), None)
         }
     }
-    pub(super) fn send(&self, h: &Host) {
+    pub(super) fn send(&self, h: &Host) -> Completion {
         static SENT: AtomicU64 = AtomicU64::new(0);
         let gfx = &h.queues[crate::queues::GRAPHICS];
         let q = &self.device.queue;
@@ -357,13 +405,13 @@ impl Work {
                 .unwrap_or_else(|e| fail(format_args!("lighting input fence {e}")));
             crate::paging::execute(q, &[Some(self.list.clone())]);
             q.Signal(&self.fence, next + 1)
-                .and_then(|_| gfx.Wait(&self.fence, next + 1))
-                .unwrap_or_else(|e| fail(format_args!("lighting output fence {e}")));
+                .unwrap_or_else(|e| fail(format_args!("lighting output signal {e}")));
         }
         let count = SENT.fetch_add(1, Ordering::Relaxed) + 1;
         if count.is_power_of_two() {
             tracing::info!(count, tier = self.shape[3], "screen lighting submissions");
         }
+        Completion(self.fence.clone(), next + 1)
     }
 }
 fn shape(format: DXGI_FORMAT, w: u32, h: u32, quality: &str) -> Option<[u32; 4]> {
@@ -479,12 +527,14 @@ fn compute_between_two_direct_submissions_preserves_alpha_and_black() {
         let work = Work::new(h, device.clone(), fmt, dims).unwrap();
         let (upload, ptr) = h.upload_buffer(Pool::Upload, 2 * size + HEADER).unwrap();
         let result = h.read_back_buffer(Pool::ReadBack, size).unwrap();
-        for (input, depth, inverse, sky) in [
-            (0x81000000u32, 0.25, true, false),
-            (0x81808080, 0.25, true, false),
-            (0x81808080, 0.75, false, false),
-            (0x81808080, 0.0, true, true),
-            (0x81808080, 1.0, false, true),
+        for (input, depth, inverse, sky, neighbor) in [
+            (0x81000000u32, 0.25, true, false, None),
+            (0x81808080, 0.25, true, false, None),
+            (0x81808080, 0.75, false, false, None),
+            (0x81808080, 0.0, true, true, None),
+            (0x81808080, 1.0, false, true, None),
+            (0x81000000, 0.25, true, false, Some(0.25f32)),
+            (0x81000000, 0.25, true, false, Some(0.01f32)),
         ] {
             // SAFETY: mapped upload spans all padded rows. Both lists
             // complete before the next write or CPU read.
@@ -501,23 +551,33 @@ fn compute_between_two_direct_submissions_preserves_alpha_and_black() {
                     size as usize / 4,
                 )
                 .fill(depth);
+                if let Some(other) = neighbor {
+                    // Pixel (8,6) starts the last partial tile. The bright
+                    // probe at (6,6) is in the preceding group.
+                    ptr.cast::<u32>().add(6 * 64 + 6).write(0x81ffffff);
+                    ptr.add((size + HEADER) as usize).cast::<f32>()
+                        .add(6 * 64 + 6).write(other);
+                }
                 let before = h.new_list().unwrap();
                 before
                     .list
                     .CopyBufferRegion(&work.src, 0, &upload, 0, 2 * size + HEADER);
                 before.close();
                 h.execute(&[&before]);
-                work.send(h);
+                let lighting = work.send(h);
                 let after = h.new_list().unwrap();
                 after.list.CopyBufferRegion(&result, 0, &work.dst, 0, size);
                 after.close();
+                lighting.wait(h);
                 h.execute(&[&after]);
                 let mut mapped = std::ptr::null_mut();
                 result.Map(0, None, Some(&mut mapped)).unwrap();
                 let pixel = mapped.cast::<u32>().add(6 * 64 + 8).read();
                 result.Unmap(0, Some(&D3D12_RANGE::default()));
                 assert_eq!(pixel >> 24, 0x81);
-                if input == 0x81000000 || sky {
+                if neighbor == Some(depth) {
+                    assert!(pixel & 255 > 0, "missing cross-tile light at {quality}");
+                } else if input == 0x81000000 || sky {
                     assert_eq!(pixel, input)
                 } else {
                     assert!(pixel & 255 > 128);
@@ -526,5 +586,65 @@ fn compute_between_two_direct_submissions_preserves_alpha_and_black() {
         }
         // SAFETY: upload map belongs to this test.
         unsafe { upload.Unmap(0, None) };
+    }
+}
+
+#[test]
+#[ignore = "uses an isolated D3D12 adapter"]
+fn reflection_and_scattering_reach_only_the_requested_tiers() {
+    let h = super::host().unwrap();
+    let device = Arc::new(Device::new(h).unwrap());
+    let fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+    // The center looks at a tilted surface. The reflected ray reaches a
+    // red pixel to its right. Only the scattering path sees green above it.
+    let params = parameters([65, 65], [0.1, 1000.0], 1.2, true).unwrap();
+    let stride = params[2] as usize / 4;
+    let size = params[2] as u64 * 65;
+    let center = 32 * stride + 32;
+    let (upload, ptr) = h.upload_buffer(Pool::Upload, 2 * size + HEADER).unwrap();
+    let result = h.read_back_buffer(Pool::ReadBack, size).unwrap();
+    // SAFETY: one mapped allocation holds both full planes plus the header.
+    unsafe {
+        let rgb = std::slice::from_raw_parts_mut(ptr.cast::<u32>(), 65 * stride);
+        rgb.fill(0x81000000);
+        rgb[center + 2] = 0x810000ff;
+        for offset in 1..=8 {
+            rgb[center - offset * stride] = 0x8100ff00;
+        }
+        std::ptr::copy_nonoverlapping(params.as_ptr().cast::<u8>(), ptr.add(size as usize), 32);
+        let depth = std::slice::from_raw_parts_mut(
+            ptr.add((size + HEADER) as usize).cast::<f32>(), 65 * stride,
+        );
+        depth.fill(0.01);
+        depth[center + 1] = 0.00975;
+        depth[center - 1] = 0.0105;
+        upload.Unmap(0, None);
+    }
+    for quality in ["low", "medium", "high"] {
+        let dims = shape(fmt, 65, 65, quality).unwrap();
+        let work = Work::new(h, device.clone(), fmt, dims).unwrap();
+        let before = h.new_list().unwrap();
+        let after = h.new_list().unwrap();
+        // SAFETY: copy the complete immutable input and wait on the graphics
+        // queue before reading the matching compute result back to the CPU.
+        let pixel = unsafe {
+            before.list.CopyBufferRegion(&work.src, 0, &upload, 0, 2 * size + HEADER);
+            before.close();
+            h.execute(&[&before]);
+            let lighting = work.send(h);
+            after.list.CopyBufferRegion(&result, 0, &work.dst, 0, size);
+            after.close();
+            lighting.wait(h);
+            h.execute(&[&after]);
+            let mut mapped = std::ptr::null_mut();
+            result.Map(0, None, Some(&mut mapped)).unwrap();
+            let pixel = mapped.cast::<u32>().add(center).read();
+            result.Unmap(0, Some(&D3D12_RANGE::default()));
+            pixel
+        };
+        println!("{quality} center {pixel:08x}");
+        assert_eq!(pixel >> 24, 0x81);
+        assert_eq!(pixel & 255 != 0, quality != "low", "{quality} reflection");
+        assert_eq!(pixel & 0xff00 != 0, quality == "high", "{quality} scattering");
     }
 }

@@ -1346,7 +1346,9 @@ extern "system" fn list_query(this: This, iid: *const Iid, out: *mut This) -> HR
     object::answer(LIST, iid, object::is(iid, &LIST_IIDS).then_some(this), out)
 }
 extern "system" fn list_release(this: This) -> u32 {
-    object::release_boxed::<List>(this)
+    object::release_boxed_held::<List, ()>(this, || {
+        crate::host::screen_light::discard(this as usize);
+    })
 }
 extern "system" fn list_type(this: This) -> u32 {
     // SAFETY: `this` is one of our lists.
@@ -1373,6 +1375,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     // SAFETY: the title passes one of our lists.
     let uploads = unsafe { &(*this.cast::<List>()).uploads };
     uploads.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    crate::host::screen_light::discard(this as usize);
     // The parts of a recording that was cut and never submitted go with it
     // (a submission takes the parts it runs).
     {

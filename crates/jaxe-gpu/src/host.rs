@@ -20145,12 +20145,17 @@ impl Host {
                 }
                 next.reset();
                 crate::cardzones::layer(&next.list, false, "layer: lit scene and UI");
-                work.send(self);
-                (next, &next.list, None, Some(work))
+                let completion = work.send(self);
+                (next, &next.list, None, Some((work, completion)))
             } else {
                 (copy, list, panel, None)
             };
-            let (mut read, mut unread) = crate::barriers::bracket(base.0, reads);
+            // The input submission already closed its own scene transitions.
+            let (mut read, mut unread) = if lit.is_some() {
+                (Vec::new(), Vec::new())
+            } else {
+                crate::barriers::bracket(base.0, reads)
+            };
             for plane in &over {
                 let (there, from) =
                     crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
@@ -20236,13 +20241,16 @@ impl Host {
             };
             if whole {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
-                if let Some(work) = lit {
+                if let Some((work, _)) = &lit {
                     work.output(list, &back);
-                    copy.hold(Box::new(work));
                 } else {
                     list.CopyResource(&back, &base.0.texture);
                 }
             }
+            let lighting = lit.map(|(work, completion)| {
+                copy.hold(Box::new(work));
+                completion
+            });
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 if !whole {
@@ -20443,9 +20451,13 @@ impl Host {
             copy.close();
             let flown = match slot {
                 Some(i) => {
+                    let needs_fence = panel.is_some() || lighting.is_some();
+                    if let Some(completion) = lighting {
+                        completion.wait(self);
+                    }
                     let flown = self.execute_own(copy);
-                    if panel.is_some() && flown == 0 {
-                        fail(format_args!("present overlay submission failed"));
+                    if needs_fence && flown == 0 {
+                        fail(format_args!("present output submission failed"));
                     }
                     LAST_PRESENT.store(flown, Ordering::Relaxed);
                     p.ahead[i].1 = flown;
