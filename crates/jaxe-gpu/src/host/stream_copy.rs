@@ -87,6 +87,7 @@ impl Batch {
             crate::paging::execute(&timeline.queue, &[Some(list.cast()?)]);
             let value = timeline.last.fetch_add(1, Ordering::Relaxed) + 1;
             timeline.queue.Signal(&timeline.fence, value)?;
+            crate::frame_lab::activated("queue");
             if crate::stream_work::budget() {
                 BUDGET.lock().unwrap_or_else(|e| e.into_inner()).charge(
                     crate::frame::current(),

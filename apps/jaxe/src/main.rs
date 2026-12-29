@@ -68,6 +68,8 @@ struct Cli {
 enum Command {
     /// Report CPU-visible VRAM and D3D12 upload support for the selected GPU.
     GpuProbe,
+    /// Replay one local BC1 dispatch capture on D3D12 and compare its output.
+    ReplayBc1 { file: PathBuf },
     /// Report usable CPU features without opening or starting a title.
     CpuProbe,
     /// Snapshot verified translated shaders for memory-mapped cache reads.
@@ -270,6 +272,11 @@ fn main() -> Result<()> {
     }
     match cli.command {
         Command::GpuProbe => Ok(jaxe_gpu::rebar::probe()?),
+        Command::ReplayBc1 { file } => {
+            let blocks = jaxe_gpu::gpu_decode::replay_file(&file).map_err(anyhow::Error::msg)?;
+            println!("BC1 replay matched {blocks} blocks");
+            Ok(())
+        }
         Command::CpuProbe => {
             // Use runtime detection, including OS vector state. This is an
             // inventory, not authorization to run unsupported instructions.

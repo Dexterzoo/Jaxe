@@ -215,6 +215,7 @@
     "quick.tab": "快捷",
     "quick.time": "本次 / 总计",
     "quick.replay": "下次测试回放",
+    "quick.full_route": "下次测试 · 完整路线",
     "quick.run": "基准测试",
     "quick.unlock": "成就编号",
     "quick.workers": "命令录制线程（下次启动）",

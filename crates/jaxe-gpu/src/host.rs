@@ -11,6 +11,7 @@ mod diagnostic_tests;
 #[cfg(test)]
 mod feedback_probe;
 mod frame_schedule;
+mod present_csv;
 pub(crate) mod hitches;
 pub(crate) mod mip_tiles;
 mod print_screen;
@@ -11144,7 +11145,7 @@ impl Host {
                     } else {
                         0
                     };
-                    let dedicated = stream_copy::admits(bytes);
+                    let dedicated = crate::frame_lab::policy("queue", true) && stream_copy::admits(bytes);
                     if !dedicated {
                         static FIRST: std::sync::Once = std::sync::Once::new();
                         FIRST.call_once(|| {
@@ -20877,7 +20878,9 @@ pub(crate) fn shown_dpi() -> Option<(u32, u32)> {
 /// said once for each result, since a swap chain that shows nothing says
 /// why only there.
 pub(crate) fn presented(result: windows::core::HRESULT, base: bool, at: std::time::Instant) {
-    completed_present(result, base, at.elapsed());
+    let elapsed = at.elapsed();
+    present_csv::record(crate::frame::current(), base, false, elapsed, result.0);
+    completed_present(result, base, elapsed);
 }
 
 fn completed_present(result: windows::core::HRESULT, base: bool, elapsed: std::time::Duration) {

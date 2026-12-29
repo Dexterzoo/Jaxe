@@ -215,6 +215,7 @@
     "quick.tab": "Kurz",
     "quick.time": "Sitzung / Gesamt",
     "quick.replay": "Nächster Test",
+    "quick.full_route": "Nächster Test · volle Runde",
     "quick.run": "Benchmark",
     "quick.unlock": "Erfolg-ID",
     "quick.workers": "Aufnahmethreads (Neustart)",

@@ -211,6 +211,7 @@
     "quick.tab": "Skróty",
     "quick.time": "Sesja / łącznie",
     "quick.replay": "Następny test",
+    "quick.full_route": "Następny test · pełna pętla",
     "quick.run": "Test",
     "quick.unlock": "ID osiągnięcia",
     "quick.workers": "Wątki nagrywania (po restarcie)",

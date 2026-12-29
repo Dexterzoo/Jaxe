@@ -212,6 +212,7 @@
     "quick.tab": "Quick",
     "quick.time": "Session / lifetime",
     "quick.replay": "Replay on next bench",
+    "quick.full_route": "Next benchmark · full loop",
     "quick.run": "Benchmark",
     "quick.unlock": "Unlock ID",
     "quick.workers": "Recording workers (next start)",

@@ -489,6 +489,18 @@ fn street_route_rejects_repeated_and_invalid_positions() {
     assert!(street_points("0 1 2\n0 1 2\n1 2 3").is_none());
 }
 
+pub(crate) fn queued_route(text: &str) -> Option<Vec<[f32; 3]>> {
+    match text.trim() {
+        "loop-forward" => Some(ROUTE.to_vec()),
+        "loop-reverse" => {
+            let mut points = ROUTE.to_vec();
+            points[1..].reverse();
+            Some(points)
+        }
+        _ => Some(scene(text)?.to_vec()),
+    }
+}
+
 fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
     log.say("waiting for shaders before menu input, then for the world");
     wait_world(plan, log)?;
@@ -505,9 +517,9 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
         let path = PathBuf::from(var("JAXE_HISTORY_DIR").ok_or("no history folder")?)
             .join("next-route.txt");
         let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        let points = scene(&text).ok_or("invalid bookmarked scene")?;
+        let points = queued_route(&text).ok_or("invalid bookmarked scene or route")?;
         std::fs::remove_file(path).map_err(|e| e.to_string())?;
-        points.to_vec()
+        points
     } else {
         ROUTE.to_vec()
     };

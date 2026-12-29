@@ -323,7 +323,8 @@ fn worker(can_yield: bool) {
         };
         // Yield at most once per job on one automatic worker. Neither
         // the submitter nor a worker holding a list lock ever waits here.
-        if can_yield && crate::work::serving_late_read() {
+        if can_yield && crate::work::serving_late_read() && crate::frame_lab::policy("worker", true) {
+            crate::frame_lab::activated("worker");
             crate::work::LIST_YIELDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             std::thread::yield_now();
         }
