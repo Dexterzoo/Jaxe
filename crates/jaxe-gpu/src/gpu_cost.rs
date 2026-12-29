@@ -35,6 +35,11 @@ trial!(schedule, "JAXE_LIGHTING_SCHEDULE");
 trial!(volumes, "JAXE_VOLUME_WORK");
 
 pub(crate) static BLAS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static EARLY_UPLOADS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static UPLOAD_WAITS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SHARED_UPLOAD_WAITS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static UPLOAD_SIGNALS_SAVED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static FOLDED_UPLOADS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static RT_WAITS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static TRANSITIONS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static DRAWS: AtomicU64 = AtomicU64::new(0);
@@ -106,6 +111,11 @@ pub(crate) fn report() {
         tracing::info!(
             static_saved,
             static_restored,
+            early_uploads = EARLY_UPLOADS.load(Relaxed),
+            upload_waits = UPLOAD_WAITS.load(Relaxed),
+            shared_upload_waits = SHARED_UPLOAD_WAITS.load(Relaxed),
+            upload_signals_saved = UPLOAD_SIGNALS_SAVED.load(Relaxed),
+            fold_candidates = FOLDED_UPLOADS.load(Relaxed),
             packed_inputs = crate::cardmem::radeon::options().packed_reuse,
             batch_blas = BLAS.load(Relaxed),
             group_transitions = TRANSITIONS.load(Relaxed),
