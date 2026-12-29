@@ -2911,15 +2911,15 @@ function Remove-BundledScripts {
 # The Play click runs on the window's own thread, so every network step of it runs in a background runspace that the
 # window waits for while it keeps painting, for a set time at most; a fetch that fails, or runs out of time, leaves the
 # installed copy in use, and a new copy only takes the place of vise\ whole, after it is checked.
-$ViseUrl = 'https://github.com/letilav0/VISE/releases/download/v0.3.1/VISE-Runner-Bundle-0.3.1-windows-x64.zip'
-$ViseSha = '22FF9FFBA72709A61097597B82C5112A81E2294E123D322492BD9913B0493031'
+$ViseUrl = 'https://github.com/letilav0/VISE/releases/download/v1.2.1/VISE-Runner-Bundle-1.2.1-windows-x64.zip'
+$ViseSha = 'B874DC72A866B4664751E998F58DC87A9CF3FDD95AFE233F6984E1F7F20348AA'
 $ViseDir = Join-Path $Root 'vise'
 $ViseRepo = 'letilav0/VISE'
 # VISE releases held back, and the release used in their place: 0.7.0 drops the pause map to 1-4 fps (letilav0/VISE#304,
 # players' reports 12-17; turning the menu off fixed it). Take a release off this list once a fixed one is out.
 $ViseHeldBack = @('v0.7.0')
-$ViseHoldUrl = 'https://github.com/letilav0/VISE/releases/download/v0.6.2/VISE-Runner-Bundle-0.6.2-windows-x64.zip'
-$ViseHoldSha = '55B56D9967B983A8C5E0F09A433E051B9914887EB33E6E427603B5F421FC5CB2'
+$ViseHoldUrl = $ViseUrl
+$ViseHoldSha = $ViseSha
 # What a copy of VISE needs to be one (the proxy, its core and its menu), and the hours between two looks for a newer one.
 $ViseNeed = @('xinput1_4.dll', 'vise_core.dll', 'plugins\vise-menu.asi')
 $ViseCheckHours = 6
