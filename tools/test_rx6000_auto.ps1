@@ -138,7 +138,19 @@ try {
             [IO.File]::WriteAllText($file,$text)
         }
         try {
+            # Pasting a copy of Extra must preserve the overrides through Play.
+            $s.Extra = 'JAXE_LEGACY_AVX=0;JAXE_LEGACY_BMI=0;JAXE_NATIVE_RENDER=0'
             Save-Settings $s
+            $restored = Load-Settings
+            $next = (Get-Launch $hw $restored -ForGame).Env
+            if ($restored.Extra -cne $s.Extra -or $next.JAXE_NATIVE_RENDER -cne '0' -or
+                $next.JAXE_LEGACY_AVX -cne '0' -or $next.JAXE_LEGACY_BMI -cne '0') { throw 'Lost Extra switches' }
+            $s.Extra = ''
+            Save-Settings $s
+            $next = (Get-Launch $hw (Load-Settings) -ForGame).Env
+            foreach ($key in 'JAXE_LEGACY_AVX','JAXE_LEGACY_BMI','JAXE_NATIVE_RENDER') {
+                if ($next.Contains($key)) { throw "Stale override $key" }
+            }
             Test-F10Launch '1.5' 'medium'
             # Upgrade a stamp from before the launcher recorded the preset.
             [IO.File]::WriteAllLines($stamp,[string[]]((Get-Content $stamp) -notmatch '^pick_(Console|Profile)='))

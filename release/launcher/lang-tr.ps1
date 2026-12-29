@@ -406,6 +406,15 @@ msg.parameterError|PowerShell bir ba\u015flat\u0131c\u0131 komutunu \u00e7al\u01
 msg.quotaError|Windows bir kaynak s\u0131n\u0131r\u0131na ula\u015ft\u0131. Biraz bekleyip yeniden deneyin. Sorun devam ederse ba\u015flat\u0131c\u0131y\u0131 yeniden ba\u015flat\u0131n ve hatay\u0131 bildirirken o s\u0131rada ne yapt\u0131\u011f\u0131n\u0131z\u0131 belirtin.
 ctl.note|Kumanda d\u00fczeni 1/3 i\u00e7in varsay\u0131lan d\u00fczen (v2026.12.09.2). Oyun i\u00e7inde F10 -> Controls ile canl\u0131 yeniden ata (F10 -> Controls -> Reset varsay\u0131lanlar\u0131 geri getirir) veya bin\\bindings.ini dosyas\u0131n\u0131 d\u00fczenle (virg\u00fclle ayr\u0131lm\u0131\u015f tu\u015flar).
 ctl.noBindings|bindings.ini hen\u00fcz olu\u015fturulmad\u0131. Oyunda bir tu\u015fu de\u011fi\u015ftirdi\u011finde (F10 > Controls) ya da bu s\u00fcr\u00fcmle oyunun ilk a\u00e7\u0131l\u0131\u015f\u0131ndan sonra bin klas\u00f6r\u00fcnde belirir.
+sw.find|Anahtar ara
+sw.copy|Extra\u2019y\u0131 kopyala
+sw.empty|Kopyalanacak Extra anahtar\u0131 yok.
+sw.copyFailed|Panoya eri\u015filemiyor.
+sw.copied|Kopyaland\u0131. Geri y\u00fcklemek i\u00e7in geli\u015fmi\u015f anahtarlara yap\u0131\u015ft\u0131r\u0131n.
+sw.manual|Elle eklenen Extra anahtar\u0131.
+sw.JAXE_LEGACY_AVX|Eski i\u015flemciler i\u00e7in otomatik AVX uyumlulu\u011fu. 0 ile kapatmak oyunun ba\u015flamas\u0131n\u0131 engelleyebilir.
+sw.JAXE_LEGACY_BMI|AVX uyumluluk modunda otomatik BMI deste\u011fi. Test i\u00e7in 0 ile kapat\u0131n.
+sw.JAXE_NATIVE_RENDER|Yerel i\u015fleme. Test i\u00e7in 0 ile kapat\u0131n. Varsay\u0131lan de\u011fer workers-callbacks.
 sw.title|Anahtarlar - JAXE_ ba\u015fvurusu
 sw.note|Geli\u015fmi\u015f anahtarlar, ';' ile ayr\u0131lm\u0131\u015f ANAHTAR=de\u011fer \u00e7iftleridir (yaln\u0131zca JAXE_ adlar\u0131) ve her \u015feyin \u00fczerine en son uygulan\u0131r. Stock = her se\u00e7im varsay\u0131landayken ba\u015flat\u0131c\u0131n\u0131n ayarlad\u0131\u011f\u0131 de\u011fer; Active = se\u00e7imlerinle bir sonraki a\u00e7\u0131l\u0131\u015fta ayarlanacak de\u011fer (farkl\u0131 bir de\u011fer vurgu renginde g\u00f6r\u00fcn\u00fcr). Bir sat\u0131r se\u00e7, de\u011feri d\u00fczenle, sonra Anahtar Ekle'ye bas.
 sw.colName|Anahtar Ad\u0131

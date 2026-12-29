@@ -383,6 +383,15 @@ tool.Check Updates|Nach Updates suchen
 tooldesc.Check Updates|Sucht nach einem neueren Release. Deine Einstellungen, Saves, dein Shader-Cache und deine Logs bleiben. Hinweis: Das Update \u00fcberschreibt jaxe.ps1 mit dem Standard-Launcher; sichere die Datei oder installiere jaxe+ danach neu.
 ctl.note|Standardbelegung (v2026.12.09.2) f\u00fcr Controller-Layout 1/3. Live im Spiel neu belegen \u00fcber F10 -> Controls (F10 -> Controls -> Reset stellt den Standard wieder her) oder bin\\bindings.ini bearbeiten (Tasten durch Komma getrennt).
 ctl.noBindings|bindings.ini wurde noch nicht erstellt. Sie erscheint im Ordner bin, sobald du im Spiel eine Taste \u00e4nderst (F10 > Controls) oder nach dem ersten Spielstart mit dieser Version.
+sw.find|Schalter suchen
+sw.copy|Extra kopieren
+sw.empty|Keine Extra-Schalter zum Kopieren.
+sw.copyFailed|Zwischenablage nicht verf\u00fcgbar.
+sw.copied|Kopiert. Zum Wiederherstellen in die erweiterten Schalter einf\u00fcgen.
+sw.manual|Manuell gesetzter Extra-Schalter.
+sw.JAXE_LEGACY_AVX|Automatische AVX-Kompatibilit\u00e4t f\u00fcr \u00e4ltere CPUs. Bei 0 kann der Start fehlschlagen.
+sw.JAXE_LEGACY_BMI|Automatische BMI-Unterst\u00fctzung im AVX-Kompatibilit\u00e4tsmodus. Zum Testen mit 0 deaktivieren.
+sw.JAXE_NATIVE_RENDER|Natives Rendering. Zum Testen mit 0 deaktivieren. Standardwert workers-callbacks.
 sw.title|Schalter - JAXE_-Referenz
 sw.note|Erweiterte Schalter sind KEY=value-Paare, getrennt durch ';' (nur JAXE_-Namen), zuletzt \u00fcber allem anderen angewendet. \u201eStandard\u201c ist, was der Launcher setzt, wenn jede Auswahl auf Standard steht; \u201eAktiv\u201c ist, was der n\u00e4chste Start mit deiner Auswahl setzt (ein abweichender Wert erscheint in der Akzentfarbe). W\u00e4hle eine Zeile, \u00e4ndere den Wert, dann Einf\u00fcgen.
 sw.colName|Name

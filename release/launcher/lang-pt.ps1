@@ -383,6 +383,15 @@ ctl.title|Controles - teclado, mouse e atalhos
 ctl.note|Layout padr\u00e3o (v2026.12.09.2) para o layout de controle 1/3. Reatribua ao vivo no jogo com F10 -> Controls (F10 -> Controls -> Reset restaura o padr\u00e3o) ou edite bin\\bindings.ini (teclas separadas por v\u00edrgula).
 ctl.open|Abrir bindings.ini
 ctl.noBindings|O bindings.ini ainda n\u00e3o foi criado. Ele aparece na pasta bin quando voc\u00ea muda uma tecla no jogo (F10 > Controls) ou depois da primeira inicializa\u00e7\u00e3o do jogo com esta vers\u00e3o.
+sw.find|Buscar op\u00e7\u00e3o
+sw.copy|Copiar Extra
+sw.empty|N\u00e3o h\u00e1 op\u00e7\u00f5es Extra para copiar.
+sw.copyFailed|\u00c1rea de transfer\u00eancia indispon\u00edvel.
+sw.copied|Copiado. Cole nas op\u00e7\u00f5es avan\u00e7adas para restaurar.
+sw.manual|Op\u00e7\u00e3o manual de Extra.
+sw.JAXE_LEGACY_AVX|Compatibilidade AVX autom\u00e1tica em CPUs antigas. Desativar com 0 pode impedir a inicializa\u00e7\u00e3o.
+sw.JAXE_LEGACY_BMI|Suporte autom\u00e1tico a BMI no modo de compatibilidade AVX. Use 0 para desativar em testes.
+sw.JAXE_NATIVE_RENDER|Renderiza\u00e7\u00e3o nativa. Use 0 para desativar em testes ou workers-callbacks para o padr\u00e3o.
 sw.title|Vari\u00e1veis - refer\u00eancia JAXE_
 sw.note|Vari\u00e1veis avan\u00e7adas s\u00e3o pares CHAVE=valor separados por ';' (s\u00f3 nomes JAXE_), aplicados por \u00faltimo sobre tudo o mais. Stock = o que o launcher define com cada op\u00e7\u00e3o no padr\u00e3o; Active = o que a pr\u00f3xima inicializa\u00e7\u00e3o vai definir com as suas escolhas (um valor diferente aparece na cor de destaque). Escolha uma linha, edite o valor e clique em Inserir vari\u00e1vel.
 sw.colName|Nome
