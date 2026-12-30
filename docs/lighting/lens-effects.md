@@ -73,12 +73,9 @@ For an isolated hardware check, run `cargo test --locked -p jaxe-gpu --lib folde
 
 ## Fog comparisons
 
-**F10 → Picture → Detail → Fog resolution** uses the selected GPU at startup.
-The automatic choice is 100% for desktop RX 7700, 7800, 7900 and 9070 models
-and desktop GeForce RTX 3080, 3090, 4070–4090 and 5070–5090 models with
-at least 10 GiB of dedicated memory (rounded). Other adapters, including RX
-6000 and earlier, Intel, laptop and unrecognized models, start at 75%.
-These are starting points. Choose any of the four sizes on any GPU.
+**F10 → Picture → Detail → Fog resolution** defaults to 75% of the render
+width and height on every GPU. Choose 100% for full resolution. Both use
+the same two-pass smoothing filter.
 
 Drag the slider or select it and use Left and Right.
 Confirm the choice and restart the game. With an upscaler, 100% follows its input
@@ -93,7 +90,7 @@ resolution. A lower setting can reduce GPU work and memory use.
 
 Existing `volumetrics_raymarch_resolution_unclamped` choices under `[untested]`
 still work. New files list the key under `[picture]`. A missing key or
-`default` selects the automatic size. Explicit values survive a GPU change.
+`default` selects 75%. Explicit values stay in effect across restarts and GPU changes.
 
 At the same render size, 75% has about 2.25 times as many cells as 50% and 100% has
 four times as many. Both add two depth-aware passes on compatible fog buffers.

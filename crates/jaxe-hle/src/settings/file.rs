@@ -187,7 +187,7 @@ pub(super) fn default_text() -> String {
         "; The compatibility layer's settings for this title: the title's graphics settings, which the
 ; console build has no menu for, and the layer's own options.
 ;
-; `default` uses the normal Jaxe setting, including GPU-dependent fog resolution.
+; `default` uses the normal Jaxe setting, including 75% fog resolution.
 ; The menu over the game (F10) shows the same options and writes
 ; each change here at once, keeping these comments. An environment variable that sets the same thing
 ; (each option's comment names it) wins over this file. Unknown keys and values not listed are

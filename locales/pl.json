@@ -495,7 +495,7 @@
     "setting.volumetrics_lighting_quality.label": "Oświetlenie wolum.",
     "setting.volumetrics_raymarch_quality.about": "Określa jakość próbkowania mgły, zamglenia i chmur.",
     "setting.volumetrics_raymarch_quality.label": "Jakość próbkowania wolumetrii",
-    "setting.volumetrics_raymarch_resolution_unclamped.about": "Domyślna wartość to 75% lub 100% rozdzielczości renderowania zależnie od GPU. Obie wygładzają krawędzie mgły. Niższe wartości odciążają GPU. Wymaga ponownego uruchomienia.",
+    "setting.volumetrics_raymarch_resolution_unclamped.about": "Domyślna rozdzielczość mgły to 75% rozdzielczości renderowania. Ustawienia 75% i 100% wygładzają krawędzie mgły. Niższe wartości odciążają GPU. Wymaga ponownego uruchomienia.",
     "setting.volumetrics_raymarch_resolution_unclamped.label": "Rozdzielczość mgły",
     "setting.vrs_enabled.about": "Variable-Rate Shading (VRS).",
     "setting.vrs_enabled.label": "Variable-Rate Shading",

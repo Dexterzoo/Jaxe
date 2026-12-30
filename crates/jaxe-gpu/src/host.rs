@@ -3338,7 +3338,9 @@ pub(crate) fn host() -> Option<&'static Host> {
 /// Play must stop before starting a title thread if all adapters failed.
 /// An optional upscaler may already have tried to initialize the same host.
 pub fn require_gameplay_device() -> Result<(), &'static str> {
-    host_result().map(crate::fog::select_default)
+    host_result()?;
+    tracing::info!(percent = crate::fog::default_fog_percent(), "automatic fog resolution");
+    Ok(())
 }
 
 fn host_result() -> Result<&'static Host, &'static str> {

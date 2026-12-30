@@ -120,6 +120,7 @@ impl Target {
     /// at default. Most fields inherit the title's value.
     pub const fn layer_default(self) -> Option<&'static str> {
         match self {
+            Self::FOG_RESOLUTION => Some("75%"),
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
@@ -774,7 +775,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "volumetrics_raymarch_resolution_unclamped",
         page: Page::Picture,
         label: "Fog resolution",
-        about: "Default uses 75% or 100% of render resolution based on your GPU. Both smooth fog edges. Lower values reduce GPU work. Restart to apply.",
+        about: "Fog defaults to 75% of render resolution. Both 75% and 100% smooth fog edges. Lower values reduce GPU work. Restart to apply.",
         target: Target::FOG_RESOLUTION,
         // Keep the existing file values for the two original grid sizes.
         choices: &[c("off", 0.0), c("on", 1.0), c("75%", 75.0), c("100%", 100.0)],

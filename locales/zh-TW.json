@@ -498,7 +498,7 @@
     "setting.volumetrics_lighting_quality.label": "體積光照品質",
     "setting.volumetrics_raymarch_quality.about": "設定霧、薄霧和雲層的取樣品質。",
     "setting.volumetrics_raymarch_quality.label": "體積光線步進品質",
-    "setting.volumetrics_raymarch_resolution_unclamped.about": "依顯示卡而定，預設使用算繪解析度的 75% 或 100%。兩者都會平滑霧效邊緣。降低此值可減輕 GPU 負載。重新啟動後生效。",
+    "setting.volumetrics_raymarch_resolution_unclamped.about": "霧效解析度預設為算繪解析度的 75%。75% 和 100% 都會平滑霧效邊緣。降低此值可減輕 GPU 負載。重新啟動後生效。",
     "setting.volumetrics_raymarch_resolution_unclamped.label": "霧效解析度",
     "setting.vrs_enabled.about": "可變速率著色（VRS）。",
     "setting.vrs_enabled.label": "可變速率著色",
