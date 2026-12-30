@@ -499,7 +499,7 @@
     "setting.volumetrics_lighting_quality.label": "Volumen-Beleuchtung",
     "setting.volumetrics_raymarch_quality.about": "Legt die Abtastqualität für Nebel, Dunst und Wolken fest.",
     "setting.volumetrics_raymarch_quality.label": "Volumetrisches Raymarching",
-    "setting.volumetrics_raymarch_resolution_unclamped.about": "Je nach GPU verwendet die Standardeinstellung 75 % oder 100 % der Renderauflösung. Beide glätten Nebelkanten. Niedrigere Werte entlasten die GPU. Neustart erforderlich.",
+    "setting.volumetrics_raymarch_resolution_unclamped.about": "Die Nebelauflösung beträgt standardmäßig 75 % der Renderauflösung. 75 % und 100 % glätten Nebelkanten. Niedrigere Werte entlasten die GPU. Neustart erforderlich.",
     "setting.volumetrics_raymarch_resolution_unclamped.label": "Nebelauflösung",
     "setting.vrs_enabled.about": "Variable-Rate Shading (VRS).",
     "setting.vrs_enabled.label": "Variable-Rate Shading",
