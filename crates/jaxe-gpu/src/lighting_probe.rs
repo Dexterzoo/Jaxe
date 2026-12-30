@@ -162,7 +162,7 @@ struct Event {
 struct History {
     frames: BTreeMap<u64, Frame>,
     pending: Option<Event>,
-    chain_bursts: BTreeMap<u64, u64>,
+    chain_bursts: BTreeMap<u64, (u64, bool)>,
     edge_scan: edge::Scan,
     inspected_through: u64,
     injection_through: u64,
@@ -215,6 +215,21 @@ pub(crate) fn reflection(role: &'static str, hash: &str) {
 }
 pub(crate) fn picture(frame: u64, means: &[f32]) {
     history(|h| h.frames.entry(frame).or_default().picture = mean(means.iter().copied()));
+}
+// Independent of the motion/luminance filter. Never score a hue change as
+// a verified flicker or alter the existing brightness monitor's counters.
+pub(crate) fn color_candidate(frame: u64, c: crate::flash::color::Counts) {
+    history(|h| {
+        let row = h.frames.entry(frame).or_default();
+        tracing::info!(
+            frame, magenta = c.magenta, green = c.green, sampled = c.total,
+            failed = ?row.failed, reset = row.reset, pre_exposure = ?row.pre_exposure,
+            ui = ?row.ui, "AMD lighting: color candidate"
+        );
+        if chain_enabled() && h.chain_bursts.len() < 12 {
+            h.chain_bursts.insert(frame, (frame + 18, true));
+        }
+    });
 }
 pub(crate) fn failed(hash: &str) {
     let frame = crate::queue::presented() + 1;
@@ -341,7 +356,7 @@ pub(crate) fn candidate(
                 .next()
                 .is_none()
         {
-            h.chain_bursts.insert(middle, end + 18);
+            h.chain_bursts.insert(middle, (end + 18, false));
         }
         // Keep the strongest observation in a burst, then allow time for
         // samples and frames after the event to arrive.
@@ -803,7 +818,7 @@ pub(crate) fn poll() {
         if stats::requested() {
             stats::report_drops(h, now);
         }
-        while let Some((&middle, _)) = h.chain_bursts.iter().find(|(_, due)| now >= **due) {
+        while let Some((&middle, &(_, color))) = h.chain_bursts.iter().find(|(_, (due, _))| now >= *due) {
             h.chain_bursts.remove(&middle);
             for (&frame, row) in h.frames.range(middle.saturating_sub(1)..=middle + 1) {
                 // Include every binding even when the rolling candidate was suppressed.
@@ -830,7 +845,7 @@ pub(crate) fn poll() {
                 let (changes, writes) = strip_changes(h, frame, row);
                 tracing::info!(middle,frame,recorded=?row.chain,failed=?row.failed,?changes,?writes,
                     commands=?row.commands,?fingerprints,?samples,
-                    "AMD probe chain: dark burst");
+                    "AMD probe chain: {} burst", if color { "color" } else { "dark" });
             }
         }
         if h.pending
@@ -1266,6 +1281,10 @@ impl Sample {
                 || (self.name.starts_with("probe_temporal_") && self.name.contains("_t1+6_")));
         let mut depths = [0u32; 3];
         let mut raw = 0xcbf29ce484222325u64;
+        let colors = crate::flash::color::enabled()
+            && matches!(self.name.as_str(), "fsr_in" | "fsr_out")
+            && matches!(self.format, 10 | 24 | 26 | 28 | 29 | 87 | 91);
+        let mut tint = crate::flash::color::Counts::default();
         let regions = self.rows == 4
             && self.width >= 64
             && self.format != 0
@@ -1277,6 +1296,11 @@ impl Sample {
             let bytes = unsafe {
                 std::slice::from_raw_parts(data.cast::<u8>().add(row * ROW), self.width * self.bpp)
             };
+            if colors {
+                for pixel in bytes.chunks_exact(self.bpp) {
+                    tint.observe(self.format, pixel);
+                }
+            }
             if self.format == 0 && row == 0 {
                 if self.name.starts_with("probe_stats_") {
                     *counters = stats::decode(bytes);
@@ -1468,6 +1492,10 @@ impl Sample {
         unsafe {
             self.buffer
                 .Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }));
+        }
+        if tint.total > 0 {
+            extra.insert(format!("{}_magenta", self.name), tint.magenta as f32 / tint.total as f32);
+            extra.insert(format!("{}_green", self.name), tint.green as f32 / tint.total as f32);
         }
         if !slices.is_empty() {
             let n = (self.width * self.rows) as f32;

@@ -524,6 +524,47 @@ fn lay_out(
         } else {
             pack_placed(&items, heaps_n, max_heap_bytes, |i, j, _| shares[i][j])
         };
+    // Audit only after packing. A shared page is a lifetime hint, so a
+    // larger overlap is a lead to investigate, not proof of corruption.
+    if std::env::var("JAXE_ALIAS_BUFFER_GUARD").as_deref() == Ok("audit") {
+        let mut common = HashMap::<(usize, usize), u32>::new();
+        for mut members in by_page.into_values() {
+            // Each member added its pages in turn. Count each physical
+            // page just once, even when mapped twice by the same member.
+            members.dedup();
+            for (index, &j) in members.iter().enumerate() {
+                for &i in &members[..index] {
+                    if buffer_pair(&ones[i].desc, &ones[j].desc) {
+                        *common.entry((i, j)).or_default() += 1;
+                    }
+                }
+            }
+        }
+        let mut pairs = 0usize;
+        let mut excess = 0usize;
+        let mut mixed = 0usize;
+        let mut worst = 0u64;
+        for heap in &placed {
+            for (index, &(a, b, i)) in heap.iter().enumerate() {
+                for &(x, y, j) in &heap[..index] {
+                    let bytes = b.min(y).saturating_sub(a.max(x));
+                    if bytes == 0 || !buffer_pair(&ones[i].desc, &ones[j].desc) {
+                        continue;
+                    }
+                    pairs += 1;
+                    let pages = common.get(&(i.min(j), i.max(j))).copied().unwrap_or(0);
+                    let backed = u64::from(pages) * PAGE as u64;
+                    if bytes > backed {
+                        mixed += usize::from(ones[i].desc.Dimension != ones[j].desc.Dimension);
+                        excess += 1;
+                        worst = worst.max(bytes - backed);
+                    }
+                }
+            }
+        }
+        tracing::info!(placement, pairs, excess, mixed, worst,
+            "alias pool: host buffer overlaps versus shared guest page bytes");
+    }
     let heap_flag = |k: usize| -> D3D12_HEAP_FLAGS {
         if one_heap {
             D3D12_HEAP_FLAG_NONE
@@ -711,6 +752,10 @@ fn the_scene_colour_format_is_kept_apart_unless_asked_otherwise() {
     assert_eq!(own_formats(None), vec![26]);
     assert_eq!(own_formats(Some("")), Vec::<i32>::new());
     assert_eq!(own_formats(Some("26, 10 x")), vec![26, 10]);
+}
+
+fn buffer_pair(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
+    a.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER || b.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER
 }
 
 /// Quick format/dimension/flag check for the shoreline RGBA32F UAV and

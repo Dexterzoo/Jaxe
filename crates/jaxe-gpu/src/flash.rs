@@ -6,6 +6,8 @@ use std::sync::{
 };
 use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::DXGI_SAMPLE_DESC};
 
+pub(crate) mod color;
+
 const ALIGN: u64 = 512;
 pub(crate) static BEST: AtomicU32 = AtomicU32::new(0);
 static SAMPLES: AtomicU64 = AtomicU64::new(0);
@@ -130,6 +132,7 @@ struct Rows {
     last: Option<usize>,
     /// Block means of the latest frames read, in frame order.
     history: VecDeque<(u64, Vec<f32>)>,
+    color: color::Detector,
     shape: (u32, u32, u32),
     said: bool,
 }
@@ -176,6 +179,7 @@ pub(crate) fn rows(list: &ID3D12GraphicsCommandList, texture: &ID3D12Resource, f
     }
     if r.shape != (width, height, format) {
         r.shape = (width, height, format);
+        r.color = color::Detector::default();
         r.history.clear();
     }
     let stride = (u64::from(width) * bpp).next_multiple_of(ALIGN);
@@ -329,7 +333,8 @@ pub(crate) fn flash_poll() -> Option<(u64, u32, f32)> {
     let finished = crate::host::finished();
     let mut guard = lock(&ROWS);
     let r = guard.as_mut()?;
-    let mut read: Vec<(u64, Vec<f32>)> = Vec::new();
+    let mut read = Vec::new();
+    let colors = monitor() && color::enabled();
     let step = if recorder() || crate::screenshot::rolling_enabled() {
         1
     } else {
@@ -368,6 +373,11 @@ pub(crate) fn flash_poll() -> Option<(u64, u32, f32)> {
                 counts[b] += 1;
             }
         }
+        let color = if colors {
+            color::sample(bytes, s.format, s.width, s.stride)
+        } else {
+            None
+        };
         // SAFETY: mapped above; nothing written.
         unsafe { s.buffer.Unmap(0, Some(&D3D12_RANGE { Begin: 0, End: 0 })) };
         read.push((
@@ -375,12 +385,13 @@ pub(crate) fn flash_poll() -> Option<(u64, u32, f32)> {
             sums.iter()
                 .zip(&counts)
                 .map(|(s, &n)| s / n.max(1) as f32)
-                .collect(),
+                .collect::<Vec<_>>(),
+            color,
         ));
     }
     read.sort_by_key(|r| r.0);
     let mut found = None;
-    for (frame, means) in read {
+    for (frame, means, color) in read {
         if r.history
             .back()
             .is_some_and(|h| h.0 + 1 != frame || h.1.len() != means.len())
@@ -389,6 +400,12 @@ pub(crate) fn flash_poll() -> Option<(u64, u32, f32)> {
         }
         if monitor() {
             crate::lighting_probe::picture(frame, &means);
+            if let Some(c) = color
+                && r.color.rise(frame, c)
+            {
+                crate::lighting_probe::color_candidate(frame, c);
+                crate::screenshot::flash_at(frame);
+            }
         }
         r.history.push_back((frame, means));
         while r.history.len() > 61 {
