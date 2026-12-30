@@ -14,10 +14,11 @@ const PAGE: usize = 4096;
 const PERIOD: Duration = Duration::from_secs(1);
 
 fn cap(raw: Option<&str>) -> usize {
-    raw.and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(0)
-        .min(64)
-        * MIB
+    (match raw.map(str::trim) {
+        None => 8,
+        Some(s) if s.eq_ignore_ascii_case("auto") => 8,
+        Some(s) => s.parse::<usize>().unwrap_or(0).min(64),
+    }) * MIB
 }
 
 fn interior(start: usize, len: usize) -> Option<(usize, usize)> {
@@ -157,6 +158,9 @@ fn run(rx: mpsc::Receiver<Weak<Vec<u8>>>, budget: usize) {
             live += len;
             retained += bytes.capacity();
             acquired += 1;
+            if acquired == 1 {
+                tracing::info!(bytes = len, limit, budget, "first hot BC7 row pin");
+            }
             partial += u64::from(len < full);
             pins.push(Pin {
                 owner: bytes,
@@ -201,7 +205,12 @@ fn pins_exclude_shared_edges_and_refuse_pressure() {
     assert_eq!(interior(17, 8192), Some((4096, 4096)));
     assert_eq!(interior(usize::MAX, 1), None);
     assert_eq!(cap(Some("999")), 64 * MIB);
-    assert_eq!(cap(None), 0);
+    assert_eq!(cap(None), 8 * MIB);
+    assert_eq!(cap(Some(" Auto ")), 8 * MIB);
+    assert_eq!(cap(Some(" 1 ")), MIB);
+    for value in ["0", "off", "-1", "invalid"] {
+        assert_eq!(cap(Some(value)), 0);
+    }
     assert!(safe(35, 4 << 30, MIB));
     assert!(!safe(80, 4 << 30, MIB));
     assert!(!safe(35, 2 << 30, MIB));
@@ -273,7 +282,7 @@ fn partial_pins_respect_retained_bytes_and_unlock_on_shutdown() {
 }
 
 #[test]
-#[ignore = "isolated process with JAXE_HOT_RAM_MB=8 and available physical memory"]
+#[ignore = "isolated process with Auto or JAXE_HOT_RAM_MB=8 and available physical memory"]
 fn frequent_bc7_hits_lock_interior_pages_and_eviction_releases_ownership() {
     use super::{ReadyKey, ReadyRows, bc7_handle_shape};
     assert_eq!(

@@ -476,7 +476,7 @@ fn shared_copy_boundary(extra: u64) {
     use crate::host::{diagnostic_tests, stream_copy};
     let h = host().unwrap();
     assert!(crate::stream_work::copy_waits() && stream_copy::enabled());
-    assert_eq!(std::env::var("JAXE_COPY_SHARED_BUDGET").as_deref(), Ok("1"));
+    assert!(stream_copy::shared_budget());
     let graphics = std::env::var("JAXE_COPY_ON_GRAPHICS").as_deref() == Ok("1");
     diagnostic_tests::overlapping_uploads(graphics);
     // 592 bytes supplied, 64 fully overwritten. Includes a single write

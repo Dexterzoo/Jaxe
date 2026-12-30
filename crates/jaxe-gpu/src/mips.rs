@@ -3982,6 +3982,11 @@ impl ViewResidencyConfig {
     };
 }
 
+pub(crate) fn track_fine_samples() -> bool {
+    let view = view_residency();
+    view.enabled && view.keep_levels < STREAM_BANDS
+}
+
 /// On by default (`JAXE_VIEW_RESIDENCY=0` disables). Evict unused fine kept mip textures
 /// from [`Store::kept`] once they sit unreferenced for `JAXE_VIEW_UNSEEN_FRAMES`
 /// frames (default `60`, clamped `1..=36000`), while keeping coarse mip levels

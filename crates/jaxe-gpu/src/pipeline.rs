@@ -253,6 +253,7 @@ impl Shader {
                             Ok(variant) => {
                                 tracing::info!(hash = %self.hash, slot, "counting explicit-LOD pixel samples");
                                 t.host = variant;
+                            crate::mip_samples::activated();
                             }
                             Err(error) => tracing::warn!(?error, "mip counters unavailable, using normal shader"),
                         }

@@ -354,17 +354,24 @@ fn extra_light_pruning_keeps_live_resolves_and_unknown_programs() {
     assert_eq!(extended("unknown", true, || unreachable!()), None);
 }
 
+fn pruning_enabled() -> bool {
+    static ENABLE: OnceLock<bool> = OnceLock::new();
+    static EMPTY: OnceLock<bool> = OnceLock::new();
+    *ENABLE.get_or_init(|| {
+        crate::frame_work::ray_setting().is_some_and(|s| s.eq_ignore_ascii_case("off"))
+            && jaxe_core::config::frame_feature("JAXE_GPU_WORK_REDUCTION")
+            && jaxe_core::config::frame_feature("JAXE_NO_RT_PRUNE")
+            && crate::perf_flags::automatic(&EMPTY, "JAXE_EMPTY_GATHER")
+    })
+}
+
 pub(crate) fn direct_pruning() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    crate::perf_flags::trial(&ON, "JAXE_PRUNE_LIGHTING")
+    pruning_enabled() && crate::perf_flags::automatic(&ON, "JAXE_PRUNE_LIGHTING")
 }
 
 pub(crate) fn prune(hash: &str, empty: bool, unbound: impl FnOnce() -> bool) -> Option<Prune> {
-    static ENABLE: OnceLock<bool> = OnceLock::new();
-    let enabled = *ENABLE.get_or_init(|| {
-        crate::frame_work::ray_setting().is_some_and(|s| s.eq_ignore_ascii_case("off"))
-            && std::env::var("JAXE_EMPTY_GATHER").as_deref() == Ok("1")
-    });
+    let enabled = pruning_enabled();
     let why = if enabled && direct_pruning() {
         extended(hash, empty, unbound)?
     } else {
@@ -375,6 +382,44 @@ pub(crate) fn prune(hash: &str, empty: bool, unbound: impl FnOnce() -> bool) -> 
         Prune::Unbound => &UNBOUND_LIGHTING,
     }.fetch_add(1, Relaxed);
     Some(why)
+}
+
+#[test]
+fn automatic_pruning_requires_rt_off_and_respects_rollback() {
+    // All policy flags are cached for the process lifetime.
+    const TEST: &str = "automatic_pruning_requires_rt_off_and_respects_rollback";
+    const CHILD: &str = "JAXE_TEST_PRUNE_DEFAULT";
+    if let Ok(expected) = std::env::var(CHILD) {
+        let known = "71883e40620a567a";
+        assert_eq!(direct_pruning(), expected == "1");
+        assert_eq!(
+            prune(known, true, || unreachable!()),
+            (expected == "1").then_some(Prune::Empty)
+        );
+        assert_eq!(prune(known, false, || false), None);
+        assert_eq!(prune("unrelated", true, || unreachable!()), None);
+        return;
+    }
+    let overrides = [
+        "JAXE_GPU_WORK_REDUCTION", "JAXE_NO_RT_PRUNE",
+        "JAXE_EMPTY_GATHER", "JAXE_PRUNE_LIGHTING",
+    ];
+    for disabled in [None, Some("JAXE_RT")].into_iter().chain(overrides.map(Some)) {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.arg(TEST).env(CHILD, if disabled.is_none() { "1" } else { "0" })
+            .env("JAXE_RT", "off");
+        for key in overrides {
+            cmd.env_remove(key);
+        }
+        if let Some(key) = disabled {
+            cmd.env(key, if key == "JAXE_RT" { "on" } else { "0" });
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{disabled:?}: {}", String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]

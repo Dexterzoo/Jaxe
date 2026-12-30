@@ -175,9 +175,13 @@ pub(super) fn admits(bytes: u64) -> bool {
         .fits(crate::frame::current(), completed, bytes)
 }
 
-pub(super) fn account(traffic: impl FnOnce() -> u64) {
+pub(super) fn shared_budget() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    if crate::perf_flags::trial(&ON, "JAXE_COPY_SHARED_BUDGET") && crate::stream_work::budget() {
+    crate::stream_work::budget() && crate::perf_flags::automatic(&ON, "JAXE_COPY_SHARED_BUDGET")
+}
+
+pub(super) fn account(traffic: impl FnOnce() -> u64) {
+    if shared_budget() {
         let bytes = traffic();
         if bytes != 0 {
             BUDGET.lock().unwrap_or_else(|e| e.into_inner()).reserve(crate::frame::current(), bytes);

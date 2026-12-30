@@ -5,13 +5,13 @@ See [renderer trials](renderer-trials.md) for additional controls and native lig
 
 ## Pause ray tracing
 
-Use `JAXE_RT_START_PAUSED=1` with RT enabled to arm the device in standby. Use F10 → Quick to resume. To begin normally and test the same behavior on a manual pause, set `JAXE_RT_STANDBY_MIXED=1`. Leave standby enabled in both cases.
+Use `JAXE_RT_START_PAUSED=1` with RT enabled to arm the device in standby. Use F10 → Quick to resume. Manual pause uses mixed standby automatically. With a normal start, set `JAXE_RT_STANDBY_MIXED=0` to restore whole-batch decisions. Set `JAXE_STANDBY_CHAINS=0` to keep build and update chains live during mixed standby. These controls never pause RT themselves.
 
 Both options inspect the batch headers before preparing geometry. A fully rebuildable batch bypasses scratch lookup, placement, decode and the builds themselves. In a mixed batch, independent updates and top-level builds pause while retained jobs keep their original scratch boundaries. Repeated destinations and retained top-level dependencies keep mixed batches intact. A one-shot geometry build may have no further inputs, and compaction and queries have observable outputs. Those stay live. The next fresh update reconstructs a retired destination. A stale completion cannot publish a retired view. A transition requests a fresh history on the next FSR, DLSS or XeSS dispatch.
 
 ## Gather eligibility
 
-With `JAXE_RT=off`, set `JAXE_EMPTY_GATHER=1` to skip empty dispatches in the known lighting chain. This covers zero-dimensional direct grids and zero-maximum indirect calls. An indirect shader that still requires an unavailable host ray structure returns the same bind failure before preparing its arguments. The activity log separates empty and unbound work. Both gathers write diffuse lighting, metadata and specular results, including clears on early exits. Disabling rays alone does not remove these consumers. A positive maximum can still execute. Do not elide such work based on an unobserved GPU counter.
+With `JAXE_RT=off` the renderer automatically skips empty dispatches in the known lighting chain. Set `JAXE_EMPTY_GATHER=0` to disable this path or `JAXE_PRUNE_LIGHTING=0` to disable only the extended checks. Turning off RT pruning or GPU work reduction also disables this path. This covers zero-dimensional direct grids and zero-maximum indirect calls. An indirect shader that still requires an unavailable host ray structure returns the same bind failure before preparing its arguments. The activity log separates empty and unbound work. Both gathers write diffuse lighting, metadata and specular results, including clears on early exits. Disabling rays alone does not remove these consumers. A positive maximum can still execute. Do not elide such work based on an unobserved GPU counter.
 
 ## Automatic RT-off indirect lighting
 

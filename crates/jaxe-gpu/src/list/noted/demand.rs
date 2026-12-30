@@ -11,7 +11,7 @@ pub(super) struct Scope(Vec<Arc<Stream>>);
 
 pub(super) fn enter(lists: &[This]) -> Option<Scope> {
     static ON: OnceLock<bool> = OnceLock::new();
-    if !crate::perf_flags::trial(&ON, "JAXE_TRANSLATE_DEMAND") {
+    if !crate::perf_flags::automatic(&ON, "JAXE_TRANSLATE_DEMAND") {
         return None;
     }
     let streams: Vec<_> = lists

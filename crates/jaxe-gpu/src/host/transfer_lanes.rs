@@ -12,7 +12,7 @@ static READBACK: AtomicBool = AtomicBool::new(false);
 
 fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    crate::perf_flags::trial(&ON, "JAXE_TRANSFER_LANES")
+    crate::perf_flags::automatic(&ON, "JAXE_TRANSFER_LANES")
 }
 
 struct Lease<'a>(&'a AtomicBool);

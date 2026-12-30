@@ -297,7 +297,7 @@ fn prepare_one((work, at): (Work, Instant)) -> Prepared {
 // handing over an entry counts as completion for drain, Release or Present.
 fn preparer() -> Option<std::sync::mpsc::Receiver<Prepared>> {
     static ON: OnceLock<bool> = OnceLock::new();
-    if !crate::perf_flags::trial(&ON, "JAXE_PREPARE_AHEAD") {
+    if !crate::perf_flags::automatic(&ON, "JAXE_PREPARE_AHEAD") {
         return None;
     }
     let (tx, rx) = std::sync::mpsc::sync_channel(0);

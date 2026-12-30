@@ -2899,7 +2899,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
     // Take one pause decision for this whole call. A resume in the middle
     // must not turn a skipped destination back into a refit source.
     let paused = if crate::frame_work::PAUSE_RAYS.load(Ordering::Acquire)
-        && standby_enabled() && standby_trial()
+        && standby_trial()
     {
         pause_plan(descs as u64, count)
     } else {
@@ -4187,7 +4187,7 @@ fn start_paused() -> bool {
 
 pub(crate) fn standby_trial() -> bool {
     static MIXED: OnceLock<bool> = OnceLock::new();
-    start_paused() || crate::perf_flags::trial(&MIXED, "JAXE_RT_STANDBY_MIXED")
+    standby_enabled() && (start_paused() || crate::perf_flags::automatic(&MIXED, "JAXE_RT_STANDBY_MIXED"))
 }
 
 pub(crate) fn start_standby() {
@@ -4316,7 +4316,7 @@ fn mixed_standby_keeps_unknown_dependencies() {
 // skipped commands. Retained jobs still see every original scratch boundary.
 fn pause_plan(descs: u64, count: u64) -> Vec<Option<(u64, bool)>> {
     static CHAINS: OnceLock<bool> = OnceLock::new();
-    pause_headers(descs, count, crate::perf_flags::trial(&CHAINS, "JAXE_STANDBY_CHAINS"))
+    pause_headers(descs, count, crate::perf_flags::automatic(&CHAINS, "JAXE_STANDBY_CHAINS"))
 }
 
 fn pause_headers(descs: u64, count: u64, chains: bool) -> Vec<Option<(u64, bool)>> {

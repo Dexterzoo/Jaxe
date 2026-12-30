@@ -302,8 +302,12 @@ pub(crate) fn submitted(lists: &[This]) {
         return;
     }
     let began = std::time::Instant::now();
-    let _demand = demand::enter(lists);
-    admission::prefer(lists);
+    // Demand already excludes unrelated jobs across the whole queue.
+    // Keep the older bounded promotion available when demand is disabled.
+    let demand = demand::enter(lists);
+    if demand.is_none() {
+        admission::prefer(lists);
+    }
     let mut sample = profile::Submission::begin();
     for &this in lists.iter().rev().filter(|l| !l.is_null()) {
         COUNTS[1].fetch_add(u64::from(sample.run(|| run_line(this, stream(this)))), Relaxed);
@@ -1164,6 +1168,14 @@ mod tests {
         let draw = unsafe { std::mem::transmute::<*const (), Draw>(*(*list).table().add(slot)) };
         draw(list, 0, 1, 0, -7, 0);
         let s = stream(list);
+        let scope = demand::enter(&[list]);
+        let active = jaxe_core::config::frame_feature("JAXE_TRANSLATE_DEMAND")
+            || std::env::var("JAXE_TRANSLATE_DEMAND").is_ok_and(|v| v.trim().eq_ignore_ascii_case("auto"));
+        assert_eq!(scope.is_some(), active);
+        assert!(!demand::paused(s));
+        assert_eq!(demand::paused(&Stream::default()), active);
+        drop(scope);
+        assert!(!demand::paused(&Stream::default()));
         // SAFETY: this test is the sole recording thread.
         let len = || unsafe { (*s.open.get()).len() };
         let disabled = std::env::var("JAXE_COMPACT_INDEXED")
